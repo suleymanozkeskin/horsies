@@ -2709,8 +2709,10 @@ async fn a_durable_run_reads_its_origin_and_its_roots_origin() {
             ),
             (
                 WorkflowRunOrigin::SentByRun {
-                    run: parent,
-                    step: 1
+                    run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
+                        parent,
+                    )),
+                    step: Some(1),
                 },
                 WorkflowRunOrigin::SentByCaller
             ),
@@ -3312,10 +3314,7 @@ async fn a_new_segment_moves_the_run_to_another_registered_version_and_one_to_an
         events.iter().any(|event| matches!(
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
-                crate::feed::event::WorkflowRunEvent::VersionMoved {
-                    version: crate::feed::event::FeedField::Known(_),
-                    ..
-                }
+                crate::feed::event::WorkflowRunEvent::VersionMoved { .. }
             )
         )),
         "a segment version move names the version it moved to: {events:?}"

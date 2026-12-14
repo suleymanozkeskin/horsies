@@ -16,7 +16,7 @@
 )]
 
 use crate::client::Connected;
-use crate::operations::reads::context::{until_closed, ReadContext};
+use crate::operations::reads::context::{read_contract_broken, until_closed, ReadContext};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::reads::refusals::READ_REFUSAL_CODES;
 use crate::operations::reads::target::{task_detail, workflow_detail, ExpectedDefinition};
@@ -42,7 +42,7 @@ pub struct ReadWorkflowState {
 async fn read_task_state(on: &Connected, op: ReadTaskState) -> Result<PublicTaskRunState, Failure> {
     let ctx = ReadContext::open(on, CallName::State)?;
     let detail = task_detail(on, &ctx, CallName::State, op.run, &op.expected).await?;
-    Ok(PublicTaskRunState::from(&detail))
+    PublicTaskRunState::try_from(&detail).map_err(|_| read_contract_broken())
 }
 
 async fn read_workflow_state(
@@ -51,7 +51,7 @@ async fn read_workflow_state(
 ) -> Result<PublicWorkflowRunState, Failure> {
     let ctx = ReadContext::open(on, CallName::State)?;
     let detail = workflow_detail(on, &ctx, CallName::State, op.run, &op.expected).await?;
-    Ok(PublicWorkflowRunState::from(&detail))
+    PublicWorkflowRunState::try_from(&detail).map_err(|_| read_contract_broken())
 }
 
 impl sealed::Sealed for ReadTaskState {}

@@ -21,34 +21,34 @@ async fn parent_pause_and_resume_cascade_through_child_and_grandchild() {
     h.register_builder("wf.grandchild", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "gc_t",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "gc",
                 GraphChildNodeSpec::new("wf.grandchild"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "ch",
                 GraphChildNodeSpec::new("wf.child"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -120,23 +120,23 @@ async fn parent_cancel_drains_running_child_task_before_child_and_parent_reach_c
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "child_work",
                 GraphTaskNodeSpec::new("t.slow"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "ch",
                 GraphChildNodeSpec::new("wf.child"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -203,21 +203,21 @@ async fn parent_failure_ending_drain_cancels_open_child_and_waits_before_parent_
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "slow_t",
                 GraphTaskNodeSpec::new("t.slow"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "bad", GraphTaskNodeSpec::new("t.fail"), vec![]),
-                GraphNodeSpec::child(1, "open_ch", GraphChildNodeSpec::new("wf.child"), vec![]),
+                GraphNodeSpec::task(1, "bad", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::child(2, "open_ch", GraphChildNodeSpec::new("wf.child"), vec![]),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
         })
     });
 

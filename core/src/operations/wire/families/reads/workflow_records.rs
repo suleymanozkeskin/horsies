@@ -27,28 +27,21 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::registries::WorkflowForm;
-use crate::broker::schedules::ScheduleFiredBy;
-use crate::broker::workflow_reads::{
-    StepFailureCode, WorkflowRunFailureCause, WorkflowRunFailureRead, WorkflowStepKind,
-    WorkflowStepState,
-};
+use crate::broker::workflow_reads::{StepFailureCode, WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
     PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
-    WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    WorkflowFailureCause, WorkflowRunState, WorkflowRunStateCode,
 };
-use crate::core::defaults::{END_JOIN_NOT_MET_CAP, KEY_TEXT_PLAIN_MAXIMUM};
-use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, QUARANTINE_DETAIL_MAXIMUM};
+use crate::core::defaults::{END_JOIN_NOT_MET_CAP, QUARANTINE_DETAIL_MAXIMUM};
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
-use crate::feed::event::DeclaredErrorCode;
+use crate::core::value_codec::ValueErased;
 use crate::operations::reads::public_state::{
-    PublicLiveWakeUp, PublicQuarantine, PublicStepOutcome, PublicWorkflowRunFacts,
-    PublicWorkflowRunState, PublicWorkflowStep,
+    PublicLiveWakeUp, PublicQuarantine, PublicRunOrigin, PublicStepOutcome, PublicWorkflowRunEnd,
+    PublicWorkflowRunFacts, PublicWorkflowRunState, PublicWorkflowStep,
 };
-use crate::operations::wire::scalars::Int;
 use crate::operations::wire::scalars::{Items, Text};
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
-use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
 use crate::workflow_engine::quarantine::QuarantineId;
 use crate::{wire_answer_rw, wire_union_rw};
 
@@ -63,47 +56,58 @@ const ALLOWED_COMMANDS_MAXIMUM: usize = WorkflowCommand::ALL.len();
 
 /// A graph node id.
 type NodeIdText = Text<GRAPH_NODE_ID_MAX_BYTES>;
-/// The reason that an operator gave for a command.
-type OperatorReasonText = Text<OPERATOR_REASON_MAXIMUM>;
 
 /// The most node ids of an unmet end join that a read lists.
 const END_JOIN_NODES_MAXIMUM: usize = END_JOIN_NOT_MET_CAP;
 
-wire_union_rw!(ResolvedEndCause, "kind", {
-    ResolvedEndCause::NoCause => "no_cause" {} => ResolvedEndCause::NoCause,
-    ResolvedEndCause::StoredError => "stored_error" {} => ResolvedEndCause::StoredError,
-    ResolvedEndCause::FailedByCommand { issuer, reason } => "failed_by_command" {
-        issuer: Code<FailCommandIssuer> = Code(*issuer),
-        reason: OperatorReasonText = text(reason),
-    } => ResolvedEndCause::FailedByCommand { issuer: issuer.0, reason: reason.0 },
-    ResolvedEndCause::Cancel(cause) => "cancel" {
+wire_union_rw!(PublicWorkflowRunEnd, "kind", {
+    PublicWorkflowRunEnd::Completed { value, ended_at } => "completed" {
+        value: Option<DecodedValue> = value.clone(),
+        ended_at: DateTime<Utc> = *ended_at,
+    } => PublicWorkflowRunEnd::Completed { value, ended_at },
+    PublicWorkflowRunEnd::Failed { code, message, data, ended_at } => "failed" {
+        code: ErrorCodeText = text(code),
+        message: Option<ErrorMessageText> = message.as_deref().map(text),
+        data: Option<DecodedValue> = data.clone(),
+        ended_at: DateTime<Utc> = *ended_at,
+    } => PublicWorkflowRunEnd::Failed {
+        code: code.0,
+        message: message.map(|message| message.0),
+        data,
+        ended_at,
+    },
+    PublicWorkflowRunEnd::SystemFailure { code, message, ended_at } => "system_failure" {
+        code: StepFailureCode = *code,
+        message: Option<ErrorMessageText> = message.as_deref().map(text),
+        ended_at: DateTime<Utc> = *ended_at,
+    } => PublicWorkflowRunEnd::SystemFailure {
+        code,
+        message: message.map(|message| message.0),
+        ended_at,
+    },
+    PublicWorkflowRunEnd::Cancelled { cause, ended_at } => "cancelled" {
         cause: Code<CancelCause> = Code(*cause),
-    } => ResolvedEndCause::Cancel(cause.0),
-    ResolvedEndCause::Deadline(cause) => "deadline" {
+        ended_at: DateTime<Utc> = *ended_at,
+    } => PublicWorkflowRunEnd::Cancelled { cause: cause.0, ended_at },
+    PublicWorkflowRunEnd::DeadlinePassed { cause, ended_at } => "deadline_passed" {
         cause: Code<DeadlineCause> = Code(*cause),
-    } => ResolvedEndCause::Deadline(cause.0),
-});
-
-wire_union_rw!(WorkflowRunFailureCause, "kind", {
-    WorkflowRunFailureCause::Declared(declared) => "declared_error" {
-        error: DeclaredErrorCode = declared.clone(),
-    } => WorkflowRunFailureCause::Declared(error),
-    WorkflowRunFailureCause::BuiltIn(code) => "built_in" {
-        code: Code<BuiltInCode> = Code(*code),
-    } => WorkflowRunFailureCause::BuiltIn(code.0),
-    WorkflowRunFailureCause::FailedByOperator => "failed_by_operator" {}
-        => WorkflowRunFailureCause::FailedByOperator,
-    WorkflowRunFailureCause::FailedByRun => "failed_by_run" {}
-        => WorkflowRunFailureCause::FailedByRun,
-    WorkflowRunFailureCause::EndJoinNotMet { not_completed, total } => "end_join_not_met" {
+        ended_at: DateTime<Utc> = *ended_at,
+    } => PublicWorkflowRunEnd::DeadlinePassed { cause: cause.0, ended_at },
+    PublicWorkflowRunEnd::EndJoinNotMet { not_completed, total, ended_at } => "end_join_not_met" {
         not_completed: Items<NodeIdText, END_JOIN_NODES_MAXIMUM> = Items(
             not_completed.iter().map(|node| text(node)).collect(),
         ),
         total: UnsignedCount = unsigned(*total),
-    } => WorkflowRunFailureCause::EndJoinNotMet {
+        ended_at: DateTime<Utc> = *ended_at,
+    } => PublicWorkflowRunEnd::EndJoinNotMet {
         not_completed: not_completed.0.into_iter().map(|node| node.0).collect(),
         total: count_of(total),
+        ended_at,
     },
+    PublicWorkflowRunEnd::EndJoinNotMetErased { erased, ended_at } => "end_join_not_met_erased" {
+        erased: ValueErased = *erased,
+        ended_at: DateTime<Utc> = *ended_at,
+    } => PublicWorkflowRunEnd::EndJoinNotMetErased { erased, ended_at },
 });
 
 wire_union_rw!(StepFailureCode, "kind", {
@@ -118,21 +122,10 @@ wire_union_rw!(StepFailureCode, "kind", {
 wire_answer_rw!(PublicWorkflowRunFacts {
     workflow_run_id: Uuid = |run| run.workflow_run_id,
     root_workflow_run_id: Uuid = |run| run.root_workflow_run_id,
-    parent_workflow_run_id: Option<Uuid> = |run| run.parent_workflow_run_id,
-    parent_step_seq: Option<StoredInteger> = |run| run.parent_step_seq.map(integer),
     workflow_name: DefinitionNameText = |run| text(&run.workflow_name),
     version: StoredSmallint = |run| smallint(run.version),
     form: Code<WorkflowForm> = |run| Code(run.form),
-    origin: Code<WorkflowOrigin> = |run| Code(run.origin),
-    schedule_name: Option<DefinitionNameText> = |run| run.schedule_name.as_deref().map(text),
-    fire_time: Option<DateTime<Utc>> = |run| run.fire_time,
-    fired_by: Option<Code<ScheduleFiredBy>> = |run| run.fired_by.map(Code),
-    skipped_before: Option<StoredInteger> = |run| run.skipped_before.map(integer),
-    rerun_of_workflow_run_id: Option<Uuid> = |run| run.rerun_of_workflow_run_id,
-    started_by_workflow_run_id: Option<Uuid> = |run| run.started_by_workflow_run_id,
-    started_by_step_seq: Option<StoredInteger> = |run| run.started_by_step_seq.map(integer),
-    hook_of_workflow_run_id: Option<Uuid> = |run| run.hook_of_workflow_run_id,
-    hook_of_step_seq: Option<StoredInteger> = |run| run.hook_of_step_seq.map(integer),
+    origin: PublicRunOrigin = |run| run.origin.clone(),
     idempotency_key: Option<RunKeyText> = |run| run.idempotency_key.clone(),
     depth: StoredSmallint = |run| smallint(run.depth),
     state: Code<WorkflowRunState> = |run| Code(run.state),
@@ -168,21 +161,10 @@ wire_answer_rw!(PublicWorkflowRunFacts {
 } reads PublicWorkflowRunFacts {
     workflow_run_id,
     root_workflow_run_id,
-    parent_workflow_run_id,
-    parent_step_seq: parent_step_seq.map(int_of),
     workflow_name: workflow_name.0,
     version: small_of(version),
     form: form.0,
-    origin: origin.0,
-    schedule_name: schedule_name.map(|text| text.0),
-    fire_time,
-    fired_by: fired_by.map(|code| code.0),
-    skipped_before: skipped_before.map(int_of),
-    rerun_of_workflow_run_id,
-    started_by_workflow_run_id,
-    started_by_step_seq: started_by_step_seq.map(int_of),
-    hook_of_workflow_run_id,
-    hook_of_step_seq: hook_of_step_seq.map(int_of),
+    origin,
     idempotency_key,
     depth: small_of(depth),
     state: state.0,
@@ -242,25 +224,11 @@ wire_answer_rw!(PublicLiveWakeUp {
     priority: small_of(priority),
 });
 
-wire_answer_rw!(WorkflowRunFailureRead {
-    code: ErrorCodeText = |failure| text(&failure.code),
-    cause: WorkflowRunFailureCause = |failure| failure.cause.clone(),
-    message: Option<ErrorMessageText> = |failure| failure.message.as_deref().map(text),
-    data: Option<DecodedValue> = |failure| failure.data.clone(),
-} reads WorkflowRunFailureRead {
-    code: code.0,
-    cause,
-    message: message.map(|message| message.0),
-    data,
-});
-
 wire_answer_rw!(PublicWorkflowRunState {
     run: PublicWorkflowRunFacts = |detail| detail.run.clone(),
     live_wake_up: Option<PublicLiveWakeUp> = |detail| detail.live_wake_up.clone(),
-    result_or_error: Option<DecodedValue> = |detail| detail.result_or_error.clone(),
-    failure: Option<WorkflowRunFailureRead> = |detail| detail.failure.clone(),
-    end_cause: Option<ResolvedEndCause> = |detail| detail.end_cause.clone(),
-} reads PublicWorkflowRunState { run, live_wake_up, result_or_error, failure, end_cause });
+    end: Option<PublicWorkflowRunEnd> = |detail| detail.end.clone(),
+} reads PublicWorkflowRunState { run, live_wake_up, end });
 
 wire_union_rw!(PublicStepOutcome, "kind", {
     PublicStepOutcome::Succeeded { value } => "succeeded" {
@@ -298,6 +266,9 @@ wire_union_rw!(PublicStepOutcome, "kind", {
         not_completed: not_completed.0.into_iter().map(|node| node.0).collect(),
         total: count_of(total),
     },
+    PublicStepOutcome::EndJoinNotMetErased { erased } => "end_join_not_met_erased" {
+        erased: ValueErased = *erased,
+    } => PublicStepOutcome::EndJoinNotMetErased { erased },
     PublicStepOutcome::NodeSkipped { node } => "node_skipped" {
         node: NodeIdText = text(node),
     } => PublicStepOutcome::NodeSkipped { node: node.0 },

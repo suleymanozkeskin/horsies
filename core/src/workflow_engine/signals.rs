@@ -139,13 +139,17 @@ pub enum SignalDedup {
     ByKey(String),
 }
 
-/// Who sent a signal: a caller, or a durable function run by a recorded call.
+/// Who sent a signal: a caller, a durable function run by a recorded call, or
+/// a task run whose attempt called signal-or-start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignalSender {
     Caller,
     DurableRun {
         workflow_run_id: Uuid,
         step_seq: i32,
+    },
+    TaskRun {
+        task_run_id: Uuid,
     },
 }
 
@@ -431,10 +435,12 @@ pub enum SignalSendAnswer {
         /// The signal as a reply wait names it.
         sent: SentSignalRef,
     },
-    /// A repeat of this request found its own row: the first answer.
+    /// A repeat of this request found its own row: the first answer, including
+    /// the stored buffered count when the first answer was buffered.
     AlreadyApplied {
         signal_seq: i64,
         delivery: SignalDelivery,
+        buffered: Option<u32>,
         sent: SentSignalRef,
     },
     /// Another request with this dedup key, name, match key and payload was accepted first.
@@ -520,6 +526,7 @@ pub(crate) fn classify_found_signal(
         return Ok(SignalSendAnswer::AlreadyApplied {
             signal_seq: stored.signal_seq,
             delivery: stored.delivery,
+            buffered: stored.buffered,
             sent: prepared.sent_ref(),
         });
     }

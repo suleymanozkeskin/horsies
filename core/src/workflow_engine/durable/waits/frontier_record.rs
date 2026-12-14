@@ -19,7 +19,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
+use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, CodecRoot};
 use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::{
@@ -775,7 +775,7 @@ impl DurableContext {
 
     fn decode_value(&self, stored: &[u8], role: CodecRole) -> Result<Vec<u8>, DurableBodyError> {
         let context = CodecContext {
-            root: self.root_workflow_run_id,
+            root: CodecRoot::workflow_run(self.root_workflow_run_id),
             role,
         };
         decode_stored_bytes(Some(self.codec.as_ref()), stored, &context)

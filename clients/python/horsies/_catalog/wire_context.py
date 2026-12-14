@@ -1953,6 +1953,7 @@ class CtxSignalAnsAcceptedAnswerAccepted:
 class CtxSignalAnsAcceptedAnswerAlreadyApplied:
     signal_seq: int
     delivery: Literal['DELIVERED', 'BUFFERED']
+    buffered: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2218,6 +2219,7 @@ class CtxSignalOrStartAnsSignaledOpenRunAnswerAccepted:
 class CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied:
     signal_seq: int
     delivery: Literal['DELIVERED', 'BUFFERED']
+    buffered: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6210,9 +6212,12 @@ def _dec_CtxSignalAnsAcceptedAnswerAlreadyApplied(raw: object, dec: WireDecoder)
         raise WireDecodeError(f'missing member CtxSignalAnsAcceptedAnswerAlreadyApplied.delivery')
     raw_v = obj['delivery']
     f_delivery = cast('Literal[\'DELIVERED\', \'BUFFERED\']', dec.expect_choice(raw_v, ('DELIVERED', 'BUFFERED',), 'CtxSignalAnsAcceptedAnswerAlreadyApplied.delivery'))
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'CtxSignalAnsAcceptedAnswerAlreadyApplied.buffered')
     return CtxSignalAnsAcceptedAnswerAlreadyApplied(
         signal_seq=f_signal_seq,
         delivery=f_delivery,
+        buffered=f_buffered,
     )
 
 
@@ -6780,9 +6785,12 @@ def _dec_CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied(raw: object, dec
         raise WireDecodeError(f'missing member CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied.delivery')
     raw_v = obj['delivery']
     f_delivery = cast('Literal[\'DELIVERED\', \'BUFFERED\']', dec.expect_choice(raw_v, ('DELIVERED', 'BUFFERED',), 'CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied.delivery'))
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied.buffered')
     return CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied(
         signal_seq=f_signal_seq,
         delivery=f_delivery,
+        buffered=f_buffered,
     )
 
 

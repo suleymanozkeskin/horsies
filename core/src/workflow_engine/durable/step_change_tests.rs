@@ -25,7 +25,7 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::WorkflowEventKind;
-use crate::feed::event::{FeedEvent, FeedField, WorkflowRunEvent};
+use crate::feed::event::{FeedEvent, WorkflowRunEvent};
 
 /// The stored step state of a step that started.
 const STEP_STARTED: i16 = 3;
@@ -110,12 +110,7 @@ async fn recorded_steps_of_the_feed(fx: &DurableFixture) -> Vec<(i32, WorkflowSt
     let events = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
     let mut steps = Vec::new();
     for event in events {
-        if let FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
-            step: FeedField::Known(step),
-            kind: FeedField::Known(kind),
-            ..
-        }) = event
-        {
+        if let FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded { step, kind, .. }) = event {
             steps.extend(i32::try_from(step).map(|step| (step, kind)));
         }
     }

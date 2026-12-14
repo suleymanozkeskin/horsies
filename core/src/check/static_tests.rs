@@ -195,12 +195,12 @@ fn clean_definitions() -> AppDefinitions {
 fn one_task_blueprint() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "a",
             GraphTaskNodeSpec::new("t.a"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -416,8 +416,8 @@ fn set_blueprint(f: &mut Fixture, blueprint: GraphBlueprint) {
 
 fn both_end() -> GraphEndRule {
     GraphEndRule::all_of(
-        Some(0),
-        vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+        Some(1),
+        vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
     )
 }
 
@@ -427,7 +427,7 @@ rule_case!(
     |f| {
         set_blueprint(
             &mut f,
-            bp(vec![node(0, "a", vec![]), node(1, "a", vec![])], both_end()),
+            bp(vec![node(1, "a", vec![]), node(2, "a", vec![])], both_end()),
         );
     }
 );
@@ -436,8 +436,8 @@ rule_case!(an_empty_node_id_is_node_id_invalid, NodeIdInvalid, |f| {
     set_blueprint(
         &mut f,
         bp(
-            vec![node(0, "", vec![])],
-            GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            vec![node(1, "", vec![])],
+            GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         ),
     );
 });
@@ -446,14 +446,14 @@ rule_case!(
     an_outcome_of_a_node_that_is_no_dependency_is_node_input_not_a_dependency,
     NodeInputNotADependency,
     |f| {
-        let mut second = GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.a"), vec![]);
+        let mut second = GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), vec![]);
         if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut second.kind {
             spec.input_bindings = vec![NodeInputBinding::NodeOutcome {
                 field: "x".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             }];
         }
-        set_blueprint(&mut f, bp(vec![node(0, "a", vec![]), second], both_end()));
+        set_blueprint(&mut f, bp(vec![node(1, "a", vec![]), second], both_end()));
     }
 );
 
@@ -464,8 +464,8 @@ rule_case!(
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![])],
-                GraphEndRule::quorum_of(Some(0), 3, vec![GraphEdge::succeeded(0)]),
+                vec![node(1, "a", vec![])],
+                GraphEndRule::quorum_of(Some(1), 3, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -478,7 +478,7 @@ rule_case!(
         let nodes = (0..GRAPH_NODE_COUNT_MAXIMUM + 1)
             .map(|index| {
                 node(
-                    i32::try_from(index).expect("a small index"),
+                    i32::try_from(index + 1).expect("a small index"),
                     &format!("n{index}"),
                     vec![],
                 )
@@ -488,7 +488,7 @@ rule_case!(
             &mut f,
             bp(
                 nodes,
-                GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -501,8 +501,8 @@ rule_case!(
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![]), node(1, "b", vec![])],
-                GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                vec![node(1, "a", vec![]), node(2, "b", vec![])],
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -515,10 +515,10 @@ rule_case!(
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![]), node(1, "b", vec![])],
+                vec![node(1, "a", vec![]), node(2, "b", vec![])],
                 GraphEndRule::any_of(
-                    Some(0),
-                    vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                    Some(1),
+                    vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
                 ),
             ),
         );
@@ -530,7 +530,7 @@ rule_case!(
     GraphSignalWaitOfEndRequest,
     |f| {
         let wait = GraphNodeSpec::signal_wait(
-            0,
+            1,
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
@@ -544,7 +544,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![wait],
-                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -555,23 +555,23 @@ rule_case!(
     RunLimitKeyIsNodeReference,
     |f| {
         let mut second = GraphNodeSpec::task(
-            1,
+            2,
             "b",
             GraphTaskNodeSpec::new("t.a"),
-            vec![GraphEdge::succeeded(0)],
+            vec![GraphEdge::succeeded(1)],
         );
         if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut second.kind {
             spec.run_limit_key_field = Some("x".to_owned());
             spec.input_bindings = vec![NodeInputBinding::NodeValue {
                 field: "x".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             }];
         }
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![]), second],
-                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+                vec![node(1, "a", vec![]), second],
+                GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
             ),
         );
     }
@@ -582,7 +582,7 @@ rule_case!(
     DurationNotAboveZero,
     |f| {
         let sleep = GraphNodeSpec::sleep(
-            0,
+            1,
             "s",
             GraphTimerTarget::after_duration(Duration::ZERO),
             vec![],
@@ -591,7 +591,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![sleep],
-                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -609,7 +609,7 @@ rule_case!(
     a_static_input_above_the_stored_limit_is_node_input_too_large,
     NodeInputTooLarge,
     |f| {
-        let mut big = GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+        let mut big = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
         if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut big.kind {
             let mut input = vec![0];
             input.extend_from_slice(b"{\"a\":\"");
@@ -621,7 +621,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![big],
-                GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -632,7 +632,7 @@ rule_case!(
     SleepLongerThanDeadline,
     |f| {
         let sleep = GraphNodeSpec::sleep(
-            0,
+            1,
             "s",
             GraphTimerTarget::after_duration(Duration::from_secs(7_200)),
             vec![],
@@ -641,7 +641,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![sleep],
-                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -652,7 +652,7 @@ rule_case!(
     SignalNotDeclared,
     |f| {
         let wait = GraphNodeSpec::signal_wait(
-            0,
+            1,
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: "nope".to_owned(),
@@ -666,7 +666,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![wait],
-                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -676,7 +676,7 @@ rule_case!(
     a_published_name_the_workflow_does_not_declare_is_published_value_not_declared,
     PublishedValueNotDeclared,
     |f| {
-        let mut publishing = GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+        let mut publishing = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
         if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
             &mut publishing.kind
         {
@@ -686,7 +686,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![publishing],
-                GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -1184,11 +1184,11 @@ rule_case!(
 // --- sibling codes of the causes that one code held ---
 
 fn value_reader(dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
-    let mut reader = GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.a"), dependencies);
+    let mut reader = GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), dependencies);
     if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
         spec.input_bindings = vec![NodeInputBinding::NodeValue {
             field: "x".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         }];
     }
     reader
@@ -1198,12 +1198,12 @@ rule_case!(
     a_value_of_a_dependency_that_waits_for_does_not_require_is_node_value_not_required_by_waits_for,
     NodeValueNotRequiredByWaitsFor,
     |f| {
-        let reader = value_reader(vec![GraphEdge::ended(0)]);
+        let reader = value_reader(vec![GraphEdge::ended(1)]);
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![]), reader],
-                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+                vec![node(1, "a", vec![]), reader],
+                GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
             ),
         );
     }
@@ -1214,7 +1214,7 @@ fn a_value_of_a_node_that_is_no_dependency_is_not_the_waits_for_code() {
     let mut fixture = Fixture::clean();
     set_blueprint(
         &mut fixture,
-        bp(vec![node(0, "a", vec![]), value_reader(vec![])], both_end()),
+        bp(vec![node(1, "a", vec![]), value_reader(vec![])], both_end()),
     );
     let found = fixture.problems();
     assert!(found.contains(&CheckProblemCode::NodeInputNotADependency));
@@ -1228,8 +1228,8 @@ rule_case!(
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![])],
-                GraphEndRule::quorum_of(Some(0), 0, vec![GraphEdge::succeeded(0)]),
+                vec![node(1, "a", vec![])],
+                GraphEndRule::quorum_of(Some(1), 0, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -1241,8 +1241,8 @@ fn a_quorum_of_zero_is_not_the_above_dependency_count_code() {
     set_blueprint(
         &mut fixture,
         bp(
-            vec![node(0, "a", vec![])],
-            GraphEndRule::quorum_of(Some(0), 0, vec![GraphEdge::succeeded(0)]),
+            vec![node(1, "a", vec![])],
+            GraphEndRule::quorum_of(Some(1), 0, vec![GraphEdge::succeeded(1)]),
         ),
     );
     assert!(!fixture
@@ -1270,7 +1270,7 @@ rule_case!(
 // --- the end hooks of a node ---
 
 fn set_node_hooks(f: &mut Fixture, hooks: Vec<HookTargetSpec>) {
-    let mut only = GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+    let mut only = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
     if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
         spec.end_hooks = hooks;
     }
@@ -1278,7 +1278,7 @@ fn set_node_hooks(f: &mut Fixture, hooks: Vec<HookTargetSpec>) {
         f,
         bp(
             vec![only],
-            GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         ),
     );
 }
@@ -1350,12 +1350,12 @@ fn self_starting_child(check_input: &[u8], dependencies: Vec<GraphEdge>) -> Fixt
     let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
     spec.version = Some(1);
     spec.static_input = Some(check_input.to_vec());
-    let child = GraphNodeSpec::child(0, "again", spec, dependencies);
+    let child = GraphNodeSpec::child(1, "again", spec, dependencies);
     set_blueprint(
         &mut fixture,
         bp(
             vec![child],
-            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
         ),
     );
     fixture.blueprints[0].check_input = check_input.to_vec();
@@ -1372,16 +1372,16 @@ fn a_graph_that_starts_itself_with_its_input_and_waits_for_nothing_is_graph_nest
 #[test]
 fn a_graph_that_starts_itself_after_a_node_is_not_reported() {
     let mut fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
-    let first = node(0, "first", vec![]);
+    let first = node(1, "first", vec![]);
     let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
     spec.version = Some(1);
     spec.static_input = Some(plain_json("{\"n\":1}"));
-    let child = GraphNodeSpec::child(1, "again", spec, vec![GraphEdge::succeeded(0)]);
+    let child = GraphNodeSpec::child(2, "again", spec, vec![GraphEdge::succeeded(1)]);
     set_blueprint(
         &mut fixture,
         bp(
             vec![first, child],
-            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(2)]),
         ),
     );
     assert!(!fixture

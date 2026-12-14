@@ -37,8 +37,8 @@ use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
-    ValueErased,
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, ValueErased,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
@@ -99,10 +99,10 @@ pub struct PublishTaskValueRequest {
     pub value_name_id: i32,
     /// Plain canonical value bytes prior to [`ValueCodec`] framing.
     pub value: Vec<u8>,
-    /// Root UUID passed to [`ValueCodec`]: the codec root of the task run's
+    /// Codec root passed to [`ValueCodec`]: the codec root of the task run's
     /// tree ([`crate::core::value_codec::value_tree_root`]). The attempt
     /// carries it, so the publish reads no statement for it.
-    pub codec_root: Uuid,
+    pub codec_root: CodecRoot,
     /// Optional cluster `stored_value_limit_bytes` cap (clamped to `STORED_VALUE_MAXIMUM`).
     pub stored_value_limit: Option<usize>,
 }
@@ -343,7 +343,7 @@ pub async fn read_published_value(
     retention_class_id: i16,
     value_name_id: i32,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Option<Uuid>,
+    codec_root: Option<CodecRoot>,
 ) -> Result<ReadPublishedValueOutcome, PublishedValueError> {
     if value_name_id <= 0 {
         return Err(PublishedValueError::InvalidValueNameId { value_name_id });
@@ -423,7 +423,7 @@ pub async fn read_all_published_values(
     task_run_id: Uuid,
     retention_class_id: i16,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Option<Uuid>,
+    codec_root: Option<CodecRoot>,
 ) -> Result<ReadAllPublishedValuesOutcome, PublishedValueError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &PUBLISHED_CHECKOUT_TAG, deadline).await?;
@@ -499,7 +499,7 @@ fn decode_published_row(
     row: &crate::db::Row,
     statement: &'static str,
     codec: Option<&dyn ValueCodec>,
-    root: Uuid,
+    root: CodecRoot,
 ) -> Result<TaskPublishedValue, PublishedValueError> {
     let task_run_id: Uuid = decode_col(row, statement, "task_run_id")?;
     let published_at: DateTime<Utc> = decode_col(row, statement, "published_at")?;
@@ -580,7 +580,7 @@ mod tests {
 
     struct XorCodec {
         key: u8,
-        erased_root: Option<Uuid>,
+        erased_root: Option<CodecRoot>,
     }
 
     impl ValueCodec for XorCodec {
@@ -715,7 +715,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":30}"#.to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -741,7 +741,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":100}"#.to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -767,7 +767,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: stage_id,
                 value: br#""charging""#.to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -815,7 +815,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":101}"#.to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -857,7 +857,7 @@ mod tests {
         // Erased codec reports PublishedValueData::Erased cleanly.
         let erased = XorCodec {
             key: 0x3C,
-            erased_root: Some(task_run_id),
+            erased_root: Some(CodecRoot::task_run(task_run_id)),
         };
         let read_erased = read_published_value(
             &fx.core,
@@ -933,7 +933,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":50}"#.to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
                 stored_value_limit: None,
             },
             None,
@@ -973,7 +973,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: progress_id,
                 value: br#"{"pct":75}"#.to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
                 stored_value_limit: None,
             },
             None,
@@ -1006,7 +1006,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: 1,
                 value: b"1".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
                 stored_value_limit: None,
             },
             None,
@@ -1070,7 +1070,7 @@ mod tests {
             retention_class_id: fx.period_14d_class,
             value_name_id,
             value: br#"{"pct":1}"#.to_vec(),
-            codec_root: fence.task_run_id,
+            codec_root: CodecRoot::task_run(fence.task_run_id),
             stored_value_limit: None,
         }
     }

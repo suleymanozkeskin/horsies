@@ -32,7 +32,7 @@ async fn a_task_state_crosses_as_the_run_record_and_its_live_attempt() {
     let (answer, _values) = answered(reply);
     assert_eq!(answer["run"]["task_run_id"], id_text(run.uuid()));
     assert_eq!(answer["run"]["task_name"], "plain_task");
-    assert_eq!(answer["run"]["origin"], "SEND");
+    assert_eq!(answer["run"]["origin"], json!({"kind": "sent_by_caller"}));
     assert_eq!(answer["run"]["invocation"], "QUEUED");
     assert!(answer["run"]["sent_at"].is_i64(), "{answer}");
     assert_eq!(answer["state"]["kind"], "live");

@@ -26,7 +26,7 @@ use crate::client::FaultSeam;
 use crate::core::history::rerun::{
     RerunKey, WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal,
 };
-use crate::core::value_codec::{CodecRole, ValueErased};
+use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use crate::operations::dispatch::dispatch;
 use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
@@ -43,6 +43,68 @@ const REPEAT: CallMode = CallMode {
     origin: CallOrigin::App,
     copy: CallCopy::Repeat,
 };
+
+#[tokio::test]
+async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_run() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let sender_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0099);
+    let fence = crate::core::lifecycle::AttemptFence {
+        task_run_id: sender_id,
+        attempt: 1,
+        worker_id: 1,
+        claim_generation: 1,
+    };
+    let attempt_mode = CallMode {
+        origin: CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+        copy: CallCopy::First,
+    };
+    let op = StartWorkflow::of_prepared(prepared_start(&h, "{}")).expect("start op");
+    let id = op.prepared().workflow_run_id;
+    let answer = dispatch(&on, op, attempt_mode, &FaultSeam::Production)
+        .await
+        .expect("the attempt start answers");
+    assert!(matches!(
+        answer.answer.item,
+        StartWorkflowItemOutcome::Started { workflow_run_id, .. } if workflow_run_id == id
+    ));
+    let state = dispatch(
+        &on,
+        crate::operations::reads::ReadWorkflowState {
+            run: crate::refusal::WorkflowRunId::new(id),
+            expected: crate::operations::reads::ExpectedDefinition::Any,
+        },
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("read workflow state");
+    assert_eq!(
+        state.run.origin,
+        crate::operations::reads::PublicRunOrigin::SentByRun {
+            run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(sender_id)),
+            step: None,
+        }
+    );
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::Started {
+                    run,
+                    origin: crate::feed::event::RunOrigin::SentByRun {
+                        run: crate::refusal::RunId::Task(sender),
+                        step: None,
+                    },
+                    ..
+                }
+            ) if *run == id && sender.uuid() == sender_id
+        )),
+        "expected workflow started event with SentByRun(Task({sender_id}), None): {events:?}"
+    );
+    h.teardown().await;
+}
 
 fn site(call: CallName) -> CallSite {
     CallSite {
@@ -383,7 +445,7 @@ fn each_rerun_refusal_answers_the_refusal_code_of_its_v9_class() {
         (
             WorkflowRerunRefusal::SourceInputErased(ValueErased {
                 role: CodecRole::Input,
-                root: Uuid::nil(),
+                root: CodecRoot::workflow_run(Uuid::nil()),
             }),
             RefusalCode::RunValueUnreadable,
         ),

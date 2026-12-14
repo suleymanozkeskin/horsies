@@ -1476,9 +1476,53 @@ impl AttemptEndedBy {
                 | Self::RefusedByRunLimit
         )
     }
+
+    /// Who wrote the attempt's end in the public API: its worker, or recovery.
+    pub const fn ended_by(self) -> EndedBy {
+        match self {
+            Self::Worker => EndedBy::Worker,
+            Self::Recovery
+            | Self::TaskRunCancel
+            | Self::WorkflowRunEnding
+            | Self::DeadlineExpiry
+            | Self::StoppedByWorkflowCode
+            | Self::TaskRunCancelByRun
+            | Self::RefusedByRunLimit => EndedBy::Recovery,
+        }
+    }
 }
 
 impl_str_code_boilerplate!(AttemptEndedBy, "AttemptEndedBy");
+
+/// Who wrote an attempt's end in the public API: its worker, or recovery (the
+/// reaper, a cancel or deadline path, or the next wake-up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EndedBy {
+    Worker,
+    Recovery,
+}
+
+impl EndedBy {
+    pub const ALL: [Self; 2] = [Self::Worker, Self::Recovery];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "WORKER",
+            Self::Recovery => "RECOVERY",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "WORKER" => Some(Self::Worker),
+            "RECOVERY" => Some(Self::Recovery),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(EndedBy, "EndedBy");
 
 // ---------------------------------------------------------------------------
 // 14. SeatEndCode (25 variants, DB smallint 1..=25)
@@ -2437,16 +2481,18 @@ pub enum WorkflowOrigin {
     Rerun,
     DurableStart,
     EndHook,
+    StartedByTaskRun,
 }
 
 impl WorkflowOrigin {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::CallerStart,
         Self::ScheduleFire,
         Self::ChildStart,
         Self::Rerun,
         Self::DurableStart,
         Self::EndHook,
+        Self::StartedByTaskRun,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -2457,6 +2503,7 @@ impl WorkflowOrigin {
             Self::Rerun => "RERUN",
             Self::DurableStart => "DURABLE_START",
             Self::EndHook => "END_HOOK",
+            Self::StartedByTaskRun => "STARTED_BY_TASK_RUN",
         }
     }
 
@@ -2468,6 +2515,7 @@ impl WorkflowOrigin {
             "RERUN" => Some(Self::Rerun),
             "DURABLE_START" => Some(Self::DurableStart),
             "END_HOOK" => Some(Self::EndHook),
+            "STARTED_BY_TASK_RUN" => Some(Self::StartedByTaskRun),
             _ => None,
         }
     }
@@ -2480,6 +2528,7 @@ impl WorkflowOrigin {
             Self::Rerun => 4,
             Self::DurableStart => 5,
             Self::EndHook => 6,
+            Self::StartedByTaskRun => 7,
         }
     }
 
@@ -2491,6 +2540,7 @@ impl WorkflowOrigin {
             4 => Some(Self::Rerun),
             5 => Some(Self::DurableStart),
             6 => Some(Self::EndHook),
+            7 => Some(Self::StartedByTaskRun),
             _ => None,
         }
     }
@@ -3014,7 +3064,7 @@ mod tests {
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
         assert_eq!(WorkflowRunState::ALL.len(), 10);
         assert_eq!(PauseReason::ALL.len(), 3);
-        assert_eq!(WorkflowOrigin::ALL.len(), 6);
+        assert_eq!(WorkflowOrigin::ALL.len(), 7);
         assert_eq!(WakeUpQueueState::ALL.len(), 4);
         assert_eq!(GraphBuildStage::ALL.len(), 2);
         assert_eq!(EndingTaskPolicy::ALL.len(), 2);
@@ -3265,13 +3315,13 @@ mod tests {
         assert_eq!(PauseReason::from_db_code(0), None);
         assert_eq!(PauseReason::from_db_code(4), None);
 
-        // WorkflowOrigin: 1..=6
-        for code in 1..=6_i16 {
-            let origin = WorkflowOrigin::from_db_code(code).expect("valid 1..=6");
+        // WorkflowOrigin: 1..=7
+        for code in 1..=7_i16 {
+            let origin = WorkflowOrigin::from_db_code(code).expect("valid 1..=7");
             assert_eq!(origin.to_db_code(), code);
         }
         assert_eq!(WorkflowOrigin::from_db_code(0), None);
-        assert_eq!(WorkflowOrigin::from_db_code(7), None);
+        assert_eq!(WorkflowOrigin::from_db_code(8), None);
 
         // WakeUpQueueState: 1, 2, 6, 7
         for code in [1_i16, 2, 6, 7] {
@@ -3348,5 +3398,17 @@ mod tests {
         assert!(codes.contains(&TASK_CANCELLED_CODE));
         assert!(codes.contains(&"CANCELLED_BY_RUN"));
         assert_eq!(codes.len(), 43);
+    }
+
+    #[test]
+    fn attempt_ended_by_projects_to_two_member_ended_by() {
+        assert_eq!(EndedBy::ALL, [EndedBy::Worker, EndedBy::Recovery]);
+        assert_str_round_trip(&EndedBy::ALL, EndedBy::as_str, EndedBy::from_str_code);
+        assert_eq!(AttemptEndedBy::Worker.ended_by(), EndedBy::Worker);
+        for other in AttemptEndedBy::ALL {
+            if other != AttemptEndedBy::Worker {
+                assert_eq!(other.ended_by(), EndedBy::Recovery, "{other:?}");
+            }
+        }
     }
 }

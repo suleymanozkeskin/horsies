@@ -1386,7 +1386,7 @@ BEGIN
             bool_or(
                 NOT c.will_retry
                 AND NOT c.is_direct
-                AND (c.req_key_digest IS NOT NULL OR (c.lookup_key_digest IS TRUE AND c.origin IN (1, 3, 7)))
+                AND (c.req_key_digest IS NOT NULL OR (c.lookup_key_digest IS TRUE AND c.origin IN (1, 3, 7, 8)))
             ),
             false
         ),

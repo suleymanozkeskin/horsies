@@ -52,7 +52,8 @@ use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, STORED_VALUE_MAXIMUM,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    STORED_VALUE_MAXIMUM,
 };
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::runner::CallerRun;
@@ -218,7 +219,8 @@ pub(crate) fn encode_held_values(
     bound: PayloadBound,
 ) -> Result<HeldSignalValues, HeldSignalCallError> {
     let (signal_name, _) = declared_signal_of(prepared);
-    let payload_context = CodecContext::new(CodecRole::SignalPayload, command_id);
+    let payload_context =
+        CodecContext::new(CodecRole::SignalPayload, CodecRoot::HeldCall(command_id));
     let limit_bytes = match bound {
         PayloadBound::Registered { limit_bytes } => limit_bytes,
         PayloadBound::StoredMaximum => STORED_VALUE_MAXIMUM,
@@ -233,7 +235,8 @@ pub(crate) fn encode_held_values(
     let match_key = match &prepared.match_key {
         PreparedMatchKey::NoKey => HeldMatchKey::NoKey,
         PreparedMatchKey::Key { text, .. } => {
-            let context = CodecContext::new(CodecRole::MatchKeyText, command_id);
+            let context =
+                CodecContext::new(CodecRole::MatchKeyText, CodecRoot::HeldCall(command_id));
             let stored_text = encode_stored_bytes(
                 codec,
                 text.as_bytes(),

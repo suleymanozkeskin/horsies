@@ -16,7 +16,7 @@ use horsies_core::host::{
     StepStatementOutcome, StepStatementRefusal, StepValue, WorkflowRunOrigin,
 };
 use horsies_core::operations::wire::WireCall;
-use horsies_core::refusal::CoreComponent;
+use horsies_core::refusal::{CoreComponent, RunId};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
@@ -146,7 +146,12 @@ fn workflow_origin_to_py<'py>(
         }
         WorkflowRunOrigin::SentByRun { run, step } => {
             d.set_item("kind", "SENT_BY_RUN")?;
-            d.set_item("run_id", run.to_string())?;
+            d.set_item("run_id", run.uuid().to_string())?;
+            let run_kind = match run {
+                RunId::Task(_) => "TASK",
+                RunId::Workflow(_) => "WORKFLOW",
+            };
+            d.set_item("run_kind", run_kind)?;
             d.set_item("step", *step)?;
         }
         WorkflowRunOrigin::RerunOf { source } => {

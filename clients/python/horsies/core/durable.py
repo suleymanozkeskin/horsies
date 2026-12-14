@@ -987,7 +987,7 @@ class DurableContextEngine:
                     sig_seq = inner.signal_seq
                 elif isinstance(inner, wc.CtxSignalAnsAcceptedAnswerAlreadyApplied):
                     delivery = SignalDelivery(inner.delivery)
-                    buffered = None
+                    buffered = inner.buffered
                     sig_seq = inner.signal_seq
                 else:
                     delivery = SignalDelivery.DUPLICATE
@@ -1087,7 +1087,7 @@ class DurableContextEngine:
                     seq_val = inner.signal_seq
                 elif isinstance(inner, wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied):
                     deliv_enum = SignalDelivery(inner.delivery)
-                    buf_val = None
+                    buf_val = inner.buffered
                     seq_val = inner.signal_seq
                 else:
                     deliv_enum = SignalDelivery.DUPLICATE

@@ -36,6 +36,7 @@ use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
 use crate::core::mask_database_url;
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::AttemptLineage;
+use crate::core::value_codec::CodecRoot;
 use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
 
 /// The database URL a child connects with. It holds a password, so it
@@ -359,7 +360,7 @@ pub struct RunFrame {
     /// ([`crate::core::task::fencing::operation_chain_root`]): the id that the
     /// body gives as its operation key.
     pub operation_chain_root: Uuid,
-    /// Task run origin (`1..=7`).
+    /// Task run origin (`1..=8`).
     pub origin: i16,
     /// The rerun epoch, the origin and the root origin of the task run.
     pub lineage: AttemptLineage,
@@ -385,6 +386,16 @@ impl RunFrame {
             origin_code: self.origin,
         }))
         .with_lineage(self.lineage.clone())
+    }
+
+    /// The typed codec root of this run's tree: workflow-owned origins (`4`,
+    /// `5`, `6`) root at a workflow run; all other task origins root at a task
+    /// run.
+    pub const fn codec_root(&self) -> CodecRoot {
+        match self.origin {
+            4..=6 => CodecRoot::workflow_run(self.tree_root),
+            _ => CodecRoot::task_run(self.tree_root),
+        }
     }
 }
 
@@ -423,6 +434,16 @@ pub struct SharedRunFrame {
     /// As [`RunFrame::trace`].
     pub trace: RunTrace,
     pub input: TaskInputText,
+}
+
+impl SharedRunFrame {
+    /// The typed codec root of this run's tree: as [`RunFrame::codec_root`].
+    pub const fn codec_root(&self) -> CodecRoot {
+        match self.origin {
+            4..=6 => CodecRoot::workflow_run(self.tree_root),
+            _ => CodecRoot::task_run(self.tree_root),
+        }
+    }
 }
 
 /// Lifecycle events for a handler child, in the order that the core emitted
@@ -1887,7 +1908,7 @@ pub(crate) fn is_carrier_object(text: &str) -> bool {
 
 fn decode_origin(fields: &Fields<'_>) -> Result<i16, MalformedFrame> {
     let origin = fields.positive_i16("origin")?;
-    if !(1..=7).contains(&origin) {
+    if !(1..=8).contains(&origin) {
         return Err(fields.out_of_bounds("origin"));
     }
     Ok(origin)

@@ -128,11 +128,19 @@ fn write_send_answer(buf: &mut Vec<u8>, answer: &SignalSendAnswer) {
         SignalSendAnswer::AlreadyApplied {
             signal_seq,
             delivery,
+            buffered,
             ..
         } => {
             buf.push(SEND_ANSWER_ALREADY_APPLIED);
             buf.extend_from_slice(&signal_seq.to_be_bytes());
             buf.extend_from_slice(&delivery.to_db_code().to_be_bytes());
+            match buffered {
+                Some(count) => {
+                    buf.push(1);
+                    buf.extend_from_slice(&count.to_be_bytes());
+                }
+                None => buf.push(0),
+            }
         }
         SignalSendAnswer::Duplicate { signal_seq, .. } => {
             buf.push(SEND_ANSWER_DUPLICATE);
@@ -173,9 +181,19 @@ fn read_send_answer(
         }
         SEND_ANSWER_ALREADY_APPLIED => {
             let delivery = read_delivery(reader)?;
+            let buffered = match read_u8_detail(reader)? {
+                0 => None,
+                1 => Some(read_u32_detail(reader)?),
+                other => {
+                    return Err(corrupt(format!(
+                        "unknown buffered presence tag {other} in signal send answer"
+                    )))
+                }
+            };
             Ok(SignalSendAnswer::AlreadyApplied {
                 signal_seq,
                 delivery,
+                buffered,
                 sent: read_sent(reader, receiver)?,
             })
         }

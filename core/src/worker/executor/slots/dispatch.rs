@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::child_exit::ChildExitShare;
+use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
     SpanEndState,
@@ -116,7 +117,7 @@ pub struct ClaimedTask {
     /// The codec root of the task run's tree
     /// ([`crate::core::value_codec::value_tree_root`]): the root of every
     /// value that the attempt's end writes.
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
     /// The first task run of the operation chain of the run
     /// ([`crate::core::task::fencing::operation_chain_root`]): the run frame
     /// carries it to the body, which gives it as its operation key.

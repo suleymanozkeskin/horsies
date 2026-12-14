@@ -142,47 +142,7 @@ impl CoreAttempt {
                     root_origin: Some(facts.root_origin().clone()),
                 }
             }
-            None => match handle.fence() {
-                HeldFence::Here(CallOrigin::Attempt(queued)) => AttemptMeta {
-                    task_run_id: queued.fence.task_run_id.to_string(),
-                    task_name,
-                    attempt: i32::from(queued.fence.attempt),
-                    max_attempts: i32::from(queued.fence.attempt),
-                    operation_key: queued.tree_root.to_string(),
-                    workflow_run_id: None,
-                    worker_id: Some(queued.fence.worker_id),
-                    retention_class_id: 0,
-                    fencing_token: Some(queued.fence.claim_generation),
-                    origin: Some(AttemptOrigin::SentByCaller),
-                    root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
-                },
-                HeldFence::Here(CallOrigin::InlineStep(inline)) => AttemptMeta {
-                    task_run_id: inline.step_task_run.uuid().to_string(),
-                    task_name,
-                    attempt: 1,
-                    max_attempts: 1,
-                    operation_key: inline.step_task_run.uuid().to_string(),
-                    workflow_run_id: Some(inline.workflow_run.uuid().to_string()),
-                    worker_id: None,
-                    retention_class_id: 0,
-                    fencing_token: Some(1),
-                    origin: Some(AttemptOrigin::SentByCaller),
-                    root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
-                },
-                HeldFence::Here(CallOrigin::App) | HeldFence::InWorkerParent => AttemptMeta {
-                    task_run_id: String::new(),
-                    task_name,
-                    attempt: 1,
-                    max_attempts: 1,
-                    operation_key: String::new(),
-                    workflow_run_id: None,
-                    worker_id: None,
-                    retention_class_id: 0,
-                    fencing_token: None,
-                    origin: None,
-                    root_origin: None,
-                },
-            },
+            None => meta_from_fence(&handle, task_name),
         };
         Self {
             handle,
@@ -212,6 +172,50 @@ impl CoreAttempt {
             cancel_signal: None,
             stop_slot: StopSlot::default(),
         }
+    }
+}
+
+fn meta_from_fence(handle: &AttemptHandle, task_name: String) -> AttemptMeta {
+    match handle.fence() {
+        HeldFence::Here(CallOrigin::Attempt(queued)) => AttemptMeta {
+            task_run_id: queued.fence.task_run_id.to_string(),
+            task_name,
+            attempt: i32::from(queued.fence.attempt),
+            max_attempts: i32::from(queued.fence.attempt),
+            operation_key: queued.tree_root.to_string(),
+            workflow_run_id: None,
+            worker_id: Some(queued.fence.worker_id),
+            retention_class_id: 0,
+            fencing_token: Some(queued.fence.claim_generation),
+            origin: Some(AttemptOrigin::SentByCaller),
+            root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
+        },
+        HeldFence::Here(CallOrigin::InlineStep(inline)) => AttemptMeta {
+            task_run_id: inline.step_task_run.uuid().to_string(),
+            task_name,
+            attempt: 1,
+            max_attempts: 1,
+            operation_key: inline.step_task_run.uuid().to_string(),
+            workflow_run_id: Some(inline.workflow_run.uuid().to_string()),
+            worker_id: None,
+            retention_class_id: 0,
+            fencing_token: Some(1),
+            origin: Some(AttemptOrigin::SentByCaller),
+            root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
+        },
+        HeldFence::Here(CallOrigin::App) | HeldFence::InWorkerParent => AttemptMeta {
+            task_run_id: String::new(),
+            task_name,
+            attempt: 1,
+            max_attempts: 1,
+            operation_key: String::new(),
+            workflow_run_id: None,
+            worker_id: None,
+            retention_class_id: 0,
+            fencing_token: None,
+            origin: None,
+            root_origin: None,
+        },
     }
 }
 

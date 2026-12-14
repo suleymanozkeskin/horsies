@@ -1063,9 +1063,22 @@ __all__ = [
     'ReadTaskStateAnsRunQueueNotQueued',
     'ReadTaskStateAnsRunQueue',
     'ReadTaskStateAnsRunIdempotencyKeyDecoded',
+    'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun',
+    'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun',
+    'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule',
+    'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall',
+    'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot',
     'ReadTaskStateAnsRunIdempotencyKeyErasedErased',
     'ReadTaskStateAnsRunIdempotencyKeyErased',
     'ReadTaskStateAnsRunIdempotencyKey',
+    'ReadTaskStateAnsRunOriginSentByCaller',
+    'ReadTaskStateAnsRunOriginScheduledFire',
+    'ReadTaskStateAnsRunOriginSentByRunRun',
+    'ReadTaskStateAnsRunOriginSentByRun',
+    'ReadTaskStateAnsRunOriginRerunOfSource',
+    'ReadTaskStateAnsRunOriginRerunOf',
+    'ReadTaskStateAnsRunOriginEndHookOf',
+    'ReadTaskStateAnsRunOrigin',
     'ReadTaskStateAnsRun',
     'ReadTaskStateAnsStateLiveFacts',
     'ReadTaskStateAnsStateLive',
@@ -1078,10 +1091,20 @@ __all__ = [
     'ReadTaskStateAnsStateEndedEndCauseDeclaredError',
     'ReadTaskStateAnsStateEndedEndCause',
     'ReadTaskStateAnsStateEndedEndResultDecoded',
+    'ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun',
+    'ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun',
+    'ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule',
+    'ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall',
+    'ReadTaskStateAnsStateEndedEndResultErasedErasedRoot',
     'ReadTaskStateAnsStateEndedEndResultErasedErased',
     'ReadTaskStateAnsStateEndedEndResultErased',
     'ReadTaskStateAnsStateEndedEndResult',
     'ReadTaskStateAnsStateEndedEndErrorDataDecoded',
+    'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun',
+    'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun',
+    'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule',
+    'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall',
+    'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot',
     'ReadTaskStateAnsStateEndedEndErrorDataErasedErased',
     'ReadTaskStateAnsStateEndedEndErrorDataErased',
     'ReadTaskStateAnsStateEndedEndErrorData',
@@ -1090,35 +1113,61 @@ __all__ = [
     'ReadTaskStateAnsState',
     'ReadTaskStateAns',
     'ReadWorkflowStateReq',
+    'ReadWorkflowStateAnsRunOriginSentByCaller',
+    'ReadWorkflowStateAnsRunOriginScheduledFire',
+    'ReadWorkflowStateAnsRunOriginSentByRunRun',
+    'ReadWorkflowStateAnsRunOriginSentByRun',
+    'ReadWorkflowStateAnsRunOriginRerunOfSource',
+    'ReadWorkflowStateAnsRunOriginRerunOf',
+    'ReadWorkflowStateAnsRunOriginEndHookOf',
+    'ReadWorkflowStateAnsRunOrigin',
     'ReadWorkflowStateAnsRunIdempotencyKeyDecoded',
+    'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun',
+    'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun',
+    'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule',
+    'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall',
+    'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot',
     'ReadWorkflowStateAnsRunIdempotencyKeyErasedErased',
     'ReadWorkflowStateAnsRunIdempotencyKeyErased',
     'ReadWorkflowStateAnsRunIdempotencyKey',
     'ReadWorkflowStateAnsRunQuarantine',
     'ReadWorkflowStateAnsRun',
     'ReadWorkflowStateAnsLiveWakeUp',
-    'ReadWorkflowStateAnsResultOrErrorDecoded',
-    'ReadWorkflowStateAnsResultOrErrorErasedErased',
-    'ReadWorkflowStateAnsResultOrErrorErased',
-    'ReadWorkflowStateAnsResultOrError',
-    'ReadWorkflowStateAnsFailureCauseDeclaredErrorError',
-    'ReadWorkflowStateAnsFailureCauseDeclaredError',
-    'ReadWorkflowStateAnsFailureCauseBuiltIn',
-    'ReadWorkflowStateAnsFailureCauseFailedByOperator',
-    'ReadWorkflowStateAnsFailureCauseFailedByRun',
-    'ReadWorkflowStateAnsFailureCauseEndJoinNotMet',
-    'ReadWorkflowStateAnsFailureCause',
-    'ReadWorkflowStateAnsFailureDataDecoded',
-    'ReadWorkflowStateAnsFailureDataErasedErased',
-    'ReadWorkflowStateAnsFailureDataErased',
-    'ReadWorkflowStateAnsFailureData',
-    'ReadWorkflowStateAnsFailure',
-    'ReadWorkflowStateAnsEndCauseNoCause',
-    'ReadWorkflowStateAnsEndCauseStoredError',
-    'ReadWorkflowStateAnsEndCauseFailedByCommand',
-    'ReadWorkflowStateAnsEndCauseCancel',
-    'ReadWorkflowStateAnsEndCauseDeadline',
-    'ReadWorkflowStateAnsEndCause',
+    'ReadWorkflowStateAnsEndCompletedValueDecoded',
+    'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun',
+    'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun',
+    'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule',
+    'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall',
+    'ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot',
+    'ReadWorkflowStateAnsEndCompletedValueErasedErased',
+    'ReadWorkflowStateAnsEndCompletedValueErased',
+    'ReadWorkflowStateAnsEndCompletedValue',
+    'ReadWorkflowStateAnsEndCompleted',
+    'ReadWorkflowStateAnsEndFailedDataDecoded',
+    'ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun',
+    'ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun',
+    'ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule',
+    'ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall',
+    'ReadWorkflowStateAnsEndFailedDataErasedErasedRoot',
+    'ReadWorkflowStateAnsEndFailedDataErasedErased',
+    'ReadWorkflowStateAnsEndFailedDataErased',
+    'ReadWorkflowStateAnsEndFailedData',
+    'ReadWorkflowStateAnsEndFailed',
+    'ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn',
+    'ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause',
+    'ReadWorkflowStateAnsEndSystemFailureCode',
+    'ReadWorkflowStateAnsEndSystemFailure',
+    'ReadWorkflowStateAnsEndCancelled',
+    'ReadWorkflowStateAnsEndDeadlinePassed',
+    'ReadWorkflowStateAnsEndEndJoinNotMet',
+    'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun',
+    'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun',
+    'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule',
+    'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall',
+    'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot',
+    'ReadWorkflowStateAnsEndEndJoinNotMetErasedErased',
+    'ReadWorkflowStateAnsEndEndJoinNotMetErased',
+    'ReadWorkflowStateAnsEnd',
     'ReadWorkflowStateAns',
     'ReadTaskInputReq',
     'ReadWorkflowInputReq',
@@ -1144,6 +1193,11 @@ __all__ = [
     'ReadAttemptsAnsAttemptsItemCauseDeclaredError',
     'ReadAttemptsAnsAttemptsItemCause',
     'ReadAttemptsAnsAttemptsItemErrorDataDecoded',
+    'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun',
+    'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun',
+    'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule',
+    'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall',
+    'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot',
     'ReadAttemptsAnsAttemptsItemErrorDataErasedErased',
     'ReadAttemptsAnsAttemptsItemErrorDataErased',
     'ReadAttemptsAnsAttemptsItemErrorData',
@@ -1152,16 +1206,31 @@ __all__ = [
     'ReadStepsReqPage',
     'ReadStepsReq',
     'ReadStepsAnsItemsItemOutcomeSucceededValueDecoded',
+    'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun',
+    'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun',
+    'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule',
+    'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall',
+    'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot',
     'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased',
     'ReadStepsAnsItemsItemOutcomeSucceededValueErased',
     'ReadStepsAnsItemsItemOutcomeSucceededValue',
     'ReadStepsAnsItemsItemOutcomeSucceeded',
     'ReadStepsAnsItemsItemOutcomeFailedDataDecoded',
+    'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun',
+    'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun',
+    'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule',
+    'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall',
+    'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot',
     'ReadStepsAnsItemsItemOutcomeFailedDataErasedErased',
     'ReadStepsAnsItemsItemOutcomeFailedDataErased',
     'ReadStepsAnsItemsItemOutcomeFailedData',
     'ReadStepsAnsItemsItemOutcomeFailed',
     'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded',
+    'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun',
+    'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun',
+    'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule',
+    'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall',
+    'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot',
     'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased',
     'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErased',
     'ReadStepsAnsItemsItemOutcomeSignalConsumedPayload',
@@ -1173,6 +1242,13 @@ __all__ = [
     'ReadStepsAnsItemsItemOutcomeCancelled',
     'ReadStepsAnsItemsItemOutcomeDeadlinePassed',
     'ReadStepsAnsItemsItemOutcomeEndJoinNotMet',
+    'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun',
+    'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun',
+    'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule',
+    'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall',
+    'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot',
+    'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased',
+    'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased',
     'ReadStepsAnsItemsItemOutcomeNodeSkipped',
     'ReadStepsAnsItemsItemOutcomeChildStepReleased',
     'ReadStepsAnsItemsItemOutcome',
@@ -1184,16 +1260,31 @@ __all__ = [
     'ReadStepReqDefinition',
     'ReadStepReq',
     'ReadStepAnsOutcomeSucceededValueDecoded',
+    'ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun',
+    'ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun',
+    'ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule',
+    'ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall',
+    'ReadStepAnsOutcomeSucceededValueErasedErasedRoot',
     'ReadStepAnsOutcomeSucceededValueErasedErased',
     'ReadStepAnsOutcomeSucceededValueErased',
     'ReadStepAnsOutcomeSucceededValue',
     'ReadStepAnsOutcomeSucceeded',
     'ReadStepAnsOutcomeFailedDataDecoded',
+    'ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun',
+    'ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun',
+    'ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule',
+    'ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall',
+    'ReadStepAnsOutcomeFailedDataErasedErasedRoot',
     'ReadStepAnsOutcomeFailedDataErasedErased',
     'ReadStepAnsOutcomeFailedDataErased',
     'ReadStepAnsOutcomeFailedData',
     'ReadStepAnsOutcomeFailed',
     'ReadStepAnsOutcomeSignalConsumedPayloadDecoded',
+    'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun',
+    'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun',
+    'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule',
+    'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall',
+    'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot',
     'ReadStepAnsOutcomeSignalConsumedPayloadErasedErased',
     'ReadStepAnsOutcomeSignalConsumedPayloadErased',
     'ReadStepAnsOutcomeSignalConsumedPayload',
@@ -1205,6 +1296,13 @@ __all__ = [
     'ReadStepAnsOutcomeCancelled',
     'ReadStepAnsOutcomeDeadlinePassed',
     'ReadStepAnsOutcomeEndJoinNotMet',
+    'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun',
+    'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun',
+    'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule',
+    'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall',
+    'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot',
+    'ReadStepAnsOutcomeEndJoinNotMetErasedErased',
+    'ReadStepAnsOutcomeEndJoinNotMetErased',
     'ReadStepAnsOutcomeNodeSkipped',
     'ReadStepAnsOutcomeChildStepReleased',
     'ReadStepAnsOutcome',
@@ -1236,10 +1334,20 @@ __all__ = [
     'WaitTaskRunAnsEndedEndCauseDeclaredError',
     'WaitTaskRunAnsEndedEndCause',
     'WaitTaskRunAnsEndedEndResultDecoded',
+    'WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun',
+    'WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun',
+    'WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule',
+    'WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall',
+    'WaitTaskRunAnsEndedEndResultErasedErasedRoot',
     'WaitTaskRunAnsEndedEndResultErasedErased',
     'WaitTaskRunAnsEndedEndResultErased',
     'WaitTaskRunAnsEndedEndResult',
     'WaitTaskRunAnsEndedEndErrorDataDecoded',
+    'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun',
+    'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun',
+    'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule',
+    'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall',
+    'WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot',
     'WaitTaskRunAnsEndedEndErrorDataErasedErased',
     'WaitTaskRunAnsEndedEndErrorDataErased',
     'WaitTaskRunAnsEndedEndErrorData',
@@ -1248,103 +1356,181 @@ __all__ = [
     'WaitTaskRunAnsTimedOut',
     'WaitTaskRunAns',
     'WaitWorkflowRunReq',
+    'WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller',
+    'WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire',
+    'WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun',
+    'WaitWorkflowRunAnsEndedDetailRunOriginSentByRun',
+    'WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource',
+    'WaitWorkflowRunAnsEndedDetailRunOriginRerunOf',
+    'WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf',
+    'WaitWorkflowRunAnsEndedDetailRunOrigin',
     'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyDecoded',
+    'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun',
+    'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun',
+    'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule',
+    'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall',
+    'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot',
     'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased',
     'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErased',
     'WaitWorkflowRunAnsEndedDetailRunIdempotencyKey',
     'WaitWorkflowRunAnsEndedDetailRunQuarantine',
     'WaitWorkflowRunAnsEndedDetailRun',
     'WaitWorkflowRunAnsEndedDetailLiveWakeUp',
-    'WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded',
-    'WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased',
-    'WaitWorkflowRunAnsEndedDetailResultOrErrorErased',
-    'WaitWorkflowRunAnsEndedDetailResultOrError',
-    'WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError',
-    'WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError',
-    'WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn',
-    'WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator',
-    'WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun',
-    'WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet',
-    'WaitWorkflowRunAnsEndedDetailFailureCause',
-    'WaitWorkflowRunAnsEndedDetailFailureDataDecoded',
-    'WaitWorkflowRunAnsEndedDetailFailureDataErasedErased',
-    'WaitWorkflowRunAnsEndedDetailFailureDataErased',
-    'WaitWorkflowRunAnsEndedDetailFailureData',
-    'WaitWorkflowRunAnsEndedDetailFailure',
-    'WaitWorkflowRunAnsEndedDetailEndCauseNoCause',
-    'WaitWorkflowRunAnsEndedDetailEndCauseStoredError',
-    'WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand',
-    'WaitWorkflowRunAnsEndedDetailEndCauseCancel',
-    'WaitWorkflowRunAnsEndedDetailEndCauseDeadline',
-    'WaitWorkflowRunAnsEndedDetailEndCause',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValueErased',
+    'WaitWorkflowRunAnsEndedDetailEndCompletedValue',
+    'WaitWorkflowRunAnsEndedDetailEndCompleted',
+    'WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded',
+    'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun',
+    'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun',
+    'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule',
+    'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall',
+    'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot',
+    'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased',
+    'WaitWorkflowRunAnsEndedDetailEndFailedDataErased',
+    'WaitWorkflowRunAnsEndedDetailEndFailedData',
+    'WaitWorkflowRunAnsEndedDetailEndFailed',
+    'WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn',
+    'WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause',
+    'WaitWorkflowRunAnsEndedDetailEndSystemFailureCode',
+    'WaitWorkflowRunAnsEndedDetailEndSystemFailure',
+    'WaitWorkflowRunAnsEndedDetailEndCancelled',
+    'WaitWorkflowRunAnsEndedDetailEndDeadlinePassed',
+    'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet',
+    'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun',
+    'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun',
+    'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule',
+    'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall',
+    'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot',
+    'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased',
+    'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased',
+    'WaitWorkflowRunAnsEndedDetailEnd',
     'WaitWorkflowRunAnsEndedDetail',
     'WaitWorkflowRunAnsEnded',
     'WaitWorkflowRunAnsTimedOut',
     'WaitWorkflowRunAns',
     'WaitChangeReq',
+    'WaitChangeAnsChangedValueRunOriginSentByCaller',
+    'WaitChangeAnsChangedValueRunOriginScheduledFire',
+    'WaitChangeAnsChangedValueRunOriginSentByRunRun',
+    'WaitChangeAnsChangedValueRunOriginSentByRun',
+    'WaitChangeAnsChangedValueRunOriginRerunOfSource',
+    'WaitChangeAnsChangedValueRunOriginRerunOf',
+    'WaitChangeAnsChangedValueRunOriginEndHookOf',
+    'WaitChangeAnsChangedValueRunOrigin',
     'WaitChangeAnsChangedValueRunIdempotencyKeyDecoded',
+    'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun',
+    'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun',
+    'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule',
+    'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall',
+    'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot',
     'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased',
     'WaitChangeAnsChangedValueRunIdempotencyKeyErased',
     'WaitChangeAnsChangedValueRunIdempotencyKey',
     'WaitChangeAnsChangedValueRunQuarantine',
     'WaitChangeAnsChangedValueRun',
     'WaitChangeAnsChangedValueLiveWakeUp',
-    'WaitChangeAnsChangedValueResultOrErrorDecoded',
-    'WaitChangeAnsChangedValueResultOrErrorErasedErased',
-    'WaitChangeAnsChangedValueResultOrErrorErased',
-    'WaitChangeAnsChangedValueResultOrError',
-    'WaitChangeAnsChangedValueFailureCauseDeclaredErrorError',
-    'WaitChangeAnsChangedValueFailureCauseDeclaredError',
-    'WaitChangeAnsChangedValueFailureCauseBuiltIn',
-    'WaitChangeAnsChangedValueFailureCauseFailedByOperator',
-    'WaitChangeAnsChangedValueFailureCauseFailedByRun',
-    'WaitChangeAnsChangedValueFailureCauseEndJoinNotMet',
-    'WaitChangeAnsChangedValueFailureCause',
-    'WaitChangeAnsChangedValueFailureDataDecoded',
-    'WaitChangeAnsChangedValueFailureDataErasedErased',
-    'WaitChangeAnsChangedValueFailureDataErased',
-    'WaitChangeAnsChangedValueFailureData',
-    'WaitChangeAnsChangedValueFailure',
-    'WaitChangeAnsChangedValueEndCauseNoCause',
-    'WaitChangeAnsChangedValueEndCauseStoredError',
-    'WaitChangeAnsChangedValueEndCauseFailedByCommand',
-    'WaitChangeAnsChangedValueEndCauseCancel',
-    'WaitChangeAnsChangedValueEndCauseDeadline',
-    'WaitChangeAnsChangedValueEndCause',
+    'WaitChangeAnsChangedValueEndCompletedValueDecoded',
+    'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun',
+    'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun',
+    'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule',
+    'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall',
+    'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot',
+    'WaitChangeAnsChangedValueEndCompletedValueErasedErased',
+    'WaitChangeAnsChangedValueEndCompletedValueErased',
+    'WaitChangeAnsChangedValueEndCompletedValue',
+    'WaitChangeAnsChangedValueEndCompleted',
+    'WaitChangeAnsChangedValueEndFailedDataDecoded',
+    'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun',
+    'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun',
+    'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule',
+    'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall',
+    'WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot',
+    'WaitChangeAnsChangedValueEndFailedDataErasedErased',
+    'WaitChangeAnsChangedValueEndFailedDataErased',
+    'WaitChangeAnsChangedValueEndFailedData',
+    'WaitChangeAnsChangedValueEndFailed',
+    'WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn',
+    'WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause',
+    'WaitChangeAnsChangedValueEndSystemFailureCode',
+    'WaitChangeAnsChangedValueEndSystemFailure',
+    'WaitChangeAnsChangedValueEndCancelled',
+    'WaitChangeAnsChangedValueEndDeadlinePassed',
+    'WaitChangeAnsChangedValueEndEndJoinNotMet',
+    'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun',
+    'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun',
+    'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule',
+    'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall',
+    'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot',
+    'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased',
+    'WaitChangeAnsChangedValueEndEndJoinNotMetErased',
+    'WaitChangeAnsChangedValueEnd',
     'WaitChangeAnsChangedValue',
     'WaitChangeAnsChanged',
     'WaitChangeAnsTimedOut',
     'WaitChangeAns',
     'WaitChangeAfterReq',
+    'WaitChangeAfterAnsChangedValueRunOriginSentByCaller',
+    'WaitChangeAfterAnsChangedValueRunOriginScheduledFire',
+    'WaitChangeAfterAnsChangedValueRunOriginSentByRunRun',
+    'WaitChangeAfterAnsChangedValueRunOriginSentByRun',
+    'WaitChangeAfterAnsChangedValueRunOriginRerunOfSource',
+    'WaitChangeAfterAnsChangedValueRunOriginRerunOf',
+    'WaitChangeAfterAnsChangedValueRunOriginEndHookOf',
+    'WaitChangeAfterAnsChangedValueRunOrigin',
     'WaitChangeAfterAnsChangedValueRunIdempotencyKeyDecoded',
+    'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun',
+    'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun',
+    'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule',
+    'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall',
+    'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot',
     'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased',
     'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErased',
     'WaitChangeAfterAnsChangedValueRunIdempotencyKey',
     'WaitChangeAfterAnsChangedValueRunQuarantine',
     'WaitChangeAfterAnsChangedValueRun',
     'WaitChangeAfterAnsChangedValueLiveWakeUp',
-    'WaitChangeAfterAnsChangedValueResultOrErrorDecoded',
-    'WaitChangeAfterAnsChangedValueResultOrErrorErasedErased',
-    'WaitChangeAfterAnsChangedValueResultOrErrorErased',
-    'WaitChangeAfterAnsChangedValueResultOrError',
-    'WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError',
-    'WaitChangeAfterAnsChangedValueFailureCauseDeclaredError',
-    'WaitChangeAfterAnsChangedValueFailureCauseBuiltIn',
-    'WaitChangeAfterAnsChangedValueFailureCauseFailedByOperator',
-    'WaitChangeAfterAnsChangedValueFailureCauseFailedByRun',
-    'WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet',
-    'WaitChangeAfterAnsChangedValueFailureCause',
-    'WaitChangeAfterAnsChangedValueFailureDataDecoded',
-    'WaitChangeAfterAnsChangedValueFailureDataErasedErased',
-    'WaitChangeAfterAnsChangedValueFailureDataErased',
-    'WaitChangeAfterAnsChangedValueFailureData',
-    'WaitChangeAfterAnsChangedValueFailure',
-    'WaitChangeAfterAnsChangedValueEndCauseNoCause',
-    'WaitChangeAfterAnsChangedValueEndCauseStoredError',
-    'WaitChangeAfterAnsChangedValueEndCauseFailedByCommand',
-    'WaitChangeAfterAnsChangedValueEndCauseCancel',
-    'WaitChangeAfterAnsChangedValueEndCauseDeadline',
-    'WaitChangeAfterAnsChangedValueEndCause',
+    'WaitChangeAfterAnsChangedValueEndCompletedValueDecoded',
+    'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun',
+    'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun',
+    'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule',
+    'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall',
+    'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot',
+    'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased',
+    'WaitChangeAfterAnsChangedValueEndCompletedValueErased',
+    'WaitChangeAfterAnsChangedValueEndCompletedValue',
+    'WaitChangeAfterAnsChangedValueEndCompleted',
+    'WaitChangeAfterAnsChangedValueEndFailedDataDecoded',
+    'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun',
+    'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun',
+    'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule',
+    'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall',
+    'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot',
+    'WaitChangeAfterAnsChangedValueEndFailedDataErasedErased',
+    'WaitChangeAfterAnsChangedValueEndFailedDataErased',
+    'WaitChangeAfterAnsChangedValueEndFailedData',
+    'WaitChangeAfterAnsChangedValueEndFailed',
+    'WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn',
+    'WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause',
+    'WaitChangeAfterAnsChangedValueEndSystemFailureCode',
+    'WaitChangeAfterAnsChangedValueEndSystemFailure',
+    'WaitChangeAfterAnsChangedValueEndCancelled',
+    'WaitChangeAfterAnsChangedValueEndDeadlinePassed',
+    'WaitChangeAfterAnsChangedValueEndEndJoinNotMet',
+    'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun',
+    'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun',
+    'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule',
+    'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall',
+    'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot',
+    'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased',
+    'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased',
+    'WaitChangeAfterAnsChangedValueEnd',
     'WaitChangeAfterAnsChangedValue',
     'WaitChangeAfterAnsChanged',
     'WaitChangeAfterAnsTimedOut',
@@ -1375,6 +1561,11 @@ __all__ = [
     'WaitOutputReqAfter',
     'WaitOutputReq',
     'WaitOutputAnsChunksChunksItemDataDecoded',
+    'WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun',
+    'WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun',
+    'WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule',
+    'WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall',
+    'WaitOutputAnsChunksChunksItemDataErasedErasedRoot',
     'WaitOutputAnsChunksChunksItemDataErasedErased',
     'WaitOutputAnsChunksChunksItemDataErased',
     'WaitOutputAnsChunksChunksItemDataEndMarker',
@@ -1390,10 +1581,20 @@ __all__ = [
     'WaitOutputAnsDoneEndCauseDeclaredError',
     'WaitOutputAnsDoneEndCause',
     'WaitOutputAnsDoneEndResultDecoded',
+    'WaitOutputAnsDoneEndResultErasedErasedRootTaskRun',
+    'WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun',
+    'WaitOutputAnsDoneEndResultErasedErasedRootSchedule',
+    'WaitOutputAnsDoneEndResultErasedErasedRootHeldCall',
+    'WaitOutputAnsDoneEndResultErasedErasedRoot',
     'WaitOutputAnsDoneEndResultErasedErased',
     'WaitOutputAnsDoneEndResultErased',
     'WaitOutputAnsDoneEndResult',
     'WaitOutputAnsDoneEndErrorDataDecoded',
+    'WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun',
+    'WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun',
+    'WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule',
+    'WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall',
+    'WaitOutputAnsDoneEndErrorDataErasedErasedRoot',
     'WaitOutputAnsDoneEndErrorDataErasedErased',
     'WaitOutputAnsDoneEndErrorDataErased',
     'WaitOutputAnsDoneEndErrorData',
@@ -3488,6 +3689,7 @@ class SignalWorkflowAnsAlreadyAppliedSent:
 class SignalWorkflowAnsAlreadyApplied:
     signal_seq: int
     delivery: SignalWorkflowAnsAlreadyAppliedDelivery
+    buffered: int | None = None
     sent: SignalWorkflowAnsAlreadyAppliedSent
 
 
@@ -3764,6 +3966,7 @@ class SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyAppliedSent:
 class SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied:
     signal_seq: int
     delivery: SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyAppliedDelivery
+    buffered: int | None = None
     sent: SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyAppliedSent
 
 
@@ -3980,6 +4183,7 @@ class CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyAppliedSent:
 class CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied:
     signal_seq: int
     delivery: CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyAppliedDelivery
+    buffered: int | None = None
     sent: CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyAppliedSent
 
 
@@ -4118,6 +4322,7 @@ class CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyAppliedSent:
 class CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyApplied:
     signal_seq: int
     delivery: CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyAppliedDelivery
+    buffered: int | None = None
     sent: CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyAppliedSent
 
 
@@ -7092,9 +7297,32 @@ class ReadTaskStateAnsRunIdempotencyKeyDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot = ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun | ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun | ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule | ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadTaskStateAnsRunIdempotencyKeyErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7106,6 +7334,49 @@ type ReadTaskStateAnsRunIdempotencyKey = ReadTaskStateAnsRunIdempotencyKeyDecode
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunOriginSentByCaller:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunOriginScheduledFire:
+    schedule: str
+    fire_time: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunOriginSentByRunRun:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunOriginSentByRun:
+    run: ReadTaskStateAnsRunOriginSentByRunRun
+    step: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunOriginRerunOfSource:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunOriginRerunOf:
+    source: ReadTaskStateAnsRunOriginRerunOfSource
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsRunOriginEndHookOf:
+    run: uuid.UUID
+    step: int | None = None
+
+
+type ReadTaskStateAnsRunOrigin = ReadTaskStateAnsRunOriginSentByCaller | ReadTaskStateAnsRunOriginScheduledFire | ReadTaskStateAnsRunOriginSentByRun | ReadTaskStateAnsRunOriginRerunOf | ReadTaskStateAnsRunOriginEndHookOf
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadTaskStateAnsRun:
     task_run_id: uuid.UUID
     task_name: str
@@ -7114,20 +7385,8 @@ class ReadTaskStateAnsRun:
     idempotency_key: ReadTaskStateAnsRunIdempotencyKey | None = None
     priority: int
     max_attempts: int
-    origin: Literal['SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION']
+    origin: ReadTaskStateAnsRunOrigin
     invocation: Literal['QUEUED', 'INLINE', 'DATABASE_STEP']
-    workflow_run_id: uuid.UUID | None = None
-    step_seq: int | None = None
-    hook_index: int | None = None
-    sent_by_workflow_run_id: uuid.UUID | None = None
-    sent_by_step_seq: int | None = None
-    schedule_name: str | None = None
-    fire_time: datetime | None = None
-    fired_by: Literal['SCHEDULER', 'FIRE_SLOT_COMMAND'] | None = None
-    fire_command_id: uuid.UUID | None = None
-    skipped_before: int | None = None
-    rerun_of_task_run_id: uuid.UUID | None = None
-    rerun_root_task_run_id: uuid.UUID | None = None
     trace_id: str | None = None
     sent_at: datetime
     due_at: datetime
@@ -7203,9 +7462,32 @@ class ReadTaskStateAnsStateEndedEndResultDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadTaskStateAnsStateEndedEndResultErasedErasedRoot = ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun | ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun | ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule | ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadTaskStateAnsStateEndedEndResultErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadTaskStateAnsStateEndedEndResultErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7222,9 +7504,32 @@ class ReadTaskStateAnsStateEndedEndErrorDataDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot = ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun | ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun | ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule | ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadTaskStateAnsStateEndedEndErrorDataErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7238,9 +7543,9 @@ type ReadTaskStateAnsStateEndedEndErrorData = ReadTaskStateAnsStateEndedEndError
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReadTaskStateAnsStateEndedEnd:
     task_run_id: uuid.UUID
-    origin: Literal['SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION']
+    origin: Literal['SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION', 'SENT_BY_TASK_RUN']
     outcome: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
-    ended_by: Literal['WORKER', 'RECOVERY', 'TASK_RUN_CANCEL', 'WORKFLOW_RUN_ENDING', 'DEADLINE_EXPIRY', 'STOPPED_BY_WORKFLOW_CODE', 'TASK_RUN_CANCEL_BY_RUN', 'REFUSED_BY_RUN_LIMIT']
+    ended_by: Literal['WORKER', 'RECOVERY']
     ended_at: datetime
     final_attempt: int | None = None
     claims: int | None = None
@@ -7279,14 +7584,80 @@ class ReadWorkflowStateReq:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunOriginSentByCaller:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunOriginScheduledFire:
+    schedule: str
+    fire_time: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunOriginSentByRunRun:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunOriginSentByRun:
+    run: ReadWorkflowStateAnsRunOriginSentByRunRun
+    step: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunOriginRerunOfSource:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunOriginRerunOf:
+    source: ReadWorkflowStateAnsRunOriginRerunOfSource
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunOriginEndHookOf:
+    run: uuid.UUID
+    step: int | None = None
+
+
+type ReadWorkflowStateAnsRunOrigin = ReadWorkflowStateAnsRunOriginSentByCaller | ReadWorkflowStateAnsRunOriginScheduledFire | ReadWorkflowStateAnsRunOriginSentByRun | ReadWorkflowStateAnsRunOriginRerunOf | ReadWorkflowStateAnsRunOriginEndHookOf
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadWorkflowStateAnsRunIdempotencyKeyDecoded:
     text: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot = ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun | ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun | ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule | ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadWorkflowStateAnsRunIdempotencyKeyErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7309,21 +7680,10 @@ class ReadWorkflowStateAnsRunQuarantine:
 class ReadWorkflowStateAnsRun:
     workflow_run_id: uuid.UUID
     root_workflow_run_id: uuid.UUID
-    parent_workflow_run_id: uuid.UUID | None = None
-    parent_step_seq: int | None = None
     workflow_name: str
     version: int
     form: Literal['GRAPH', 'DURABLE_FUNCTION']
-    origin: Literal['CALLER_START', 'SCHEDULE_FIRE', 'CHILD_START', 'RERUN', 'DURABLE_START', 'END_HOOK']
-    schedule_name: str | None = None
-    fire_time: datetime | None = None
-    fired_by: Literal['SCHEDULER', 'FIRE_SLOT_COMMAND'] | None = None
-    skipped_before: int | None = None
-    rerun_of_workflow_run_id: uuid.UUID | None = None
-    started_by_workflow_run_id: uuid.UUID | None = None
-    started_by_step_seq: int | None = None
-    hook_of_workflow_run_id: uuid.UUID | None = None
-    hook_of_step_seq: int | None = None
+    origin: ReadWorkflowStateAnsRunOrigin
     idempotency_key: ReadWorkflowStateAnsRunIdempotencyKey | None = None
     depth: int
     state: Literal['ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
@@ -7369,121 +7729,185 @@ class ReadWorkflowStateAnsLiveWakeUp:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsResultOrErrorDecoded:
+class ReadWorkflowStateAnsEndCompletedValueDecoded:
     value: bytes
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsResultOrErrorErasedErased:
+class ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot = ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun | ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun | ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule | ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndCompletedValueErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsResultOrErrorErased:
-    erased: ReadWorkflowStateAnsResultOrErrorErasedErased
+class ReadWorkflowStateAnsEndCompletedValueErased:
+    erased: ReadWorkflowStateAnsEndCompletedValueErasedErased
 
 
-type ReadWorkflowStateAnsResultOrError = ReadWorkflowStateAnsResultOrErrorDecoded | ReadWorkflowStateAnsResultOrErrorErased
+type ReadWorkflowStateAnsEndCompletedValue = ReadWorkflowStateAnsEndCompletedValueDecoded | ReadWorkflowStateAnsEndCompletedValueErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureCauseDeclaredErrorError:
+class ReadWorkflowStateAnsEndCompleted:
+    value: ReadWorkflowStateAnsEndCompletedValue | None = None
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndFailedDataDecoded:
+    value: bytes
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadWorkflowStateAnsEndFailedDataErasedErasedRoot = ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun | ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun | ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule | ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndFailedDataErasedErased:
+    role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
+    root: ReadWorkflowStateAnsEndFailedDataErasedErasedRoot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndFailedDataErased:
+    erased: ReadWorkflowStateAnsEndFailedDataErasedErased
+
+
+type ReadWorkflowStateAnsEndFailedData = ReadWorkflowStateAnsEndFailedDataDecoded | ReadWorkflowStateAnsEndFailedDataErased
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndFailed:
     code: str
+    message: str | None = None
+    data: ReadWorkflowStateAnsEndFailedData | None = None
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureCauseDeclaredError:
-    error: ReadWorkflowStateAnsFailureCauseDeclaredErrorError
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureCauseBuiltIn:
+class ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn:
     code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureCauseFailedByOperator:
-    pass
+class ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause:
+    cause: Literal['FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET']
+
+
+type ReadWorkflowStateAnsEndSystemFailureCode = ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn | ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureCauseFailedByRun:
-    pass
+class ReadWorkflowStateAnsEndSystemFailure:
+    code: ReadWorkflowStateAnsEndSystemFailureCode
+    message: str | None = None
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureCauseEndJoinNotMet:
+class ReadWorkflowStateAnsEndCancelled:
+    cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT']
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndDeadlinePassed:
+    cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED']
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndEndJoinNotMet:
     not_completed: tuple[str, ...]
     total: int
-
-
-type ReadWorkflowStateAnsFailureCause = ReadWorkflowStateAnsFailureCauseDeclaredError | ReadWorkflowStateAnsFailureCauseBuiltIn | ReadWorkflowStateAnsFailureCauseFailedByOperator | ReadWorkflowStateAnsFailureCauseFailedByRun | ReadWorkflowStateAnsFailureCauseEndJoinNotMet
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureDataDecoded:
-    value: bytes
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureDataErasedErased:
+class ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot = ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun | ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun | ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule | ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadWorkflowStateAnsEndEndJoinNotMetErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailureDataErased:
-    erased: ReadWorkflowStateAnsFailureDataErasedErased
+class ReadWorkflowStateAnsEndEndJoinNotMetErased:
+    erased: ReadWorkflowStateAnsEndEndJoinNotMetErasedErased
+    ended_at: datetime
 
 
-type ReadWorkflowStateAnsFailureData = ReadWorkflowStateAnsFailureDataDecoded | ReadWorkflowStateAnsFailureDataErased
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsFailure:
-    code: str
-    cause: ReadWorkflowStateAnsFailureCause
-    message: str | None = None
-    data: ReadWorkflowStateAnsFailureData | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsEndCauseNoCause:
-    pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsEndCauseStoredError:
-    pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsEndCauseFailedByCommand:
-    issuer: Literal['OPERATOR', 'RUN']
-    reason: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsEndCauseCancel:
-    cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT']
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ReadWorkflowStateAnsEndCauseDeadline:
-    cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED']
-
-
-type ReadWorkflowStateAnsEndCause = ReadWorkflowStateAnsEndCauseNoCause | ReadWorkflowStateAnsEndCauseStoredError | ReadWorkflowStateAnsEndCauseFailedByCommand | ReadWorkflowStateAnsEndCauseCancel | ReadWorkflowStateAnsEndCauseDeadline
+type ReadWorkflowStateAnsEnd = ReadWorkflowStateAnsEndCompleted | ReadWorkflowStateAnsEndFailed | ReadWorkflowStateAnsEndSystemFailure | ReadWorkflowStateAnsEndCancelled | ReadWorkflowStateAnsEndDeadlinePassed | ReadWorkflowStateAnsEndEndJoinNotMet | ReadWorkflowStateAnsEndEndJoinNotMetErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReadWorkflowStateAns:
     run: ReadWorkflowStateAnsRun
     live_wake_up: ReadWorkflowStateAnsLiveWakeUp | None = None
-    result_or_error: ReadWorkflowStateAnsResultOrError | None = None
-    failure: ReadWorkflowStateAnsFailure | None = None
-    end_cause: ReadWorkflowStateAnsEndCause | None = None
+    end: ReadWorkflowStateAnsEnd | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7608,9 +8032,32 @@ class ReadAttemptsAnsAttemptsItemErrorDataDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot = ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun | ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun | ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule | ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadAttemptsAnsAttemptsItemErrorDataErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7631,7 +8078,7 @@ class ReadAttemptsAnsAttemptsItem:
     began_at: datetime | None = None
     ended_at: datetime | None = None
     retry_due_at: datetime | None = None
-    ended_by: Literal['WORKER', 'RECOVERY', 'TASK_RUN_CANCEL', 'WORKFLOW_RUN_ENDING', 'DEADLINE_EXPIRY', 'STOPPED_BY_WORKFLOW_CODE', 'TASK_RUN_CANCEL_BY_RUN', 'REFUSED_BY_RUN_LIMIT'] | None = None
+    ended_by: Literal['WORKER', 'RECOVERY'] | None = None
     ended_how: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT'] | None = None
     exit_kind: Literal['OS_SIGNAL', 'CORE_STOPPED', 'EXIT_CODE', 'PROTOCOL_VIOLATION', 'NOT_SEEN'] | None = None
     exit_value: int | None = None
@@ -7666,9 +8113,32 @@ class ReadStepsAnsItemsItemOutcomeSucceededValueDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot = ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun | ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun | ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule | ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7690,9 +8160,32 @@ class ReadStepsAnsItemsItemOutcomeFailedDataDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot = ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun | ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun | ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule | ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepsAnsItemsItemOutcomeFailedDataErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7716,9 +8209,32 @@ class ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot = ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun | ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun | ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule | ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7771,6 +8287,40 @@ class ReadStepsAnsItemsItemOutcomeEndJoinNotMet:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot = ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased:
+    role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
+    root: ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased:
+    erased: ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepsAnsItemsItemOutcomeNodeSkipped:
     node: str
 
@@ -7781,7 +8331,7 @@ class ReadStepsAnsItemsItemOutcomeChildStepReleased:
     released_at: datetime
 
 
-type ReadStepsAnsItemsItemOutcome = ReadStepsAnsItemsItemOutcomeSucceeded | ReadStepsAnsItemsItemOutcomeFailed | ReadStepsAnsItemsItemOutcomeSignalConsumed | ReadStepsAnsItemsItemOutcomeSystemFailure | ReadStepsAnsItemsItemOutcomeCancelled | ReadStepsAnsItemsItemOutcomeDeadlinePassed | ReadStepsAnsItemsItemOutcomeEndJoinNotMet | ReadStepsAnsItemsItemOutcomeNodeSkipped | ReadStepsAnsItemsItemOutcomeChildStepReleased
+type ReadStepsAnsItemsItemOutcome = ReadStepsAnsItemsItemOutcomeSucceeded | ReadStepsAnsItemsItemOutcomeFailed | ReadStepsAnsItemsItemOutcomeSignalConsumed | ReadStepsAnsItemsItemOutcomeSystemFailure | ReadStepsAnsItemsItemOutcomeCancelled | ReadStepsAnsItemsItemOutcomeDeadlinePassed | ReadStepsAnsItemsItemOutcomeEndJoinNotMet | ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased | ReadStepsAnsItemsItemOutcomeNodeSkipped | ReadStepsAnsItemsItemOutcomeChildStepReleased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7845,9 +8395,32 @@ class ReadStepAnsOutcomeSucceededValueDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadStepAnsOutcomeSucceededValueErasedErasedRoot = ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun | ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun | ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule | ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepAnsOutcomeSucceededValueErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadStepAnsOutcomeSucceededValueErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7869,9 +8442,32 @@ class ReadStepAnsOutcomeFailedDataDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadStepAnsOutcomeFailedDataErasedErasedRoot = ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun | ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun | ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule | ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepAnsOutcomeFailedDataErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadStepAnsOutcomeFailedDataErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7895,9 +8491,32 @@ class ReadStepAnsOutcomeSignalConsumedPayloadDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot = ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun | ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun | ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule | ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepAnsOutcomeSignalConsumedPayloadErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7950,6 +8569,40 @@ class ReadStepAnsOutcomeEndJoinNotMet:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot = ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun | ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun | ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule | ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeEndJoinNotMetErasedErased:
+    role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
+    root: ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReadStepAnsOutcomeEndJoinNotMetErased:
+    erased: ReadStepAnsOutcomeEndJoinNotMetErasedErased
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepAnsOutcomeNodeSkipped:
     node: str
 
@@ -7960,7 +8613,7 @@ class ReadStepAnsOutcomeChildStepReleased:
     released_at: datetime
 
 
-type ReadStepAnsOutcome = ReadStepAnsOutcomeSucceeded | ReadStepAnsOutcomeFailed | ReadStepAnsOutcomeSignalConsumed | ReadStepAnsOutcomeSystemFailure | ReadStepAnsOutcomeCancelled | ReadStepAnsOutcomeDeadlinePassed | ReadStepAnsOutcomeEndJoinNotMet | ReadStepAnsOutcomeNodeSkipped | ReadStepAnsOutcomeChildStepReleased
+type ReadStepAnsOutcome = ReadStepAnsOutcomeSucceeded | ReadStepAnsOutcomeFailed | ReadStepAnsOutcomeSignalConsumed | ReadStepAnsOutcomeSystemFailure | ReadStepAnsOutcomeCancelled | ReadStepAnsOutcomeDeadlinePassed | ReadStepAnsOutcomeEndJoinNotMet | ReadStepAnsOutcomeEndJoinNotMetErased | ReadStepAnsOutcomeNodeSkipped | ReadStepAnsOutcomeChildStepReleased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8125,9 +8778,32 @@ class WaitTaskRunAnsEndedEndResultDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitTaskRunAnsEndedEndResultErasedErasedRoot = WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun | WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun | WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule | WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitTaskRunAnsEndedEndResultErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitTaskRunAnsEndedEndResultErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8144,9 +8820,32 @@ class WaitTaskRunAnsEndedEndErrorDataDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot = WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun | WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun | WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule | WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitTaskRunAnsEndedEndErrorDataErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8160,9 +8859,9 @@ type WaitTaskRunAnsEndedEndErrorData = WaitTaskRunAnsEndedEndErrorDataDecoded | 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WaitTaskRunAnsEndedEnd:
     task_run_id: uuid.UUID
-    origin: Literal['SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION']
+    origin: Literal['SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION', 'SENT_BY_TASK_RUN']
     outcome: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
-    ended_by: Literal['WORKER', 'RECOVERY', 'TASK_RUN_CANCEL', 'WORKFLOW_RUN_ENDING', 'DEADLINE_EXPIRY', 'STOPPED_BY_WORKFLOW_CODE', 'TASK_RUN_CANCEL_BY_RUN', 'REFUSED_BY_RUN_LIMIT']
+    ended_by: Literal['WORKER', 'RECOVERY']
     ended_at: datetime
     final_attempt: int | None = None
     claims: int | None = None
@@ -8200,14 +8899,80 @@ class WaitWorkflowRunReq:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire:
+    schedule: str
+    fire_time: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunOriginSentByRun:
+    run: WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun
+    step: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunOriginRerunOf:
+    source: WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf:
+    run: uuid.UUID
+    step: int | None = None
+
+
+type WaitWorkflowRunAnsEndedDetailRunOrigin = WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller | WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire | WaitWorkflowRunAnsEndedDetailRunOriginSentByRun | WaitWorkflowRunAnsEndedDetailRunOriginRerunOf | WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyDecoded:
     text: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot = WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun | WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun | WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule | WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8230,21 +8995,10 @@ class WaitWorkflowRunAnsEndedDetailRunQuarantine:
 class WaitWorkflowRunAnsEndedDetailRun:
     workflow_run_id: uuid.UUID
     root_workflow_run_id: uuid.UUID
-    parent_workflow_run_id: uuid.UUID | None = None
-    parent_step_seq: int | None = None
     workflow_name: str
     version: int
     form: Literal['GRAPH', 'DURABLE_FUNCTION']
-    origin: Literal['CALLER_START', 'SCHEDULE_FIRE', 'CHILD_START', 'RERUN', 'DURABLE_START', 'END_HOOK']
-    schedule_name: str | None = None
-    fire_time: datetime | None = None
-    fired_by: Literal['SCHEDULER', 'FIRE_SLOT_COMMAND'] | None = None
-    skipped_before: int | None = None
-    rerun_of_workflow_run_id: uuid.UUID | None = None
-    started_by_workflow_run_id: uuid.UUID | None = None
-    started_by_step_seq: int | None = None
-    hook_of_workflow_run_id: uuid.UUID | None = None
-    hook_of_step_seq: int | None = None
+    origin: WaitWorkflowRunAnsEndedDetailRunOrigin
     idempotency_key: WaitWorkflowRunAnsEndedDetailRunIdempotencyKey | None = None
     depth: int
     state: Literal['ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
@@ -8290,121 +9044,185 @@ class WaitWorkflowRunAnsEndedDetailLiveWakeUp:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded:
+class WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded:
     value: bytes
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased:
+class WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot = WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun | WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun | WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule | WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailResultOrErrorErased:
-    erased: WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased
+class WaitWorkflowRunAnsEndedDetailEndCompletedValueErased:
+    erased: WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased
 
 
-type WaitWorkflowRunAnsEndedDetailResultOrError = WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded | WaitWorkflowRunAnsEndedDetailResultOrErrorErased
+type WaitWorkflowRunAnsEndedDetailEndCompletedValue = WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded | WaitWorkflowRunAnsEndedDetailEndCompletedValueErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError:
+class WaitWorkflowRunAnsEndedDetailEndCompleted:
+    value: WaitWorkflowRunAnsEndedDetailEndCompletedValue | None = None
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded:
+    value: bytes
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot = WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun | WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun | WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule | WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased:
+    role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
+    root: WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndFailedDataErased:
+    erased: WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased
+
+
+type WaitWorkflowRunAnsEndedDetailEndFailedData = WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded | WaitWorkflowRunAnsEndedDetailEndFailedDataErased
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndFailed:
     code: str
+    message: str | None = None
+    data: WaitWorkflowRunAnsEndedDetailEndFailedData | None = None
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError:
-    error: WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn:
+class WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn:
     code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator:
-    pass
+class WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause:
+    cause: Literal['FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET']
+
+
+type WaitWorkflowRunAnsEndedDetailEndSystemFailureCode = WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn | WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun:
-    pass
+class WaitWorkflowRunAnsEndedDetailEndSystemFailure:
+    code: WaitWorkflowRunAnsEndedDetailEndSystemFailureCode
+    message: str | None = None
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet:
+class WaitWorkflowRunAnsEndedDetailEndCancelled:
+    cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT']
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndDeadlinePassed:
+    cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED']
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet:
     not_completed: tuple[str, ...]
     total: int
-
-
-type WaitWorkflowRunAnsEndedDetailFailureCause = WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError | WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn | WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator | WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun | WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureDataDecoded:
-    value: bytes
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureDataErasedErased:
+class WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot = WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun | WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun | WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule | WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailureDataErased:
-    erased: WaitWorkflowRunAnsEndedDetailFailureDataErasedErased
+class WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased:
+    erased: WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased
+    ended_at: datetime
 
 
-type WaitWorkflowRunAnsEndedDetailFailureData = WaitWorkflowRunAnsEndedDetailFailureDataDecoded | WaitWorkflowRunAnsEndedDetailFailureDataErased
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailFailure:
-    code: str
-    cause: WaitWorkflowRunAnsEndedDetailFailureCause
-    message: str | None = None
-    data: WaitWorkflowRunAnsEndedDetailFailureData | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailEndCauseNoCause:
-    pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailEndCauseStoredError:
-    pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand:
-    issuer: Literal['OPERATOR', 'RUN']
-    reason: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailEndCauseCancel:
-    cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT']
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitWorkflowRunAnsEndedDetailEndCauseDeadline:
-    cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED']
-
-
-type WaitWorkflowRunAnsEndedDetailEndCause = WaitWorkflowRunAnsEndedDetailEndCauseNoCause | WaitWorkflowRunAnsEndedDetailEndCauseStoredError | WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand | WaitWorkflowRunAnsEndedDetailEndCauseCancel | WaitWorkflowRunAnsEndedDetailEndCauseDeadline
+type WaitWorkflowRunAnsEndedDetailEnd = WaitWorkflowRunAnsEndedDetailEndCompleted | WaitWorkflowRunAnsEndedDetailEndFailed | WaitWorkflowRunAnsEndedDetailEndSystemFailure | WaitWorkflowRunAnsEndedDetailEndCancelled | WaitWorkflowRunAnsEndedDetailEndDeadlinePassed | WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet | WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WaitWorkflowRunAnsEndedDetail:
     run: WaitWorkflowRunAnsEndedDetailRun
     live_wake_up: WaitWorkflowRunAnsEndedDetailLiveWakeUp | None = None
-    result_or_error: WaitWorkflowRunAnsEndedDetailResultOrError | None = None
-    failure: WaitWorkflowRunAnsEndedDetailFailure | None = None
-    end_cause: WaitWorkflowRunAnsEndedDetailEndCause | None = None
+    end: WaitWorkflowRunAnsEndedDetailEnd | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8428,14 +9246,80 @@ class WaitChangeReq:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunOriginSentByCaller:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunOriginScheduledFire:
+    schedule: str
+    fire_time: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunOriginSentByRunRun:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunOriginSentByRun:
+    run: WaitChangeAnsChangedValueRunOriginSentByRunRun
+    step: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunOriginRerunOfSource:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunOriginRerunOf:
+    source: WaitChangeAnsChangedValueRunOriginRerunOfSource
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunOriginEndHookOf:
+    run: uuid.UUID
+    step: int | None = None
+
+
+type WaitChangeAnsChangedValueRunOrigin = WaitChangeAnsChangedValueRunOriginSentByCaller | WaitChangeAnsChangedValueRunOriginScheduledFire | WaitChangeAnsChangedValueRunOriginSentByRun | WaitChangeAnsChangedValueRunOriginRerunOf | WaitChangeAnsChangedValueRunOriginEndHookOf
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitChangeAnsChangedValueRunIdempotencyKeyDecoded:
     text: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot = WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun | WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun | WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule | WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8458,21 +9342,10 @@ class WaitChangeAnsChangedValueRunQuarantine:
 class WaitChangeAnsChangedValueRun:
     workflow_run_id: uuid.UUID
     root_workflow_run_id: uuid.UUID
-    parent_workflow_run_id: uuid.UUID | None = None
-    parent_step_seq: int | None = None
     workflow_name: str
     version: int
     form: Literal['GRAPH', 'DURABLE_FUNCTION']
-    origin: Literal['CALLER_START', 'SCHEDULE_FIRE', 'CHILD_START', 'RERUN', 'DURABLE_START', 'END_HOOK']
-    schedule_name: str | None = None
-    fire_time: datetime | None = None
-    fired_by: Literal['SCHEDULER', 'FIRE_SLOT_COMMAND'] | None = None
-    skipped_before: int | None = None
-    rerun_of_workflow_run_id: uuid.UUID | None = None
-    started_by_workflow_run_id: uuid.UUID | None = None
-    started_by_step_seq: int | None = None
-    hook_of_workflow_run_id: uuid.UUID | None = None
-    hook_of_step_seq: int | None = None
+    origin: WaitChangeAnsChangedValueRunOrigin
     idempotency_key: WaitChangeAnsChangedValueRunIdempotencyKey | None = None
     depth: int
     state: Literal['ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
@@ -8518,121 +9391,185 @@ class WaitChangeAnsChangedValueLiveWakeUp:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueResultOrErrorDecoded:
+class WaitChangeAnsChangedValueEndCompletedValueDecoded:
     value: bytes
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueResultOrErrorErasedErased:
+class WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot = WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun | WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun | WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule | WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndCompletedValueErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueResultOrErrorErased:
-    erased: WaitChangeAnsChangedValueResultOrErrorErasedErased
+class WaitChangeAnsChangedValueEndCompletedValueErased:
+    erased: WaitChangeAnsChangedValueEndCompletedValueErasedErased
 
 
-type WaitChangeAnsChangedValueResultOrError = WaitChangeAnsChangedValueResultOrErrorDecoded | WaitChangeAnsChangedValueResultOrErrorErased
+type WaitChangeAnsChangedValueEndCompletedValue = WaitChangeAnsChangedValueEndCompletedValueDecoded | WaitChangeAnsChangedValueEndCompletedValueErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureCauseDeclaredErrorError:
+class WaitChangeAnsChangedValueEndCompleted:
+    value: WaitChangeAnsChangedValueEndCompletedValue | None = None
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndFailedDataDecoded:
+    value: bytes
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot = WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun | WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun | WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule | WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndFailedDataErasedErased:
+    role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
+    root: WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndFailedDataErased:
+    erased: WaitChangeAnsChangedValueEndFailedDataErasedErased
+
+
+type WaitChangeAnsChangedValueEndFailedData = WaitChangeAnsChangedValueEndFailedDataDecoded | WaitChangeAnsChangedValueEndFailedDataErased
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndFailed:
     code: str
+    message: str | None = None
+    data: WaitChangeAnsChangedValueEndFailedData | None = None
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureCauseDeclaredError:
-    error: WaitChangeAnsChangedValueFailureCauseDeclaredErrorError
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureCauseBuiltIn:
+class WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn:
     code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureCauseFailedByOperator:
-    pass
+class WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause:
+    cause: Literal['FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET']
+
+
+type WaitChangeAnsChangedValueEndSystemFailureCode = WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn | WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureCauseFailedByRun:
-    pass
+class WaitChangeAnsChangedValueEndSystemFailure:
+    code: WaitChangeAnsChangedValueEndSystemFailureCode
+    message: str | None = None
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureCauseEndJoinNotMet:
+class WaitChangeAnsChangedValueEndCancelled:
+    cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT']
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndDeadlinePassed:
+    cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED']
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndEndJoinNotMet:
     not_completed: tuple[str, ...]
     total: int
-
-
-type WaitChangeAnsChangedValueFailureCause = WaitChangeAnsChangedValueFailureCauseDeclaredError | WaitChangeAnsChangedValueFailureCauseBuiltIn | WaitChangeAnsChangedValueFailureCauseFailedByOperator | WaitChangeAnsChangedValueFailureCauseFailedByRun | WaitChangeAnsChangedValueFailureCauseEndJoinNotMet
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureDataDecoded:
-    value: bytes
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureDataErasedErased:
+class WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot = WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun | WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun | WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule | WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailureDataErased:
-    erased: WaitChangeAnsChangedValueFailureDataErasedErased
+class WaitChangeAnsChangedValueEndEndJoinNotMetErased:
+    erased: WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased
+    ended_at: datetime
 
 
-type WaitChangeAnsChangedValueFailureData = WaitChangeAnsChangedValueFailureDataDecoded | WaitChangeAnsChangedValueFailureDataErased
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueFailure:
-    code: str
-    cause: WaitChangeAnsChangedValueFailureCause
-    message: str | None = None
-    data: WaitChangeAnsChangedValueFailureData | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueEndCauseNoCause:
-    pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueEndCauseStoredError:
-    pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueEndCauseFailedByCommand:
-    issuer: Literal['OPERATOR', 'RUN']
-    reason: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueEndCauseCancel:
-    cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT']
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAnsChangedValueEndCauseDeadline:
-    cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED']
-
-
-type WaitChangeAnsChangedValueEndCause = WaitChangeAnsChangedValueEndCauseNoCause | WaitChangeAnsChangedValueEndCauseStoredError | WaitChangeAnsChangedValueEndCauseFailedByCommand | WaitChangeAnsChangedValueEndCauseCancel | WaitChangeAnsChangedValueEndCauseDeadline
+type WaitChangeAnsChangedValueEnd = WaitChangeAnsChangedValueEndCompleted | WaitChangeAnsChangedValueEndFailed | WaitChangeAnsChangedValueEndSystemFailure | WaitChangeAnsChangedValueEndCancelled | WaitChangeAnsChangedValueEndDeadlinePassed | WaitChangeAnsChangedValueEndEndJoinNotMet | WaitChangeAnsChangedValueEndEndJoinNotMetErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WaitChangeAnsChangedValue:
     run: WaitChangeAnsChangedValueRun
     live_wake_up: WaitChangeAnsChangedValueLiveWakeUp | None = None
-    result_or_error: WaitChangeAnsChangedValueResultOrError | None = None
-    failure: WaitChangeAnsChangedValueFailure | None = None
-    end_cause: WaitChangeAnsChangedValueEndCause | None = None
+    end: WaitChangeAnsChangedValueEnd | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8659,14 +9596,80 @@ class WaitChangeAfterReq:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunOriginSentByCaller:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunOriginScheduledFire:
+    schedule: str
+    fire_time: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunOriginSentByRunRun:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunOriginSentByRun:
+    run: WaitChangeAfterAnsChangedValueRunOriginSentByRunRun
+    step: int | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunOriginRerunOfSource:
+    kind: Literal['task', 'workflow']
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunOriginRerunOf:
+    source: WaitChangeAfterAnsChangedValueRunOriginRerunOfSource
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunOriginEndHookOf:
+    run: uuid.UUID
+    step: int | None = None
+
+
+type WaitChangeAfterAnsChangedValueRunOrigin = WaitChangeAfterAnsChangedValueRunOriginSentByCaller | WaitChangeAfterAnsChangedValueRunOriginScheduledFire | WaitChangeAfterAnsChangedValueRunOriginSentByRun | WaitChangeAfterAnsChangedValueRunOriginRerunOf | WaitChangeAfterAnsChangedValueRunOriginEndHookOf
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitChangeAfterAnsChangedValueRunIdempotencyKeyDecoded:
     text: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot = WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun | WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun | WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule | WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -8689,21 +9692,10 @@ class WaitChangeAfterAnsChangedValueRunQuarantine:
 class WaitChangeAfterAnsChangedValueRun:
     workflow_run_id: uuid.UUID
     root_workflow_run_id: uuid.UUID
-    parent_workflow_run_id: uuid.UUID | None = None
-    parent_step_seq: int | None = None
     workflow_name: str
     version: int
     form: Literal['GRAPH', 'DURABLE_FUNCTION']
-    origin: Literal['CALLER_START', 'SCHEDULE_FIRE', 'CHILD_START', 'RERUN', 'DURABLE_START', 'END_HOOK']
-    schedule_name: str | None = None
-    fire_time: datetime | None = None
-    fired_by: Literal['SCHEDULER', 'FIRE_SLOT_COMMAND'] | None = None
-    skipped_before: int | None = None
-    rerun_of_workflow_run_id: uuid.UUID | None = None
-    started_by_workflow_run_id: uuid.UUID | None = None
-    started_by_step_seq: int | None = None
-    hook_of_workflow_run_id: uuid.UUID | None = None
-    hook_of_step_seq: int | None = None
+    origin: WaitChangeAfterAnsChangedValueRunOrigin
     idempotency_key: WaitChangeAfterAnsChangedValueRunIdempotencyKey | None = None
     depth: int
     state: Literal['ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
@@ -8749,121 +9741,185 @@ class WaitChangeAfterAnsChangedValueLiveWakeUp:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueResultOrErrorDecoded:
+class WaitChangeAfterAnsChangedValueEndCompletedValueDecoded:
     value: bytes
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueResultOrErrorErasedErased:
+class WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot = WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun | WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun | WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule | WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueResultOrErrorErased:
-    erased: WaitChangeAfterAnsChangedValueResultOrErrorErasedErased
+class WaitChangeAfterAnsChangedValueEndCompletedValueErased:
+    erased: WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased
 
 
-type WaitChangeAfterAnsChangedValueResultOrError = WaitChangeAfterAnsChangedValueResultOrErrorDecoded | WaitChangeAfterAnsChangedValueResultOrErrorErased
+type WaitChangeAfterAnsChangedValueEndCompletedValue = WaitChangeAfterAnsChangedValueEndCompletedValueDecoded | WaitChangeAfterAnsChangedValueEndCompletedValueErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError:
+class WaitChangeAfterAnsChangedValueEndCompleted:
+    value: WaitChangeAfterAnsChangedValueEndCompletedValue | None = None
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndFailedDataDecoded:
+    value: bytes
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot = WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun | WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun | WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule | WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndFailedDataErasedErased:
+    role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
+    root: WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndFailedDataErased:
+    erased: WaitChangeAfterAnsChangedValueEndFailedDataErasedErased
+
+
+type WaitChangeAfterAnsChangedValueEndFailedData = WaitChangeAfterAnsChangedValueEndFailedDataDecoded | WaitChangeAfterAnsChangedValueEndFailedDataErased
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndFailed:
     code: str
+    message: str | None = None
+    data: WaitChangeAfterAnsChangedValueEndFailedData | None = None
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureCauseDeclaredError:
-    error: WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureCauseBuiltIn:
+class WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn:
     code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureCauseFailedByOperator:
-    pass
+class WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause:
+    cause: Literal['FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET']
+
+
+type WaitChangeAfterAnsChangedValueEndSystemFailureCode = WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn | WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureCauseFailedByRun:
-    pass
+class WaitChangeAfterAnsChangedValueEndSystemFailure:
+    code: WaitChangeAfterAnsChangedValueEndSystemFailureCode
+    message: str | None = None
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet:
+class WaitChangeAfterAnsChangedValueEndCancelled:
+    cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT']
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndDeadlinePassed:
+    cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED']
+    ended_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndEndJoinNotMet:
     not_completed: tuple[str, ...]
     total: int
-
-
-type WaitChangeAfterAnsChangedValueFailureCause = WaitChangeAfterAnsChangedValueFailureCauseDeclaredError | WaitChangeAfterAnsChangedValueFailureCauseBuiltIn | WaitChangeAfterAnsChangedValueFailureCauseFailedByOperator | WaitChangeAfterAnsChangedValueFailureCauseFailedByRun | WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureDataDecoded:
-    value: bytes
+    ended_at: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureDataErasedErased:
+class WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot = WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun | WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun | WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule | WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailureDataErased:
-    erased: WaitChangeAfterAnsChangedValueFailureDataErasedErased
+class WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased:
+    erased: WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased
+    ended_at: datetime
 
 
-type WaitChangeAfterAnsChangedValueFailureData = WaitChangeAfterAnsChangedValueFailureDataDecoded | WaitChangeAfterAnsChangedValueFailureDataErased
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueFailure:
-    code: str
-    cause: WaitChangeAfterAnsChangedValueFailureCause
-    message: str | None = None
-    data: WaitChangeAfterAnsChangedValueFailureData | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueEndCauseNoCause:
-    pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueEndCauseStoredError:
-    pass
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueEndCauseFailedByCommand:
-    issuer: Literal['OPERATOR', 'RUN']
-    reason: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueEndCauseCancel:
-    cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT']
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class WaitChangeAfterAnsChangedValueEndCauseDeadline:
-    cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED']
-
-
-type WaitChangeAfterAnsChangedValueEndCause = WaitChangeAfterAnsChangedValueEndCauseNoCause | WaitChangeAfterAnsChangedValueEndCauseStoredError | WaitChangeAfterAnsChangedValueEndCauseFailedByCommand | WaitChangeAfterAnsChangedValueEndCauseCancel | WaitChangeAfterAnsChangedValueEndCauseDeadline
+type WaitChangeAfterAnsChangedValueEnd = WaitChangeAfterAnsChangedValueEndCompleted | WaitChangeAfterAnsChangedValueEndFailed | WaitChangeAfterAnsChangedValueEndSystemFailure | WaitChangeAfterAnsChangedValueEndCancelled | WaitChangeAfterAnsChangedValueEndDeadlinePassed | WaitChangeAfterAnsChangedValueEndEndJoinNotMet | WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WaitChangeAfterAnsChangedValue:
     run: WaitChangeAfterAnsChangedValueRun
     live_wake_up: WaitChangeAfterAnsChangedValueLiveWakeUp | None = None
-    result_or_error: WaitChangeAfterAnsChangedValueResultOrError | None = None
-    failure: WaitChangeAfterAnsChangedValueFailure | None = None
-    end_cause: WaitChangeAfterAnsChangedValueEndCause | None = None
+    end: WaitChangeAfterAnsChangedValueEnd | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -9032,9 +10088,32 @@ class WaitOutputAnsChunksChunksItemDataDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitOutputAnsChunksChunksItemDataErasedErasedRoot = WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun | WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun | WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule | WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitOutputAnsChunksChunksItemDataErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitOutputAnsChunksChunksItemDataErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -9112,9 +10191,32 @@ class WaitOutputAnsDoneEndResultDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsDoneEndResultErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsDoneEndResultErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsDoneEndResultErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitOutputAnsDoneEndResultErasedErasedRoot = WaitOutputAnsDoneEndResultErasedErasedRootTaskRun | WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun | WaitOutputAnsDoneEndResultErasedErasedRootSchedule | WaitOutputAnsDoneEndResultErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitOutputAnsDoneEndResultErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitOutputAnsDoneEndResultErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -9131,9 +10233,32 @@ class WaitOutputAnsDoneEndErrorDataDecoded:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall:
+    id: uuid.UUID
+
+
+type WaitOutputAnsDoneEndErrorDataErasedErasedRoot = WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun | WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun | WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule | WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WaitOutputAnsDoneEndErrorDataErasedErased:
     role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
-    root: uuid.UUID
+    root: WaitOutputAnsDoneEndErrorDataErasedErasedRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -9147,9 +10272,9 @@ type WaitOutputAnsDoneEndErrorData = WaitOutputAnsDoneEndErrorDataDecoded | Wait
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WaitOutputAnsDoneEnd:
     task_run_id: uuid.UUID
-    origin: Literal['SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION']
+    origin: Literal['SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION', 'SENT_BY_TASK_RUN']
     outcome: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
-    ended_by: Literal['WORKER', 'RECOVERY', 'TASK_RUN_CANCEL', 'WORKFLOW_RUN_ENDING', 'DEADLINE_EXPIRY', 'STOPPED_BY_WORKFLOW_CODE', 'TASK_RUN_CANCEL_BY_RUN', 'REFUSED_BY_RUN_LIMIT']
+    ended_by: Literal['WORKER', 'RECOVERY']
     ended_at: datetime
     final_attempt: int | None = None
     claims: int | None = None
@@ -10837,6 +11962,7 @@ class RepeatAnsRepairedSignalWorkflowAnswerAlreadyAppliedSent:
 class RepeatAnsRepairedSignalWorkflowAnswerAlreadyApplied:
     signal_seq: int
     delivery: RepeatAnsRepairedSignalWorkflowAnswerAlreadyAppliedDelivery
+    buffered: int | None = None
     sent: RepeatAnsRepairedSignalWorkflowAnswerAlreadyAppliedSent
 
 
@@ -10989,6 +12115,7 @@ class RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyAp
 class RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyApplied:
     signal_seq: int
     delivery: RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyAppliedDelivery
+    buffered: int | None = None
     sent: RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyAppliedSent
 
 
@@ -13638,6 +14765,8 @@ def _dec_SignalWorkflowAnsAlreadyApplied(raw: object, dec: WireDecoder) -> Signa
         raise WireDecodeError(f'missing member SignalWorkflowAnsAlreadyApplied.delivery')
     raw_v = obj['delivery']
     f_delivery = _dec_SignalWorkflowAnsAlreadyAppliedDelivery(raw_v, dec)
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'SignalWorkflowAnsAlreadyApplied.buffered')
     if 'sent' not in obj:
         raise WireDecodeError(f'missing member SignalWorkflowAnsAlreadyApplied.sent')
     raw_v = obj['sent']
@@ -13645,6 +14774,7 @@ def _dec_SignalWorkflowAnsAlreadyApplied(raw: object, dec: WireDecoder) -> Signa
     return SignalWorkflowAnsAlreadyApplied(
         signal_seq=f_signal_seq,
         delivery=f_delivery,
+        buffered=f_buffered,
         sent=f_sent,
     )
 
@@ -14224,6 +15354,8 @@ def _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied(raw: object
         raise WireDecodeError(f'missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.delivery')
     raw_v = obj['delivery']
     f_delivery = _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyAppliedDelivery(raw_v, dec)
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.buffered')
     if 'sent' not in obj:
         raise WireDecodeError(f'missing member SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied.sent')
     raw_v = obj['sent']
@@ -14231,6 +15363,7 @@ def _dec_SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied(raw: object
     return SignalOrStartWorkflowAnsSignaledOpenRunSignalAlreadyApplied(
         signal_seq=f_signal_seq,
         delivery=f_delivery,
+        buffered=f_buffered,
         sent=f_sent,
     )
 
@@ -14753,6 +15886,8 @@ def _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied(raw: object, 
         raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.delivery')
     raw_v = obj['delivery']
     f_delivery = _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyAppliedDelivery(raw_v, dec)
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.buffered')
     if 'sent' not in obj:
         raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied.sent')
     raw_v = obj['sent']
@@ -14760,6 +15895,7 @@ def _dec_CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied(raw: object, 
     return CallAnswerAnsAppliedOutcomeSignalSentAnswerAlreadyApplied(
         signal_seq=f_signal_seq,
         delivery=f_delivery,
+        buffered=f_buffered,
         sent=f_sent,
     )
 
@@ -15095,6 +16231,8 @@ def _dec_CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyApplied(raw: obj
         raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyApplied.delivery')
     raw_v = obj['delivery']
     f_delivery = _dec_CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyAppliedDelivery(raw_v, dec)
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyApplied.buffered')
     if 'sent' not in obj:
         raise WireDecodeError(f'missing member CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyApplied.sent')
     raw_v = obj['sent']
@@ -15102,6 +16240,7 @@ def _dec_CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyApplied(raw: obj
     return CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAlreadyApplied(
         signal_seq=f_signal_seq,
         delivery=f_delivery,
+        buffered=f_buffered,
         sent=f_sent,
     )
 
@@ -20926,6 +22065,64 @@ def _dec_ReadTaskStateAnsRunIdempotencyKeyDecoded(raw: object, dec: WireDecoder)
     )
 
 
+def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    return ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    return ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule.id')
+    return ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    return ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot')
+
+
 def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunIdempotencyKeyErasedErased:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunIdempotencyKeyErasedErased')
     if 'role' not in obj:
@@ -20935,7 +22132,7 @@ def _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErased(raw: object, dec: WireDec
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsRunIdempotencyKeyErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunIdempotencyKeyErasedErased.root')
+    f_root = _dec_ReadTaskStateAnsRunIdempotencyKeyErasedErasedRoot(raw_v, dec)
     return ReadTaskStateAnsRunIdempotencyKeyErasedErased(
         role=f_role,
         root=f_root,
@@ -20961,6 +22158,114 @@ def _dec_ReadTaskStateAnsRunIdempotencyKey(raw: object, dec: WireDecoder) -> Rea
     elif tag_val == 'erased':
         return _dec_ReadTaskStateAnsRunIdempotencyKeyErased(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunIdempotencyKey')
+
+
+def _dec_ReadTaskStateAnsRunOriginSentByCaller(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginSentByCaller:
+    _ = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginSentByCaller')
+    return ReadTaskStateAnsRunOriginSentByCaller()
+
+
+def _dec_ReadTaskStateAnsRunOriginScheduledFire(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginScheduledFire:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginScheduledFire')
+    if 'schedule' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginScheduledFire.schedule')
+    raw_v = obj['schedule']
+    f_schedule = dec.expect_str(raw_v, 'ReadTaskStateAnsRunOriginScheduledFire.schedule')
+    if 'fire_time' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginScheduledFire.fire_time')
+    raw_v = obj['fire_time']
+    f_fire_time = dec.expect_epoch_micros(raw_v, 'ReadTaskStateAnsRunOriginScheduledFire.fire_time')
+    return ReadTaskStateAnsRunOriginScheduledFire(
+        schedule=f_schedule,
+        fire_time=f_fire_time,
+    )
+
+
+def _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginSentByRunRun:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginSentByRunRun')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginSentByRunRun.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'ReadTaskStateAnsRunOriginSentByRunRun.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginSentByRunRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunOriginSentByRunRun.id')
+    return ReadTaskStateAnsRunOriginSentByRunRun(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsRunOriginSentByRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginSentByRun:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginSentByRun')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginSentByRun.run')
+    raw_v = obj['run']
+    f_run = _dec_ReadTaskStateAnsRunOriginSentByRunRun(raw_v, dec)
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'ReadTaskStateAnsRunOriginSentByRun.step')
+    return ReadTaskStateAnsRunOriginSentByRun(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_ReadTaskStateAnsRunOriginRerunOfSource(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginRerunOfSource:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginRerunOfSource')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginRerunOfSource.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'ReadTaskStateAnsRunOriginRerunOfSource.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginRerunOfSource.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunOriginRerunOfSource.id')
+    return ReadTaskStateAnsRunOriginRerunOfSource(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsRunOriginRerunOf(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginRerunOf:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginRerunOf')
+    if 'source' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginRerunOf.source')
+    raw_v = obj['source']
+    f_source = _dec_ReadTaskStateAnsRunOriginRerunOfSource(raw_v, dec)
+    return ReadTaskStateAnsRunOriginRerunOf(
+        source=f_source,
+    )
+
+
+def _dec_ReadTaskStateAnsRunOriginEndHookOf(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOriginEndHookOf:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOriginEndHookOf')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsRunOriginEndHookOf.run')
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'ReadTaskStateAnsRunOriginEndHookOf.run')
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'ReadTaskStateAnsRunOriginEndHookOf.step')
+    return ReadTaskStateAnsRunOriginEndHookOf(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_ReadTaskStateAnsRunOrigin(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRunOrigin:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsRunOrigin')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadTaskStateAnsRunOrigin.kind')
+    if tag_val == 'sent_by_caller':
+        return _dec_ReadTaskStateAnsRunOriginSentByCaller(obj, dec)
+    elif tag_val == 'scheduled_fire':
+        return _dec_ReadTaskStateAnsRunOriginScheduledFire(obj, dec)
+    elif tag_val == 'sent_by_run':
+        return _dec_ReadTaskStateAnsRunOriginSentByRun(obj, dec)
+    elif tag_val == 'rerun_of':
+        return _dec_ReadTaskStateAnsRunOriginRerunOf(obj, dec)
+    elif tag_val == 'end_hook_of':
+        return _dec_ReadTaskStateAnsRunOriginEndHookOf(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadTaskStateAnsRunOrigin')
 
 
 def _dec_ReadTaskStateAnsRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsRun:
@@ -20994,35 +22299,11 @@ def _dec_ReadTaskStateAnsRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsR
     if 'origin' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsRun.origin')
     raw_v = obj['origin']
-    f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION',), 'ReadTaskStateAnsRun.origin'))
+    f_origin = _dec_ReadTaskStateAnsRunOrigin(raw_v, dec)
     if 'invocation' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsRun.invocation')
     raw_v = obj['invocation']
     f_invocation = cast('Literal[\'QUEUED\', \'INLINE\', \'DATABASE_STEP\']', dec.expect_choice(raw_v, ('QUEUED', 'INLINE', 'DATABASE_STEP',), 'ReadTaskStateAnsRun.invocation'))
-    raw_v = obj.get('workflow_run_id')
-    f_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadTaskStateAnsRun.workflow_run_id')
-    raw_v = obj.get('step_seq')
-    f_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'ReadTaskStateAnsRun.step_seq')
-    raw_v = obj.get('hook_index')
-    f_hook_index = None if raw_v is None else dec.expect_int(raw_v, 'ReadTaskStateAnsRun.hook_index')
-    raw_v = obj.get('sent_by_workflow_run_id')
-    f_sent_by_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadTaskStateAnsRun.sent_by_workflow_run_id')
-    raw_v = obj.get('sent_by_step_seq')
-    f_sent_by_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'ReadTaskStateAnsRun.sent_by_step_seq')
-    raw_v = obj.get('schedule_name')
-    f_schedule_name = None if raw_v is None else dec.expect_str(raw_v, 'ReadTaskStateAnsRun.schedule_name')
-    raw_v = obj.get('fire_time')
-    f_fire_time = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'ReadTaskStateAnsRun.fire_time')
-    raw_v = obj.get('fired_by')
-    f_fired_by = None if raw_v is None else cast('Literal[\'SCHEDULER\', \'FIRE_SLOT_COMMAND\']', dec.expect_choice(raw_v, ('SCHEDULER', 'FIRE_SLOT_COMMAND',), 'ReadTaskStateAnsRun.fired_by'))
-    raw_v = obj.get('fire_command_id')
-    f_fire_command_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadTaskStateAnsRun.fire_command_id')
-    raw_v = obj.get('skipped_before')
-    f_skipped_before = None if raw_v is None else dec.expect_int(raw_v, 'ReadTaskStateAnsRun.skipped_before')
-    raw_v = obj.get('rerun_of_task_run_id')
-    f_rerun_of_task_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadTaskStateAnsRun.rerun_of_task_run_id')
-    raw_v = obj.get('rerun_root_task_run_id')
-    f_rerun_root_task_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadTaskStateAnsRun.rerun_root_task_run_id')
     raw_v = obj.get('trace_id')
     f_trace_id = None if raw_v is None else dec.expect_str(raw_v, 'ReadTaskStateAnsRun.trace_id')
     if 'sent_at' not in obj:
@@ -21047,18 +22328,6 @@ def _dec_ReadTaskStateAnsRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsR
         max_attempts=f_max_attempts,
         origin=f_origin,
         invocation=f_invocation,
-        workflow_run_id=f_workflow_run_id,
-        step_seq=f_step_seq,
-        hook_index=f_hook_index,
-        sent_by_workflow_run_id=f_sent_by_workflow_run_id,
-        sent_by_step_seq=f_sent_by_step_seq,
-        schedule_name=f_schedule_name,
-        fire_time=f_fire_time,
-        fired_by=f_fired_by,
-        fire_command_id=f_fire_command_id,
-        skipped_before=f_skipped_before,
-        rerun_of_task_run_id=f_rerun_of_task_run_id,
-        rerun_root_task_run_id=f_rerun_root_task_run_id,
         trace_id=f_trace_id,
         sent_at=f_sent_at,
         due_at=f_due_at,
@@ -21235,6 +22504,64 @@ def _dec_ReadTaskStateAnsStateEndedEndResultDecoded(raw: object, dec: WireDecode
     )
 
 
+def _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun.id')
+    return ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun.id')
+    return ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule.id')
+    return ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall.id')
+    return ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndResultErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndResultErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadTaskStateAnsStateEndedEndResultErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadTaskStateAnsStateEndedEndResultErasedErasedRoot')
+
+
 def _dec_ReadTaskStateAnsStateEndedEndResultErasedErased(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndResultErasedErased:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndResultErasedErased')
     if 'role' not in obj:
@@ -21244,7 +22571,7 @@ def _dec_ReadTaskStateAnsStateEndedEndResultErasedErased(raw: object, dec: WireD
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndResultErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndResultErasedErased.root')
+    f_root = _dec_ReadTaskStateAnsStateEndedEndResultErasedErasedRoot(raw_v, dec)
     return ReadTaskStateAnsStateEndedEndResultErasedErased(
         role=f_role,
         root=f_root,
@@ -21283,6 +22610,64 @@ def _dec_ReadTaskStateAnsStateEndedEndErrorDataDecoded(raw: object, dec: WireDec
     )
 
 
+def _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun.id')
+    return ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun.id')
+    return ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule.id')
+    return ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall.id')
+    return ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot')
+
+
 def _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErased(raw: object, dec: WireDecoder) -> ReadTaskStateAnsStateEndedEndErrorDataErasedErased:
     obj = dec.expect_dict(raw, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErased')
     if 'role' not in obj:
@@ -21292,7 +22677,7 @@ def _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErased(raw: object, dec: Wi
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEndErrorDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadTaskStateAnsStateEndedEndErrorDataErasedErased.root')
+    f_root = _dec_ReadTaskStateAnsStateEndedEndErrorDataErasedErasedRoot(raw_v, dec)
     return ReadTaskStateAnsStateEndedEndErrorDataErasedErased(
         role=f_role,
         root=f_root,
@@ -21329,7 +22714,7 @@ def _dec_ReadTaskStateAnsStateEndedEnd(raw: object, dec: WireDecoder) -> ReadTas
     if 'origin' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEnd.origin')
     raw_v = obj['origin']
-    f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION',), 'ReadTaskStateAnsStateEndedEnd.origin'))
+    f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\', \'SENT_BY_TASK_RUN\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION', 'SENT_BY_TASK_RUN',), 'ReadTaskStateAnsStateEndedEnd.origin'))
     if 'outcome' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEnd.outcome')
     raw_v = obj['outcome']
@@ -21337,7 +22722,7 @@ def _dec_ReadTaskStateAnsStateEndedEnd(raw: object, dec: WireDecoder) -> ReadTas
     if 'ended_by' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEnd.ended_by')
     raw_v = obj['ended_by']
-    f_ended_by = cast('Literal[\'WORKER\', \'RECOVERY\', \'TASK_RUN_CANCEL\', \'WORKFLOW_RUN_ENDING\', \'DEADLINE_EXPIRY\', \'STOPPED_BY_WORKFLOW_CODE\', \'TASK_RUN_CANCEL_BY_RUN\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY', 'TASK_RUN_CANCEL', 'WORKFLOW_RUN_ENDING', 'DEADLINE_EXPIRY', 'STOPPED_BY_WORKFLOW_CODE', 'TASK_RUN_CANCEL_BY_RUN', 'REFUSED_BY_RUN_LIMIT',), 'ReadTaskStateAnsStateEndedEnd.ended_by'))
+    f_ended_by = cast('Literal[\'WORKER\', \'RECOVERY\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY',), 'ReadTaskStateAnsStateEndedEnd.ended_by'))
     if 'ended_at' not in obj:
         raise WireDecodeError(f'missing member ReadTaskStateAnsStateEndedEnd.ended_at')
     raw_v = obj['ended_at']
@@ -21442,6 +22827,114 @@ def _enc_ReadWorkflowStateReq(val: ReadWorkflowStateReq, enc: WireEncoder) -> di
     return obj
 
 
+def _dec_ReadWorkflowStateAnsRunOriginSentByCaller(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunOriginSentByCaller:
+    _ = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunOriginSentByCaller')
+    return ReadWorkflowStateAnsRunOriginSentByCaller()
+
+
+def _dec_ReadWorkflowStateAnsRunOriginScheduledFire(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunOriginScheduledFire:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunOriginScheduledFire')
+    if 'schedule' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginScheduledFire.schedule')
+    raw_v = obj['schedule']
+    f_schedule = dec.expect_str(raw_v, 'ReadWorkflowStateAnsRunOriginScheduledFire.schedule')
+    if 'fire_time' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginScheduledFire.fire_time')
+    raw_v = obj['fire_time']
+    f_fire_time = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsRunOriginScheduledFire.fire_time')
+    return ReadWorkflowStateAnsRunOriginScheduledFire(
+        schedule=f_schedule,
+        fire_time=f_fire_time,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunOriginSentByRunRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunOriginSentByRunRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunOriginSentByRunRun')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginSentByRunRun.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'ReadWorkflowStateAnsRunOriginSentByRunRun.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginSentByRunRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRunOriginSentByRunRun.id')
+    return ReadWorkflowStateAnsRunOriginSentByRunRun(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunOriginSentByRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunOriginSentByRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunOriginSentByRun')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginSentByRun.run')
+    raw_v = obj['run']
+    f_run = _dec_ReadWorkflowStateAnsRunOriginSentByRunRun(raw_v, dec)
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsRunOriginSentByRun.step')
+    return ReadWorkflowStateAnsRunOriginSentByRun(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunOriginRerunOfSource(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunOriginRerunOfSource:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunOriginRerunOfSource')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginRerunOfSource.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'ReadWorkflowStateAnsRunOriginRerunOfSource.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginRerunOfSource.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRunOriginRerunOfSource.id')
+    return ReadWorkflowStateAnsRunOriginRerunOfSource(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunOriginRerunOf(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunOriginRerunOf:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunOriginRerunOf')
+    if 'source' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginRerunOf.source')
+    raw_v = obj['source']
+    f_source = _dec_ReadWorkflowStateAnsRunOriginRerunOfSource(raw_v, dec)
+    return ReadWorkflowStateAnsRunOriginRerunOf(
+        source=f_source,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunOriginEndHookOf(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunOriginEndHookOf:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunOriginEndHookOf')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunOriginEndHookOf.run')
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRunOriginEndHookOf.run')
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsRunOriginEndHookOf.step')
+    return ReadWorkflowStateAnsRunOriginEndHookOf(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunOrigin(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunOrigin:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunOrigin')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsRunOrigin.kind')
+    if tag_val == 'sent_by_caller':
+        return _dec_ReadWorkflowStateAnsRunOriginSentByCaller(obj, dec)
+    elif tag_val == 'scheduled_fire':
+        return _dec_ReadWorkflowStateAnsRunOriginScheduledFire(obj, dec)
+    elif tag_val == 'sent_by_run':
+        return _dec_ReadWorkflowStateAnsRunOriginSentByRun(obj, dec)
+    elif tag_val == 'rerun_of':
+        return _dec_ReadWorkflowStateAnsRunOriginRerunOf(obj, dec)
+    elif tag_val == 'end_hook_of':
+        return _dec_ReadWorkflowStateAnsRunOriginEndHookOf(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsRunOrigin')
+
+
 def _dec_ReadWorkflowStateAnsRunIdempotencyKeyDecoded(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunIdempotencyKeyDecoded:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunIdempotencyKeyDecoded')
     if 'text' not in obj:
@@ -21453,6 +22946,64 @@ def _dec_ReadWorkflowStateAnsRunIdempotencyKeyDecoded(raw: object, dec: WireDeco
     )
 
 
+def _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    return ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    return ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule.id')
+    return ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    return ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot')
+
+
 def _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsRunIdempotencyKeyErasedErased:
     obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErased')
     if 'role' not in obj:
@@ -21462,7 +23013,7 @@ def _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErased(raw: object, dec: Wir
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadWorkflowStateAnsRunIdempotencyKeyErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRunIdempotencyKeyErasedErased.root')
+    f_root = _dec_ReadWorkflowStateAnsRunIdempotencyKeyErasedErasedRoot(raw_v, dec)
     return ReadWorkflowStateAnsRunIdempotencyKeyErasedErased(
         role=f_role,
         root=f_root,
@@ -21526,10 +23077,6 @@ def _dec_ReadWorkflowStateAnsRun(raw: object, dec: WireDecoder) -> ReadWorkflowS
         raise WireDecodeError(f'missing member ReadWorkflowStateAnsRun.root_workflow_run_id')
     raw_v = obj['root_workflow_run_id']
     f_root_workflow_run_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRun.root_workflow_run_id')
-    raw_v = obj.get('parent_workflow_run_id')
-    f_parent_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRun.parent_workflow_run_id')
-    raw_v = obj.get('parent_step_seq')
-    f_parent_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.parent_step_seq')
     if 'workflow_name' not in obj:
         raise WireDecodeError(f'missing member ReadWorkflowStateAnsRun.workflow_name')
     raw_v = obj['workflow_name']
@@ -21545,25 +23092,7 @@ def _dec_ReadWorkflowStateAnsRun(raw: object, dec: WireDecoder) -> ReadWorkflowS
     if 'origin' not in obj:
         raise WireDecodeError(f'missing member ReadWorkflowStateAnsRun.origin')
     raw_v = obj['origin']
-    f_origin = cast('Literal[\'CALLER_START\', \'SCHEDULE_FIRE\', \'CHILD_START\', \'RERUN\', \'DURABLE_START\', \'END_HOOK\']', dec.expect_choice(raw_v, ('CALLER_START', 'SCHEDULE_FIRE', 'CHILD_START', 'RERUN', 'DURABLE_START', 'END_HOOK',), 'ReadWorkflowStateAnsRun.origin'))
-    raw_v = obj.get('schedule_name')
-    f_schedule_name = None if raw_v is None else dec.expect_str(raw_v, 'ReadWorkflowStateAnsRun.schedule_name')
-    raw_v = obj.get('fire_time')
-    f_fire_time = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsRun.fire_time')
-    raw_v = obj.get('fired_by')
-    f_fired_by = None if raw_v is None else cast('Literal[\'SCHEDULER\', \'FIRE_SLOT_COMMAND\']', dec.expect_choice(raw_v, ('SCHEDULER', 'FIRE_SLOT_COMMAND',), 'ReadWorkflowStateAnsRun.fired_by'))
-    raw_v = obj.get('skipped_before')
-    f_skipped_before = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.skipped_before')
-    raw_v = obj.get('rerun_of_workflow_run_id')
-    f_rerun_of_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRun.rerun_of_workflow_run_id')
-    raw_v = obj.get('started_by_workflow_run_id')
-    f_started_by_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRun.started_by_workflow_run_id')
-    raw_v = obj.get('started_by_step_seq')
-    f_started_by_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.started_by_step_seq')
-    raw_v = obj.get('hook_of_workflow_run_id')
-    f_hook_of_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsRun.hook_of_workflow_run_id')
-    raw_v = obj.get('hook_of_step_seq')
-    f_hook_of_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'ReadWorkflowStateAnsRun.hook_of_step_seq')
+    f_origin = _dec_ReadWorkflowStateAnsRunOrigin(raw_v, dec)
     raw_v = obj.get('idempotency_key')
     f_idempotency_key = None if raw_v is None else _dec_ReadWorkflowStateAnsRunIdempotencyKey(raw_v, dec)
     if 'depth' not in obj:
@@ -21649,21 +23178,10 @@ def _dec_ReadWorkflowStateAnsRun(raw: object, dec: WireDecoder) -> ReadWorkflowS
     return ReadWorkflowStateAnsRun(
         workflow_run_id=f_workflow_run_id,
         root_workflow_run_id=f_root_workflow_run_id,
-        parent_workflow_run_id=f_parent_workflow_run_id,
-        parent_step_seq=f_parent_step_seq,
         workflow_name=f_workflow_name,
         version=f_version,
         form=f_form,
         origin=f_origin,
-        schedule_name=f_schedule_name,
-        fire_time=f_fire_time,
-        fired_by=f_fired_by,
-        skipped_before=f_skipped_before,
-        rerun_of_workflow_run_id=f_rerun_of_workflow_run_id,
-        started_by_workflow_run_id=f_started_by_workflow_run_id,
-        started_by_step_seq=f_started_by_step_seq,
-        hook_of_workflow_run_id=f_hook_of_workflow_run_id,
-        hook_of_step_seq=f_hook_of_step_seq,
         idempotency_key=f_idempotency_key,
         depth=f_depth,
         state=f_state,
@@ -21733,261 +23251,466 @@ def _dec_ReadWorkflowStateAnsLiveWakeUp(raw: object, dec: WireDecoder) -> ReadWo
     )
 
 
-def _dec_ReadWorkflowStateAnsResultOrErrorDecoded(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsResultOrErrorDecoded:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsResultOrErrorDecoded')
+def _dec_ReadWorkflowStateAnsEndCompletedValueDecoded(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueDecoded:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueDecoded')
     if 'value' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsResultOrErrorDecoded.value')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompletedValueDecoded.value')
     raw_v = obj['value']
-    f_value = dec.expect_slot(raw_v, 'ReadWorkflowStateAnsResultOrErrorDecoded.value')
-    return ReadWorkflowStateAnsResultOrErrorDecoded(
+    f_value = dec.expect_slot(raw_v, 'ReadWorkflowStateAnsEndCompletedValueDecoded.value')
+    return ReadWorkflowStateAnsEndCompletedValueDecoded(
         value=f_value,
     )
 
 
-def _dec_ReadWorkflowStateAnsResultOrErrorErasedErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsResultOrErrorErasedErased:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsResultOrErrorErasedErased')
+def _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun.id')
+    return ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun.id')
+    return ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule.id')
+    return ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall.id')
+    return ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot')
+
+
+def _dec_ReadWorkflowStateAnsEndCompletedValueErasedErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueErasedErased:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueErasedErased')
     if 'role' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsResultOrErrorErasedErased.role')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompletedValueErasedErased.role')
     raw_v = obj['role']
-    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'ReadWorkflowStateAnsResultOrErrorErasedErased.role'))
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'ReadWorkflowStateAnsEndCompletedValueErasedErased.role'))
     if 'root' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsResultOrErrorErasedErased.root')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompletedValueErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsResultOrErrorErasedErased.root')
-    return ReadWorkflowStateAnsResultOrErrorErasedErased(
+    f_root = _dec_ReadWorkflowStateAnsEndCompletedValueErasedErasedRoot(raw_v, dec)
+    return ReadWorkflowStateAnsEndCompletedValueErasedErased(
         role=f_role,
         root=f_root,
     )
 
 
-def _dec_ReadWorkflowStateAnsResultOrErrorErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsResultOrErrorErased:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsResultOrErrorErased')
+def _dec_ReadWorkflowStateAnsEndCompletedValueErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValueErased:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValueErased')
     if 'erased' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsResultOrErrorErased.erased')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompletedValueErased.erased')
     raw_v = obj['erased']
-    f_erased = _dec_ReadWorkflowStateAnsResultOrErrorErasedErased(raw_v, dec)
-    return ReadWorkflowStateAnsResultOrErrorErased(
+    f_erased = _dec_ReadWorkflowStateAnsEndCompletedValueErasedErased(raw_v, dec)
+    return ReadWorkflowStateAnsEndCompletedValueErased(
         erased=f_erased,
     )
 
 
-def _dec_ReadWorkflowStateAnsResultOrError(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsResultOrError:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsResultOrError')
-    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsResultOrError.kind')
+def _dec_ReadWorkflowStateAnsEndCompletedValue(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompletedValue:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompletedValue')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsEndCompletedValue.kind')
     if tag_val == 'decoded':
-        return _dec_ReadWorkflowStateAnsResultOrErrorDecoded(obj, dec)
+        return _dec_ReadWorkflowStateAnsEndCompletedValueDecoded(obj, dec)
     elif tag_val == 'erased':
-        return _dec_ReadWorkflowStateAnsResultOrErrorErased(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsResultOrError')
+        return _dec_ReadWorkflowStateAnsEndCompletedValueErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndCompletedValue')
 
 
-def _dec_ReadWorkflowStateAnsFailureCauseDeclaredErrorError(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureCauseDeclaredErrorError:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureCauseDeclaredErrorError')
-    if 'code' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureCauseDeclaredErrorError.code')
-    raw_v = obj['code']
-    f_code = dec.expect_str(raw_v, 'ReadWorkflowStateAnsFailureCauseDeclaredErrorError.code')
-    return ReadWorkflowStateAnsFailureCauseDeclaredErrorError(
-        code=f_code,
+def _dec_ReadWorkflowStateAnsEndCompleted(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCompleted:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCompleted')
+    raw_v = obj.get('value')
+    f_value = None if raw_v is None else _dec_ReadWorkflowStateAnsEndCompletedValue(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCompleted.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndCompleted.ended_at')
+    return ReadWorkflowStateAnsEndCompleted(
+        value=f_value,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_ReadWorkflowStateAnsFailureCauseDeclaredError(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureCauseDeclaredError:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureCauseDeclaredError')
-    if 'error' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureCauseDeclaredError.error')
-    raw_v = obj['error']
-    f_error = _dec_ReadWorkflowStateAnsFailureCauseDeclaredErrorError(raw_v, dec)
-    return ReadWorkflowStateAnsFailureCauseDeclaredError(
-        error=f_error,
-    )
-
-
-def _dec_ReadWorkflowStateAnsFailureCauseBuiltIn(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureCauseBuiltIn:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureCauseBuiltIn')
-    if 'code' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureCauseBuiltIn.code')
-    raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'ReadWorkflowStateAnsFailureCauseBuiltIn.code'))
-    return ReadWorkflowStateAnsFailureCauseBuiltIn(
-        code=f_code,
-    )
-
-
-def _dec_ReadWorkflowStateAnsFailureCauseFailedByOperator(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureCauseFailedByOperator:
-    _ = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureCauseFailedByOperator')
-    return ReadWorkflowStateAnsFailureCauseFailedByOperator()
-
-
-def _dec_ReadWorkflowStateAnsFailureCauseFailedByRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureCauseFailedByRun:
-    _ = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureCauseFailedByRun')
-    return ReadWorkflowStateAnsFailureCauseFailedByRun()
-
-
-def _dec_ReadWorkflowStateAnsFailureCauseEndJoinNotMet(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureCauseEndJoinNotMet:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureCauseEndJoinNotMet')
-    if 'not_completed' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureCauseEndJoinNotMet.not_completed')
-    raw_v = obj['not_completed']
-    f_not_completed = tuple(dec.expect_str(item_0, 'ReadWorkflowStateAnsFailureCauseEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'ReadWorkflowStateAnsFailureCauseEndJoinNotMet.not_completed'))
-    if 'total' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureCauseEndJoinNotMet.total')
-    raw_v = obj['total']
-    f_total = dec.expect_int(raw_v, 'ReadWorkflowStateAnsFailureCauseEndJoinNotMet.total')
-    return ReadWorkflowStateAnsFailureCauseEndJoinNotMet(
-        not_completed=f_not_completed,
-        total=f_total,
-    )
-
-
-def _dec_ReadWorkflowStateAnsFailureCause(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureCause:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureCause')
-    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsFailureCause.kind')
-    if tag_val == 'declared_error':
-        return _dec_ReadWorkflowStateAnsFailureCauseDeclaredError(obj, dec)
-    elif tag_val == 'built_in':
-        return _dec_ReadWorkflowStateAnsFailureCauseBuiltIn(obj, dec)
-    elif tag_val == 'failed_by_operator':
-        return _dec_ReadWorkflowStateAnsFailureCauseFailedByOperator(obj, dec)
-    elif tag_val == 'failed_by_run':
-        return _dec_ReadWorkflowStateAnsFailureCauseFailedByRun(obj, dec)
-    elif tag_val == 'end_join_not_met':
-        return _dec_ReadWorkflowStateAnsFailureCauseEndJoinNotMet(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsFailureCause')
-
-
-def _dec_ReadWorkflowStateAnsFailureDataDecoded(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureDataDecoded:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureDataDecoded')
+def _dec_ReadWorkflowStateAnsEndFailedDataDecoded(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataDecoded:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataDecoded')
     if 'value' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureDataDecoded.value')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailedDataDecoded.value')
     raw_v = obj['value']
-    f_value = dec.expect_slot(raw_v, 'ReadWorkflowStateAnsFailureDataDecoded.value')
-    return ReadWorkflowStateAnsFailureDataDecoded(
+    f_value = dec.expect_slot(raw_v, 'ReadWorkflowStateAnsEndFailedDataDecoded.value')
+    return ReadWorkflowStateAnsEndFailedDataDecoded(
         value=f_value,
     )
 
 
-def _dec_ReadWorkflowStateAnsFailureDataErasedErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureDataErasedErased:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureDataErasedErased')
+def _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun.id')
+    return ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun.id')
+    return ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule.id')
+    return ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall.id')
+    return ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsEndFailedDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndFailedDataErasedErasedRoot')
+
+
+def _dec_ReadWorkflowStateAnsEndFailedDataErasedErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataErasedErased:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataErasedErased')
     if 'role' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureDataErasedErased.role')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailedDataErasedErased.role')
     raw_v = obj['role']
-    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'ReadWorkflowStateAnsFailureDataErasedErased.role'))
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'ReadWorkflowStateAnsEndFailedDataErasedErased.role'))
     if 'root' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureDataErasedErased.root')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailedDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsFailureDataErasedErased.root')
-    return ReadWorkflowStateAnsFailureDataErasedErased(
+    f_root = _dec_ReadWorkflowStateAnsEndFailedDataErasedErasedRoot(raw_v, dec)
+    return ReadWorkflowStateAnsEndFailedDataErasedErased(
         role=f_role,
         root=f_root,
     )
 
 
-def _dec_ReadWorkflowStateAnsFailureDataErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureDataErased:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureDataErased')
+def _dec_ReadWorkflowStateAnsEndFailedDataErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedDataErased:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedDataErased')
     if 'erased' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailureDataErased.erased')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailedDataErased.erased')
     raw_v = obj['erased']
-    f_erased = _dec_ReadWorkflowStateAnsFailureDataErasedErased(raw_v, dec)
-    return ReadWorkflowStateAnsFailureDataErased(
+    f_erased = _dec_ReadWorkflowStateAnsEndFailedDataErasedErased(raw_v, dec)
+    return ReadWorkflowStateAnsEndFailedDataErased(
         erased=f_erased,
     )
 
 
-def _dec_ReadWorkflowStateAnsFailureData(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailureData:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailureData')
-    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsFailureData.kind')
+def _dec_ReadWorkflowStateAnsEndFailedData(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailedData:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailedData')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsEndFailedData.kind')
     if tag_val == 'decoded':
-        return _dec_ReadWorkflowStateAnsFailureDataDecoded(obj, dec)
+        return _dec_ReadWorkflowStateAnsEndFailedDataDecoded(obj, dec)
     elif tag_val == 'erased':
-        return _dec_ReadWorkflowStateAnsFailureDataErased(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsFailureData')
+        return _dec_ReadWorkflowStateAnsEndFailedDataErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndFailedData')
 
 
-def _dec_ReadWorkflowStateAnsFailure(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsFailure:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsFailure')
+def _dec_ReadWorkflowStateAnsEndFailed(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndFailed:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndFailed')
     if 'code' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailure.code')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailed.code')
     raw_v = obj['code']
-    f_code = dec.expect_str(raw_v, 'ReadWorkflowStateAnsFailure.code')
-    if 'cause' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsFailure.cause')
-    raw_v = obj['cause']
-    f_cause = _dec_ReadWorkflowStateAnsFailureCause(raw_v, dec)
+    f_code = dec.expect_str(raw_v, 'ReadWorkflowStateAnsEndFailed.code')
     raw_v = obj.get('message')
-    f_message = None if raw_v is None else dec.expect_str(raw_v, 'ReadWorkflowStateAnsFailure.message')
+    f_message = None if raw_v is None else dec.expect_str(raw_v, 'ReadWorkflowStateAnsEndFailed.message')
     raw_v = obj.get('data')
-    f_data = None if raw_v is None else _dec_ReadWorkflowStateAnsFailureData(raw_v, dec)
-    return ReadWorkflowStateAnsFailure(
+    f_data = None if raw_v is None else _dec_ReadWorkflowStateAnsEndFailedData(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndFailed.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndFailed.ended_at')
+    return ReadWorkflowStateAnsEndFailed(
         code=f_code,
-        cause=f_cause,
         message=f_message,
         data=f_data,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_ReadWorkflowStateAnsEndCauseNoCause(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCauseNoCause:
-    _ = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCauseNoCause')
-    return ReadWorkflowStateAnsEndCauseNoCause()
-
-
-def _dec_ReadWorkflowStateAnsEndCauseStoredError(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCauseStoredError:
-    _ = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCauseStoredError')
-    return ReadWorkflowStateAnsEndCauseStoredError()
-
-
-def _dec_ReadWorkflowStateAnsEndCauseFailedByCommand(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCauseFailedByCommand:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCauseFailedByCommand')
-    if 'issuer' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCauseFailedByCommand.issuer')
-    raw_v = obj['issuer']
-    f_issuer = cast('Literal[\'OPERATOR\', \'RUN\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN',), 'ReadWorkflowStateAnsEndCauseFailedByCommand.issuer'))
-    if 'reason' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCauseFailedByCommand.reason')
-    raw_v = obj['reason']
-    f_reason = dec.expect_str(raw_v, 'ReadWorkflowStateAnsEndCauseFailedByCommand.reason')
-    return ReadWorkflowStateAnsEndCauseFailedByCommand(
-        issuer=f_issuer,
-        reason=f_reason,
+def _dec_ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn')
+    if 'code' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn.code')
+    raw_v = obj['code']
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn.code'))
+    return ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn(
+        code=f_code,
     )
 
 
-def _dec_ReadWorkflowStateAnsEndCauseCancel(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCauseCancel:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCauseCancel')
+def _dec_ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause')
     if 'cause' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCauseCancel.cause')
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause.cause')
     raw_v = obj['cause']
-    f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'ReadWorkflowStateAnsEndCauseCancel.cause'))
-    return ReadWorkflowStateAnsEndCauseCancel(
+    f_cause = cast('Literal[\'FAILED_BY_OPERATOR\', \'FAILED_BY_RUN\', \'END_JOIN_NOT_MET\']', dec.expect_choice(raw_v, ('FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET',), 'ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause.cause'))
+    return ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause(
         cause=f_cause,
     )
 
 
-def _dec_ReadWorkflowStateAnsEndCauseDeadline(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCauseDeadline:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCauseDeadline')
-    if 'cause' not in obj:
-        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCauseDeadline.cause')
-    raw_v = obj['cause']
-    f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'ReadWorkflowStateAnsEndCauseDeadline.cause'))
-    return ReadWorkflowStateAnsEndCauseDeadline(
-        cause=f_cause,
+def _dec_ReadWorkflowStateAnsEndSystemFailureCode(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndSystemFailureCode:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndSystemFailureCode')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsEndSystemFailureCode.kind')
+    if tag_val == 'built_in':
+        return _dec_ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn(obj, dec)
+    elif tag_val == 'workflow_failure_cause':
+        return _dec_ReadWorkflowStateAnsEndSystemFailureCodeWorkflowFailureCause(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndSystemFailureCode')
+
+
+def _dec_ReadWorkflowStateAnsEndSystemFailure(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndSystemFailure:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndSystemFailure')
+    if 'code' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndSystemFailure.code')
+    raw_v = obj['code']
+    f_code = _dec_ReadWorkflowStateAnsEndSystemFailureCode(raw_v, dec)
+    raw_v = obj.get('message')
+    f_message = None if raw_v is None else dec.expect_str(raw_v, 'ReadWorkflowStateAnsEndSystemFailure.message')
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndSystemFailure.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndSystemFailure.ended_at')
+    return ReadWorkflowStateAnsEndSystemFailure(
+        code=f_code,
+        message=f_message,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_ReadWorkflowStateAnsEndCause(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCause:
-    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCause')
-    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsEndCause.kind')
-    if tag_val == 'no_cause':
-        return _dec_ReadWorkflowStateAnsEndCauseNoCause(obj, dec)
-    elif tag_val == 'stored_error':
-        return _dec_ReadWorkflowStateAnsEndCauseStoredError(obj, dec)
-    elif tag_val == 'failed_by_command':
-        return _dec_ReadWorkflowStateAnsEndCauseFailedByCommand(obj, dec)
-    elif tag_val == 'cancel':
-        return _dec_ReadWorkflowStateAnsEndCauseCancel(obj, dec)
-    elif tag_val == 'deadline':
-        return _dec_ReadWorkflowStateAnsEndCauseDeadline(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndCause')
+def _dec_ReadWorkflowStateAnsEndCancelled(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndCancelled:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndCancelled')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCancelled.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'ReadWorkflowStateAnsEndCancelled.cause'))
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndCancelled.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndCancelled.ended_at')
+    return ReadWorkflowStateAnsEndCancelled(
+        cause=f_cause,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndDeadlinePassed(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndDeadlinePassed:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndDeadlinePassed')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndDeadlinePassed.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'ReadWorkflowStateAnsEndDeadlinePassed.cause'))
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndDeadlinePassed.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndDeadlinePassed.ended_at')
+    return ReadWorkflowStateAnsEndDeadlinePassed(
+        cause=f_cause,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndEndJoinNotMet(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMet:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMet')
+    if 'not_completed' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMet.not_completed')
+    raw_v = obj['not_completed']
+    f_not_completed = tuple(dec.expect_str(item_0, 'ReadWorkflowStateAnsEndEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMet.not_completed'))
+    if 'total' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMet.total')
+    raw_v = obj['total']
+    f_total = dec.expect_int(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMet.total')
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMet.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMet.ended_at')
+    return ReadWorkflowStateAnsEndEndJoinNotMet(
+        not_completed=f_not_completed,
+        total=f_total,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun.id')
+    return ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    return ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule.id')
+    return ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall.id')
+    return ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot')
+
+
+def _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMetErasedErased:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErased')
+    if 'role' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMetErasedErased.role')
+    raw_v = obj['role']
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'ReadWorkflowStateAnsEndEndJoinNotMetErasedErased.role'))
+    if 'root' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMetErasedErased.root')
+    raw_v = obj['root']
+    f_root = _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRoot(raw_v, dec)
+    return ReadWorkflowStateAnsEndEndJoinNotMetErasedErased(
+        role=f_role,
+        root=f_root,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEndEndJoinNotMetErased(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEndEndJoinNotMetErased:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEndEndJoinNotMetErased')
+    if 'erased' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMetErased.erased')
+    raw_v = obj['erased']
+    f_erased = _dec_ReadWorkflowStateAnsEndEndJoinNotMetErasedErased(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member ReadWorkflowStateAnsEndEndJoinNotMetErased.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'ReadWorkflowStateAnsEndEndJoinNotMetErased.ended_at')
+    return ReadWorkflowStateAnsEndEndJoinNotMetErased(
+        erased=f_erased,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_ReadWorkflowStateAnsEnd(raw: object, dec: WireDecoder) -> ReadWorkflowStateAnsEnd:
+    obj = dec.expect_dict(raw, 'ReadWorkflowStateAnsEnd')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadWorkflowStateAnsEnd.kind')
+    if tag_val == 'completed':
+        return _dec_ReadWorkflowStateAnsEndCompleted(obj, dec)
+    elif tag_val == 'failed':
+        return _dec_ReadWorkflowStateAnsEndFailed(obj, dec)
+    elif tag_val == 'system_failure':
+        return _dec_ReadWorkflowStateAnsEndSystemFailure(obj, dec)
+    elif tag_val == 'cancelled':
+        return _dec_ReadWorkflowStateAnsEndCancelled(obj, dec)
+    elif tag_val == 'deadline_passed':
+        return _dec_ReadWorkflowStateAnsEndDeadlinePassed(obj, dec)
+    elif tag_val == 'end_join_not_met':
+        return _dec_ReadWorkflowStateAnsEndEndJoinNotMet(obj, dec)
+    elif tag_val == 'end_join_not_met_erased':
+        return _dec_ReadWorkflowStateAnsEndEndJoinNotMetErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadWorkflowStateAnsEnd')
 
 
 def _dec_ReadWorkflowStateAns(raw: object, dec: WireDecoder) -> ReadWorkflowStateAns:
@@ -21998,18 +23721,12 @@ def _dec_ReadWorkflowStateAns(raw: object, dec: WireDecoder) -> ReadWorkflowStat
     f_run = _dec_ReadWorkflowStateAnsRun(raw_v, dec)
     raw_v = obj.get('live_wake_up')
     f_live_wake_up = None if raw_v is None else _dec_ReadWorkflowStateAnsLiveWakeUp(raw_v, dec)
-    raw_v = obj.get('result_or_error')
-    f_result_or_error = None if raw_v is None else _dec_ReadWorkflowStateAnsResultOrError(raw_v, dec)
-    raw_v = obj.get('failure')
-    f_failure = None if raw_v is None else _dec_ReadWorkflowStateAnsFailure(raw_v, dec)
-    raw_v = obj.get('end_cause')
-    f_end_cause = None if raw_v is None else _dec_ReadWorkflowStateAnsEndCause(raw_v, dec)
+    raw_v = obj.get('end')
+    f_end = None if raw_v is None else _dec_ReadWorkflowStateAnsEnd(raw_v, dec)
     return ReadWorkflowStateAns(
         run=f_run,
         live_wake_up=f_live_wake_up,
-        result_or_error=f_result_or_error,
-        failure=f_failure,
-        end_cause=f_end_cause,
+        end=f_end,
     )
 
 
@@ -22250,6 +23967,64 @@ def _dec_ReadAttemptsAnsAttemptsItemErrorDataDecoded(raw: object, dec: WireDecod
     )
 
 
+def _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun.id')
+    return ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun.id')
+    return ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule.id')
+    return ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall.id')
+    return ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot')
+
+
 def _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErased(raw: object, dec: WireDecoder) -> ReadAttemptsAnsAttemptsItemErrorDataErasedErased:
     obj = dec.expect_dict(raw, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErased')
     if 'role' not in obj:
@@ -22259,7 +24034,7 @@ def _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErased(raw: object, dec: Wire
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadAttemptsAnsAttemptsItemErrorDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadAttemptsAnsAttemptsItemErrorDataErasedErased.root')
+    f_root = _dec_ReadAttemptsAnsAttemptsItemErrorDataErasedErasedRoot(raw_v, dec)
     return ReadAttemptsAnsAttemptsItemErrorDataErasedErased(
         role=f_role,
         root=f_root,
@@ -22312,7 +24087,7 @@ def _dec_ReadAttemptsAnsAttemptsItem(raw: object, dec: WireDecoder) -> ReadAttem
     raw_v = obj.get('retry_due_at')
     f_retry_due_at = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'ReadAttemptsAnsAttemptsItem.retry_due_at')
     raw_v = obj.get('ended_by')
-    f_ended_by = None if raw_v is None else cast('Literal[\'WORKER\', \'RECOVERY\', \'TASK_RUN_CANCEL\', \'WORKFLOW_RUN_ENDING\', \'DEADLINE_EXPIRY\', \'STOPPED_BY_WORKFLOW_CODE\', \'TASK_RUN_CANCEL_BY_RUN\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY', 'TASK_RUN_CANCEL', 'WORKFLOW_RUN_ENDING', 'DEADLINE_EXPIRY', 'STOPPED_BY_WORKFLOW_CODE', 'TASK_RUN_CANCEL_BY_RUN', 'REFUSED_BY_RUN_LIMIT',), 'ReadAttemptsAnsAttemptsItem.ended_by'))
+    f_ended_by = None if raw_v is None else cast('Literal[\'WORKER\', \'RECOVERY\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY',), 'ReadAttemptsAnsAttemptsItem.ended_by'))
     raw_v = obj.get('ended_how')
     f_ended_how = None if raw_v is None else cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'ReadAttemptsAnsAttemptsItem.ended_how'))
     raw_v = obj.get('exit_kind')
@@ -22393,6 +24168,64 @@ def _dec_ReadStepsAnsItemsItemOutcomeSucceededValueDecoded(raw: object, dec: Wir
     )
 
 
+def _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun.id')
+    return ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun.id')
+    return ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule.id')
+    return ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall.id')
+    return ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot')
+
+
 def _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased')
     if 'role' not in obj:
@@ -22402,7 +24235,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased(raw: object, dec
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased.root')
+    f_root = _dec_ReadStepsAnsItemsItemOutcomeSucceededValueErasedErasedRoot(raw_v, dec)
     return ReadStepsAnsItemsItemOutcomeSucceededValueErasedErased(
         role=f_role,
         root=f_root,
@@ -22452,6 +24285,64 @@ def _dec_ReadStepsAnsItemsItemOutcomeFailedDataDecoded(raw: object, dec: WireDec
     )
 
 
+def _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun.id')
+    return ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun.id')
+    return ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule.id')
+    return ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall.id')
+    return ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot')
+
+
 def _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeFailedDataErasedErased:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErased')
     if 'role' not in obj:
@@ -22461,7 +24352,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErased(raw: object, dec: Wi
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeFailedDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeFailedDataErasedErased.root')
+    f_root = _dec_ReadStepsAnsItemsItemOutcomeFailedDataErasedErasedRoot(raw_v, dec)
     return ReadStepsAnsItemsItemOutcomeFailedDataErasedErased(
         role=f_role,
         root=f_root,
@@ -22517,6 +24408,64 @@ def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadDecoded(raw: object, d
     )
 
 
+def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun.id')
+    return ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun.id')
+    return ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule.id')
+    return ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall.id')
+    return ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot')
+
+
 def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased')
     if 'role' not in obj:
@@ -22526,7 +24475,7 @@ def _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased(raw: obje
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased.root')
+    f_root = _dec_ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErasedRoot(raw_v, dec)
     return ReadStepsAnsItemsItemOutcomeSignalConsumedPayloadErasedErased(
         role=f_role,
         root=f_root,
@@ -22652,6 +24601,91 @@ def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMet(raw: object, dec: WireDecoder
     )
 
 
+def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun.id')
+    return ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    return ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule.id')
+    return ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall.id')
+    return ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot')
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased')
+    if 'role' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased.role')
+    raw_v = obj['role']
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased.role'))
+    if 'root' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased.root')
+    raw_v = obj['root']
+    f_root = _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErasedRoot(raw_v, dec)
+    return ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased(
+        role=f_role,
+        root=f_root,
+    )
+
+
+def _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased:
+    obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased')
+    if 'erased' not in obj:
+        raise WireDecodeError(f'missing member ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased.erased')
+    raw_v = obj['erased']
+    f_erased = _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErasedErased(raw_v, dec)
+    return ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(
+        erased=f_erased,
+    )
+
+
 def _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(raw: object, dec: WireDecoder) -> ReadStepsAnsItemsItemOutcomeNodeSkipped:
     obj = dec.expect_dict(raw, 'ReadStepsAnsItemsItemOutcomeNodeSkipped')
     if 'node' not in obj:
@@ -22696,6 +24730,8 @@ def _dec_ReadStepsAnsItemsItemOutcome(raw: object, dec: WireDecoder) -> ReadStep
         return _dec_ReadStepsAnsItemsItemOutcomeDeadlinePassed(obj, dec)
     elif tag_val == 'end_join_not_met':
         return _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMet(obj, dec)
+    elif tag_val == 'end_join_not_met_erased':
+        return _dec_ReadStepsAnsItemsItemOutcomeEndJoinNotMetErased(obj, dec)
     elif tag_val == 'node_skipped':
         return _dec_ReadStepsAnsItemsItemOutcomeNodeSkipped(obj, dec)
     elif tag_val == 'child_step_released':
@@ -22841,6 +24877,64 @@ def _dec_ReadStepAnsOutcomeSucceededValueDecoded(raw: object, dec: WireDecoder) 
     )
 
 
+def _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun.id')
+    return ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun.id')
+    return ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule.id')
+    return ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall.id')
+    return ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSucceededValueErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSucceededValueErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadStepAnsOutcomeSucceededValueErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadStepAnsOutcomeSucceededValueErasedErasedRoot')
+
+
 def _dec_ReadStepAnsOutcomeSucceededValueErasedErased(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSucceededValueErasedErased:
     obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSucceededValueErasedErased')
     if 'role' not in obj:
@@ -22850,7 +24944,7 @@ def _dec_ReadStepAnsOutcomeSucceededValueErasedErased(raw: object, dec: WireDeco
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadStepAnsOutcomeSucceededValueErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSucceededValueErasedErased.root')
+    f_root = _dec_ReadStepAnsOutcomeSucceededValueErasedErasedRoot(raw_v, dec)
     return ReadStepAnsOutcomeSucceededValueErasedErased(
         role=f_role,
         root=f_root,
@@ -22900,6 +24994,64 @@ def _dec_ReadStepAnsOutcomeFailedDataDecoded(raw: object, dec: WireDecoder) -> R
     )
 
 
+def _dec_ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun.id')
+    return ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun.id')
+    return ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule.id')
+    return ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall.id')
+    return ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeFailedDataErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeFailedDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeFailedDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadStepAnsOutcomeFailedDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadStepAnsOutcomeFailedDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadStepAnsOutcomeFailedDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadStepAnsOutcomeFailedDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadStepAnsOutcomeFailedDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadStepAnsOutcomeFailedDataErasedErasedRoot')
+
+
 def _dec_ReadStepAnsOutcomeFailedDataErasedErased(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeFailedDataErasedErased:
     obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeFailedDataErasedErased')
     if 'role' not in obj:
@@ -22909,7 +25061,7 @@ def _dec_ReadStepAnsOutcomeFailedDataErasedErased(raw: object, dec: WireDecoder)
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadStepAnsOutcomeFailedDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeFailedDataErasedErased.root')
+    f_root = _dec_ReadStepAnsOutcomeFailedDataErasedErasedRoot(raw_v, dec)
     return ReadStepAnsOutcomeFailedDataErasedErased(
         role=f_role,
         root=f_root,
@@ -22965,6 +25117,64 @@ def _dec_ReadStepAnsOutcomeSignalConsumedPayloadDecoded(raw: object, dec: WireDe
     )
 
 
+def _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun.id')
+    return ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun.id')
+    return ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule.id')
+    return ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall.id')
+    return ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot')
+
+
 def _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErased(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeSignalConsumedPayloadErasedErased:
     obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErased')
     if 'role' not in obj:
@@ -22974,7 +25184,7 @@ def _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErased(raw: object, dec: W
     if 'root' not in obj:
         raise WireDecodeError(f'missing member ReadStepAnsOutcomeSignalConsumedPayloadErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeSignalConsumedPayloadErasedErased.root')
+    f_root = _dec_ReadStepAnsOutcomeSignalConsumedPayloadErasedErasedRoot(raw_v, dec)
     return ReadStepAnsOutcomeSignalConsumedPayloadErasedErased(
         role=f_role,
         root=f_root,
@@ -23100,6 +25310,91 @@ def _dec_ReadStepAnsOutcomeEndJoinNotMet(raw: object, dec: WireDecoder) -> ReadS
     )
 
 
+def _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun.id')
+    return ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    return ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule.id')
+    return ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall.id')
+    return ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot')
+
+
+def _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErased(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeEndJoinNotMetErasedErased:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeEndJoinNotMetErasedErased')
+    if 'role' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeEndJoinNotMetErasedErased.role')
+    raw_v = obj['role']
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'ReadStepAnsOutcomeEndJoinNotMetErasedErased.role'))
+    if 'root' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeEndJoinNotMetErasedErased.root')
+    raw_v = obj['root']
+    f_root = _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErasedRoot(raw_v, dec)
+    return ReadStepAnsOutcomeEndJoinNotMetErasedErased(
+        role=f_role,
+        root=f_root,
+    )
+
+
+def _dec_ReadStepAnsOutcomeEndJoinNotMetErased(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeEndJoinNotMetErased:
+    obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeEndJoinNotMetErased')
+    if 'erased' not in obj:
+        raise WireDecodeError(f'missing member ReadStepAnsOutcomeEndJoinNotMetErased.erased')
+    raw_v = obj['erased']
+    f_erased = _dec_ReadStepAnsOutcomeEndJoinNotMetErasedErased(raw_v, dec)
+    return ReadStepAnsOutcomeEndJoinNotMetErased(
+        erased=f_erased,
+    )
+
+
 def _dec_ReadStepAnsOutcomeNodeSkipped(raw: object, dec: WireDecoder) -> ReadStepAnsOutcomeNodeSkipped:
     obj = dec.expect_dict(raw, 'ReadStepAnsOutcomeNodeSkipped')
     if 'node' not in obj:
@@ -23144,6 +25439,8 @@ def _dec_ReadStepAnsOutcome(raw: object, dec: WireDecoder) -> ReadStepAnsOutcome
         return _dec_ReadStepAnsOutcomeDeadlinePassed(obj, dec)
     elif tag_val == 'end_join_not_met':
         return _dec_ReadStepAnsOutcomeEndJoinNotMet(obj, dec)
+    elif tag_val == 'end_join_not_met_erased':
+        return _dec_ReadStepAnsOutcomeEndJoinNotMetErased(obj, dec)
     elif tag_val == 'node_skipped':
         return _dec_ReadStepAnsOutcomeNodeSkipped(obj, dec)
     elif tag_val == 'child_step_released':
@@ -23498,6 +25795,64 @@ def _dec_WaitTaskRunAnsEndedEndResultDecoded(raw: object, dec: WireDecoder) -> W
     )
 
 
+def _dec_WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun.id')
+    return WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun.id')
+    return WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule.id')
+    return WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall.id')
+    return WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitTaskRunAnsEndedEndResultErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndResultErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndResultErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitTaskRunAnsEndedEndResultErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitTaskRunAnsEndedEndResultErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitTaskRunAnsEndedEndResultErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitTaskRunAnsEndedEndResultErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitTaskRunAnsEndedEndResultErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitTaskRunAnsEndedEndResultErasedErasedRoot')
+
+
 def _dec_WaitTaskRunAnsEndedEndResultErasedErased(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndResultErasedErased:
     obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndResultErasedErased')
     if 'role' not in obj:
@@ -23507,7 +25862,7 @@ def _dec_WaitTaskRunAnsEndedEndResultErasedErased(raw: object, dec: WireDecoder)
     if 'root' not in obj:
         raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndResultErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndResultErasedErased.root')
+    f_root = _dec_WaitTaskRunAnsEndedEndResultErasedErasedRoot(raw_v, dec)
     return WaitTaskRunAnsEndedEndResultErasedErased(
         role=f_role,
         root=f_root,
@@ -23546,6 +25901,64 @@ def _dec_WaitTaskRunAnsEndedEndErrorDataDecoded(raw: object, dec: WireDecoder) -
     )
 
 
+def _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun.id')
+    return WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun.id')
+    return WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule.id')
+    return WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall.id')
+    return WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot')
+
+
 def _dec_WaitTaskRunAnsEndedEndErrorDataErasedErased(raw: object, dec: WireDecoder) -> WaitTaskRunAnsEndedEndErrorDataErasedErased:
     obj = dec.expect_dict(raw, 'WaitTaskRunAnsEndedEndErrorDataErasedErased')
     if 'role' not in obj:
@@ -23555,7 +25968,7 @@ def _dec_WaitTaskRunAnsEndedEndErrorDataErasedErased(raw: object, dec: WireDecod
     if 'root' not in obj:
         raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEndErrorDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitTaskRunAnsEndedEndErrorDataErasedErased.root')
+    f_root = _dec_WaitTaskRunAnsEndedEndErrorDataErasedErasedRoot(raw_v, dec)
     return WaitTaskRunAnsEndedEndErrorDataErasedErased(
         role=f_role,
         root=f_root,
@@ -23592,7 +26005,7 @@ def _dec_WaitTaskRunAnsEndedEnd(raw: object, dec: WireDecoder) -> WaitTaskRunAns
     if 'origin' not in obj:
         raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEnd.origin')
     raw_v = obj['origin']
-    f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION',), 'WaitTaskRunAnsEndedEnd.origin'))
+    f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\', \'SENT_BY_TASK_RUN\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION', 'SENT_BY_TASK_RUN',), 'WaitTaskRunAnsEndedEnd.origin'))
     if 'outcome' not in obj:
         raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEnd.outcome')
     raw_v = obj['outcome']
@@ -23600,7 +26013,7 @@ def _dec_WaitTaskRunAnsEndedEnd(raw: object, dec: WireDecoder) -> WaitTaskRunAns
     if 'ended_by' not in obj:
         raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEnd.ended_by')
     raw_v = obj['ended_by']
-    f_ended_by = cast('Literal[\'WORKER\', \'RECOVERY\', \'TASK_RUN_CANCEL\', \'WORKFLOW_RUN_ENDING\', \'DEADLINE_EXPIRY\', \'STOPPED_BY_WORKFLOW_CODE\', \'TASK_RUN_CANCEL_BY_RUN\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY', 'TASK_RUN_CANCEL', 'WORKFLOW_RUN_ENDING', 'DEADLINE_EXPIRY', 'STOPPED_BY_WORKFLOW_CODE', 'TASK_RUN_CANCEL_BY_RUN', 'REFUSED_BY_RUN_LIMIT',), 'WaitTaskRunAnsEndedEnd.ended_by'))
+    f_ended_by = cast('Literal[\'WORKER\', \'RECOVERY\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY',), 'WaitTaskRunAnsEndedEnd.ended_by'))
     if 'ended_at' not in obj:
         raise WireDecodeError(f'missing member WaitTaskRunAnsEndedEnd.ended_at')
     raw_v = obj['ended_at']
@@ -23696,6 +26109,114 @@ def _enc_WaitWorkflowRunReq(val: WaitWorkflowRunReq, enc: WireEncoder) -> dict[s
     return obj
 
 
+def _dec_WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller:
+    _ = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller')
+    return WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller()
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire')
+    if 'schedule' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire.schedule')
+    raw_v = obj['schedule']
+    f_schedule = dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire.schedule')
+    if 'fire_time' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire.fire_time')
+    raw_v = obj['fire_time']
+    f_fire_time = dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire.fire_time')
+    return WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire(
+        schedule=f_schedule,
+        fire_time=f_fire_time,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun.id')
+    return WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunOriginSentByRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunOriginSentByRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunOriginSentByRun')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginSentByRun.run')
+    raw_v = obj['run']
+    f_run = _dec_WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun(raw_v, dec)
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'WaitWorkflowRunAnsEndedDetailRunOriginSentByRun.step')
+    return WaitWorkflowRunAnsEndedDetailRunOriginSentByRun(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource.id')
+    return WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunOriginRerunOf(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunOriginRerunOf:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunOriginRerunOf')
+    if 'source' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginRerunOf.source')
+    raw_v = obj['source']
+    f_source = _dec_WaitWorkflowRunAnsEndedDetailRunOriginRerunOfSource(raw_v, dec)
+    return WaitWorkflowRunAnsEndedDetailRunOriginRerunOf(
+        source=f_source,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf.run')
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf.run')
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf.step')
+    return WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunOrigin(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunOrigin:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunOrigin')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailRunOrigin.kind')
+    if tag_val == 'sent_by_caller':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller(obj, dec)
+    elif tag_val == 'scheduled_fire':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire(obj, dec)
+    elif tag_val == 'sent_by_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunOriginSentByRun(obj, dec)
+    elif tag_val == 'rerun_of':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunOriginRerunOf(obj, dec)
+    elif tag_val == 'end_hook_of':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunOriginEndHookOf(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailRunOrigin')
+
+
 def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyDecoded(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyDecoded:
     obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyDecoded')
     if 'text' not in obj:
@@ -23707,6 +26228,64 @@ def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyDecoded(raw: object, dec:
     )
 
 
+def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    return WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    return WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule.id')
+    return WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    return WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot')
+
+
 def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased:
     obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased')
     if 'role' not in obj:
@@ -23716,7 +26295,7 @@ def _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased(raw: object,
     if 'root' not in obj:
         raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased.root')
+    f_root = _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErasedRoot(raw_v, dec)
     return WaitWorkflowRunAnsEndedDetailRunIdempotencyKeyErasedErased(
         role=f_role,
         root=f_root,
@@ -23780,10 +26359,6 @@ def _dec_WaitWorkflowRunAnsEndedDetailRun(raw: object, dec: WireDecoder) -> Wait
         raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRun.root_workflow_run_id')
     raw_v = obj['root_workflow_run_id']
     f_root_workflow_run_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.root_workflow_run_id')
-    raw_v = obj.get('parent_workflow_run_id')
-    f_parent_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.parent_workflow_run_id')
-    raw_v = obj.get('parent_step_seq')
-    f_parent_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.parent_step_seq')
     if 'workflow_name' not in obj:
         raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRun.workflow_name')
     raw_v = obj['workflow_name']
@@ -23799,25 +26374,7 @@ def _dec_WaitWorkflowRunAnsEndedDetailRun(raw: object, dec: WireDecoder) -> Wait
     if 'origin' not in obj:
         raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailRun.origin')
     raw_v = obj['origin']
-    f_origin = cast('Literal[\'CALLER_START\', \'SCHEDULE_FIRE\', \'CHILD_START\', \'RERUN\', \'DURABLE_START\', \'END_HOOK\']', dec.expect_choice(raw_v, ('CALLER_START', 'SCHEDULE_FIRE', 'CHILD_START', 'RERUN', 'DURABLE_START', 'END_HOOK',), 'WaitWorkflowRunAnsEndedDetailRun.origin'))
-    raw_v = obj.get('schedule_name')
-    f_schedule_name = None if raw_v is None else dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.schedule_name')
-    raw_v = obj.get('fire_time')
-    f_fire_time = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.fire_time')
-    raw_v = obj.get('fired_by')
-    f_fired_by = None if raw_v is None else cast('Literal[\'SCHEDULER\', \'FIRE_SLOT_COMMAND\']', dec.expect_choice(raw_v, ('SCHEDULER', 'FIRE_SLOT_COMMAND',), 'WaitWorkflowRunAnsEndedDetailRun.fired_by'))
-    raw_v = obj.get('skipped_before')
-    f_skipped_before = None if raw_v is None else dec.expect_int(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.skipped_before')
-    raw_v = obj.get('rerun_of_workflow_run_id')
-    f_rerun_of_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.rerun_of_workflow_run_id')
-    raw_v = obj.get('started_by_workflow_run_id')
-    f_started_by_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.started_by_workflow_run_id')
-    raw_v = obj.get('started_by_step_seq')
-    f_started_by_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.started_by_step_seq')
-    raw_v = obj.get('hook_of_workflow_run_id')
-    f_hook_of_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.hook_of_workflow_run_id')
-    raw_v = obj.get('hook_of_step_seq')
-    f_hook_of_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitWorkflowRunAnsEndedDetailRun.hook_of_step_seq')
+    f_origin = _dec_WaitWorkflowRunAnsEndedDetailRunOrigin(raw_v, dec)
     raw_v = obj.get('idempotency_key')
     f_idempotency_key = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailRunIdempotencyKey(raw_v, dec)
     if 'depth' not in obj:
@@ -23903,21 +26460,10 @@ def _dec_WaitWorkflowRunAnsEndedDetailRun(raw: object, dec: WireDecoder) -> Wait
     return WaitWorkflowRunAnsEndedDetailRun(
         workflow_run_id=f_workflow_run_id,
         root_workflow_run_id=f_root_workflow_run_id,
-        parent_workflow_run_id=f_parent_workflow_run_id,
-        parent_step_seq=f_parent_step_seq,
         workflow_name=f_workflow_name,
         version=f_version,
         form=f_form,
         origin=f_origin,
-        schedule_name=f_schedule_name,
-        fire_time=f_fire_time,
-        fired_by=f_fired_by,
-        skipped_before=f_skipped_before,
-        rerun_of_workflow_run_id=f_rerun_of_workflow_run_id,
-        started_by_workflow_run_id=f_started_by_workflow_run_id,
-        started_by_step_seq=f_started_by_step_seq,
-        hook_of_workflow_run_id=f_hook_of_workflow_run_id,
-        hook_of_step_seq=f_hook_of_step_seq,
         idempotency_key=f_idempotency_key,
         depth=f_depth,
         state=f_state,
@@ -23987,261 +26533,466 @@ def _dec_WaitWorkflowRunAnsEndedDetailLiveWakeUp(raw: object, dec: WireDecoder) 
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded')
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded')
     if 'value' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded.value')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded.value')
     raw_v = obj['value']
-    f_value = dec.expect_slot(raw_v, 'WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded.value')
-    return WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded(
+    f_value = dec.expect_slot(raw_v, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded.value')
+    return WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded(
         value=f_value,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased')
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun.id')
+    return WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun.id')
+    return WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule.id')
+    return WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall.id')
+    return WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot')
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased')
     if 'role' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased.role')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased.role')
     raw_v = obj['role']
-    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased.role'))
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased.role'))
     if 'root' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased.root')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased.root')
-    return WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased(
+    f_root = _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErasedRoot(raw_v, dec)
+    return WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased(
         role=f_role,
         root=f_root,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailResultOrErrorErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailResultOrErrorErased:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailResultOrErrorErased')
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValueErased:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValueErased')
     if 'erased' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailResultOrErrorErased.erased')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompletedValueErased.erased')
     raw_v = obj['erased']
-    f_erased = _dec_WaitWorkflowRunAnsEndedDetailResultOrErrorErasedErased(raw_v, dec)
-    return WaitWorkflowRunAnsEndedDetailResultOrErrorErased(
+    f_erased = _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErasedErased(raw_v, dec)
+    return WaitWorkflowRunAnsEndedDetailEndCompletedValueErased(
         erased=f_erased,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailResultOrError(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailResultOrError:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailResultOrError')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailResultOrError.kind')
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValue(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompletedValue:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompletedValue')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailEndCompletedValue.kind')
     if tag_val == 'decoded':
-        return _dec_WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded(obj, dec)
+        return _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded(obj, dec)
     elif tag_val == 'erased':
-        return _dec_WaitWorkflowRunAnsEndedDetailResultOrErrorErased(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailResultOrError')
+        return _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValueErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailEndCompletedValue')
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError')
-    if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError.code')
-    raw_v = obj['code']
-    f_code = dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError.code')
-    return WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError(
-        code=f_code,
+def _dec_WaitWorkflowRunAnsEndedDetailEndCompleted(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCompleted:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCompleted')
+    raw_v = obj.get('value')
+    f_value = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailEndCompletedValue(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCompleted.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailEndCompleted.ended_at')
+    return WaitWorkflowRunAnsEndedDetailEndCompleted(
+        value=f_value,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError')
-    if 'error' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError.error')
-    raw_v = obj['error']
-    f_error = _dec_WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredErrorError(raw_v, dec)
-    return WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError(
-        error=f_error,
-    )
-
-
-def _dec_WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn')
-    if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn.code')
-    raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn.code'))
-    return WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn(
-        code=f_code,
-    )
-
-
-def _dec_WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator:
-    _ = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator')
-    return WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator()
-
-
-def _dec_WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun:
-    _ = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun')
-    return WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun()
-
-
-def _dec_WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet')
-    if 'not_completed' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet.not_completed')
-    raw_v = obj['not_completed']
-    f_not_completed = tuple(dec.expect_str(item_0, 'WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet.not_completed'))
-    if 'total' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet.total')
-    raw_v = obj['total']
-    f_total = dec.expect_int(raw_v, 'WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet.total')
-    return WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet(
-        not_completed=f_not_completed,
-        total=f_total,
-    )
-
-
-def _dec_WaitWorkflowRunAnsEndedDetailFailureCause(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureCause:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureCause')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailFailureCause.kind')
-    if tag_val == 'declared_error':
-        return _dec_WaitWorkflowRunAnsEndedDetailFailureCauseDeclaredError(obj, dec)
-    elif tag_val == 'built_in':
-        return _dec_WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn(obj, dec)
-    elif tag_val == 'failed_by_operator':
-        return _dec_WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator(obj, dec)
-    elif tag_val == 'failed_by_run':
-        return _dec_WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun(obj, dec)
-    elif tag_val == 'end_join_not_met':
-        return _dec_WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailFailureCause')
-
-
-def _dec_WaitWorkflowRunAnsEndedDetailFailureDataDecoded(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureDataDecoded:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureDataDecoded')
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded')
     if 'value' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureDataDecoded.value')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded.value')
     raw_v = obj['value']
-    f_value = dec.expect_slot(raw_v, 'WaitWorkflowRunAnsEndedDetailFailureDataDecoded.value')
-    return WaitWorkflowRunAnsEndedDetailFailureDataDecoded(
+    f_value = dec.expect_slot(raw_v, 'WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded.value')
+    return WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded(
         value=f_value,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailFailureDataErasedErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureDataErasedErased:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureDataErasedErased')
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun.id')
+    return WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun.id')
+    return WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule.id')
+    return WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall.id')
+    return WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot')
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased')
     if 'role' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureDataErasedErased.role')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased.role')
     raw_v = obj['role']
-    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitWorkflowRunAnsEndedDetailFailureDataErasedErased.role'))
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased.role'))
     if 'root' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureDataErasedErased.root')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailFailureDataErasedErased.root')
-    return WaitWorkflowRunAnsEndedDetailFailureDataErasedErased(
+    f_root = _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErasedRoot(raw_v, dec)
+    return WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased(
         role=f_role,
         root=f_root,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailFailureDataErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureDataErased:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureDataErased')
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedDataErased:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedDataErased')
     if 'erased' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailureDataErased.erased')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailedDataErased.erased')
     raw_v = obj['erased']
-    f_erased = _dec_WaitWorkflowRunAnsEndedDetailFailureDataErasedErased(raw_v, dec)
-    return WaitWorkflowRunAnsEndedDetailFailureDataErased(
+    f_erased = _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErasedErased(raw_v, dec)
+    return WaitWorkflowRunAnsEndedDetailEndFailedDataErased(
         erased=f_erased,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailFailureData(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailureData:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailureData')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailFailureData.kind')
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailedData(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailedData:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailedData')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailEndFailedData.kind')
     if tag_val == 'decoded':
-        return _dec_WaitWorkflowRunAnsEndedDetailFailureDataDecoded(obj, dec)
+        return _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded(obj, dec)
     elif tag_val == 'erased':
-        return _dec_WaitWorkflowRunAnsEndedDetailFailureDataErased(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailFailureData')
+        return _dec_WaitWorkflowRunAnsEndedDetailEndFailedDataErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailEndFailedData')
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailFailure(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailFailure:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailFailure')
+def _dec_WaitWorkflowRunAnsEndedDetailEndFailed(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndFailed:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndFailed')
     if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailure.code')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailed.code')
     raw_v = obj['code']
-    f_code = dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailFailure.code')
-    if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailFailure.cause')
-    raw_v = obj['cause']
-    f_cause = _dec_WaitWorkflowRunAnsEndedDetailFailureCause(raw_v, dec)
+    f_code = dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailEndFailed.code')
     raw_v = obj.get('message')
-    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailFailure.message')
+    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailEndFailed.message')
     raw_v = obj.get('data')
-    f_data = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailFailureData(raw_v, dec)
-    return WaitWorkflowRunAnsEndedDetailFailure(
+    f_data = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailEndFailedData(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndFailed.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailEndFailed.ended_at')
+    return WaitWorkflowRunAnsEndedDetailEndFailed(
         code=f_code,
-        cause=f_cause,
         message=f_message,
         data=f_data,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailEndCauseNoCause(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCauseNoCause:
-    _ = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCauseNoCause')
-    return WaitWorkflowRunAnsEndedDetailEndCauseNoCause()
-
-
-def _dec_WaitWorkflowRunAnsEndedDetailEndCauseStoredError(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCauseStoredError:
-    _ = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCauseStoredError')
-    return WaitWorkflowRunAnsEndedDetailEndCauseStoredError()
-
-
-def _dec_WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand')
-    if 'issuer' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand.issuer')
-    raw_v = obj['issuer']
-    f_issuer = cast('Literal[\'OPERATOR\', \'RUN\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN',), 'WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand.issuer'))
-    if 'reason' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand.reason')
-    raw_v = obj['reason']
-    f_reason = dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand.reason')
-    return WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand(
-        issuer=f_issuer,
-        reason=f_reason,
+def _dec_WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn')
+    if 'code' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn.code')
+    raw_v = obj['code']
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn.code'))
+    return WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn(
+        code=f_code,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailEndCauseCancel(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCauseCancel:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCauseCancel')
+def _dec_WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause')
     if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCauseCancel.cause')
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause.cause')
     raw_v = obj['cause']
-    f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'WaitWorkflowRunAnsEndedDetailEndCauseCancel.cause'))
-    return WaitWorkflowRunAnsEndedDetailEndCauseCancel(
+    f_cause = cast('Literal[\'FAILED_BY_OPERATOR\', \'FAILED_BY_RUN\', \'END_JOIN_NOT_MET\']', dec.expect_choice(raw_v, ('FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET',), 'WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause.cause'))
+    return WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause(
         cause=f_cause,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailEndCauseDeadline(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCauseDeadline:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCauseDeadline')
-    if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCauseDeadline.cause')
-    raw_v = obj['cause']
-    f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'WaitWorkflowRunAnsEndedDetailEndCauseDeadline.cause'))
-    return WaitWorkflowRunAnsEndedDetailEndCauseDeadline(
-        cause=f_cause,
+def _dec_WaitWorkflowRunAnsEndedDetailEndSystemFailureCode(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndSystemFailureCode:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndSystemFailureCode')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailEndSystemFailureCode.kind')
+    if tag_val == 'built_in':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn(obj, dec)
+    elif tag_val == 'workflow_failure_cause':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeWorkflowFailureCause(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailEndSystemFailureCode')
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndSystemFailure(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndSystemFailure:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndSystemFailure')
+    if 'code' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndSystemFailure.code')
+    raw_v = obj['code']
+    f_code = _dec_WaitWorkflowRunAnsEndedDetailEndSystemFailureCode(raw_v, dec)
+    raw_v = obj.get('message')
+    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitWorkflowRunAnsEndedDetailEndSystemFailure.message')
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndSystemFailure.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailEndSystemFailure.ended_at')
+    return WaitWorkflowRunAnsEndedDetailEndSystemFailure(
+        code=f_code,
+        message=f_message,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitWorkflowRunAnsEndedDetailEndCause(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCause:
-    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCause')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailEndCause.kind')
-    if tag_val == 'no_cause':
-        return _dec_WaitWorkflowRunAnsEndedDetailEndCauseNoCause(obj, dec)
-    elif tag_val == 'stored_error':
-        return _dec_WaitWorkflowRunAnsEndedDetailEndCauseStoredError(obj, dec)
-    elif tag_val == 'failed_by_command':
-        return _dec_WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand(obj, dec)
-    elif tag_val == 'cancel':
-        return _dec_WaitWorkflowRunAnsEndedDetailEndCauseCancel(obj, dec)
-    elif tag_val == 'deadline':
-        return _dec_WaitWorkflowRunAnsEndedDetailEndCauseDeadline(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailEndCause')
+def _dec_WaitWorkflowRunAnsEndedDetailEndCancelled(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndCancelled:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndCancelled')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCancelled.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'WaitWorkflowRunAnsEndedDetailEndCancelled.cause'))
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndCancelled.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailEndCancelled.ended_at')
+    return WaitWorkflowRunAnsEndedDetailEndCancelled(
+        cause=f_cause,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndDeadlinePassed(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndDeadlinePassed:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndDeadlinePassed')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndDeadlinePassed.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'WaitWorkflowRunAnsEndedDetailEndDeadlinePassed.cause'))
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndDeadlinePassed.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailEndDeadlinePassed.ended_at')
+    return WaitWorkflowRunAnsEndedDetailEndDeadlinePassed(
+        cause=f_cause,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet')
+    if 'not_completed' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet.not_completed')
+    raw_v = obj['not_completed']
+    f_not_completed = tuple(dec.expect_str(item_0, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet.not_completed'))
+    if 'total' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet.total')
+    raw_v = obj['total']
+    f_total = dec.expect_int(raw_v, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet.total')
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet.ended_at')
+    return WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet(
+        not_completed=f_not_completed,
+        total=f_total,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun.id')
+    return WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    return WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule.id')
+    return WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall.id')
+    return WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot')
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased')
+    if 'role' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased.role')
+    raw_v = obj['role']
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased.role'))
+    if 'root' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased.root')
+    raw_v = obj['root']
+    f_root = _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRoot(raw_v, dec)
+    return WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased(
+        role=f_role,
+        root=f_root,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased')
+    if 'erased' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased.erased')
+    raw_v = obj['erased']
+    f_erased = _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased.ended_at')
+    return WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased(
+        erased=f_erased,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitWorkflowRunAnsEndedDetailEnd(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetailEnd:
+    obj = dec.expect_dict(raw, 'WaitWorkflowRunAnsEndedDetailEnd')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitWorkflowRunAnsEndedDetailEnd.kind')
+    if tag_val == 'completed':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndCompleted(obj, dec)
+    elif tag_val == 'failed':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndFailed(obj, dec)
+    elif tag_val == 'system_failure':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndSystemFailure(obj, dec)
+    elif tag_val == 'cancelled':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndCancelled(obj, dec)
+    elif tag_val == 'deadline_passed':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndDeadlinePassed(obj, dec)
+    elif tag_val == 'end_join_not_met':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet(obj, dec)
+    elif tag_val == 'end_join_not_met_erased':
+        return _dec_WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitWorkflowRunAnsEndedDetailEnd')
 
 
 def _dec_WaitWorkflowRunAnsEndedDetail(raw: object, dec: WireDecoder) -> WaitWorkflowRunAnsEndedDetail:
@@ -24252,18 +27003,12 @@ def _dec_WaitWorkflowRunAnsEndedDetail(raw: object, dec: WireDecoder) -> WaitWor
     f_run = _dec_WaitWorkflowRunAnsEndedDetailRun(raw_v, dec)
     raw_v = obj.get('live_wake_up')
     f_live_wake_up = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailLiveWakeUp(raw_v, dec)
-    raw_v = obj.get('result_or_error')
-    f_result_or_error = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailResultOrError(raw_v, dec)
-    raw_v = obj.get('failure')
-    f_failure = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailFailure(raw_v, dec)
-    raw_v = obj.get('end_cause')
-    f_end_cause = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailEndCause(raw_v, dec)
+    raw_v = obj.get('end')
+    f_end = None if raw_v is None else _dec_WaitWorkflowRunAnsEndedDetailEnd(raw_v, dec)
     return WaitWorkflowRunAnsEndedDetail(
         run=f_run,
         live_wake_up=f_live_wake_up,
-        result_or_error=f_result_or_error,
-        failure=f_failure,
-        end_cause=f_end_cause,
+        end=f_end,
     )
 
 
@@ -24308,6 +27053,114 @@ def _enc_WaitChangeReq(val: WaitChangeReq, enc: WireEncoder) -> dict[str, object
     return obj
 
 
+def _dec_WaitChangeAnsChangedValueRunOriginSentByCaller(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunOriginSentByCaller:
+    _ = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunOriginSentByCaller')
+    return WaitChangeAnsChangedValueRunOriginSentByCaller()
+
+
+def _dec_WaitChangeAnsChangedValueRunOriginScheduledFire(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunOriginScheduledFire:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunOriginScheduledFire')
+    if 'schedule' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginScheduledFire.schedule')
+    raw_v = obj['schedule']
+    f_schedule = dec.expect_str(raw_v, 'WaitChangeAnsChangedValueRunOriginScheduledFire.schedule')
+    if 'fire_time' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginScheduledFire.fire_time')
+    raw_v = obj['fire_time']
+    f_fire_time = dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueRunOriginScheduledFire.fire_time')
+    return WaitChangeAnsChangedValueRunOriginScheduledFire(
+        schedule=f_schedule,
+        fire_time=f_fire_time,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunOriginSentByRunRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunOriginSentByRunRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunOriginSentByRunRun')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginSentByRunRun.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'WaitChangeAnsChangedValueRunOriginSentByRunRun.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginSentByRunRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRunOriginSentByRunRun.id')
+    return WaitChangeAnsChangedValueRunOriginSentByRunRun(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunOriginSentByRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunOriginSentByRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunOriginSentByRun')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginSentByRun.run')
+    raw_v = obj['run']
+    f_run = _dec_WaitChangeAnsChangedValueRunOriginSentByRunRun(raw_v, dec)
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAnsChangedValueRunOriginSentByRun.step')
+    return WaitChangeAnsChangedValueRunOriginSentByRun(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunOriginRerunOfSource(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunOriginRerunOfSource:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunOriginRerunOfSource')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginRerunOfSource.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'WaitChangeAnsChangedValueRunOriginRerunOfSource.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginRerunOfSource.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRunOriginRerunOfSource.id')
+    return WaitChangeAnsChangedValueRunOriginRerunOfSource(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunOriginRerunOf(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunOriginRerunOf:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunOriginRerunOf')
+    if 'source' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginRerunOf.source')
+    raw_v = obj['source']
+    f_source = _dec_WaitChangeAnsChangedValueRunOriginRerunOfSource(raw_v, dec)
+    return WaitChangeAnsChangedValueRunOriginRerunOf(
+        source=f_source,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunOriginEndHookOf(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunOriginEndHookOf:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunOriginEndHookOf')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunOriginEndHookOf.run')
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRunOriginEndHookOf.run')
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAnsChangedValueRunOriginEndHookOf.step')
+    return WaitChangeAnsChangedValueRunOriginEndHookOf(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunOrigin(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunOrigin:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunOrigin')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueRunOrigin.kind')
+    if tag_val == 'sent_by_caller':
+        return _dec_WaitChangeAnsChangedValueRunOriginSentByCaller(obj, dec)
+    elif tag_val == 'scheduled_fire':
+        return _dec_WaitChangeAnsChangedValueRunOriginScheduledFire(obj, dec)
+    elif tag_val == 'sent_by_run':
+        return _dec_WaitChangeAnsChangedValueRunOriginSentByRun(obj, dec)
+    elif tag_val == 'rerun_of':
+        return _dec_WaitChangeAnsChangedValueRunOriginRerunOf(obj, dec)
+    elif tag_val == 'end_hook_of':
+        return _dec_WaitChangeAnsChangedValueRunOriginEndHookOf(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueRunOrigin')
+
+
 def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyDecoded(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunIdempotencyKeyDecoded:
     obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunIdempotencyKeyDecoded')
     if 'text' not in obj:
@@ -24319,6 +27172,64 @@ def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyDecoded(raw: object, dec: Wir
     )
 
 
+def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    return WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    return WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule.id')
+    return WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    return WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot')
+
+
 def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased:
     obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased')
     if 'role' not in obj:
@@ -24328,7 +27239,7 @@ def _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased(raw: object, dec
     if 'root' not in obj:
         raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased.root')
+    f_root = _dec_WaitChangeAnsChangedValueRunIdempotencyKeyErasedErasedRoot(raw_v, dec)
     return WaitChangeAnsChangedValueRunIdempotencyKeyErasedErased(
         role=f_role,
         root=f_root,
@@ -24392,10 +27303,6 @@ def _dec_WaitChangeAnsChangedValueRun(raw: object, dec: WireDecoder) -> WaitChan
         raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRun.root_workflow_run_id')
     raw_v = obj['root_workflow_run_id']
     f_root_workflow_run_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRun.root_workflow_run_id')
-    raw_v = obj.get('parent_workflow_run_id')
-    f_parent_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRun.parent_workflow_run_id')
-    raw_v = obj.get('parent_step_seq')
-    f_parent_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAnsChangedValueRun.parent_step_seq')
     if 'workflow_name' not in obj:
         raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRun.workflow_name')
     raw_v = obj['workflow_name']
@@ -24411,25 +27318,7 @@ def _dec_WaitChangeAnsChangedValueRun(raw: object, dec: WireDecoder) -> WaitChan
     if 'origin' not in obj:
         raise WireDecodeError(f'missing member WaitChangeAnsChangedValueRun.origin')
     raw_v = obj['origin']
-    f_origin = cast('Literal[\'CALLER_START\', \'SCHEDULE_FIRE\', \'CHILD_START\', \'RERUN\', \'DURABLE_START\', \'END_HOOK\']', dec.expect_choice(raw_v, ('CALLER_START', 'SCHEDULE_FIRE', 'CHILD_START', 'RERUN', 'DURABLE_START', 'END_HOOK',), 'WaitChangeAnsChangedValueRun.origin'))
-    raw_v = obj.get('schedule_name')
-    f_schedule_name = None if raw_v is None else dec.expect_str(raw_v, 'WaitChangeAnsChangedValueRun.schedule_name')
-    raw_v = obj.get('fire_time')
-    f_fire_time = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueRun.fire_time')
-    raw_v = obj.get('fired_by')
-    f_fired_by = None if raw_v is None else cast('Literal[\'SCHEDULER\', \'FIRE_SLOT_COMMAND\']', dec.expect_choice(raw_v, ('SCHEDULER', 'FIRE_SLOT_COMMAND',), 'WaitChangeAnsChangedValueRun.fired_by'))
-    raw_v = obj.get('skipped_before')
-    f_skipped_before = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAnsChangedValueRun.skipped_before')
-    raw_v = obj.get('rerun_of_workflow_run_id')
-    f_rerun_of_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRun.rerun_of_workflow_run_id')
-    raw_v = obj.get('started_by_workflow_run_id')
-    f_started_by_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRun.started_by_workflow_run_id')
-    raw_v = obj.get('started_by_step_seq')
-    f_started_by_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAnsChangedValueRun.started_by_step_seq')
-    raw_v = obj.get('hook_of_workflow_run_id')
-    f_hook_of_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueRun.hook_of_workflow_run_id')
-    raw_v = obj.get('hook_of_step_seq')
-    f_hook_of_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAnsChangedValueRun.hook_of_step_seq')
+    f_origin = _dec_WaitChangeAnsChangedValueRunOrigin(raw_v, dec)
     raw_v = obj.get('idempotency_key')
     f_idempotency_key = None if raw_v is None else _dec_WaitChangeAnsChangedValueRunIdempotencyKey(raw_v, dec)
     if 'depth' not in obj:
@@ -24515,21 +27404,10 @@ def _dec_WaitChangeAnsChangedValueRun(raw: object, dec: WireDecoder) -> WaitChan
     return WaitChangeAnsChangedValueRun(
         workflow_run_id=f_workflow_run_id,
         root_workflow_run_id=f_root_workflow_run_id,
-        parent_workflow_run_id=f_parent_workflow_run_id,
-        parent_step_seq=f_parent_step_seq,
         workflow_name=f_workflow_name,
         version=f_version,
         form=f_form,
         origin=f_origin,
-        schedule_name=f_schedule_name,
-        fire_time=f_fire_time,
-        fired_by=f_fired_by,
-        skipped_before=f_skipped_before,
-        rerun_of_workflow_run_id=f_rerun_of_workflow_run_id,
-        started_by_workflow_run_id=f_started_by_workflow_run_id,
-        started_by_step_seq=f_started_by_step_seq,
-        hook_of_workflow_run_id=f_hook_of_workflow_run_id,
-        hook_of_step_seq=f_hook_of_step_seq,
         idempotency_key=f_idempotency_key,
         depth=f_depth,
         state=f_state,
@@ -24599,261 +27477,466 @@ def _dec_WaitChangeAnsChangedValueLiveWakeUp(raw: object, dec: WireDecoder) -> W
     )
 
 
-def _dec_WaitChangeAnsChangedValueResultOrErrorDecoded(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueResultOrErrorDecoded:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueResultOrErrorDecoded')
+def _dec_WaitChangeAnsChangedValueEndCompletedValueDecoded(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValueDecoded:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValueDecoded')
     if 'value' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueResultOrErrorDecoded.value')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompletedValueDecoded.value')
     raw_v = obj['value']
-    f_value = dec.expect_slot(raw_v, 'WaitChangeAnsChangedValueResultOrErrorDecoded.value')
-    return WaitChangeAnsChangedValueResultOrErrorDecoded(
+    f_value = dec.expect_slot(raw_v, 'WaitChangeAnsChangedValueEndCompletedValueDecoded.value')
+    return WaitChangeAnsChangedValueEndCompletedValueDecoded(
         value=f_value,
     )
 
 
-def _dec_WaitChangeAnsChangedValueResultOrErrorErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueResultOrErrorErasedErased:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueResultOrErrorErasedErased')
+def _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun.id')
+    return WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun.id')
+    return WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule.id')
+    return WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall.id')
+    return WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot')
+
+
+def _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValueErasedErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValueErasedErased')
     if 'role' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueResultOrErrorErasedErased.role')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompletedValueErasedErased.role')
     raw_v = obj['role']
-    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAnsChangedValueResultOrErrorErasedErased.role'))
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAnsChangedValueEndCompletedValueErasedErased.role'))
     if 'root' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueResultOrErrorErasedErased.root')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompletedValueErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueResultOrErrorErasedErased.root')
-    return WaitChangeAnsChangedValueResultOrErrorErasedErased(
+    f_root = _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErasedRoot(raw_v, dec)
+    return WaitChangeAnsChangedValueEndCompletedValueErasedErased(
         role=f_role,
         root=f_root,
     )
 
 
-def _dec_WaitChangeAnsChangedValueResultOrErrorErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueResultOrErrorErased:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueResultOrErrorErased')
+def _dec_WaitChangeAnsChangedValueEndCompletedValueErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValueErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValueErased')
     if 'erased' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueResultOrErrorErased.erased')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompletedValueErased.erased')
     raw_v = obj['erased']
-    f_erased = _dec_WaitChangeAnsChangedValueResultOrErrorErasedErased(raw_v, dec)
-    return WaitChangeAnsChangedValueResultOrErrorErased(
+    f_erased = _dec_WaitChangeAnsChangedValueEndCompletedValueErasedErased(raw_v, dec)
+    return WaitChangeAnsChangedValueEndCompletedValueErased(
         erased=f_erased,
     )
 
 
-def _dec_WaitChangeAnsChangedValueResultOrError(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueResultOrError:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueResultOrError')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueResultOrError.kind')
+def _dec_WaitChangeAnsChangedValueEndCompletedValue(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompletedValue:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompletedValue')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueEndCompletedValue.kind')
     if tag_val == 'decoded':
-        return _dec_WaitChangeAnsChangedValueResultOrErrorDecoded(obj, dec)
+        return _dec_WaitChangeAnsChangedValueEndCompletedValueDecoded(obj, dec)
     elif tag_val == 'erased':
-        return _dec_WaitChangeAnsChangedValueResultOrErrorErased(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueResultOrError')
+        return _dec_WaitChangeAnsChangedValueEndCompletedValueErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueEndCompletedValue')
 
 
-def _dec_WaitChangeAnsChangedValueFailureCauseDeclaredErrorError(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureCauseDeclaredErrorError:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureCauseDeclaredErrorError')
-    if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureCauseDeclaredErrorError.code')
-    raw_v = obj['code']
-    f_code = dec.expect_str(raw_v, 'WaitChangeAnsChangedValueFailureCauseDeclaredErrorError.code')
-    return WaitChangeAnsChangedValueFailureCauseDeclaredErrorError(
-        code=f_code,
+def _dec_WaitChangeAnsChangedValueEndCompleted(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCompleted:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCompleted')
+    raw_v = obj.get('value')
+    f_value = None if raw_v is None else _dec_WaitChangeAnsChangedValueEndCompletedValue(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCompleted.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueEndCompleted.ended_at')
+    return WaitChangeAnsChangedValueEndCompleted(
+        value=f_value,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitChangeAnsChangedValueFailureCauseDeclaredError(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureCauseDeclaredError:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureCauseDeclaredError')
-    if 'error' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureCauseDeclaredError.error')
-    raw_v = obj['error']
-    f_error = _dec_WaitChangeAnsChangedValueFailureCauseDeclaredErrorError(raw_v, dec)
-    return WaitChangeAnsChangedValueFailureCauseDeclaredError(
-        error=f_error,
-    )
-
-
-def _dec_WaitChangeAnsChangedValueFailureCauseBuiltIn(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureCauseBuiltIn:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureCauseBuiltIn')
-    if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureCauseBuiltIn.code')
-    raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'WaitChangeAnsChangedValueFailureCauseBuiltIn.code'))
-    return WaitChangeAnsChangedValueFailureCauseBuiltIn(
-        code=f_code,
-    )
-
-
-def _dec_WaitChangeAnsChangedValueFailureCauseFailedByOperator(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureCauseFailedByOperator:
-    _ = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureCauseFailedByOperator')
-    return WaitChangeAnsChangedValueFailureCauseFailedByOperator()
-
-
-def _dec_WaitChangeAnsChangedValueFailureCauseFailedByRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureCauseFailedByRun:
-    _ = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureCauseFailedByRun')
-    return WaitChangeAnsChangedValueFailureCauseFailedByRun()
-
-
-def _dec_WaitChangeAnsChangedValueFailureCauseEndJoinNotMet(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureCauseEndJoinNotMet:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureCauseEndJoinNotMet')
-    if 'not_completed' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureCauseEndJoinNotMet.not_completed')
-    raw_v = obj['not_completed']
-    f_not_completed = tuple(dec.expect_str(item_0, 'WaitChangeAnsChangedValueFailureCauseEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'WaitChangeAnsChangedValueFailureCauseEndJoinNotMet.not_completed'))
-    if 'total' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureCauseEndJoinNotMet.total')
-    raw_v = obj['total']
-    f_total = dec.expect_int(raw_v, 'WaitChangeAnsChangedValueFailureCauseEndJoinNotMet.total')
-    return WaitChangeAnsChangedValueFailureCauseEndJoinNotMet(
-        not_completed=f_not_completed,
-        total=f_total,
-    )
-
-
-def _dec_WaitChangeAnsChangedValueFailureCause(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureCause:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureCause')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueFailureCause.kind')
-    if tag_val == 'declared_error':
-        return _dec_WaitChangeAnsChangedValueFailureCauseDeclaredError(obj, dec)
-    elif tag_val == 'built_in':
-        return _dec_WaitChangeAnsChangedValueFailureCauseBuiltIn(obj, dec)
-    elif tag_val == 'failed_by_operator':
-        return _dec_WaitChangeAnsChangedValueFailureCauseFailedByOperator(obj, dec)
-    elif tag_val == 'failed_by_run':
-        return _dec_WaitChangeAnsChangedValueFailureCauseFailedByRun(obj, dec)
-    elif tag_val == 'end_join_not_met':
-        return _dec_WaitChangeAnsChangedValueFailureCauseEndJoinNotMet(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueFailureCause')
-
-
-def _dec_WaitChangeAnsChangedValueFailureDataDecoded(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureDataDecoded:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureDataDecoded')
+def _dec_WaitChangeAnsChangedValueEndFailedDataDecoded(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedDataDecoded:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedDataDecoded')
     if 'value' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureDataDecoded.value')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailedDataDecoded.value')
     raw_v = obj['value']
-    f_value = dec.expect_slot(raw_v, 'WaitChangeAnsChangedValueFailureDataDecoded.value')
-    return WaitChangeAnsChangedValueFailureDataDecoded(
+    f_value = dec.expect_slot(raw_v, 'WaitChangeAnsChangedValueEndFailedDataDecoded.value')
+    return WaitChangeAnsChangedValueEndFailedDataDecoded(
         value=f_value,
     )
 
 
-def _dec_WaitChangeAnsChangedValueFailureDataErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureDataErasedErased:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureDataErasedErased')
+def _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun.id')
+    return WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun.id')
+    return WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule.id')
+    return WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall.id')
+    return WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot')
+
+
+def _dec_WaitChangeAnsChangedValueEndFailedDataErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedDataErasedErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedDataErasedErased')
     if 'role' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureDataErasedErased.role')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailedDataErasedErased.role')
     raw_v = obj['role']
-    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAnsChangedValueFailureDataErasedErased.role'))
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAnsChangedValueEndFailedDataErasedErased.role'))
     if 'root' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureDataErasedErased.root')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailedDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueFailureDataErasedErased.root')
-    return WaitChangeAnsChangedValueFailureDataErasedErased(
+    f_root = _dec_WaitChangeAnsChangedValueEndFailedDataErasedErasedRoot(raw_v, dec)
+    return WaitChangeAnsChangedValueEndFailedDataErasedErased(
         role=f_role,
         root=f_root,
     )
 
 
-def _dec_WaitChangeAnsChangedValueFailureDataErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureDataErased:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureDataErased')
+def _dec_WaitChangeAnsChangedValueEndFailedDataErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedDataErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedDataErased')
     if 'erased' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailureDataErased.erased')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailedDataErased.erased')
     raw_v = obj['erased']
-    f_erased = _dec_WaitChangeAnsChangedValueFailureDataErasedErased(raw_v, dec)
-    return WaitChangeAnsChangedValueFailureDataErased(
+    f_erased = _dec_WaitChangeAnsChangedValueEndFailedDataErasedErased(raw_v, dec)
+    return WaitChangeAnsChangedValueEndFailedDataErased(
         erased=f_erased,
     )
 
 
-def _dec_WaitChangeAnsChangedValueFailureData(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailureData:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailureData')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueFailureData.kind')
+def _dec_WaitChangeAnsChangedValueEndFailedData(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailedData:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailedData')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueEndFailedData.kind')
     if tag_val == 'decoded':
-        return _dec_WaitChangeAnsChangedValueFailureDataDecoded(obj, dec)
+        return _dec_WaitChangeAnsChangedValueEndFailedDataDecoded(obj, dec)
     elif tag_val == 'erased':
-        return _dec_WaitChangeAnsChangedValueFailureDataErased(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueFailureData')
+        return _dec_WaitChangeAnsChangedValueEndFailedDataErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueEndFailedData')
 
 
-def _dec_WaitChangeAnsChangedValueFailure(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueFailure:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueFailure')
+def _dec_WaitChangeAnsChangedValueEndFailed(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndFailed:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndFailed')
     if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailure.code')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailed.code')
     raw_v = obj['code']
-    f_code = dec.expect_str(raw_v, 'WaitChangeAnsChangedValueFailure.code')
-    if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueFailure.cause')
-    raw_v = obj['cause']
-    f_cause = _dec_WaitChangeAnsChangedValueFailureCause(raw_v, dec)
+    f_code = dec.expect_str(raw_v, 'WaitChangeAnsChangedValueEndFailed.code')
     raw_v = obj.get('message')
-    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitChangeAnsChangedValueFailure.message')
+    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitChangeAnsChangedValueEndFailed.message')
     raw_v = obj.get('data')
-    f_data = None if raw_v is None else _dec_WaitChangeAnsChangedValueFailureData(raw_v, dec)
-    return WaitChangeAnsChangedValueFailure(
+    f_data = None if raw_v is None else _dec_WaitChangeAnsChangedValueEndFailedData(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndFailed.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueEndFailed.ended_at')
+    return WaitChangeAnsChangedValueEndFailed(
         code=f_code,
-        cause=f_cause,
         message=f_message,
         data=f_data,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitChangeAnsChangedValueEndCauseNoCause(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCauseNoCause:
-    _ = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCauseNoCause')
-    return WaitChangeAnsChangedValueEndCauseNoCause()
-
-
-def _dec_WaitChangeAnsChangedValueEndCauseStoredError(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCauseStoredError:
-    _ = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCauseStoredError')
-    return WaitChangeAnsChangedValueEndCauseStoredError()
-
-
-def _dec_WaitChangeAnsChangedValueEndCauseFailedByCommand(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCauseFailedByCommand:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCauseFailedByCommand')
-    if 'issuer' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCauseFailedByCommand.issuer')
-    raw_v = obj['issuer']
-    f_issuer = cast('Literal[\'OPERATOR\', \'RUN\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN',), 'WaitChangeAnsChangedValueEndCauseFailedByCommand.issuer'))
-    if 'reason' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCauseFailedByCommand.reason')
-    raw_v = obj['reason']
-    f_reason = dec.expect_str(raw_v, 'WaitChangeAnsChangedValueEndCauseFailedByCommand.reason')
-    return WaitChangeAnsChangedValueEndCauseFailedByCommand(
-        issuer=f_issuer,
-        reason=f_reason,
+def _dec_WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn')
+    if 'code' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn.code')
+    raw_v = obj['code']
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn.code'))
+    return WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn(
+        code=f_code,
     )
 
 
-def _dec_WaitChangeAnsChangedValueEndCauseCancel(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCauseCancel:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCauseCancel')
+def _dec_WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause')
     if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCauseCancel.cause')
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause.cause')
     raw_v = obj['cause']
-    f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'WaitChangeAnsChangedValueEndCauseCancel.cause'))
-    return WaitChangeAnsChangedValueEndCauseCancel(
+    f_cause = cast('Literal[\'FAILED_BY_OPERATOR\', \'FAILED_BY_RUN\', \'END_JOIN_NOT_MET\']', dec.expect_choice(raw_v, ('FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET',), 'WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause.cause'))
+    return WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause(
         cause=f_cause,
     )
 
 
-def _dec_WaitChangeAnsChangedValueEndCauseDeadline(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCauseDeadline:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCauseDeadline')
-    if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCauseDeadline.cause')
-    raw_v = obj['cause']
-    f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'WaitChangeAnsChangedValueEndCauseDeadline.cause'))
-    return WaitChangeAnsChangedValueEndCauseDeadline(
-        cause=f_cause,
+def _dec_WaitChangeAnsChangedValueEndSystemFailureCode(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndSystemFailureCode:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndSystemFailureCode')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueEndSystemFailureCode.kind')
+    if tag_val == 'built_in':
+        return _dec_WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn(obj, dec)
+    elif tag_val == 'workflow_failure_cause':
+        return _dec_WaitChangeAnsChangedValueEndSystemFailureCodeWorkflowFailureCause(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueEndSystemFailureCode')
+
+
+def _dec_WaitChangeAnsChangedValueEndSystemFailure(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndSystemFailure:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndSystemFailure')
+    if 'code' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndSystemFailure.code')
+    raw_v = obj['code']
+    f_code = _dec_WaitChangeAnsChangedValueEndSystemFailureCode(raw_v, dec)
+    raw_v = obj.get('message')
+    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitChangeAnsChangedValueEndSystemFailure.message')
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndSystemFailure.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueEndSystemFailure.ended_at')
+    return WaitChangeAnsChangedValueEndSystemFailure(
+        code=f_code,
+        message=f_message,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitChangeAnsChangedValueEndCause(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCause:
-    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCause')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueEndCause.kind')
-    if tag_val == 'no_cause':
-        return _dec_WaitChangeAnsChangedValueEndCauseNoCause(obj, dec)
-    elif tag_val == 'stored_error':
-        return _dec_WaitChangeAnsChangedValueEndCauseStoredError(obj, dec)
-    elif tag_val == 'failed_by_command':
-        return _dec_WaitChangeAnsChangedValueEndCauseFailedByCommand(obj, dec)
-    elif tag_val == 'cancel':
-        return _dec_WaitChangeAnsChangedValueEndCauseCancel(obj, dec)
-    elif tag_val == 'deadline':
-        return _dec_WaitChangeAnsChangedValueEndCauseDeadline(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueEndCause')
+def _dec_WaitChangeAnsChangedValueEndCancelled(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndCancelled:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndCancelled')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCancelled.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'WaitChangeAnsChangedValueEndCancelled.cause'))
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndCancelled.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueEndCancelled.ended_at')
+    return WaitChangeAnsChangedValueEndCancelled(
+        cause=f_cause,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndDeadlinePassed(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndDeadlinePassed:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndDeadlinePassed')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndDeadlinePassed.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'WaitChangeAnsChangedValueEndDeadlinePassed.cause'))
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndDeadlinePassed.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueEndDeadlinePassed.ended_at')
+    return WaitChangeAnsChangedValueEndDeadlinePassed(
+        cause=f_cause,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndEndJoinNotMet(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndEndJoinNotMet:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndEndJoinNotMet')
+    if 'not_completed' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMet.not_completed')
+    raw_v = obj['not_completed']
+    f_not_completed = tuple(dec.expect_str(item_0, 'WaitChangeAnsChangedValueEndEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'WaitChangeAnsChangedValueEndEndJoinNotMet.not_completed'))
+    if 'total' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMet.total')
+    raw_v = obj['total']
+    f_total = dec.expect_int(raw_v, 'WaitChangeAnsChangedValueEndEndJoinNotMet.total')
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMet.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueEndEndJoinNotMet.ended_at')
+    return WaitChangeAnsChangedValueEndEndJoinNotMet(
+        not_completed=f_not_completed,
+        total=f_total,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun.id')
+    return WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    return WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule.id')
+    return WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall.id')
+    return WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot')
+
+
+def _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased')
+    if 'role' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased.role')
+    raw_v = obj['role']
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased.role'))
+    if 'root' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased.root')
+    raw_v = obj['root']
+    f_root = _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRoot(raw_v, dec)
+    return WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased(
+        role=f_role,
+        root=f_root,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErased(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEndEndJoinNotMetErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEndEndJoinNotMetErased')
+    if 'erased' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMetErased.erased')
+    raw_v = obj['erased']
+    f_erased = _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAnsChangedValueEndEndJoinNotMetErased.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAnsChangedValueEndEndJoinNotMetErased.ended_at')
+    return WaitChangeAnsChangedValueEndEndJoinNotMetErased(
+        erased=f_erased,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitChangeAnsChangedValueEnd(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValueEnd:
+    obj = dec.expect_dict(raw, 'WaitChangeAnsChangedValueEnd')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAnsChangedValueEnd.kind')
+    if tag_val == 'completed':
+        return _dec_WaitChangeAnsChangedValueEndCompleted(obj, dec)
+    elif tag_val == 'failed':
+        return _dec_WaitChangeAnsChangedValueEndFailed(obj, dec)
+    elif tag_val == 'system_failure':
+        return _dec_WaitChangeAnsChangedValueEndSystemFailure(obj, dec)
+    elif tag_val == 'cancelled':
+        return _dec_WaitChangeAnsChangedValueEndCancelled(obj, dec)
+    elif tag_val == 'deadline_passed':
+        return _dec_WaitChangeAnsChangedValueEndDeadlinePassed(obj, dec)
+    elif tag_val == 'end_join_not_met':
+        return _dec_WaitChangeAnsChangedValueEndEndJoinNotMet(obj, dec)
+    elif tag_val == 'end_join_not_met_erased':
+        return _dec_WaitChangeAnsChangedValueEndEndJoinNotMetErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAnsChangedValueEnd')
 
 
 def _dec_WaitChangeAnsChangedValue(raw: object, dec: WireDecoder) -> WaitChangeAnsChangedValue:
@@ -24864,18 +27947,12 @@ def _dec_WaitChangeAnsChangedValue(raw: object, dec: WireDecoder) -> WaitChangeA
     f_run = _dec_WaitChangeAnsChangedValueRun(raw_v, dec)
     raw_v = obj.get('live_wake_up')
     f_live_wake_up = None if raw_v is None else _dec_WaitChangeAnsChangedValueLiveWakeUp(raw_v, dec)
-    raw_v = obj.get('result_or_error')
-    f_result_or_error = None if raw_v is None else _dec_WaitChangeAnsChangedValueResultOrError(raw_v, dec)
-    raw_v = obj.get('failure')
-    f_failure = None if raw_v is None else _dec_WaitChangeAnsChangedValueFailure(raw_v, dec)
-    raw_v = obj.get('end_cause')
-    f_end_cause = None if raw_v is None else _dec_WaitChangeAnsChangedValueEndCause(raw_v, dec)
+    raw_v = obj.get('end')
+    f_end = None if raw_v is None else _dec_WaitChangeAnsChangedValueEnd(raw_v, dec)
     return WaitChangeAnsChangedValue(
         run=f_run,
         live_wake_up=f_live_wake_up,
-        result_or_error=f_result_or_error,
-        failure=f_failure,
-        end_cause=f_end_cause,
+        end=f_end,
     )
 
 
@@ -24931,6 +28008,114 @@ def _enc_WaitChangeAfterReq(val: WaitChangeAfterReq, enc: WireEncoder) -> dict[s
     return obj
 
 
+def _dec_WaitChangeAfterAnsChangedValueRunOriginSentByCaller(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunOriginSentByCaller:
+    _ = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunOriginSentByCaller')
+    return WaitChangeAfterAnsChangedValueRunOriginSentByCaller()
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunOriginScheduledFire(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunOriginScheduledFire:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunOriginScheduledFire')
+    if 'schedule' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginScheduledFire.schedule')
+    raw_v = obj['schedule']
+    f_schedule = dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueRunOriginScheduledFire.schedule')
+    if 'fire_time' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginScheduledFire.fire_time')
+    raw_v = obj['fire_time']
+    f_fire_time = dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueRunOriginScheduledFire.fire_time')
+    return WaitChangeAfterAnsChangedValueRunOriginScheduledFire(
+        schedule=f_schedule,
+        fire_time=f_fire_time,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunOriginSentByRunRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunOriginSentByRunRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunOriginSentByRunRun')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginSentByRunRun.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'WaitChangeAfterAnsChangedValueRunOriginSentByRunRun.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginSentByRunRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRunOriginSentByRunRun.id')
+    return WaitChangeAfterAnsChangedValueRunOriginSentByRunRun(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunOriginSentByRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunOriginSentByRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunOriginSentByRun')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginSentByRun.run')
+    raw_v = obj['run']
+    f_run = _dec_WaitChangeAfterAnsChangedValueRunOriginSentByRunRun(raw_v, dec)
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAfterAnsChangedValueRunOriginSentByRun.step')
+    return WaitChangeAfterAnsChangedValueRunOriginSentByRun(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunOriginRerunOfSource(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunOriginRerunOfSource:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunOriginRerunOfSource')
+    if 'kind' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginRerunOfSource.kind')
+    raw_v = obj['kind']
+    f_kind = cast('Literal[\'task\', \'workflow\']', dec.expect_choice(raw_v, ('task', 'workflow',), 'WaitChangeAfterAnsChangedValueRunOriginRerunOfSource.kind'))
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginRerunOfSource.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRunOriginRerunOfSource.id')
+    return WaitChangeAfterAnsChangedValueRunOriginRerunOfSource(
+        kind=f_kind,
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunOriginRerunOf(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunOriginRerunOf:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunOriginRerunOf')
+    if 'source' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginRerunOf.source')
+    raw_v = obj['source']
+    f_source = _dec_WaitChangeAfterAnsChangedValueRunOriginRerunOfSource(raw_v, dec)
+    return WaitChangeAfterAnsChangedValueRunOriginRerunOf(
+        source=f_source,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunOriginEndHookOf(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunOriginEndHookOf:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunOriginEndHookOf')
+    if 'run' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunOriginEndHookOf.run')
+    raw_v = obj['run']
+    f_run = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRunOriginEndHookOf.run')
+    raw_v = obj.get('step')
+    f_step = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAfterAnsChangedValueRunOriginEndHookOf.step')
+    return WaitChangeAfterAnsChangedValueRunOriginEndHookOf(
+        run=f_run,
+        step=f_step,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunOrigin(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunOrigin:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunOrigin')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueRunOrigin.kind')
+    if tag_val == 'sent_by_caller':
+        return _dec_WaitChangeAfterAnsChangedValueRunOriginSentByCaller(obj, dec)
+    elif tag_val == 'scheduled_fire':
+        return _dec_WaitChangeAfterAnsChangedValueRunOriginScheduledFire(obj, dec)
+    elif tag_val == 'sent_by_run':
+        return _dec_WaitChangeAfterAnsChangedValueRunOriginSentByRun(obj, dec)
+    elif tag_val == 'rerun_of':
+        return _dec_WaitChangeAfterAnsChangedValueRunOriginRerunOf(obj, dec)
+    elif tag_val == 'end_hook_of':
+        return _dec_WaitChangeAfterAnsChangedValueRunOriginEndHookOf(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueRunOrigin')
+
+
 def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyDecoded(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunIdempotencyKeyDecoded:
     obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyDecoded')
     if 'text' not in obj:
@@ -24942,6 +28127,64 @@ def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyDecoded(raw: object, dec
     )
 
 
+def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun.id')
+    return WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun.id')
+    return WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule.id')
+    return WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall.id')
+    return WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot')
+
+
 def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased:
     obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased')
     if 'role' not in obj:
@@ -24951,7 +28194,7 @@ def _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased(raw: object
     if 'root' not in obj:
         raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased.root')
+    f_root = _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErasedRoot(raw_v, dec)
     return WaitChangeAfterAnsChangedValueRunIdempotencyKeyErasedErased(
         role=f_role,
         root=f_root,
@@ -25015,10 +28258,6 @@ def _dec_WaitChangeAfterAnsChangedValueRun(raw: object, dec: WireDecoder) -> Wai
         raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRun.root_workflow_run_id')
     raw_v = obj['root_workflow_run_id']
     f_root_workflow_run_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRun.root_workflow_run_id')
-    raw_v = obj.get('parent_workflow_run_id')
-    f_parent_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRun.parent_workflow_run_id')
-    raw_v = obj.get('parent_step_seq')
-    f_parent_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAfterAnsChangedValueRun.parent_step_seq')
     if 'workflow_name' not in obj:
         raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRun.workflow_name')
     raw_v = obj['workflow_name']
@@ -25034,25 +28273,7 @@ def _dec_WaitChangeAfterAnsChangedValueRun(raw: object, dec: WireDecoder) -> Wai
     if 'origin' not in obj:
         raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueRun.origin')
     raw_v = obj['origin']
-    f_origin = cast('Literal[\'CALLER_START\', \'SCHEDULE_FIRE\', \'CHILD_START\', \'RERUN\', \'DURABLE_START\', \'END_HOOK\']', dec.expect_choice(raw_v, ('CALLER_START', 'SCHEDULE_FIRE', 'CHILD_START', 'RERUN', 'DURABLE_START', 'END_HOOK',), 'WaitChangeAfterAnsChangedValueRun.origin'))
-    raw_v = obj.get('schedule_name')
-    f_schedule_name = None if raw_v is None else dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueRun.schedule_name')
-    raw_v = obj.get('fire_time')
-    f_fire_time = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueRun.fire_time')
-    raw_v = obj.get('fired_by')
-    f_fired_by = None if raw_v is None else cast('Literal[\'SCHEDULER\', \'FIRE_SLOT_COMMAND\']', dec.expect_choice(raw_v, ('SCHEDULER', 'FIRE_SLOT_COMMAND',), 'WaitChangeAfterAnsChangedValueRun.fired_by'))
-    raw_v = obj.get('skipped_before')
-    f_skipped_before = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAfterAnsChangedValueRun.skipped_before')
-    raw_v = obj.get('rerun_of_workflow_run_id')
-    f_rerun_of_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRun.rerun_of_workflow_run_id')
-    raw_v = obj.get('started_by_workflow_run_id')
-    f_started_by_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRun.started_by_workflow_run_id')
-    raw_v = obj.get('started_by_step_seq')
-    f_started_by_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAfterAnsChangedValueRun.started_by_step_seq')
-    raw_v = obj.get('hook_of_workflow_run_id')
-    f_hook_of_workflow_run_id = None if raw_v is None else dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueRun.hook_of_workflow_run_id')
-    raw_v = obj.get('hook_of_step_seq')
-    f_hook_of_step_seq = None if raw_v is None else dec.expect_int(raw_v, 'WaitChangeAfterAnsChangedValueRun.hook_of_step_seq')
+    f_origin = _dec_WaitChangeAfterAnsChangedValueRunOrigin(raw_v, dec)
     raw_v = obj.get('idempotency_key')
     f_idempotency_key = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueRunIdempotencyKey(raw_v, dec)
     if 'depth' not in obj:
@@ -25138,21 +28359,10 @@ def _dec_WaitChangeAfterAnsChangedValueRun(raw: object, dec: WireDecoder) -> Wai
     return WaitChangeAfterAnsChangedValueRun(
         workflow_run_id=f_workflow_run_id,
         root_workflow_run_id=f_root_workflow_run_id,
-        parent_workflow_run_id=f_parent_workflow_run_id,
-        parent_step_seq=f_parent_step_seq,
         workflow_name=f_workflow_name,
         version=f_version,
         form=f_form,
         origin=f_origin,
-        schedule_name=f_schedule_name,
-        fire_time=f_fire_time,
-        fired_by=f_fired_by,
-        skipped_before=f_skipped_before,
-        rerun_of_workflow_run_id=f_rerun_of_workflow_run_id,
-        started_by_workflow_run_id=f_started_by_workflow_run_id,
-        started_by_step_seq=f_started_by_step_seq,
-        hook_of_workflow_run_id=f_hook_of_workflow_run_id,
-        hook_of_step_seq=f_hook_of_step_seq,
         idempotency_key=f_idempotency_key,
         depth=f_depth,
         state=f_state,
@@ -25222,261 +28432,466 @@ def _dec_WaitChangeAfterAnsChangedValueLiveWakeUp(raw: object, dec: WireDecoder)
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueResultOrErrorDecoded(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueResultOrErrorDecoded:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueResultOrErrorDecoded')
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValueDecoded(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValueDecoded:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValueDecoded')
     if 'value' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueResultOrErrorDecoded.value')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompletedValueDecoded.value')
     raw_v = obj['value']
-    f_value = dec.expect_slot(raw_v, 'WaitChangeAfterAnsChangedValueResultOrErrorDecoded.value')
-    return WaitChangeAfterAnsChangedValueResultOrErrorDecoded(
+    f_value = dec.expect_slot(raw_v, 'WaitChangeAfterAnsChangedValueEndCompletedValueDecoded.value')
+    return WaitChangeAfterAnsChangedValueEndCompletedValueDecoded(
         value=f_value,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueResultOrErrorErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueResultOrErrorErasedErased:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueResultOrErrorErasedErased')
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun.id')
+    return WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun.id')
+    return WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule.id')
+    return WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall.id')
+    return WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot')
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased')
     if 'role' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueResultOrErrorErasedErased.role')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased.role')
     raw_v = obj['role']
-    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAfterAnsChangedValueResultOrErrorErasedErased.role'))
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased.role'))
     if 'root' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueResultOrErrorErasedErased.root')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueResultOrErrorErasedErased.root')
-    return WaitChangeAfterAnsChangedValueResultOrErrorErasedErased(
+    f_root = _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErasedRoot(raw_v, dec)
+    return WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased(
         role=f_role,
         root=f_root,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueResultOrErrorErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueResultOrErrorErased:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueResultOrErrorErased')
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValueErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValueErased')
     if 'erased' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueResultOrErrorErased.erased')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompletedValueErased.erased')
     raw_v = obj['erased']
-    f_erased = _dec_WaitChangeAfterAnsChangedValueResultOrErrorErasedErased(raw_v, dec)
-    return WaitChangeAfterAnsChangedValueResultOrErrorErased(
+    f_erased = _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErasedErased(raw_v, dec)
+    return WaitChangeAfterAnsChangedValueEndCompletedValueErased(
         erased=f_erased,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueResultOrError(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueResultOrError:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueResultOrError')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueResultOrError.kind')
+def _dec_WaitChangeAfterAnsChangedValueEndCompletedValue(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompletedValue:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompletedValue')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueEndCompletedValue.kind')
     if tag_val == 'decoded':
-        return _dec_WaitChangeAfterAnsChangedValueResultOrErrorDecoded(obj, dec)
+        return _dec_WaitChangeAfterAnsChangedValueEndCompletedValueDecoded(obj, dec)
     elif tag_val == 'erased':
-        return _dec_WaitChangeAfterAnsChangedValueResultOrErrorErased(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueResultOrError')
+        return _dec_WaitChangeAfterAnsChangedValueEndCompletedValueErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueEndCompletedValue')
 
 
-def _dec_WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError')
-    if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError.code')
-    raw_v = obj['code']
-    f_code = dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError.code')
-    return WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError(
-        code=f_code,
+def _dec_WaitChangeAfterAnsChangedValueEndCompleted(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCompleted:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCompleted')
+    raw_v = obj.get('value')
+    f_value = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueEndCompletedValue(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCompleted.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueEndCompleted.ended_at')
+    return WaitChangeAfterAnsChangedValueEndCompleted(
+        value=f_value,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueFailureCauseDeclaredError(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureCauseDeclaredError:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureCauseDeclaredError')
-    if 'error' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureCauseDeclaredError.error')
-    raw_v = obj['error']
-    f_error = _dec_WaitChangeAfterAnsChangedValueFailureCauseDeclaredErrorError(raw_v, dec)
-    return WaitChangeAfterAnsChangedValueFailureCauseDeclaredError(
-        error=f_error,
-    )
-
-
-def _dec_WaitChangeAfterAnsChangedValueFailureCauseBuiltIn(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureCauseBuiltIn:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureCauseBuiltIn')
-    if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureCauseBuiltIn.code')
-    raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'WaitChangeAfterAnsChangedValueFailureCauseBuiltIn.code'))
-    return WaitChangeAfterAnsChangedValueFailureCauseBuiltIn(
-        code=f_code,
-    )
-
-
-def _dec_WaitChangeAfterAnsChangedValueFailureCauseFailedByOperator(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureCauseFailedByOperator:
-    _ = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureCauseFailedByOperator')
-    return WaitChangeAfterAnsChangedValueFailureCauseFailedByOperator()
-
-
-def _dec_WaitChangeAfterAnsChangedValueFailureCauseFailedByRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureCauseFailedByRun:
-    _ = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureCauseFailedByRun')
-    return WaitChangeAfterAnsChangedValueFailureCauseFailedByRun()
-
-
-def _dec_WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet')
-    if 'not_completed' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet.not_completed')
-    raw_v = obj['not_completed']
-    f_not_completed = tuple(dec.expect_str(item_0, 'WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet.not_completed'))
-    if 'total' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet.total')
-    raw_v = obj['total']
-    f_total = dec.expect_int(raw_v, 'WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet.total')
-    return WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet(
-        not_completed=f_not_completed,
-        total=f_total,
-    )
-
-
-def _dec_WaitChangeAfterAnsChangedValueFailureCause(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureCause:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureCause')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueFailureCause.kind')
-    if tag_val == 'declared_error':
-        return _dec_WaitChangeAfterAnsChangedValueFailureCauseDeclaredError(obj, dec)
-    elif tag_val == 'built_in':
-        return _dec_WaitChangeAfterAnsChangedValueFailureCauseBuiltIn(obj, dec)
-    elif tag_val == 'failed_by_operator':
-        return _dec_WaitChangeAfterAnsChangedValueFailureCauseFailedByOperator(obj, dec)
-    elif tag_val == 'failed_by_run':
-        return _dec_WaitChangeAfterAnsChangedValueFailureCauseFailedByRun(obj, dec)
-    elif tag_val == 'end_join_not_met':
-        return _dec_WaitChangeAfterAnsChangedValueFailureCauseEndJoinNotMet(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueFailureCause')
-
-
-def _dec_WaitChangeAfterAnsChangedValueFailureDataDecoded(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureDataDecoded:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureDataDecoded')
+def _dec_WaitChangeAfterAnsChangedValueEndFailedDataDecoded(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedDataDecoded:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedDataDecoded')
     if 'value' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureDataDecoded.value')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailedDataDecoded.value')
     raw_v = obj['value']
-    f_value = dec.expect_slot(raw_v, 'WaitChangeAfterAnsChangedValueFailureDataDecoded.value')
-    return WaitChangeAfterAnsChangedValueFailureDataDecoded(
+    f_value = dec.expect_slot(raw_v, 'WaitChangeAfterAnsChangedValueEndFailedDataDecoded.value')
+    return WaitChangeAfterAnsChangedValueEndFailedDataDecoded(
         value=f_value,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueFailureDataErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureDataErasedErased:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureDataErasedErased')
+def _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun.id')
+    return WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun.id')
+    return WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule.id')
+    return WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall.id')
+    return WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot')
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedDataErasedErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErased')
     if 'role' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureDataErasedErased.role')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailedDataErasedErased.role')
     raw_v = obj['role']
-    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAfterAnsChangedValueFailureDataErasedErased.role'))
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAfterAnsChangedValueEndFailedDataErasedErased.role'))
     if 'root' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureDataErasedErased.root')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailedDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueFailureDataErasedErased.root')
-    return WaitChangeAfterAnsChangedValueFailureDataErasedErased(
+    f_root = _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErasedRoot(raw_v, dec)
+    return WaitChangeAfterAnsChangedValueEndFailedDataErasedErased(
         role=f_role,
         root=f_root,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueFailureDataErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureDataErased:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureDataErased')
+def _dec_WaitChangeAfterAnsChangedValueEndFailedDataErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedDataErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedDataErased')
     if 'erased' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailureDataErased.erased')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailedDataErased.erased')
     raw_v = obj['erased']
-    f_erased = _dec_WaitChangeAfterAnsChangedValueFailureDataErasedErased(raw_v, dec)
-    return WaitChangeAfterAnsChangedValueFailureDataErased(
+    f_erased = _dec_WaitChangeAfterAnsChangedValueEndFailedDataErasedErased(raw_v, dec)
+    return WaitChangeAfterAnsChangedValueEndFailedDataErased(
         erased=f_erased,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueFailureData(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailureData:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailureData')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueFailureData.kind')
+def _dec_WaitChangeAfterAnsChangedValueEndFailedData(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailedData:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailedData')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueEndFailedData.kind')
     if tag_val == 'decoded':
-        return _dec_WaitChangeAfterAnsChangedValueFailureDataDecoded(obj, dec)
+        return _dec_WaitChangeAfterAnsChangedValueEndFailedDataDecoded(obj, dec)
     elif tag_val == 'erased':
-        return _dec_WaitChangeAfterAnsChangedValueFailureDataErased(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueFailureData')
+        return _dec_WaitChangeAfterAnsChangedValueEndFailedDataErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueEndFailedData')
 
 
-def _dec_WaitChangeAfterAnsChangedValueFailure(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueFailure:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueFailure')
+def _dec_WaitChangeAfterAnsChangedValueEndFailed(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndFailed:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndFailed')
     if 'code' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailure.code')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailed.code')
     raw_v = obj['code']
-    f_code = dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueFailure.code')
-    if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueFailure.cause')
-    raw_v = obj['cause']
-    f_cause = _dec_WaitChangeAfterAnsChangedValueFailureCause(raw_v, dec)
+    f_code = dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueEndFailed.code')
     raw_v = obj.get('message')
-    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueFailure.message')
+    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueEndFailed.message')
     raw_v = obj.get('data')
-    f_data = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueFailureData(raw_v, dec)
-    return WaitChangeAfterAnsChangedValueFailure(
+    f_data = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueEndFailedData(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndFailed.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueEndFailed.ended_at')
+    return WaitChangeAfterAnsChangedValueEndFailed(
         code=f_code,
-        cause=f_cause,
         message=f_message,
         data=f_data,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueEndCauseNoCause(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCauseNoCause:
-    _ = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCauseNoCause')
-    return WaitChangeAfterAnsChangedValueEndCauseNoCause()
-
-
-def _dec_WaitChangeAfterAnsChangedValueEndCauseStoredError(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCauseStoredError:
-    _ = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCauseStoredError')
-    return WaitChangeAfterAnsChangedValueEndCauseStoredError()
-
-
-def _dec_WaitChangeAfterAnsChangedValueEndCauseFailedByCommand(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCauseFailedByCommand:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCauseFailedByCommand')
-    if 'issuer' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCauseFailedByCommand.issuer')
-    raw_v = obj['issuer']
-    f_issuer = cast('Literal[\'OPERATOR\', \'RUN\']', dec.expect_choice(raw_v, ('OPERATOR', 'RUN',), 'WaitChangeAfterAnsChangedValueEndCauseFailedByCommand.issuer'))
-    if 'reason' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCauseFailedByCommand.reason')
-    raw_v = obj['reason']
-    f_reason = dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueEndCauseFailedByCommand.reason')
-    return WaitChangeAfterAnsChangedValueEndCauseFailedByCommand(
-        issuer=f_issuer,
-        reason=f_reason,
+def _dec_WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn')
+    if 'code' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn.code')
+    raw_v = obj['code']
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT',), 'WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn.code'))
+    return WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn(
+        code=f_code,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueEndCauseCancel(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCauseCancel:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCauseCancel')
+def _dec_WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause')
     if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCauseCancel.cause')
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause.cause')
     raw_v = obj['cause']
-    f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'WaitChangeAfterAnsChangedValueEndCauseCancel.cause'))
-    return WaitChangeAfterAnsChangedValueEndCauseCancel(
+    f_cause = cast('Literal[\'FAILED_BY_OPERATOR\', \'FAILED_BY_RUN\', \'END_JOIN_NOT_MET\']', dec.expect_choice(raw_v, ('FAILED_BY_OPERATOR', 'FAILED_BY_RUN', 'END_JOIN_NOT_MET',), 'WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause.cause'))
+    return WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause(
         cause=f_cause,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueEndCauseDeadline(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCauseDeadline:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCauseDeadline')
-    if 'cause' not in obj:
-        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCauseDeadline.cause')
-    raw_v = obj['cause']
-    f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'WaitChangeAfterAnsChangedValueEndCauseDeadline.cause'))
-    return WaitChangeAfterAnsChangedValueEndCauseDeadline(
-        cause=f_cause,
+def _dec_WaitChangeAfterAnsChangedValueEndSystemFailureCode(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndSystemFailureCode:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndSystemFailureCode')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueEndSystemFailureCode.kind')
+    if tag_val == 'built_in':
+        return _dec_WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn(obj, dec)
+    elif tag_val == 'workflow_failure_cause':
+        return _dec_WaitChangeAfterAnsChangedValueEndSystemFailureCodeWorkflowFailureCause(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueEndSystemFailureCode')
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndSystemFailure(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndSystemFailure:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndSystemFailure')
+    if 'code' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndSystemFailure.code')
+    raw_v = obj['code']
+    f_code = _dec_WaitChangeAfterAnsChangedValueEndSystemFailureCode(raw_v, dec)
+    raw_v = obj.get('message')
+    f_message = None if raw_v is None else dec.expect_str(raw_v, 'WaitChangeAfterAnsChangedValueEndSystemFailure.message')
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndSystemFailure.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueEndSystemFailure.ended_at')
+    return WaitChangeAfterAnsChangedValueEndSystemFailure(
+        code=f_code,
+        message=f_message,
+        ended_at=f_ended_at,
     )
 
 
-def _dec_WaitChangeAfterAnsChangedValueEndCause(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCause:
-    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCause')
-    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueEndCause.kind')
-    if tag_val == 'no_cause':
-        return _dec_WaitChangeAfterAnsChangedValueEndCauseNoCause(obj, dec)
-    elif tag_val == 'stored_error':
-        return _dec_WaitChangeAfterAnsChangedValueEndCauseStoredError(obj, dec)
-    elif tag_val == 'failed_by_command':
-        return _dec_WaitChangeAfterAnsChangedValueEndCauseFailedByCommand(obj, dec)
-    elif tag_val == 'cancel':
-        return _dec_WaitChangeAfterAnsChangedValueEndCauseCancel(obj, dec)
-    elif tag_val == 'deadline':
-        return _dec_WaitChangeAfterAnsChangedValueEndCauseDeadline(obj, dec)
-    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueEndCause')
+def _dec_WaitChangeAfterAnsChangedValueEndCancelled(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndCancelled:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndCancelled')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCancelled.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'WaitChangeAfterAnsChangedValueEndCancelled.cause'))
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndCancelled.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueEndCancelled.ended_at')
+    return WaitChangeAfterAnsChangedValueEndCancelled(
+        cause=f_cause,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndDeadlinePassed(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndDeadlinePassed:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndDeadlinePassed')
+    if 'cause' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndDeadlinePassed.cause')
+    raw_v = obj['cause']
+    f_cause = cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'WaitChangeAfterAnsChangedValueEndDeadlinePassed.cause'))
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndDeadlinePassed.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueEndDeadlinePassed.ended_at')
+    return WaitChangeAfterAnsChangedValueEndDeadlinePassed(
+        cause=f_cause,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMet(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndEndJoinNotMet:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMet')
+    if 'not_completed' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMet.not_completed')
+    raw_v = obj['not_completed']
+    f_not_completed = tuple(dec.expect_str(item_0, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMet.not_completed') for item_0 in dec.expect_list(raw_v, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMet.not_completed'))
+    if 'total' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMet.total')
+    raw_v = obj['total']
+    f_total = dec.expect_int(raw_v, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMet.total')
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMet.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMet.ended_at')
+    return WaitChangeAfterAnsChangedValueEndEndJoinNotMet(
+        not_completed=f_not_completed,
+        total=f_total,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun.id')
+    return WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun.id')
+    return WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule.id')
+    return WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall.id')
+    return WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot')
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased')
+    if 'role' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased.role')
+    raw_v = obj['role']
+    f_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased.role'))
+    if 'root' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased.root')
+    raw_v = obj['root']
+    f_root = _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRoot(raw_v, dec)
+    return WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased(
+        role=f_role,
+        root=f_root,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased')
+    if 'erased' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased.erased')
+    raw_v = obj['erased']
+    f_erased = _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased(raw_v, dec)
+    if 'ended_at' not in obj:
+        raise WireDecodeError(f'missing member WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased.ended_at')
+    raw_v = obj['ended_at']
+    f_ended_at = dec.expect_epoch_micros(raw_v, 'WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased.ended_at')
+    return WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased(
+        erased=f_erased,
+        ended_at=f_ended_at,
+    )
+
+
+def _dec_WaitChangeAfterAnsChangedValueEnd(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValueEnd:
+    obj = dec.expect_dict(raw, 'WaitChangeAfterAnsChangedValueEnd')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitChangeAfterAnsChangedValueEnd.kind')
+    if tag_val == 'completed':
+        return _dec_WaitChangeAfterAnsChangedValueEndCompleted(obj, dec)
+    elif tag_val == 'failed':
+        return _dec_WaitChangeAfterAnsChangedValueEndFailed(obj, dec)
+    elif tag_val == 'system_failure':
+        return _dec_WaitChangeAfterAnsChangedValueEndSystemFailure(obj, dec)
+    elif tag_val == 'cancelled':
+        return _dec_WaitChangeAfterAnsChangedValueEndCancelled(obj, dec)
+    elif tag_val == 'deadline_passed':
+        return _dec_WaitChangeAfterAnsChangedValueEndDeadlinePassed(obj, dec)
+    elif tag_val == 'end_join_not_met':
+        return _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMet(obj, dec)
+    elif tag_val == 'end_join_not_met_erased':
+        return _dec_WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitChangeAfterAnsChangedValueEnd')
 
 
 def _dec_WaitChangeAfterAnsChangedValue(raw: object, dec: WireDecoder) -> WaitChangeAfterAnsChangedValue:
@@ -25487,18 +28902,12 @@ def _dec_WaitChangeAfterAnsChangedValue(raw: object, dec: WireDecoder) -> WaitCh
     f_run = _dec_WaitChangeAfterAnsChangedValueRun(raw_v, dec)
     raw_v = obj.get('live_wake_up')
     f_live_wake_up = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueLiveWakeUp(raw_v, dec)
-    raw_v = obj.get('result_or_error')
-    f_result_or_error = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueResultOrError(raw_v, dec)
-    raw_v = obj.get('failure')
-    f_failure = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueFailure(raw_v, dec)
-    raw_v = obj.get('end_cause')
-    f_end_cause = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueEndCause(raw_v, dec)
+    raw_v = obj.get('end')
+    f_end = None if raw_v is None else _dec_WaitChangeAfterAnsChangedValueEnd(raw_v, dec)
     return WaitChangeAfterAnsChangedValue(
         run=f_run,
         live_wake_up=f_live_wake_up,
-        result_or_error=f_result_or_error,
-        failure=f_failure,
-        end_cause=f_end_cause,
+        end=f_end,
     )
 
 
@@ -25854,6 +29263,64 @@ def _dec_WaitOutputAnsChunksChunksItemDataDecoded(raw: object, dec: WireDecoder)
     )
 
 
+def _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun.id')
+    return WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun.id')
+    return WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule.id')
+    return WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall.id')
+    return WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitOutputAnsChunksChunksItemDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsChunksChunksItemDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitOutputAnsChunksChunksItemDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitOutputAnsChunksChunksItemDataErasedErasedRoot')
+
+
 def _dec_WaitOutputAnsChunksChunksItemDataErasedErased(raw: object, dec: WireDecoder) -> WaitOutputAnsChunksChunksItemDataErasedErased:
     obj = dec.expect_dict(raw, 'WaitOutputAnsChunksChunksItemDataErasedErased')
     if 'role' not in obj:
@@ -25863,7 +29330,7 @@ def _dec_WaitOutputAnsChunksChunksItemDataErasedErased(raw: object, dec: WireDec
     if 'root' not in obj:
         raise WireDecodeError(f'missing member WaitOutputAnsChunksChunksItemDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitOutputAnsChunksChunksItemDataErasedErased.root')
+    f_root = _dec_WaitOutputAnsChunksChunksItemDataErasedErasedRoot(raw_v, dec)
     return WaitOutputAnsChunksChunksItemDataErasedErased(
         role=f_role,
         root=f_root,
@@ -26052,6 +29519,64 @@ def _dec_WaitOutputAnsDoneEndResultDecoded(raw: object, dec: WireDecoder) -> Wai
     )
 
 
+def _dec_WaitOutputAnsDoneEndResultErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndResultErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndResultErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsDoneEndResultErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndResultErasedErasedRootTaskRun.id')
+    return WaitOutputAnsDoneEndResultErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun.id')
+    return WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsDoneEndResultErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndResultErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndResultErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsDoneEndResultErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndResultErasedErasedRootSchedule.id')
+    return WaitOutputAnsDoneEndResultErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsDoneEndResultErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndResultErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndResultErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsDoneEndResultErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndResultErasedErasedRootHeldCall.id')
+    return WaitOutputAnsDoneEndResultErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsDoneEndResultErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndResultErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndResultErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitOutputAnsDoneEndResultErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitOutputAnsDoneEndResultErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitOutputAnsDoneEndResultErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitOutputAnsDoneEndResultErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitOutputAnsDoneEndResultErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitOutputAnsDoneEndResultErasedErasedRoot')
+
+
 def _dec_WaitOutputAnsDoneEndResultErasedErased(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndResultErasedErased:
     obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndResultErasedErased')
     if 'role' not in obj:
@@ -26061,7 +29586,7 @@ def _dec_WaitOutputAnsDoneEndResultErasedErased(raw: object, dec: WireDecoder) -
     if 'root' not in obj:
         raise WireDecodeError(f'missing member WaitOutputAnsDoneEndResultErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndResultErasedErased.root')
+    f_root = _dec_WaitOutputAnsDoneEndResultErasedErasedRoot(raw_v, dec)
     return WaitOutputAnsDoneEndResultErasedErased(
         role=f_role,
         root=f_root,
@@ -26100,6 +29625,64 @@ def _dec_WaitOutputAnsDoneEndErrorDataDecoded(raw: object, dec: WireDecoder) -> 
     )
 
 
+def _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun.id')
+    return WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun.id')
+    return WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule.id')
+    return WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall.id')
+    return WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRoot(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndErrorDataErasedErasedRoot:
+    obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndErrorDataErasedErasedRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'WaitOutputAnsDoneEndErrorDataErasedErasedRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for WaitOutputAnsDoneEndErrorDataErasedErasedRoot')
+
+
 def _dec_WaitOutputAnsDoneEndErrorDataErasedErased(raw: object, dec: WireDecoder) -> WaitOutputAnsDoneEndErrorDataErasedErased:
     obj = dec.expect_dict(raw, 'WaitOutputAnsDoneEndErrorDataErasedErased')
     if 'role' not in obj:
@@ -26109,7 +29692,7 @@ def _dec_WaitOutputAnsDoneEndErrorDataErasedErased(raw: object, dec: WireDecoder
     if 'root' not in obj:
         raise WireDecodeError(f'missing member WaitOutputAnsDoneEndErrorDataErasedErased.root')
     raw_v = obj['root']
-    f_root = dec.expect_uuid(raw_v, 'WaitOutputAnsDoneEndErrorDataErasedErased.root')
+    f_root = _dec_WaitOutputAnsDoneEndErrorDataErasedErasedRoot(raw_v, dec)
     return WaitOutputAnsDoneEndErrorDataErasedErased(
         role=f_role,
         root=f_root,
@@ -26146,7 +29729,7 @@ def _dec_WaitOutputAnsDoneEnd(raw: object, dec: WireDecoder) -> WaitOutputAnsDon
     if 'origin' not in obj:
         raise WireDecodeError(f'missing member WaitOutputAnsDoneEnd.origin')
     raw_v = obj['origin']
-    f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION',), 'WaitOutputAnsDoneEnd.origin'))
+    f_origin = cast('Literal[\'SEND\', \'SCHEDULE_FIRE\', \'RERUN\', \'WORKFLOW_STEP\', \'STEP_HOOK\', \'RUN_HOOK\', \'SENT_BY_DURABLE_FUNCTION\', \'SENT_BY_TASK_RUN\']', dec.expect_choice(raw_v, ('SEND', 'SCHEDULE_FIRE', 'RERUN', 'WORKFLOW_STEP', 'STEP_HOOK', 'RUN_HOOK', 'SENT_BY_DURABLE_FUNCTION', 'SENT_BY_TASK_RUN',), 'WaitOutputAnsDoneEnd.origin'))
     if 'outcome' not in obj:
         raise WireDecodeError(f'missing member WaitOutputAnsDoneEnd.outcome')
     raw_v = obj['outcome']
@@ -26154,7 +29737,7 @@ def _dec_WaitOutputAnsDoneEnd(raw: object, dec: WireDecoder) -> WaitOutputAnsDon
     if 'ended_by' not in obj:
         raise WireDecodeError(f'missing member WaitOutputAnsDoneEnd.ended_by')
     raw_v = obj['ended_by']
-    f_ended_by = cast('Literal[\'WORKER\', \'RECOVERY\', \'TASK_RUN_CANCEL\', \'WORKFLOW_RUN_ENDING\', \'DEADLINE_EXPIRY\', \'STOPPED_BY_WORKFLOW_CODE\', \'TASK_RUN_CANCEL_BY_RUN\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY', 'TASK_RUN_CANCEL', 'WORKFLOW_RUN_ENDING', 'DEADLINE_EXPIRY', 'STOPPED_BY_WORKFLOW_CODE', 'TASK_RUN_CANCEL_BY_RUN', 'REFUSED_BY_RUN_LIMIT',), 'WaitOutputAnsDoneEnd.ended_by'))
+    f_ended_by = cast('Literal[\'WORKER\', \'RECOVERY\']', dec.expect_choice(raw_v, ('WORKER', 'RECOVERY',), 'WaitOutputAnsDoneEnd.ended_by'))
     if 'ended_at' not in obj:
         raise WireDecodeError(f'missing member WaitOutputAnsDoneEnd.ended_at')
     raw_v = obj['ended_at']
@@ -29969,6 +33552,8 @@ def _dec_RepeatAnsRepairedSignalWorkflowAnswerAlreadyApplied(raw: object, dec: W
         raise WireDecodeError(f'missing member RepeatAnsRepairedSignalWorkflowAnswerAlreadyApplied.delivery')
     raw_v = obj['delivery']
     f_delivery = _dec_RepeatAnsRepairedSignalWorkflowAnswerAlreadyAppliedDelivery(raw_v, dec)
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'RepeatAnsRepairedSignalWorkflowAnswerAlreadyApplied.buffered')
     if 'sent' not in obj:
         raise WireDecodeError(f'missing member RepeatAnsRepairedSignalWorkflowAnswerAlreadyApplied.sent')
     raw_v = obj['sent']
@@ -29976,6 +33561,7 @@ def _dec_RepeatAnsRepairedSignalWorkflowAnswerAlreadyApplied(raw: object, dec: W
     return RepeatAnsRepairedSignalWorkflowAnswerAlreadyApplied(
         signal_seq=f_signal_seq,
         delivery=f_delivery,
+        buffered=f_buffered,
         sent=f_sent,
     )
 
@@ -30346,6 +33932,8 @@ def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlread
         raise WireDecodeError(f'missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyApplied.delivery')
     raw_v = obj['delivery']
     f_delivery = _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyAppliedDelivery(raw_v, dec)
+    raw_v = obj.get('buffered')
+    f_buffered = None if raw_v is None else dec.expect_int(raw_v, 'RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyApplied.buffered')
     if 'sent' not in obj:
         raise WireDecodeError(f'missing member RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyApplied.sent')
     raw_v = obj['sent']
@@ -30353,6 +33941,7 @@ def _dec_RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlread
     return RepeatAnsRepairedSignalOrStartWorkflowAnswerSignaledOpenRunSignalAlreadyApplied(
         signal_seq=f_signal_seq,
         delivery=f_delivery,
+        buffered=f_buffered,
         sent=f_sent,
     )
 

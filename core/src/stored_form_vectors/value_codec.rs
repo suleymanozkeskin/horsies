@@ -67,7 +67,7 @@ fn plain_and_custom_codec_headers_round_trip_across_task_roles() {
         CodecRole::PublishedValue,
         CodecRole::KeyText,
     ] {
-        let ctx = CodecContext::new(role, root);
+        let ctx = CodecContext::new(role, crate::core::value_codec::CodecRoot::task_run(root));
 
         // Plain framing: 0x00 || plain_bytes
         let plain_stored = encode_stored_bytes(None, sample, &ctx, None).unwrap();
@@ -96,14 +96,17 @@ fn plain_and_custom_codec_headers_round_trip_across_task_roles() {
     }
 
     // Empty bytes and unknown header byte are refused.
-    let ctx = CodecContext::new(CodecRole::Input, root);
+    let ctx = CodecContext::new(
+        CodecRole::Input,
+        crate::core::value_codec::CodecRoot::task_run(root),
+    );
     assert!(decode_stored_bytes(None, &[], &ctx).is_err());
     assert!(decode_stored_bytes(None, &[0x02, b'x'], &ctx).is_err());
 }
 
 #[test]
 fn erased_codec_surfaces_value_erased_and_size_caps_are_enforced() {
-    let root = mint_task_id().unwrap();
+    let root = crate::core::value_codec::CodecRoot::task_run(mint_task_id().unwrap());
     let ctx = CodecContext::new(CodecRole::Output, root);
     let stored = encode_stored_bytes(Some(&AlwaysErasedCodec), b"secret", &ctx, None).unwrap();
     assert_eq!(stored[0], CODEC_HEADER_CUSTOM);

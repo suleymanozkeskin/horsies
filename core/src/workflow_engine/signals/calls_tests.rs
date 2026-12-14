@@ -536,7 +536,7 @@ fn publish_request(
         retention_class_id: running.claimed.retention_class_id,
         value_name_id,
         value: b"1".to_vec(),
-        codec_root: running.claimed.task_run_id,
+        codec_root: running.ctx.tree_root,
         stored_value_limit: None,
     }
 }
@@ -1064,11 +1064,11 @@ async fn a_recorded_send_makes_one_task_run_sent_by_the_run_and_its_replay_sends
             event,
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
                 origin: crate::feed::event::RunOrigin::SentByRun {
-                    run: crate::feed::event::FeedField::Known(run),
-                    step: crate::feed::event::FeedField::Known(Some(_)),
+                    run: crate::refusal::RunId::Workflow(run),
+                    step: Some(_),
                 },
                 ..
-            }) if *run == sender
+            }) if run.uuid() == sender
         )),
         "a recorded send packs its run and its step: {events:?}"
     );
@@ -1146,12 +1146,12 @@ async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_confli
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::Started {
                     origin: crate::feed::event::RunOrigin::SentByRun {
-                        run: crate::feed::event::FeedField::Known(run),
-                        step: crate::feed::event::FeedField::Known(Some(_)),
+                        run: crate::refusal::RunId::Workflow(run),
+                        step: Some(_),
                     },
                     ..
                 }
-            ) if *run == starter
+            ) if run.uuid() == starter
         )),
         "a recorded start packs its run and its step: {events:?}"
     );

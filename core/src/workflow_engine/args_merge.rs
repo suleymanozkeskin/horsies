@@ -1140,52 +1140,52 @@ mod tests {
 
         let mut outcomes = HashMap::new();
         outcomes.insert(
-            0,
+            1,
             UpstreamStepOutcome::Succeeded {
                 stored_value: big_int_stored,
             },
         );
         outcomes.insert(
-            1,
+            2,
             UpstreamStepOutcome::Failed {
                 error_envelope: failed_env,
             },
         );
         outcomes.insert(
-            2,
+            3,
             UpstreamStepOutcome::Skipped {
                 node_id: "step_c".to_owned(),
-                step_seq: 2,
+                step_seq: 3,
             },
         );
         outcomes.insert(
-            3,
+            4,
             UpstreamStepOutcome::NotEnded {
                 node_id: "step_d".to_owned(),
-                step_seq: 3,
+                step_seq: 4,
             },
         );
 
         let bindings = vec![
             NodeInputBinding::NodeValue {
                 field: "val_a".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             },
             NodeInputBinding::ValuesOf {
                 field: "vals".to_owned(),
-                source_step_seqs: vec![0, 0],
+                source_step_seqs: vec![1, 1],
             },
             NodeInputBinding::NodeOutcome {
                 field: "out_b".to_owned(),
-                source_step_seq: 1,
+                source_step_seq: 2,
             },
             NodeInputBinding::OutcomesOf {
                 field: "outs".to_owned(),
-                source_step_seqs: vec![0, 1, 2],
+                source_step_seqs: vec![1, 2, 3],
             },
             NodeInputBinding::JoinOutcomesOf {
                 field: "join_outs".to_owned(),
-                source_step_seqs: vec![0, 3],
+                source_step_seqs: vec![1, 4],
             },
         ];
 
@@ -1211,27 +1211,27 @@ mod tests {
         let encrypted_a = vec![CODEC_HEADER_CUSTOM, 0xAA, 0xBB, 0xCC, 0xDD, 0x00, 0xFF];
         let mut outcomes = HashMap::new();
         outcomes.insert(
-            0,
+            1,
             UpstreamStepOutcome::Succeeded {
                 stored_value: encrypted_a.clone(),
             },
         );
         outcomes.insert(
-            1,
+            2,
             UpstreamStepOutcome::Skipped {
                 node_id: "skipped_branch".to_owned(),
-                step_seq: 1,
+                step_seq: 2,
             },
         );
 
         let bindings = vec![
             NodeInputBinding::NodeValue {
                 field: "a".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             },
             NodeInputBinding::NodeOutcome {
                 field: "b".to_owned(),
-                source_step_seq: 1,
+                source_step_seq: 2,
             },
         ];
 
@@ -1257,7 +1257,7 @@ mod tests {
             bag.fields[1].entries,
             vec![UpstreamStepOutcome::Skipped {
                 node_id: "skipped_branch".to_owned(),
-                step_seq: 1
+                step_seq: 2
             }]
         );
     }
@@ -1267,7 +1267,7 @@ mod tests {
         let static_in = encode_plain_json_bytes(r#"{"x":1}"#);
         let mut outcomes = HashMap::new();
         outcomes.insert(
-            0,
+            1,
             UpstreamStepOutcome::Succeeded {
                 stored_value: encode_plain_json_bytes("42"),
             },
@@ -1276,7 +1276,7 @@ mod tests {
             Some(&static_in),
             &[NodeInputBinding::NodeValue {
                 field: "x".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             }],
             &outcomes,
             1_048_576,
@@ -1291,17 +1291,17 @@ mod tests {
 
         let mut fail_outcomes = HashMap::new();
         fail_outcomes.insert(
-            0,
+            1,
             UpstreamStepOutcome::Skipped {
                 node_id: "n0".to_owned(),
-                step_seq: 0,
+                step_seq: 1,
             },
         );
         let err2 = assemble_step_input(
             None,
             &[NodeInputBinding::NodeValue {
                 field: "v".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             }],
             &fail_outcomes,
             1_048_576,
@@ -1311,7 +1311,7 @@ mod tests {
             err2,
             ArgsMergeError::ValueBindingNotSucceeded {
                 field: "v".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             }
         );
     }
@@ -1335,8 +1335,8 @@ mod tests {
     #[test]
     fn an_assembled_input_holds_its_static_members_first_then_its_bound_fields_in_binding_order() {
         let static_in = encode_plain_json_bytes(r#"{"z": 1, "c": 2}"#);
-        let outcomes = HashMap::from([(0, succeeded("10")), (1, succeeded("11"))]);
-        let bindings = [value_binding("bb", 0), value_binding("a", 1)];
+        let outcomes = HashMap::from([(1, succeeded("10")), (2, succeeded("11"))]);
+        let bindings = [value_binding("bb", 1), value_binding("a", 2)];
 
         let assembled =
             assemble_step_input(Some(&static_in), &bindings, &outcomes, 1_048_576).unwrap();
@@ -1360,12 +1360,12 @@ mod tests {
     /// that binds a field to it is refused, with the reason named.
     #[test]
     fn a_static_input_that_is_not_an_object_is_refused_when_the_step_has_bindings() {
-        let outcomes = HashMap::from([(0, succeeded("1"))]);
+        let outcomes = HashMap::from([(1, succeeded("1"))]);
         for text in ["[1]", "null", "7"] {
             let static_in = encode_plain_json_bytes(text);
             let refused = assemble_step_input(
                 Some(&static_in),
-                &[value_binding("v", 0)],
+                &[value_binding("v", 1)],
                 &outcomes,
                 1_048_576,
             )
@@ -1381,12 +1381,12 @@ mod tests {
     /// it is assembled and when the blueprint is checked.
     #[test]
     fn an_invalid_static_input_is_refused_at_assembly_and_at_the_blueprint_check() {
-        let outcomes = HashMap::from([(0, succeeded("1"))]);
+        let outcomes = HashMap::from([(1, succeeded("1"))]);
         for text in [r#"{"existing": true"#, r#"{"a":1,"a":2}"#] {
             let static_in = encode_plain_json_bytes(text);
             let refused = assemble_step_input(
                 Some(&static_in),
-                &[value_binding("v", 0)],
+                &[value_binding("v", 1)],
                 &outcomes,
                 1_048_576,
             )

@@ -41,12 +41,12 @@ const GRAPH: &str = "wf.set_writes";
 const WIDE_GRAPH: &str = "wf.set_writes_wide";
 const APPROVAL: &str = "approval";
 const APPROVAL_BUFFER: i32 = 8;
-/// The root task nodes, each with a static input: steps 0 to 2.
+/// The root task nodes, each with a static input: steps 1 to 3.
 const ROOT_TASKS: i32 = 3;
-/// The signal wait root: step 3.
-const SIGNAL_STEP: i32 = ROOT_TASKS;
-/// The second layer: step 4 + k waits for root task k modulo the roots.
-const LAYER_FIRST: i32 = ROOT_TASKS + 1;
+/// The signal wait root: step 4.
+const SIGNAL_STEP: i32 = ROOT_TASKS + 1;
+/// The second layer: step 5 + k waits for root task (k modulo the roots) + 1.
+const LAYER_FIRST: i32 = SIGNAL_STEP + 1;
 /// The second layer of [`GRAPH`].
 const NARROW_AFTER: i32 = ROOT_TASKS;
 /// The second layer of [`WIDE_GRAPH`].
@@ -62,7 +62,7 @@ fn static_input(root: i32) -> Vec<u8> {
 /// and `after` tasks, each after one root task.
 fn blueprint(after: i32) -> GraphBlueprint {
     let mut nodes = Vec::new();
-    for root in 0..ROOT_TASKS {
+    for root in 1..=ROOT_TASKS {
         let mut spec = GraphTaskNodeSpec::new("t.a");
         spec.static_input = Some(static_input(root));
         nodes.push(GraphNodeSpec::task(
@@ -87,7 +87,7 @@ fn blueprint(after: i32) -> GraphBlueprint {
     let mut end = vec![GraphEdge::ended(SIGNAL_STEP)];
     for index in 0..after {
         let step = LAYER_FIRST + index;
-        let root = vec![GraphEdge::succeeded(index % ROOT_TASKS)];
+        let root = vec![GraphEdge::succeeded((index % ROOT_TASKS) + 1)];
         nodes.push(GraphNodeSpec::task(
             step,
             format!("after{index}"),
@@ -221,10 +221,10 @@ async fn a_graph_build_writes_the_rows_of_every_node_in_one_statement_with_their
     let facts = step_facts(&observer, run).await;
     assert_eq!(facts.len(), kinds.len());
     for (step, kind, state, remaining, input, signals, keys) in facts {
-        let index = usize::try_from(step).expect("a step number");
+        let index = usize::try_from(step - 1).expect("a step number");
         assert_eq!(kind, kinds[index], "step {step}");
         match step {
-            root if root < ROOT_TASKS => {
+            root if root <= ROOT_TASKS => {
                 assert_eq!(
                     (remaining, input, signals, keys),
                     (0, Some(static_input(root)), None, None)
@@ -273,19 +273,19 @@ const OTHER_RUN_ROWS: i32 = 20_000;
 const STEP_STATE_READY: i16 = WorkflowStepState::Ready as i16;
 const STEP_STATE_STARTED: i16 = WorkflowStepState::Started as i16;
 
-/// A root task (step 0) and `dependents` tasks after it (steps 1 to
-/// `dependents`); the run ends when every dependent succeeded.
+/// A root task (step 1) and `dependents` tasks after it (steps 2 to
+/// `dependents + 1`); the run ends when every dependent succeeded.
 fn fan_out_blueprint(dependents: i32) -> GraphBlueprint {
-    let root = GraphNodeSpec::task(0, "root", GraphTaskNodeSpec::new("t.a"), vec![]);
-    let after = (1..=dependents).map(|step| {
+    let root = GraphNodeSpec::task(1, "root", GraphTaskNodeSpec::new("t.a"), vec![]);
+    let after = (2..=dependents + 1).map(|step| {
         GraphNodeSpec::task(
             step,
             format!("after{step}"),
             GraphTaskNodeSpec::new("t.a"),
-            vec![GraphEdge::succeeded(0)],
+            vec![GraphEdge::succeeded(1)],
         )
     });
-    let end = (1..=dependents).map(GraphEdge::succeeded).collect();
+    let end = (2..=dependents + 1).map(GraphEdge::succeeded).collect();
     GraphBlueprint {
         nodes: std::iter::once(root).chain(after).collect(),
         end: GraphEndRule::all_of(None, end),
@@ -534,7 +534,7 @@ async fn the_changed_steps_update_probes_the_key_and_fetches_by_row_id_per_step_
             "INSERT INTO horsies.horsies_workflow_run_steps (workflow_run_id, step_seq, kind, state, \
                  retention_class_id, remaining_dependencies, succeeded_dependencies, \
                  failed_dependencies) \
-             SELECT uuidv7(), 0, 1, 1, $1, 0, 0, 0 FROM generate_series(1, $2::int4)",
+             SELECT uuidv7(), 1, 1, 1, $1, 0, 0, 0 FROM generate_series(1, $2::int4)",
             &[&h.workflow_class_id, &OTHER_RUN_ROWS],
         )
         .await

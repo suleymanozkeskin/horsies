@@ -179,45 +179,29 @@ def _ref_types(
     )
 
 
-def _origin_from_task_state(run: wo.ReadTaskStateAnsRun) -> Origin:
-    if run.origin == 'SCHEDULE_FIRE':
-        return ScheduledFire(schedule=run.schedule_name or '', fire_time=run.fire_time or _EPOCH)
-    if run.origin == 'RERUN':
-        return RerunOf(source=TaskRunId._from_uuid(run.rerun_of_task_run_id or uuid.UUID(int=0)))
-    if run.origin == 'WORKFLOW_STEP':
-        return SentByRun(run=WorkflowRunId._from_uuid(run.workflow_run_id or uuid.UUID(int=0)), step=run.step_seq)
-    if run.origin == 'SENT_BY_DURABLE_FUNCTION':
-        return SentByRun(
-            run=WorkflowRunId._from_uuid(run.sent_by_workflow_run_id or uuid.UUID(int=0)),
-            step=run.sent_by_step_seq,
-        )
-    if run.origin in ('STEP_HOOK', 'RUN_HOOK'):
-        return EndHookOf(run=WorkflowRunId._from_uuid(run.workflow_run_id or uuid.UUID(int=0)), step=run.step_seq)
+def _origin_from_wire(origin: Any) -> Origin:
+    name = type(origin).__name__
+    if name.endswith('ScheduledFire'):
+        return ScheduledFire(schedule=origin.schedule, fire_time=origin.fire_time)
+    if name.endswith('SentByRun'):
+        r = origin.run
+        run_id: TaskRunId | WorkflowRunId = TaskRunId._from_uuid(r.id) if r.kind == 'task' else WorkflowRunId._from_uuid(r.id)
+        return SentByRun(run=run_id, step=origin.step)
+    if name.endswith('RerunOf'):
+        s = origin.source
+        src_id: TaskRunId | WorkflowRunId = TaskRunId._from_uuid(s.id) if s.kind == 'task' else WorkflowRunId._from_uuid(s.id)
+        return RerunOf(source=src_id)
+    if name.endswith('EndHookOf'):
+        return EndHookOf(run=WorkflowRunId._from_uuid(origin.run), step=origin.step)
     return SentByCaller()
+
+
+def _origin_from_task_state(run: wo.ReadTaskStateAnsRun) -> Origin:
+    return _origin_from_wire(run.origin)
 
 
 def _origin_from_wf_state(run: Any) -> Origin:
-    origin = run.origin
-    if origin == 'SCHEDULE_FIRE':
-        return ScheduledFire(schedule=run.schedule_name or '', fire_time=run.fire_time or _EPOCH)
-    if origin == 'RERUN':
-        return RerunOf(source=WorkflowRunId._from_uuid(run.rerun_of_workflow_run_id or uuid.UUID(int=0)))
-    if origin == 'CHILD_START':
-        return SentByRun(
-            run=WorkflowRunId._from_uuid(run.parent_workflow_run_id or uuid.UUID(int=0)),
-            step=run.parent_step_seq,
-        )
-    if origin == 'DURABLE_START':
-        return SentByRun(
-            run=WorkflowRunId._from_uuid(run.started_by_workflow_run_id or uuid.UUID(int=0)),
-            step=run.started_by_step_seq,
-        )
-    if origin == 'END_HOOK':
-        return EndHookOf(
-            run=WorkflowRunId._from_uuid(run.hook_of_workflow_run_id or uuid.UUID(int=0)),
-            step=run.hook_of_step_seq,
-        )
-    return SentByCaller()
+    return _origin_from_wire(run.origin)
 
 
 def _decode_idempotency_key(raw: object, call: CallName) -> str | ValueErased | None:
@@ -509,6 +493,8 @@ def _decode_step_outcome_wire(
             return DeadlinePassed(cause=DeadlineCause(c), ended_at=ended_at)
         case wo.ReadStepAnsOutcomeEndJoinNotMet(not_completed=nc, total=tot):
             return EndJoinNotMet(not_completed=nc, total=tot, ended_at=ended_at)
+        case wo.ReadStepAnsOutcomeEndJoinNotMetErased():
+            return _value_erased(CallName.STEP)
         case wo.ReadStepAnsOutcomeNodeSkipped(node=n):
             return NodeSkipped(node=n)
         case wo.ReadStepAnsOutcomeChildStepReleased(child=cid, released_at=at):
@@ -638,54 +624,39 @@ def _decode_workflow_wait_end(
 ) -> Any:
     run = detail.run
     ended_at = run.ended_at if run.ended_at is not None else _EPOCH
-    if run.end_kind == 'COMPLETED':
-        if isinstance(detail.result_or_error, wo.WaitWorkflowRunAnsEndedDetailResultOrErrorErased):
+    end = detail.end
+    if end is None:
+        return SystemFailure(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='workflow ended without end payload', ended_at=ended_at)
+    match end:
+        case wo.WaitWorkflowRunAnsEndedDetailEndCompleted(value=val):
+            if isinstance(val, wo.WaitWorkflowRunAnsEndedDetailEndCompletedValueErased):
+                return _value_erased(CallName.WAIT)
+            raw = val.value if isinstance(val, wo.WaitWorkflowRunAnsEndedDetailEndCompletedValueDecoded) else b'null'
+            return Ok(make_encoded_value(raw) if return_encoded else decode_bytes(raw, ok_tp, error_map=error_map))
+        case wo.WaitWorkflowRunAnsEndedDetailEndFailed(code=code, message=msg, data=data, ended_at=at):
+            if isinstance(data, wo.WaitWorkflowRunAnsEndedDetailEndFailedDataErased):
+                return _value_erased(CallName.WAIT)
+            data_bytes = data.value if isinstance(data, wo.WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded) else None
+            return decode_error_outcome(
+                code, msg, data_bytes, error_map, ended_at=at, return_encoded=return_encoded
+            )
+        case wo.WaitWorkflowRunAnsEndedDetailEndSystemFailure(code=sf_code, message=msg, ended_at=at):
+            code_val: BuiltInCode | WorkflowFailureCause = (
+                BuiltInCode(sf_code.code)
+                if isinstance(sf_code, wo.WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn)
+                else WorkflowFailureCause(sf_code.cause)
+            )
+            return SystemFailure(code=code_val, detail=msg or '', ended_at=at)
+        case wo.WaitWorkflowRunAnsEndedDetailEndCancelled(cause=c, ended_at=at):
+            return Cancelled(cause=CancelCause(c), ended_at=at)
+        case wo.WaitWorkflowRunAnsEndedDetailEndDeadlinePassed(cause=c, ended_at=at):
+            return DeadlinePassed(cause=DeadlineCause(c), ended_at=at)
+        case wo.WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet(not_completed=nc, total=tot, ended_at=at):
+            return EndJoinNotMet(not_completed=nc, total=tot, ended_at=at)
+        case wo.WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased():
             return _value_erased(CallName.WAIT)
-        raw = (
-            detail.result_or_error.value
-            if isinstance(detail.result_or_error, wo.WaitWorkflowRunAnsEndedDetailResultOrErrorDecoded)
-            else b'null'
-        )
-        return Ok(make_encoded_value(raw) if return_encoded else decode_bytes(raw, ok_tp, error_map=error_map))
-    if run.end_kind == 'CANCELLED':
-        cause = (
-            CancelCause(detail.end_cause.cause)
-            if isinstance(detail.end_cause, wo.WaitWorkflowRunAnsEndedDetailEndCauseCancel)
-            else CancelCause.CANCELLED_BY_OPERATOR
-        )
-        return Cancelled(cause=cause, ended_at=ended_at)
-    if run.end_kind == 'DEADLINE_PASSED':
-        dl_cause = (
-            DeadlineCause(detail.end_cause.cause)
-            if isinstance(detail.end_cause, wo.WaitWorkflowRunAnsEndedDetailEndCauseDeadline)
-            else DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED
-        )
-        return DeadlinePassed(cause=dl_cause, ended_at=ended_at)
-    if detail.failure is not None:
-        f = detail.failure
-        fc = f.cause
-        if isinstance(fc, wo.WaitWorkflowRunAnsEndedDetailFailureCauseEndJoinNotMet):
-            return EndJoinNotMet(not_completed=fc.not_completed, total=fc.total, ended_at=ended_at)
-        if isinstance(fc, wo.WaitWorkflowRunAnsEndedDetailFailureCauseFailedByOperator):
-            return SystemFailure(code=WorkflowFailureCause.FAILED_BY_OPERATOR, detail=f.message or '', ended_at=ended_at)
-        if isinstance(fc, wo.WaitWorkflowRunAnsEndedDetailFailureCauseFailedByRun):
-            return SystemFailure(code=WorkflowFailureCause.FAILED_BY_RUN, detail=f.message or '', ended_at=ended_at)
-        if isinstance(fc, wo.WaitWorkflowRunAnsEndedDetailFailureCauseBuiltIn):
-            return SystemFailure(code=BuiltInCode(fc.code), detail=f.message or '', ended_at=ended_at)
-        if isinstance(f.data, wo.WaitWorkflowRunAnsEndedDetailFailureDataErased):
-            return _value_erased(CallName.WAIT)
-        data_bytes = f.data.value if isinstance(f.data, wo.WaitWorkflowRunAnsEndedDetailFailureDataDecoded) else None
-        return decode_error_outcome(
-            fc.error.code, f.message, data_bytes, error_map, ended_at=ended_at, return_encoded=return_encoded
-        )
-    if isinstance(detail.end_cause, wo.WaitWorkflowRunAnsEndedDetailEndCauseFailedByCommand):
-        wf_code = (
-            WorkflowFailureCause.FAILED_BY_OPERATOR
-            if detail.end_cause.issuer == 'OPERATOR'
-            else WorkflowFailureCause.FAILED_BY_RUN
-        )
-        return SystemFailure(code=wf_code, detail=detail.end_cause.reason, ended_at=ended_at)
-    return SystemFailure(code=BuiltInCode.UNHANDLED_EXCEPTION, detail='workflow failed', ended_at=ended_at)
+        case _:
+            assert_never(end)
 
 
 def build_wait_change_call(

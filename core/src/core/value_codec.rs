@@ -20,6 +20,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::broker::repeat::{TaskRunIdText, WorkflowRunIdText};
+use crate::refusal::{TaskRunId, WorkflowRunId};
+
 /// Length in bytes of the leading stored-value codec header.
 pub const VALUE_CODEC_HEADER_LENGTH: usize = 1;
 
@@ -165,18 +168,78 @@ impl fmt::Display for CodecRole {
     }
 }
 
-/// Context passed to [`ValueCodec`] for one stored value: its role and the root
-/// UUID of its run tree (or a schedule-scoped synthetic UUID for
-/// [`CodecRole::StoredScheduleInput`]).
+/// The root of the tree whose key protects a value. [`CodecRoot::to_text`] is
+/// one text form for a codec that derives one key id and does not branch on
+/// the kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CodecRoot {
+    /// A task run (or the first task run of a rerun chain).
+    TaskRun(TaskRunId),
+    /// A root workflow run (owning itself, its child workflows, its steps and
+    /// its end hooks).
+    WorkflowRun(WorkflowRunId),
+    /// The root of a `StoredScheduleInput`: the schedule's id, before any run
+    /// exists.
+    Schedule(Uuid),
+    /// The root of the `SignalPayload` and `MatchKeyText` of a signal or
+    /// signal-or-start held in a caller transaction until relay.
+    HeldCall(Uuid),
+}
+
+impl CodecRoot {
+    /// A task run codec root from its raw UUID.
+    pub const fn task_run(id: Uuid) -> Self {
+        Self::TaskRun(TaskRunId::new(id))
+    }
+
+    /// A workflow run codec root from its raw UUID.
+    pub const fn workflow_run(id: Uuid) -> Self {
+        Self::WorkflowRun(WorkflowRunId::new(id))
+    }
+
+    /// The underlying UUID of this root.
+    pub const fn uuid(self) -> Uuid {
+        match self {
+            Self::TaskRun(id) => id.uuid(),
+            Self::WorkflowRun(id) => id.uuid(),
+            Self::Schedule(id) | Self::HeldCall(id) => id,
+        }
+    }
+
+    /// One deterministic, kind-separated text form across all four root kinds.
+    /// Task runs and workflow runs use their opaque run-id text (`tr_...`,
+    /// `wr_...`); schedules and held calls use `sc_<uuid>` and `hc_<uuid>`.
+    pub fn to_text(&self) -> String {
+        match self {
+            Self::TaskRun(id) => TaskRunIdText(id.uuid())
+                .to_text()
+                .expect("a 16-byte task run id always encodes inside its text bound"),
+            Self::WorkflowRun(id) => WorkflowRunIdText(id.uuid())
+                .to_text()
+                .expect("a 16-byte workflow run id always encodes inside its text bound"),
+            Self::Schedule(id) => format!("sc_{id}"),
+            Self::HeldCall(id) => format!("hc_{id}"),
+        }
+    }
+}
+
+impl fmt::Display for CodecRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_text())
+    }
+}
+
+/// Context passed to [`ValueCodec`] for one stored value: its role and the
+/// root of its tree (or schedule / held call).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CodecContext {
     pub role: CodecRole,
-    pub root: Uuid,
+    pub root: CodecRoot,
 }
 
 impl CodecContext {
     /// Construct a codec context for `role` and `root`.
-    pub const fn new(role: CodecRole, root: Uuid) -> Self {
+    pub const fn new(role: CodecRole, root: CodecRoot) -> Self {
         Self { role, root }
     }
 }
@@ -204,11 +267,11 @@ pub const fn value_tree_root(
     root_workflow_run_id: Option<Uuid>,
     rerun_root_task_run_id: Option<Uuid>,
     own_run_id: Uuid,
-) -> Uuid {
+) -> CodecRoot {
     match (root_workflow_run_id, rerun_root_task_run_id) {
-        (Some(root), _) => root,
-        (None, Some(chain_root)) => chain_root,
-        (None, None) => own_run_id,
+        (Some(root), _) => CodecRoot::WorkflowRun(WorkflowRunId::new(root)),
+        (None, Some(chain_root)) => CodecRoot::TaskRun(TaskRunId::new(chain_root)),
+        (None, None) => CodecRoot::TaskRun(TaskRunId::new(own_run_id)),
     }
 }
 
@@ -277,7 +340,7 @@ impl fmt::Display for CodecOperation {
 #[error("stored value for role {role} in run tree {root} was erased")]
 pub struct ValueErased {
     pub role: CodecRole,
-    pub root: Uuid,
+    pub root: CodecRoot,
 }
 
 /// Failure encoding or decoding stored value bytes at the codec boundary.
@@ -304,7 +367,7 @@ pub enum ValueCodecError {
     #[error("value codec panicked during {operation} for role {role} in run tree {root}")]
     CodecPanicked {
         role: CodecRole,
-        root: Uuid,
+        root: CodecRoot,
         operation: CodecOperation,
     },
     /// Stored value has custom header `0x01`, but no custom codec is configured.
@@ -312,7 +375,7 @@ pub enum ValueCodecError {
         "stored {role} value in run tree {root} requires a custom value codec (header 0x01), \
          but none is configured"
     )]
-    CodecMissingForEncodedValue { role: CodecRole, root: Uuid },
+    CodecMissingForEncodedValue { role: CodecRole, root: CodecRoot },
     /// Stored byte slice was empty or carried an unrecognized leading header byte.
     #[error("malformed stored value codec header: {header:?}")]
     MalformedHeader { header: Option<u8> },
@@ -401,7 +464,7 @@ fn check_stored_len(
 fn codec_panic(
     payload: Box<dyn std::any::Any + Send>,
     role: CodecRole,
-    root: Uuid,
+    root: CodecRoot,
     operation: CodecOperation,
 ) -> ValueCodecError {
     if payload.is::<crate::refusal::HorsiesDefect>() {
@@ -556,7 +619,7 @@ mod tests {
 
     struct XorCodec {
         key: u8,
-        erased_root: Option<Uuid>,
+        erased_root: Option<CodecRoot>,
     }
 
     impl ValueCodec for XorCodec {
@@ -618,14 +681,38 @@ mod tests {
         let workflow_root = Uuid::from_u128(3);
         assert_eq!(
             value_tree_root(Some(workflow_root), Some(chain), own),
-            workflow_root
+            CodecRoot::workflow_run(workflow_root)
         );
         assert_eq!(
             value_tree_root(Some(workflow_root), None, own),
-            workflow_root
+            CodecRoot::workflow_run(workflow_root)
         );
-        assert_eq!(value_tree_root(None, Some(chain), own), chain);
-        assert_eq!(value_tree_root(None, None, own), own);
+        assert_eq!(
+            value_tree_root(None, Some(chain), own),
+            CodecRoot::task_run(chain)
+        );
+        assert_eq!(value_tree_root(None, None, own), CodecRoot::task_run(own));
+    }
+
+    #[test]
+    fn codec_root_text_forms_are_distinct_across_all_four_kinds() {
+        let id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
+        let task = CodecRoot::task_run(id);
+        let workflow = CodecRoot::workflow_run(id);
+        let schedule = CodecRoot::Schedule(id);
+        let held = CodecRoot::HeldCall(id);
+        let texts = [
+            task.to_text(),
+            workflow.to_text(),
+            schedule.to_text(),
+            held.to_text(),
+        ];
+        assert!(texts[0].starts_with("tr_"));
+        assert!(texts[1].starts_with("wr_"));
+        assert!(texts[2].starts_with("sc_"));
+        assert!(texts[3].starts_with("hc_"));
+        let unique: std::collections::BTreeSet<&String> = texts.iter().collect();
+        assert_eq!(unique.len(), 4);
     }
 
     #[test]
@@ -640,7 +727,7 @@ mod tests {
 
     #[test]
     fn plain_header_round_trips_with_none_and_no_value_codec() {
-        let root = Uuid::new_v4();
+        let root = CodecRoot::task_run(Uuid::new_v4());
         let ctx = CodecContext::new(CodecRole::Input, root);
         let plain = br#"{"amount":42}"#;
 
@@ -664,7 +751,7 @@ mod tests {
 
     #[test]
     fn custom_header_round_trips_and_allows_rolling_plain_reads() {
-        let root = Uuid::new_v4();
+        let root = CodecRoot::task_run(Uuid::new_v4());
         let ctx = CodecContext::new(CodecRole::Output, root);
         let plain = br#"{"ok":true}"#;
         let codec = XorCodec {
@@ -691,7 +778,7 @@ mod tests {
 
     #[test]
     fn custom_header_without_codec_returns_codec_missing_error() {
-        let root = Uuid::new_v4();
+        let root = CodecRoot::workflow_run(Uuid::new_v4());
         let ctx = CodecContext::new(CodecRole::SignalPayload, root);
         let codec = XorCodec {
             key: 0x5A,
@@ -718,7 +805,7 @@ mod tests {
 
     #[test]
     fn empty_or_unknown_header_returns_malformed_header() {
-        let ctx = CodecContext::new(CodecRole::Input, Uuid::new_v4());
+        let ctx = CodecContext::new(CodecRole::Input, CodecRoot::task_run(Uuid::new_v4()));
         assert_eq!(
             decode_stored_bytes(None, &[], &ctx),
             Err(ValueCodecError::MalformedHeader { header: None })
@@ -731,7 +818,7 @@ mod tests {
 
     #[test]
     fn decode_returning_none_maps_to_value_erased() {
-        let root = Uuid::new_v4();
+        let root = CodecRoot::task_run(Uuid::new_v4());
         let ctx = CodecContext::new(CodecRole::PublishedValue, root);
         let codec = XorCodec {
             key: 0x33,
@@ -749,7 +836,7 @@ mod tests {
 
     #[test]
     fn panics_in_encode_and_decode_are_caught_as_codec_panicked() {
-        let root = Uuid::new_v4();
+        let root = CodecRoot::task_run(Uuid::new_v4());
         let ctx = CodecContext::new(CodecRole::ErrorData, root);
 
         let panic_encode = PanickingCodec {
@@ -782,7 +869,7 @@ mod tests {
 
     #[test]
     fn size_limits_enforce_plain_and_stored_bounds_per_role() {
-        let root = Uuid::new_v4();
+        let root = CodecRoot::task_run(Uuid::new_v4());
 
         // KeyText plain max = 255, stored max = 1024.
         let key_ctx = CodecContext::new(CodecRole::KeyText, root);
@@ -833,7 +920,7 @@ mod tests {
 
     #[test]
     fn digest_plain_bytes_is_codec_invariant_and_domain_separated() {
-        let root = Uuid::new_v4();
+        let root = CodecRoot::task_run(Uuid::new_v4());
         let ctx = CodecContext::new(CodecRole::Input, root);
         let plain = br#"{"customer":"c1","total":100}"#;
 

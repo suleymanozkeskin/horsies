@@ -338,7 +338,7 @@ async fn publish_with_codec(
             retention_class_id: fx.period_14d_class,
             value_name_id,
             value: b"2".to_vec(),
-            codec_root: fence.task_run_id,
+            codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
             stored_value_limit: None,
         },
         Some(codec),
@@ -381,7 +381,7 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
             retention_class_id: fx.period_14d_class,
             seq: 1,
             data: b"chunk-one".to_vec(),
-            codec_root: fence.task_run_id,
+            codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
         },
         None,
     )

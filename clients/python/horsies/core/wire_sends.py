@@ -404,7 +404,9 @@ def _signal_from_wire_ans(ans: Any, run_id: WorkflowRunId, reply_tp: object) -> 
     if name.endswith('Accepted'):
         return _build_signal_obj(run_id, _signal_delivery_from_wire(ans.delivery), ans.buffered, ans.signal_seq, reply_tp, rc_id, dd)
     if name.endswith('AlreadyApplied'):
-        return _build_signal_obj(run_id, _signal_delivery_from_wire(ans.delivery), None, ans.signal_seq, reply_tp, rc_id, dd)
+        return _build_signal_obj(
+            run_id, _signal_delivery_from_wire(ans.delivery), getattr(ans, 'buffered', None), ans.signal_seq, reply_tp, rc_id, dd
+        )
     return _build_signal_obj(run_id, SignalDelivery.DUPLICATE, None, ans.signal_seq, reply_tp, rc_id, dd)
 
 

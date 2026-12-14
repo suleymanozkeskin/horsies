@@ -22,7 +22,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::schedules::{
     create_data_schedule, fire_schedule_now, CreateDataScheduleOutcome, CreateDataScheduleRequest,
-    FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun, ScheduleFiredBy, ScheduleTarget,
+    FireScheduleNowOutcome, FireScheduleNowRequest, FiredRun, ScheduleTarget,
 };
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, RunEndKind, SeatEndCode,
@@ -118,9 +118,7 @@ async fn a_task_run_reads_back_its_operation_key_and_its_queue() {
     let detail = run(&on, state_of(id)).await.expect("the run");
     assert_eq!(detail.run.operation_key.to_text(), id.uuid().to_string());
     assert!(matches!(detail.run.queue, RunQueue::Named(_)));
-    assert_eq!(detail.run.schedule_name, None);
-    assert_eq!(detail.run.fire_time, None);
-    assert_eq!(detail.run.fired_by, None);
+    assert_eq!(detail.run.origin, PublicRunOrigin::SentByCaller);
 }
 
 #[test]
@@ -138,6 +136,28 @@ fn an_inline_or_database_step_run_has_no_queue_and_a_queued_run_needs_one() {
         Ok(RunQueue::Named("default".to_owned()))
     );
     assert!(RunQueue::of(InvocationKind::Queued, None).is_err());
+}
+
+fn assert_scheduled_fire(
+    origin: PublicRunOrigin,
+    expected_schedule: &str,
+    expected_at: chrono::DateTime<chrono::Utc>,
+) {
+    match origin {
+        PublicRunOrigin::ScheduledFire {
+            schedule,
+            fire_time,
+        } => {
+            assert_eq!(schedule, expected_schedule);
+            assert_eq!(fire_time.timestamp_millis(), expected_at.timestamp_millis());
+        }
+        other @ (PublicRunOrigin::SentByCaller
+        | PublicRunOrigin::SentByRun { .. }
+        | PublicRunOrigin::RerunOf { .. }
+        | PublicRunOrigin::EndHookOf { .. }) => {
+            panic!("expected ScheduledFire origin, got {other:?}")
+        }
+    }
 }
 
 #[tokio::test]
@@ -195,12 +215,7 @@ async fn a_scheduled_fire_reads_back_its_schedule_its_fire_time_and_its_source()
     let detail = run(&on, state_of(TaskRunId::new(task_run_id)))
         .await
         .expect("the fired run");
-    assert_eq!(detail.run.schedule_name.as_deref(), Some("typed.sched"));
-    assert_eq!(
-        detail.run.fire_time.map(|time| time.timestamp_millis()),
-        Some(next_fire_at.timestamp_millis())
-    );
-    assert_eq!(detail.run.fired_by, Some(ScheduleFiredBy::FireSlotCommand));
+    assert_scheduled_fire(detail.run.origin, "typed.sched", next_fire_at);
 }
 
 #[tokio::test]

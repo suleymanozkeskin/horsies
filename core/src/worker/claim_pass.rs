@@ -45,7 +45,9 @@ use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec, ValueCodecError};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
+};
 use crate::db::CorePool;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::probation::needs_fresh_isolated_process;
@@ -121,7 +123,7 @@ pub struct PreparedBegunAttempt {
     /// The codec root of the task run's tree
     /// ([`crate::core::value_codec::value_tree_root`]): every value that the
     /// attempt writes is encoded under it.
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
     /// Plain decoded input bytes (`None` when `ValueCodec` reported `ValueErased`).
     pub decoded_input: Option<Vec<u8>>,
     pub options_encoded: Vec<u8>,
@@ -161,7 +163,7 @@ pub struct ReadAttempt {
     /// The rerun epoch, the origin and the root origin of the task run.
     pub lineage: AttemptLineage,
     /// The codec root of the task run's tree.
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
     pub step_seq: Option<i32>,
     /// The attempt that this attempt replaces, as its superseded attempt
     /// row stores it.

@@ -1,5 +1,5 @@
 {
-  "contract_version": 23,
+  "contract_version": 24,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -30,14 +30,8 @@
             "send_email",
             [
               "ScheduledFire",
-              [
-                "Known",
-                "nightly"
-              ],
-              [
-                "Known",
-                1700000000123456789
-              ]
+              "nightly",
+              1700000000123456789
             ]
           ]
         ]
@@ -56,15 +50,12 @@
             [
               "SentByRun",
               [
-                "Known",
+                "Workflow",
                 "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
               ],
               [
-                "Known",
-                [
-                  "Present",
-                  2
-                ]
+                "Present",
+                2
               ]
             ]
           ]
@@ -72,7 +63,7 @@
       ]
     },
     {
-      "name": "task_run_sent_as_a_rerun_of_a_swept_source",
+      "name": "task_run_sent_as_a_rerun",
       "wire": [
         "FeedNotice",
         [
@@ -84,7 +75,8 @@
             [
               "RerunOf",
               [
-                "DroppedByRetention"
+                "Task",
+                "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
               ]
             ]
           ]
@@ -92,7 +84,7 @@
       ]
     },
     {
-      "name": "task_run_sent_by_an_end_hook_not_packed",
+      "name": "task_run_sent_by_an_end_hook",
       "wire": [
         "FeedNotice",
         [
@@ -103,14 +95,9 @@
             "send_email",
             [
               "EndHookOf",
+              "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
               [
-                "NotPacked"
-              ],
-              [
-                "Known",
-                [
-                  "Absent"
-                ]
+                "Absent"
               ]
             ]
           ]
@@ -235,18 +222,15 @@
             2,
             "SUSPENDED",
             [
-              "Known",
-              [
-                "BuiltIn",
-                "TASK_STUCK"
-              ]
+              "BuiltIn",
+              "TASK_STUCK"
             ]
           ]
         ]
       ]
     },
     {
-      "name": "attempt_superseded_with_a_swept_code",
+      "name": "attempt_superseded_with_a_declared_error",
       "wire": [
         "FeedNotice",
         [
@@ -257,7 +241,8 @@
             1,
             "SUSPENDED",
             [
-              "DroppedByRetention"
+              "DeclaredError",
+              "TRANSIENT_DOWN"
             ]
           ]
         ]
@@ -290,10 +275,7 @@
           [
             "SignalAccepted",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            [
-              "Known",
-              "approved"
-            ],
+            "approved",
             "BUFFERED"
           ]
         ]
@@ -308,10 +290,7 @@
           [
             "EndRequested",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            [
-              "Known",
-              1700000000123456789
-            ],
+            1700000000123456789,
             "maintenance"
           ]
         ]
@@ -326,18 +305,9 @@
           [
             "SignalConsumed",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            [
-              "Known",
-              "approved"
-            ],
-            [
-              "Known",
-              7
-            ],
-            [
-              "Known",
-              1
-            ]
+            "approved",
+            7,
+            1
           ]
         ]
       ]
@@ -455,8 +425,8 @@
             20,
             "CANCELLED",
             [
-              "Stored",
-              "ENDING_BY_OPERATOR_CANCEL"
+              "Cancel",
+              "CANCELLED_BY_OPERATOR"
             ],
             [
               "Command",
@@ -476,6 +446,31 @@
       ]
     },
     {
+      "name": "workflow_ended_past_deadline",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "Ended",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            22,
+            "DEADLINE_PASSED",
+            [
+              "Deadline",
+              "WORKFLOW_RUN_DEADLINE_PASSED"
+            ],
+            [
+              "NoCommand"
+            ],
+            [
+              "Absent"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "name": "workflow_state_changed_by_a_command",
       "wire": [
         "FeedNotice",
@@ -486,10 +481,7 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             9,
             "PAUSED_BY_OPERATOR",
-            [
-              "Known",
-              "PAUSED"
-            ],
+            "PAUSED",
             [
               "Command",
               "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
@@ -518,10 +510,7 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             12,
             "QUARANTINE_LIFTED_BY_OPERATOR_CANCEL",
-            [
-              "Known",
-              "ENDING"
-            ],
+            "ENDING",
             [
               "Command",
               "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
@@ -547,10 +536,7 @@
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             13,
             "QUARANTINE_LIFTED_BY_RUN_CANCEL",
-            [
-              "Known",
-              "ENDING"
-            ],
+            "ENDING",
             [
               "Command",
               "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
@@ -559,30 +545,6 @@
                 "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
                 4
               ]
-            ],
-            [
-              "Absent"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "workflow_state_changed_state_not_packed",
-      "wire": [
-        "FeedNotice",
-        [
-          "WorkflowRun",
-          [
-            "StateChanged",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            10,
-            "PAUSED_BY_OPERATOR",
-            [
-              "NotPacked"
-            ],
-            [
-              "NoCommand"
             ],
             [
               "Absent"
@@ -642,12 +604,9 @@
             "EndHookNotStarted",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             [
-              "NotPacked"
+              "Absent"
             ],
-            [
-              "Known",
-              1
-            ],
+            1,
             "RUN_LIMIT_FULL"
           ]
         ]
@@ -663,14 +622,8 @@
             "StepRecorded",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             13,
-            [
-              "Known",
-              2
-            ],
-            [
-              "Known",
-              "SLEEP"
-            ],
+            2,
+            "SLEEP",
             "SUCCEEDED"
           ]
         ]
@@ -686,14 +639,8 @@
             "ChildStepReleased",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             14,
-            [
-              "Known",
-              2
-            ],
-            [
-              "Known",
-              "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
-            ]
+            2,
+            "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
           ]
         ]
       ]
@@ -708,9 +655,7 @@
             "SignalNotConsumedAtEnd",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             15,
-            [
-              "DroppedByRetention"
-            ]
+            "approved"
           ]
         ]
       ]
@@ -739,10 +684,7 @@
             "VersionMoved",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             16,
-            [
-              "Known",
-              4
-            ]
+            4
           ]
         ]
       ]
@@ -757,9 +699,7 @@
             "VersionMoveRefused",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             17,
-            [
-              "NotPacked"
-            ],
+            5,
             "the call at step 3 has another input"
           ]
         ]

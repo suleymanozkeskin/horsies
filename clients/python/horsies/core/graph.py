@@ -152,7 +152,7 @@ class GraphBuildState:
         self.final_end = None
 
     def _next_step_seq(self) -> int:
-        return len(self.nodes)
+        return len(self.nodes) + 1
 
     def _check_node_owner(self, node: Node) -> int:
         if node._builder_id != self.builder_id:

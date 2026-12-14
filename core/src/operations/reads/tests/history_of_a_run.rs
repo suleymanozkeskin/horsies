@@ -20,7 +20,7 @@ use super::workflow_world::{completes, durable_turn, run_id, world, yields};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{WorkflowRunStateCode, WorkflowStateChangeCause};
-use crate::events::{FeedEventNotice, StateField, WorkflowRunNotice};
+use crate::events::{FeedEventNotice, WorkflowRunNotice};
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::*;
@@ -131,13 +131,13 @@ async fn a_state_change_reads_back_the_state_after_it_and_its_cause() {
     let all = run(&on, history_of(id, page(1_000, None)))
         .await
         .expect("the history");
-    let changes: Vec<(WorkflowStateChangeCause, StateField)> = all
+    let changes: Vec<(WorkflowStateChangeCause, WorkflowRunStateCode)> = all
         .items
         .iter()
         .filter_map(|event| match &event.notice.event {
             FeedEventNotice::WorkflowRun {
                 event: WorkflowRunNotice::StateChanged { cause, state, .. },
-            } => Some((*cause, state.clone())),
+            } => Some((*cause, *state)),
             FeedEventNotice::WorkflowRun { .. }
             | FeedEventNotice::TaskRun { .. }
             | FeedEventNotice::ChildProcessIncident { .. }
@@ -149,15 +149,11 @@ async fn a_state_change_reads_back_the_state_after_it_and_its_cause() {
         vec![
             (
                 WorkflowStateChangeCause::PausedByOperator,
-                StateField::Known {
-                    value: WorkflowRunStateCode::Paused
-                }
+                WorkflowRunStateCode::Paused,
             ),
             (
                 WorkflowStateChangeCause::ResumedByOperator,
-                StateField::Known {
-                    value: WorkflowRunStateCode::Active
-                }
+                WorkflowRunStateCode::Active,
             ),
         ]
     );

@@ -46,7 +46,7 @@ use crate::client::{Connected, FaultSeam};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::SendOnce;
-use crate::core::value_codec::NoValueCodec;
+use crate::core::value_codec::{CodecRoot, NoValueCodec};
 use crate::db::CorePool;
 use crate::operations::reads::{ExpectedDefinition, WaitTaskRun, WaitWorkflowRun};
 use crate::operations::{dispatch, CallMode, CoreOperation};
@@ -305,7 +305,7 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
             exit_facts: None,
             key_digest: None,
             key_digest_known: true,
-            codec_root: Some(attempt.task_run_id),
+            codec_root: Some(CodecRoot::task_run(attempt.task_run_id)),
             kind: EndTaskRunKind::Completed {
                 result: Some(b"{}".to_vec()),
             },
@@ -403,15 +403,15 @@ async fn graph_harness() -> GraphTestHarness {
     h.register_builder("wf.main", 1, |_| {
         Ok(crate::workflow_engine::graph_runtime::GraphBlueprint {
             nodes: vec![crate::workflow_engine::graph_runtime::GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 crate::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
             end: crate::workflow_engine::graph_runtime::GraphEndRule::all_of(
-                Some(0),
+                Some(1),
                 vec![crate::workflow_engine::graph_runtime::GraphEdge::succeeded(
-                    0,
+                    1,
                 )],
             ),
         })

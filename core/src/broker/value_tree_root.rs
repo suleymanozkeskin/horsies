@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{query_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::core::value_codec::value_tree_root;
+use crate::core::value_codec::{value_tree_root, CodecRoot};
 use crate::db::{ParameterType, PooledConnection, WorkDeadline};
 
 /// The name of the statement that reads the tree facts of a task run.
@@ -47,7 +47,7 @@ pub(crate) struct TaskRunTreeFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TreeRootRead {
     /// The codec root of the task run.
-    Root(Uuid),
+    Root(CodecRoot),
     /// The leaf of the task run exists and holds no row of it.
     RunMissing,
     /// A leaf that the read needs does not exist.
@@ -83,7 +83,7 @@ pub(crate) fn root_of_task_run(
     task_run_id: Uuid,
     facts: TaskRunTreeFacts,
     owner_root: Option<Uuid>,
-) -> Uuid {
+) -> CodecRoot {
     value_tree_root(owner_root, facts.rerun_root_task_run_id, task_run_id)
 }
 
@@ -281,7 +281,7 @@ pub(crate) async fn read_task_run_tree_root_on(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CodecRootRead {
     /// The codec root of the task run.
-    Root(Uuid),
+    Root(CodecRoot),
     /// A leaf that the read needs does not exist: the task run is outside the
     /// covered ranges.
     LeafMissing { leaf_name: String },
@@ -299,7 +299,7 @@ pub(crate) async fn codec_root_of_task_run_on(
     log: StatementLog,
     task_run_id: Uuid,
     retention_class_id: i16,
-    supplied: Option<Uuid>,
+    supplied: Option<CodecRoot>,
     deadline: WorkDeadline,
 ) -> Result<CodecRootRead, BrokerError> {
     if let Some(root) = supplied {
@@ -333,7 +333,7 @@ pub(crate) async fn owner_root_of_facts_on(
     meta: crate::broker::claims::RetentionClassMeta,
     facts: TaskRunTreeFacts,
     deadline: WorkDeadline,
-) -> Result<Uuid, BrokerError> {
+) -> Result<CodecRoot, BrokerError> {
     let Some(workflow_run_id) = facts.workflow_run_id else {
         return Ok(root_of_task_run(task_run_id, facts, None));
     };
@@ -378,7 +378,10 @@ mod tests {
             rerun_root_task_run_id: None,
             step_seq: None,
         };
-        assert_eq!(root_of_task_run(id(1), facts, Some(id(3))), id(3));
+        assert_eq!(
+            root_of_task_run(id(1), facts, Some(id(3))),
+            CodecRoot::workflow_run(id(3))
+        );
     }
 
     #[test]
@@ -388,7 +391,10 @@ mod tests {
             rerun_root_task_run_id: Some(id(4)),
             step_seq: None,
         };
-        assert_eq!(root_of_task_run(id(1), facts, None), id(4));
+        assert_eq!(
+            root_of_task_run(id(1), facts, None),
+            CodecRoot::task_run(id(4))
+        );
     }
 
     #[test]
@@ -398,6 +404,9 @@ mod tests {
             rerun_root_task_run_id: None,
             step_seq: None,
         };
-        assert_eq!(root_of_task_run(id(1), facts, None), id(1));
+        assert_eq!(
+            root_of_task_run(id(1), facts, None),
+            CodecRoot::task_run(id(1))
+        );
     }
 }

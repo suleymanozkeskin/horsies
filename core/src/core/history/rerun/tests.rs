@@ -16,8 +16,8 @@ use crate::core::history::reads::{
 };
 use crate::core::task::{InvocationKind, SendOnce, TaskRunOrigin};
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, ValueErased,
-    CODEC_HEADER_CUSTOM,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    ValueErased, CODEC_HEADER_CUSTOM,
 };
 use crate::feed::event::TaskRunEndCause;
 
@@ -25,12 +25,12 @@ struct TagXorCodec(u8);
 
 impl ValueCodec for TagXorCodec {
     fn encode(&self, plain: &[u8], ctx: &CodecContext) -> Vec<u8> {
-        let root_byte = ctx.root.as_bytes()[15];
+        let root_byte = ctx.root.uuid().as_bytes()[15];
         plain.iter().map(|b| b ^ self.0 ^ root_byte).collect()
     }
 
     fn decode(&self, encoded: &[u8], ctx: &CodecContext) -> Option<Vec<u8>> {
-        let root_byte = ctx.root.as_bytes()[15];
+        let root_byte = ctx.root.uuid().as_bytes()[15];
         Some(encoded.iter().map(|b| b ^ self.0 ^ root_byte).collect())
     }
 }
@@ -252,7 +252,7 @@ fn prepare_refuses_live_completed_absent_and_erased_source() {
     let end_fail = sample_end(&run, RunEndKind::Failed);
     let erased = ValueErased {
         role: CodecRole::Input,
-        root: run.task_run_id,
+        root: CodecRoot::task_run(run.task_run_id),
     };
     let refused_erased = prepare_task_rerun_from_source(
         &req,
@@ -321,7 +321,10 @@ fn prepare_preserves_chain_root_reframes_codec_and_never_copies_source_trace() {
     let decoded = decode_stored_bytes(
         Some(&codec),
         &prepared.send.encoded_input,
-        &CodecContext::new(CodecRole::Input, prepared.lineage.rerun_root_task_run_id),
+        &CodecContext::new(
+            CodecRole::Input,
+            CodecRoot::task_run(prepared.lineage.rerun_root_task_run_id),
+        ),
     )
     .unwrap();
     assert_eq!(decoded, b"{\"order\":7}");

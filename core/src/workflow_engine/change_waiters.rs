@@ -1150,12 +1150,12 @@ mod pure_tests {
     }
 
     #[test]
-    fn the_publish_of_a_graph_node_at_step_zero_answers_a_wait_with_nothing_seen() {
+    fn the_publish_of_a_graph_node_at_step_one_answers_a_wait_with_nothing_seen() {
         let fact = WorkflowRunFact::PublishedValue { value_name_id: 4 };
-        let published = row(WorkflowRunState::Active, 1, Some(publish(0, 1)));
+        let published = row(WorkflowRunState::Active, 1, Some(publish(1, 1)));
         assert!(matches!(
             compare_workflow_fact(&published, fact, SeenToken::NotSeenYet),
-            MemberFactRead::Changed(ObservedFact::WorkflowPublished { step_seq: 0, .. })
+            MemberFactRead::Changed(ObservedFact::WorkflowPublished { step_seq: 1, .. })
         ));
     }
 

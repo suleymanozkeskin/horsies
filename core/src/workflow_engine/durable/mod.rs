@@ -38,7 +38,7 @@ pub mod inline_step;
 pub mod invalid_call;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
-mod origin;
+pub(crate) mod origin;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
@@ -78,7 +78,7 @@ use crate::broker::error::BrokerError;
 use crate::catalog::{QuarantineReason, WorkflowEventKind, WorkflowRunState};
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
@@ -894,7 +894,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
         Some(write.codec),
         write.plain_value,
         &CodecContext {
-            root: write.root_workflow_run_id,
+            root: CodecRoot::workflow_run(write.root_workflow_run_id),
             role: CodecRole::PublishedValue,
         },
         Some(write.stored_value_limit),

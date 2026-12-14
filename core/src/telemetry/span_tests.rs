@@ -17,12 +17,15 @@ use crate::events::{NamedShape, ValueForm, EVENT_TYPES, EVENT_VALUE_TYPES};
 /// refused version move, which is made from closed ids (512). A field of
 /// free text (an input, a result, an exception message) is never one of
 /// them.
-const TEXT_FIELDS: [(&str, &str, usize); 12] = [
+const TEXT_FIELDS: [(&str, &str, usize); 15] = [
     ("TaskRunNoticeSent", "task_name", 255),
     ("WorkflowRunNoticeStarted", "workflow_name", 255),
+    ("WorkflowRunNoticeSignalAccepted", "signal", 255),
     ("WorkflowRunNoticeEndRequested", "reason", 1_024),
+    ("WorkflowRunNoticeSignalConsumed", "signal", 255),
+    ("WorkflowRunNoticeSignalNotConsumedAtEnd", "signal", 255),
     ("WorkflowRunNoticeVersionMoveRefused", "detail", 512),
-    ("NameFieldKnown", "value", 255),
+    ("OriginNoticeScheduledFire", "schedule", 255),
     ("OptionalReasonPresent", "value", 1_024),
     ("FeedEventNoticeScheduleFireRefused", "schedule", 255),
     ("SuspectGroupNoticeTaskRuns", "name", 255),

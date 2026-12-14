@@ -316,7 +316,7 @@ BEGIN
     v_wait := y56_match_new(p_run, p_name, v_at);
     PERFORM pg_sleep(p_hold);
     v_seq := nextval('horsies_workflow_run_signal_seq');
-    WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, retention_class_id, accept_answer, payload) VALUES (p_run, md5('request id|' || v_seq)::uuid, uuidv7(), md5('\x01')::uuid, v_seq, v_at, p_name, 3, CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END, '\x01') RETURNING workflow_run_id AS feed_subject, arrived_at AS feed_at)
+    WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, retention_class_id, accept_answer, buffered_count, payload) VALUES (p_run, md5('request id|' || v_seq)::uuid, uuidv7(), md5('\x01')::uuid, v_seq, v_at, p_name, 3, CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END, CASE WHEN v_wait IS NULL THEN 1 ELSE NULL END, '\x01') RETURNING workflow_run_id AS feed_subject, arrived_at AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(5::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
     INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, signal_seq, kind)
     VALUES (p_run, nextval('horsies_workflow_run_inbox_seq'), v_seq, 2);
@@ -394,7 +394,7 @@ BEGIN
     v_wait := y56_match_new(p_run, v_name, horsies_clock_timestamp());
     v_answer := CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END;
     v_seq := nextval('horsies_workflow_run_signal_seq');
-    WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, retention_class_id, accept_answer, payload) VALUES (p_run, v_dedup, p_command, md5('EndRequest|' || p_command::text)::uuid, v_seq, horsies_clock_timestamp(), v_name, 3, v_answer,
+    WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, retention_class_id, accept_answer, buffered_count, payload) VALUES (p_run, v_dedup, p_command, md5('EndRequest|' || p_command::text)::uuid, v_seq, horsies_clock_timestamp(), v_name, 3, v_answer, CASE WHEN v_answer = 2 THEN 1 ELSE NULL END,
         convert_to('EndRequest ' || p_command::text, 'UTF8')) RETURNING workflow_run_id AS feed_subject, arrived_at AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(5::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
     INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, signal_seq, kind)

@@ -21,7 +21,7 @@ use super::resolve::{
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 
 /// A codec that adds 1 to each byte, and erases the values of the output role.
@@ -105,7 +105,7 @@ fn run_end_with(
         workflow_version: 2,
         input: ResolvedRunInput::Value {
             stored: input,
-            context: CodecContext::new(CodecRole::Input, root),
+            context: CodecContext::new(CodecRole::Input, CodecRoot::workflow_run(root)),
         },
         end,
         end_cause,

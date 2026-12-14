@@ -14,11 +14,12 @@
 )]
 
 use crate::broker::enqueue_task::{
-    send_task, send_task_batch, NoticeDrain, SendMode, SendTaskAnswer, SendTaskBatchAnswer,
+    send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, SendMode, SendTaskAnswer,
+    SendTaskBatchAnswer, SendTaskLineage,
 };
 use crate::broker::repeat::{
-    repeat_task_send, repeat_task_send_batch, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
-    TextFormError,
+    repeat_task_send_batch_with_lineage, repeat_task_send_with_lineage, OutcomeUnknownTaskSend,
+    OutcomeUnknownTaskSendBatch, TextFormError,
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -30,13 +31,27 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
-    LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
+    sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
+    LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
     SubjectTarget, TaskRunId,
 };
+
+/// The send lineage of `origin`: a caller sends with no sender run; a queued
+/// attempt or an inline step records its task run as the sender.
+fn send_lineage_of(origin: CallOrigin) -> Option<SendTaskLineage> {
+    match origin {
+        CallOrigin::App => None,
+        CallOrigin::Attempt(attempt) => Some(SendTaskLineage::SentByTaskRun {
+            task_run_id: attempt.fence.task_run_id,
+        }),
+        CallOrigin::InlineStep(fence) => Some(SendTaskLineage::SentByTaskRun {
+            task_run_id: fence.step_task_run.uuid(),
+        }),
+    }
+}
 
 /// The site of the prepare step of a call: it reads and writes nothing.
 fn prepare_site(call: CallName) -> CallSite {
@@ -162,24 +177,33 @@ impl CoreOperation for SendTask {
     /// checks the sends and starts rule: the client does.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, SendTaskAnswer> {
         Box::pin(async move {
+            let lineage = send_lineage_of(mode.origin);
             match mode.copy {
-                CallCopy::First => self.apply_first(on).await,
-                CallCopy::Repeat => self.apply_repeat(on).await.map(|(answer, _)| answer),
+                CallCopy::First => self.apply_first(on, lineage).await,
+                CallCopy::Repeat => self
+                    .apply_repeat_with_lineage(on, lineage)
+                    .await
+                    .map(|(answer, _)| answer),
             }
         })
     }
 }
 
 impl SendTask {
-    async fn apply_first(&self, on: &Connected) -> Result<SendTaskAnswer, Failure> {
+    async fn apply_first(
+        &self,
+        on: &Connected,
+        lineage: Option<SendTaskLineage>,
+    ) -> Result<SendTaskAnswer, Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let drain = NoticeDrain::Pump(&pools);
-        send_task(
+        send_task_with_lineage(
             pools.main(),
             on.statement_log(),
             drain,
             &self.prepared,
+            lineage,
             SendMode::Fresh,
         )
         .await
@@ -195,12 +219,26 @@ impl SendTask {
         &self,
         on: &Connected,
     ) -> Result<(SendTaskAnswer, bool), Failure> {
+        self.apply_repeat_with_lineage(on, None).await
+    }
+
+    async fn apply_repeat_with_lineage(
+        &self,
+        on: &Connected,
+        lineage: Option<SendTaskLineage>,
+    ) -> Result<(SendTaskAnswer, bool), Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let drain = NoticeDrain::Pump(&pools);
-        let outcome = repeat_task_send(pools.main(), on.statement_log(), drain, &self.prepared)
-            .await
-            .map_err(|error| error.failure(&site))?;
+        let outcome = repeat_task_send_with_lineage(
+            pools.main(),
+            on.statement_log(),
+            drain,
+            &self.prepared,
+            lineage,
+        )
+        .await
+        .map_err(|error| error.failure(&site))?;
         repeated_answer(outcome, &[RunId::Task(self.task_run_id())])
     }
 }
@@ -310,24 +348,33 @@ impl CoreOperation for SendTaskBatch {
         mode: CallMode,
     ) -> OperationFuture<'a, SendTaskBatchAnswer> {
         Box::pin(async move {
+            let lineage = send_lineage_of(mode.origin);
             match mode.copy {
-                CallCopy::First => self.apply_first(on).await,
-                CallCopy::Repeat => self.apply_repeat(on).await.map(|(answer, _)| answer),
+                CallCopy::First => self.apply_first(on, lineage).await,
+                CallCopy::Repeat => self
+                    .apply_repeat_with_lineage(on, lineage)
+                    .await
+                    .map(|(answer, _)| answer),
             }
         })
     }
 }
 
 impl SendTaskBatch {
-    async fn apply_first(&self, on: &Connected) -> Result<SendTaskBatchAnswer, Failure> {
+    async fn apply_first(
+        &self,
+        on: &Connected,
+        lineage: Option<SendTaskLineage>,
+    ) -> Result<SendTaskBatchAnswer, Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let drain = NoticeDrain::Pump(&pools);
-        send_task_batch(
+        send_task_batch_with_lineage(
             pools.main(),
             on.statement_log(),
             drain,
             &self.prepared,
+            lineage,
             SendMode::Fresh,
         )
         .await
@@ -342,13 +389,26 @@ impl SendTaskBatch {
         &self,
         on: &Connected,
     ) -> Result<(SendTaskBatchAnswer, bool), Failure> {
+        self.apply_repeat_with_lineage(on, None).await
+    }
+
+    async fn apply_repeat_with_lineage(
+        &self,
+        on: &Connected,
+        lineage: Option<SendTaskLineage>,
+    ) -> Result<(SendTaskBatchAnswer, bool), Failure> {
         let site = self.site();
         let pools = on.open_pools().map_err(|error| error.failure(&site))?;
         let drain = NoticeDrain::Pump(&pools);
-        let outcome =
-            repeat_task_send_batch(pools.main(), on.statement_log(), drain, &self.prepared)
-                .await
-                .map_err(|error| error.failure(&site))?;
+        let outcome = repeat_task_send_batch_with_lineage(
+            pools.main(),
+            on.statement_log(),
+            drain,
+            &self.prepared,
+            lineage,
+        )
+        .await
+        .map_err(|error| error.failure(&site))?;
         repeated_answer(outcome, &self.run_ids())
     }
 }

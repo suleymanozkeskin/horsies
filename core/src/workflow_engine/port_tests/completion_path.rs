@@ -43,25 +43,25 @@ async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_c
         Ok(GraphBlueprint {
             nodes: vec![
                 GraphNodeSpec::sleep(
-                    0,
+                    1,
                     "past_sleep",
                     GraphTimerTarget::until(past_instant),
                     vec![],
                 ),
                 GraphNodeSpec::sleep(
-                    1,
+                    2,
                     "long_sleep",
                     GraphTimerTarget::after_duration(long_sleep),
-                    vec![GraphEdge::succeeded(0)],
-                ),
-                GraphNodeSpec::task(
-                    2,
-                    "after_sleep",
-                    GraphTaskNodeSpec::new("t.a"),
                     vec![GraphEdge::succeeded(1)],
                 ),
+                GraphNodeSpec::task(
+                    3,
+                    "after_sleep",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(2)],
+                ),
             ],
-            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
         })
     });
 
@@ -98,7 +98,7 @@ async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_c
 
     // The suspend armed the wake-up entry at the sleep's due time; before
     // it, no wake-up is due.
-    assert!(h.wake_up_waits_for_open_wait(run_id, 1).await);
+    assert!(h.wake_up_waits_for_open_wait(run_id, 2).await);
     let _ = h.drive_until_quiescent(None, 5).await;
     assert_eq!(
         h.read_run(run_id, None).await.run.state,
@@ -130,7 +130,7 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
     h.register_builder("wf.sig", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::signal_wait(
-                0,
+                1,
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
@@ -140,7 +140,7 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
                 },
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -153,7 +153,7 @@ async fn graph_signal_wait_times_out_with_signal_wait_timed_out_at_its_due_wake_
 
     // The suspend armed the wake-up entry at the wait's time limit; the
     // clock passes it, and the due wake-up ends the wait.
-    assert!(h.wake_up_waits_for_open_wait(run_id, 0).await);
+    assert!(h.wake_up_waits_for_open_wait(run_id, 1).await);
     h.advance_clock(3_601).await;
     let _ = h.drive_until_quiescent(None, 30).await;
 
@@ -197,7 +197,7 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
     h.register_builder("wf.sig_ok", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::signal_wait(
-                0,
+                1,
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
@@ -207,7 +207,7 @@ async fn graph_signal_wait_consumes_matching_signal_and_exposes_payload_as_outpu
                 },
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -348,12 +348,12 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only_step",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -365,13 +365,13 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
         .expect("claimed step task");
 
     // Verify deterministic engine-minted step task_run_id anchored to root birth time!
-    let expected_tid = mint_step_task_run_id(run_id, run_id, 0).unwrap();
+    let expected_tid = mint_step_task_run_id(run_id, run_id, 1).unwrap();
     assert_eq!(running.claimed.task_run_id, expected_tid);
     assert_eq!(
         uuid_time_birth_at(run_id).unwrap(),
         uuid_time_birth_at(running.claimed.task_run_id).unwrap()
     );
-    let expected_cid = mint_child_workflow_run_id(run_id, run_id, 0).unwrap();
+    let expected_cid = mint_child_workflow_run_id(run_id, run_id, 1).unwrap();
     assert_ne!(expected_tid, expected_cid);
     assert_eq!(
         uuid_time_birth_at(run_id).unwrap(),
@@ -410,7 +410,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     let out_count: i64 = client
         .query_one(
             "SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes \
-             WHERE workflow_run_id = $1 AND step_seq = 0 AND outcome_kind = 1",
+             WHERE workflow_run_id = $1 AND step_seq = 1 AND outcome_kind = 1",
             &[&run_id],
         )
         .await
@@ -422,7 +422,7 @@ async fn origin_4_step_end_atomically_writes_single_store_outcome_inbox_and_arms
     let inbox_count: i64 = client
         .query_one(
             "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
-             WHERE workflow_run_id = $1 AND kind = 1 AND step_seq = 0 AND outcome_kind = 1",
+             WHERE workflow_run_id = $1 AND kind = 1 AND step_seq = 1 AND outcome_kind = 1",
             &[&run_id],
         )
         .await
@@ -461,7 +461,7 @@ async fn check_inputs_and_max_10000_nodes_validation_work_offline() {
         let count = j["count"].as_i64().unwrap() as i32;
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
-        for i in 0..count {
+        for i in 1..=count {
             nodes.push(GraphNodeSpec::task(
                 i,
                 format!("n{i}"),
@@ -498,7 +498,7 @@ async fn check_inputs_and_max_10000_nodes_validation_work_offline() {
     // 10,001 nodes rejected with GraphTooManyNodes!
     let mut too_many_nodes = Vec::with_capacity(GRAPH_NODE_COUNT_MAXIMUM + 1);
     let mut too_many_edges = Vec::with_capacity(GRAPH_NODE_COUNT_MAXIMUM + 1);
-    for i in 0..=(GRAPH_NODE_COUNT_MAXIMUM as i32) {
+    for i in 1..=(GRAPH_NODE_COUNT_MAXIMUM as i32 + 1) {
         too_many_nodes.push(GraphNodeSpec::task(
             i,
             format!("n{i}"),

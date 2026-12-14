@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::caught_future::{caught, Panicked};
-use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
 use crate::refusal::{DefectCause, HorsiesDefect};
 
 const SHORT_BOUND: Duration = Duration::from_millis(150);
@@ -166,7 +168,7 @@ impl ValueCodec for SilentHostCodec {
 }
 
 fn codec_context() -> CodecContext {
-    CodecContext::new(CodecRole::Input, uuid::Uuid::nil())
+    CodecContext::new(CodecRole::Input, CodecRoot::task_run(uuid::Uuid::nil()))
 }
 
 /// The value codec boundary does not turn the defect into a refusal of the

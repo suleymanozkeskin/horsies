@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::broker::output_chunks::OutputChunkRow;
 use crate::broker::published_values::TaskPublishedValue;
+use crate::core::value_codec::CodecRoot;
 
 use super::detail::{DecodedValue, LiveAttemptFacts, TaskRunAttemptEntry, TaskRunEndRecord};
 
@@ -14,7 +15,7 @@ use super::detail::{DecodedValue, LiveAttemptFacts, TaskRunAttemptEntry, TaskRun
 pub struct TaskInputRead {
     pub task_run_id: Uuid,
     pub retention_class_id: i16,
-    pub codec_root: Uuid,
+    pub codec_root: CodecRoot,
     pub input: DecodedValue,
 }
 

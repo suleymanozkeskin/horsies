@@ -54,7 +54,8 @@ use uuid::Uuid;
 
 use crate::catalog::RunEndKind;
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, ValueErased,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    ValueErased,
 };
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::hooks::end_cause::{ResolvedEndCause, ResolvedStepEndCause};
@@ -116,7 +117,7 @@ pub fn end_hook_input_text(
                 ResolvedRunInput::Value { stored, context } => {
                     let values = Values {
                         codec,
-                        root: end.root_workflow_run_id,
+                        root: CodecRoot::workflow_run(end.root_workflow_run_id),
                     };
                     let input = values.plain_in(EndHookInputValue::Input, stored, *context)?;
                     break run_end_text(end, &input, codec)?;
@@ -156,7 +157,7 @@ fn run_end_text(
 ) -> Result<Vec<u8>, EndHookInputTextError> {
     let values = Values {
         codec,
-        root: end.root_workflow_run_id,
+        root: CodecRoot::workflow_run(end.root_workflow_run_id),
     };
     let mut text = Text::open("RUN_END");
     text.text_member("run_id", &end.run.workflow_run_id.to_string());
@@ -206,7 +207,7 @@ fn step_end_text(
 ) -> Result<Vec<u8>, EndHookInputTextError> {
     let values = Values {
         codec,
-        root: end.root_workflow_run_id,
+        root: CodecRoot::workflow_run(end.root_workflow_run_id),
     };
     let mut text = Text::open("STEP_END");
     text.text_member("run_id", &end.run.workflow_run_id.to_string());
@@ -293,7 +294,7 @@ fn step_outcome(
 /// The decoder of the stored values of one tree.
 struct Values<'a> {
     codec: Option<&'a dyn ValueCodec>,
-    root: Uuid,
+    root: CodecRoot,
 }
 
 impl Values<'_> {

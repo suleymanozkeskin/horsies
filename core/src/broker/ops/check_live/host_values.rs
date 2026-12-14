@@ -20,11 +20,14 @@ use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
-use crate::core::value_codec::{decode_stored_bytes, value_tree_root, CodecContext, CodecRole};
+use crate::core::value_codec::{
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot,
+};
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use crate::host::{StoredValueOwner, WorkflowCodeKey};
 use crate::refusal::RegisteredName;
+use crate::workflow_engine::durable::origin::{OriginFacts, RunLineage};
 use crate::workflow_engine::graph_runtime::GraphBuilder;
 use crate::workflow_engine::graph_runtime::{
     encode_graph_shape, GraphBlueprint, GraphBuildContext, ShapeNodeMeta,
@@ -75,12 +78,26 @@ static DATA_SCHEDULE_INPUTS: TypedStatement = TypedStatement::new(
 static PENDING_CHILD_RUNS: TypedStatement = TypedStatement::new(
     "check_live_pending_child_runs",
     "SELECT r.id, r.root_workflow_run_id, r.parent_workflow_run_id, r.origin, r.depth, \
-            r.input, sn.name AS schedule_name, s.nodes, s.edges, s.policy \
+            r.parent_step_seq, r.started_by_workflow_run_id, r.started_by_step_seq, \
+            r.rerun_of_workflow_run_id, r.hook_of_workflow_run_id, r.hook_of_step_seq, \
+            r.input, sn.name AS schedule_name, \
+            rr.origin AS root_origin, rr.parent_workflow_run_id AS root_parent_workflow_run_id, \
+            rr.parent_step_seq AS root_parent_step_seq, \
+            rr.started_by_workflow_run_id AS root_started_by_workflow_run_id, \
+            rr.started_by_step_seq AS root_started_by_step_seq, \
+            rr.rerun_of_workflow_run_id AS root_rerun_of_workflow_run_id, \
+            rr.hook_of_workflow_run_id AS root_hook_of_workflow_run_id, \
+            rr.hook_of_step_seq AS root_hook_of_step_seq, \
+            rsn.name AS root_schedule_name, \
+            s.nodes, s.edges, s.policy \
      FROM horsies.horsies_workflow_runs r \
      JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
      JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
      JOIN horsies.horsies_graph_shapes s ON s.shape_id = r.shape_id \
      LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = r.schedule_name_id \
+     LEFT JOIN horsies.horsies_workflow_runs rr \
+       ON rr.id = r.root_workflow_run_id AND rr.retention_class_id = r.retention_class_id \
+     LEFT JOIN horsies.horsies_schedule_names rsn ON rsn.schedule_name_id = rr.schedule_name_id \
      WHERE f.name = $1::text AND v.version = $2::smallint AND f.form = 1 \
        AND r.ended_at IS NULL AND r.origin <> 6 \
        AND EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_steps st \
@@ -172,7 +189,7 @@ async fn outcome_findings(
             let run_id: Uuid = column(row, &WORKFLOW_OUTCOME_SAMPLE, "id")?;
             let root: Uuid = column(row, &WORKFLOW_OUTCOME_SAMPLE, "root_workflow_run_id")?;
             let stored: Vec<u8> = column(row, &WORKFLOW_OUTCOME_SAMPLE, "result_or_error")?;
-            let context = CodecContext::new(CodecRole::Output, root);
+            let context = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(root));
             findings.extend(mismatch_finding(
                 inputs,
                 &*check,
@@ -322,6 +339,48 @@ fn shape_equals_blueprint(
     Ok(rebuilt.nodes == stored_nodes && rebuilt.edges == stored.1 && rebuilt.policy == stored.2)
 }
 
+/// Resolves the typed root origin from the joined root columns of
+/// `PENDING_CHILD_RUNS`.
+fn root_origin_of_row(
+    row: &crate::db::Row,
+    root: Uuid,
+    run_id: Uuid,
+    typed_origin: &crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+) -> Result<crate::workflow_engine::graph_runtime::WorkflowRunOrigin, BrokerError> {
+    if root == run_id {
+        return Ok(typed_origin.clone());
+    }
+    let root_code: Option<i16> = column(row, &PENDING_CHILD_RUNS, "root_origin")?;
+    let Some(root_code) = root_code.and_then(WorkflowOrigin::from_db_code) else {
+        return Ok(typed_origin.clone());
+    };
+    let root_schedule: Option<String> = column(row, &PENDING_CHILD_RUNS, "root_schedule_name")?;
+    let root_lineage = RunLineage {
+        parent_step_seq: column(row, &PENDING_CHILD_RUNS, "root_parent_step_seq")?,
+        started_by_workflow_run_id: column(
+            row,
+            &PENDING_CHILD_RUNS,
+            "root_started_by_workflow_run_id",
+        )?,
+        started_by_step_seq: column(row, &PENDING_CHILD_RUNS, "root_started_by_step_seq")?,
+        rerun_of_workflow_run_id: column(
+            row,
+            &PENDING_CHILD_RUNS,
+            "root_rerun_of_workflow_run_id",
+        )?,
+        hook_of_workflow_run_id: column(row, &PENDING_CHILD_RUNS, "root_hook_of_workflow_run_id")?,
+        hook_of_step_seq: column(row, &PENDING_CHILD_RUNS, "root_hook_of_step_seq")?,
+    };
+    Ok(OriginFacts {
+        run: root,
+        origin: root_code,
+        schedule_name: root_schedule.as_deref(),
+        parent_workflow_run_id: column(row, &PENDING_CHILD_RUNS, "root_parent_workflow_run_id")?,
+        lineage: root_lineage,
+    }
+    .origin())
+}
+
 /// Whether the builder of this build gives another shape than the stored one
 /// for one open run. `None`: the run cannot be judged (an origin that is not a
 /// value input, or an input that does not decode).
@@ -352,14 +411,26 @@ async fn run_shape_changed(
     let Ok(plain) = decode_stored_bytes(codec, &stored_input, &context) else {
         return Ok(None);
     };
+    let parent_workflow_run_id: Option<Uuid> =
+        column(row, &PENDING_CHILD_RUNS, "parent_workflow_run_id")?;
+    let lineage = RunLineage::of_row(row, PENDING_CHILD_RUNS.name())?;
+    let typed_origin = OriginFacts {
+        run: run_id,
+        origin,
+        schedule_name: schedule.as_deref(),
+        parent_workflow_run_id,
+        lineage,
+    }
+    .origin();
+    let root_origin = root_origin_of_row(row, root, run_id, &typed_origin)?;
     let build_context = GraphBuildContext {
         workflow_run_id: run_id,
         root_workflow_run_id: root,
-        parent_workflow_run_id: column(row, &PENDING_CHILD_RUNS, "parent_workflow_run_id")?,
+        parent_workflow_run_id,
         workflow_name: version.workflow_name.clone(),
         version: version.version,
-        origin,
-        root_origin: origin,
+        origin: typed_origin,
+        root_origin,
         depth: column(row, &PENDING_CHILD_RUNS, "depth")?,
         plain_input: Some(plain),
         stored_input,

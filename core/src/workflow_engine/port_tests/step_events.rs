@@ -32,19 +32,19 @@ async fn a_sleep_step_that_ends_writes_its_change_and_a_task_step_writes_none() 
         Ok(GraphBlueprint {
             nodes: vec![
                 GraphNodeSpec::sleep(
-                    0,
+                    1,
                     "past_sleep",
                     GraphTimerTarget::until(past_instant),
                     vec![],
                 ),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "after_sleep",
                     GraphTaskNodeSpec::new("t.a"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
 
@@ -59,7 +59,7 @@ async fn a_sleep_step_that_ends_writes_its_change_and_a_task_step_writes_none() 
     let changes = events_of(&events, WorkflowEventKind::NonTaskStepChange);
     assert!(!changes.is_empty(), "the sleep step changed its state");
     assert!(
-        changes.iter().all(|event| event.step_seq == Some(0)),
+        changes.iter().all(|event| event.step_seq == Some(1)),
         "only the sleep step is a step with no task run: {changes:?}"
     );
     assert_eq!(
@@ -85,12 +85,12 @@ async fn an_inbox_item_for_a_step_that_already_ended_is_dropped_with_an_event() 
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only_step",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
@@ -112,7 +112,7 @@ async fn an_inbox_item_for_a_step_that_already_ended_is_dropped_with_an_event() 
                  workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
                  kind, outcome_kind, command, fact_kind, ending_task_policy \
              ) VALUES ( \
-                 $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, 0, \
+                 $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, 1, \
                  1::smallint, 1::smallint, NULL, NULL, NULL \
              )",
             &[&run_id],
@@ -130,7 +130,7 @@ async fn an_inbox_item_for_a_step_that_already_ended_is_dropped_with_an_event() 
     let events = h.read_events(run_id).await;
     let dropped = events_of(&events, WorkflowEventKind::DuplicateInboxDropped);
     assert_eq!(dropped.len(), 1, "one copy is dropped: {events:?}");
-    assert_eq!(dropped[0].step_seq, Some(0));
+    assert_eq!(dropped[0].step_seq, Some(1));
     assert_eq!(dropped[0].code, Some(1), "the inbox kind 'step ended'");
     h.teardown().await;
 }

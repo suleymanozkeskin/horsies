@@ -142,7 +142,7 @@ fn v10_init_is_protocol_mismatch_and_invalid_origin_or_generation_is_rejected() 
         "retention_class_id": 1,
         "tree_root": "00000000-0000-0000-0000-000000007007",
         "operation_chain_root": "00000000-0000-0000-0000-000000007007",
-        "origin": 8,
+        "origin": 9,
         "work": {"kind": "run"},
         "trace": {"kind": "no_carrier"},
         "run_lease": {"kind": "not_enforced"},

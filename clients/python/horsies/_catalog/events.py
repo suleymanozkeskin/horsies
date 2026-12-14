@@ -15,15 +15,15 @@ from horsies._catalog.catalog import BuiltInCode, CancelCause, ChildProcessExitK
 __all__ = [
     'EVENT_CONTRACT_VERSION',
     'ChildProcessExitKind',
-    'WorkflowRunStateCode',
     'BuiltInCode',
     'CancelCause',
     'DeadlineCause',
     'WorkflowFailureCause',
-    'WorkflowStateChangeCause',
     'RunEndKind',
     'SeatEndCode',
     'WakeUpEndCode',
+    'WorkflowStateChangeCause',
+    'WorkflowRunStateCode',
     'QuarantineReason',
     'WorkflowCommand',
     'SignalDeliveryNotice',
@@ -49,55 +49,14 @@ __all__ = [
     'OptionalReasonAbsent',
     'OptionalReasonPresent',
     'OptionalReason',
-    'NameFieldKnown',
-    'NameFieldNotPacked',
-    'NameFieldDroppedByRetention',
-    'NameField',
-    'TimeFieldKnown',
-    'TimeFieldNotPacked',
-    'TimeFieldDroppedByRetention',
-    'TimeField',
-    'RunFieldKnown',
-    'RunFieldNotPacked',
-    'RunFieldDroppedByRetention',
-    'RunField',
+    'RunRefNoticeTask',
+    'RunRefNoticeWorkflow',
+    'RunRefNotice',
     'StepKindNotice',
     'StepStateNotice',
-    'StepKindFieldKnown',
-    'StepKindFieldNotPacked',
-    'StepKindFieldDroppedByRetention',
-    'StepKindField',
-    'StepFieldKnown',
-    'StepFieldNotPacked',
-    'StepFieldDroppedByRetention',
-    'StepField',
-    'OptionalStepFieldKnown',
-    'OptionalStepFieldNotPacked',
-    'OptionalStepFieldDroppedByRetention',
-    'OptionalStepField',
-    'SequenceFieldKnown',
-    'SequenceFieldNotPacked',
-    'SequenceFieldDroppedByRetention',
-    'SequenceField',
-    'SmallNumberFieldKnown',
-    'SmallNumberFieldNotPacked',
-    'SmallNumberFieldDroppedByRetention',
-    'SmallNumberField',
-    'HookNumberFieldKnown',
-    'HookNumberFieldNotPacked',
-    'HookNumberFieldDroppedByRetention',
-    'HookNumberField',
-    'StateFieldKnown',
-    'StateFieldNotPacked',
-    'StateFieldDroppedByRetention',
-    'StateField',
     'FailureNoticeBuiltIn',
     'FailureNoticeDeclaredError',
     'FailureNotice',
-    'FailureFieldKnown',
-    'FailureFieldNotPacked',
-    'FailureFieldDroppedByRetention',
-    'FailureField',
     'OriginNoticeSentByCaller',
     'OriginNoticeScheduledFire',
     'OriginNoticeSentByRun',
@@ -115,7 +74,8 @@ __all__ = [
     'WorkflowEndCauseNoticeBuiltIn',
     'WorkflowEndCauseNoticeDeclaredError',
     'WorkflowEndCauseNoticeWorkflowFailure',
-    'WorkflowEndCauseNoticeStored',
+    'WorkflowEndCauseNoticeCancel',
+    'WorkflowEndCauseNoticeDeadline',
     'WorkflowEndCauseNotice',
     'CommandIssuerNoticeOperator',
     'CommandIssuerNoticeTaskRun',
@@ -160,7 +120,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 23
+EVENT_CONTRACT_VERSION: Final = 24
 
 
 type SignalDeliveryNotice = Literal['DELIVERED', 'BUFFERED']
@@ -285,229 +245,26 @@ type OptionalReason = OptionalReasonAbsent | OptionalReasonPresent
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class NameFieldKnown:
-    """The feed event holds the fact."""
+class RunRefNoticeTask:
+    """A task run id."""
 
-    value: str
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class NameFieldNotPacked:
-    """The writer of the event does not pack the fact."""
+    id: uuid.UUID
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class NameFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
+class RunRefNoticeWorkflow:
+    """A workflow run id."""
+
+    id: uuid.UUID
 
 
-type NameField = NameFieldKnown | NameFieldNotPacked | NameFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TimeFieldKnown:
-    """The feed event holds the fact."""
-
-    value: datetime
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TimeFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class TimeFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type TimeField = TimeFieldKnown | TimeFieldNotPacked | TimeFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RunFieldKnown:
-    """The feed event holds the fact."""
-
-    value: uuid.UUID
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RunFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class RunFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type RunField = RunFieldKnown | RunFieldNotPacked | RunFieldDroppedByRetention
+type RunRefNotice = RunRefNoticeTask | RunRefNoticeWorkflow
 
 
 type StepKindNotice = Literal['QUEUED_TASK', 'INLINE_TASK', 'DATABASE_TASK', 'CHILD_WORKFLOW', 'SLEEP', 'SIGNAL_WAIT', 'RECORDED_COMMAND', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'SIGNAL_REPLY', 'RECORDED_READ', 'SIGNAL_OR_START', 'WAIT_FOR_FIRST', 'WAIT_FOR_ALL', 'STOP_STEPS', 'SIGNAL', 'JOIN', 'SEND', 'START']
 
 
 type StepStateNotice = Literal['PENDING', 'READY', 'STARTED', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'CANCELLED', 'RELEASED']
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StepKindFieldKnown:
-    """The feed event holds the fact."""
-
-    value: StepKindNotice
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StepKindFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StepKindFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type StepKindField = StepKindFieldKnown | StepKindFieldNotPacked | StepKindFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StepFieldKnown:
-    """The feed event holds the fact."""
-
-    value: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StepFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StepFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type StepField = StepFieldKnown | StepFieldNotPacked | StepFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OptionalStepFieldKnown:
-    """The feed event holds the fact."""
-
-    value: OptionalStep
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OptionalStepFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class OptionalStepFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type OptionalStepField = OptionalStepFieldKnown | OptionalStepFieldNotPacked | OptionalStepFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SequenceFieldKnown:
-    """The feed event holds the fact."""
-
-    value: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SequenceFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SequenceFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type SequenceField = SequenceFieldKnown | SequenceFieldNotPacked | SequenceFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SmallNumberFieldKnown:
-    """The feed event holds the fact."""
-
-    value: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SmallNumberFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class SmallNumberFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type SmallNumberField = SmallNumberFieldKnown | SmallNumberFieldNotPacked | SmallNumberFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HookNumberFieldKnown:
-    """The feed event holds the fact."""
-
-    value: int
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HookNumberFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HookNumberFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type HookNumberField = HookNumberFieldKnown | HookNumberFieldNotPacked | HookNumberFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StateFieldKnown:
-    """The feed event holds the fact."""
-
-    value: WorkflowRunStateCode
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StateFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class StateFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type StateField = StateFieldKnown | StateFieldNotPacked | StateFieldDroppedByRetention
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -528,28 +285,6 @@ type FailureNotice = FailureNoticeBuiltIn | FailureNoticeDeclaredError
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class FailureFieldKnown:
-    """The feed event holds the fact."""
-
-    value: FailureNotice
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class FailureFieldNotPacked:
-    """The writer of the event does not pack the fact."""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class FailureFieldDroppedByRetention:
-    """The fact row that held the fact was swept with its retention
-    range.
-    """
-
-
-type FailureField = FailureFieldKnown | FailureFieldNotPacked | FailureFieldDroppedByRetention
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class OriginNoticeSentByCaller:
     """A caller outside every run sent or started it."""
 
@@ -558,34 +293,34 @@ class OriginNoticeSentByCaller:
 class OriginNoticeScheduledFire:
     """A schedule fired it."""
 
-    schedule: NameField
+    schedule: str
 
-    fire_time: TimeField
+    fire_time: datetime
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class OriginNoticeSentByRun:
     """The code of a run sent or started it."""
 
-    run: RunField
+    run: RunRefNotice
 
-    step: OptionalStepField
+    step: OptionalStep
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class OriginNoticeRerunOf:
     """A rerun of `source`."""
 
-    source: RunField
+    source: RunRefNotice
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class OriginNoticeEndHookOf:
     """An end hook of `run`; the step is none for the end of the run."""
 
-    run: RunField
+    run: uuid.UUID
 
-    step: OptionalStepField
+    step: OptionalStep
 
 
 type OriginNotice = OriginNoticeSentByCaller | OriginNoticeScheduledFire | OriginNoticeSentByRun | OriginNoticeRerunOf | OriginNoticeEndHookOf
@@ -653,21 +388,26 @@ class WorkflowEndCauseNoticeDeclaredError:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WorkflowEndCauseNoticeWorkflowFailure:
-    """The run failed with a cause that the engine gives a failed run."""
+    """The run failed with a workflow failure cause."""
 
     cause: WorkflowFailureCause
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class WorkflowEndCauseNoticeStored:
-    """The cause that the engine stored with the end, when the end has no
-    error code of the run's code.
-    """
+class WorkflowEndCauseNoticeCancel:
+    """The run ended cancelled."""
 
-    cause: WorkflowStateChangeCause
+    cause: CancelCause
 
 
-type WorkflowEndCauseNotice = WorkflowEndCauseNoticeNoCause | WorkflowEndCauseNoticeBuiltIn | WorkflowEndCauseNoticeDeclaredError | WorkflowEndCauseNoticeWorkflowFailure | WorkflowEndCauseNoticeStored
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WorkflowEndCauseNoticeDeadline:
+    """The run's deadline passed before it ended."""
+
+    cause: DeadlineCause
+
+
+type WorkflowEndCauseNotice = WorkflowEndCauseNoticeNoCause | WorkflowEndCauseNoticeBuiltIn | WorkflowEndCauseNoticeDeclaredError | WorkflowEndCauseNoticeWorkflowFailure | WorkflowEndCauseNoticeCancel | WorkflowEndCauseNoticeDeadline
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -743,7 +483,7 @@ class TaskRunNoticeAttemptSuperseded:
 
     ended_how: SeatEndCode
 
-    code: FailureField
+    code: FailureNotice
 
 
 type TaskRunNotice = TaskRunNoticeSent | TaskRunNoticeEnded | TaskRunNoticeAttemptSuperseded
@@ -768,7 +508,7 @@ class WorkflowRunNoticeSignalAccepted:
 
     run: uuid.UUID
 
-    signal: NameField
+    signal: str
 
     delivery: SignalDeliveryNotice
 
@@ -779,7 +519,7 @@ class WorkflowRunNoticeEndRequested:
 
     run: uuid.UUID
 
-    window_ends_at: TimeField
+    window_ends_at: datetime
 
     reason: str
 
@@ -790,11 +530,11 @@ class WorkflowRunNoticeSignalConsumed:
 
     run: uuid.UUID
 
-    signal: NameField
+    signal: str
 
-    signal_seq: SequenceField
+    signal_seq: int
 
-    step: StepField
+    step: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -847,7 +587,7 @@ class WorkflowRunNoticeStateChanged:
 
     cause: WorkflowStateChangeCause
 
-    state: StateField
+    state: WorkflowRunStateCode
 
     command: CommandNotice
 
@@ -888,9 +628,9 @@ class WorkflowRunNoticeEndHookNotStarted:
 
     run: uuid.UUID
 
-    step: OptionalStepField
+    step: OptionalStep
 
-    hook: HookNumberField
+    hook: int
 
     cause: HookNotStartedNotice
 
@@ -903,9 +643,9 @@ class WorkflowRunNoticeStepRecorded:
 
     event_seq: int
 
-    step: StepField
+    step: int
 
-    kind: StepKindField
+    kind: StepKindNotice
 
     state: StepStateNotice
 
@@ -918,9 +658,9 @@ class WorkflowRunNoticeChildStepReleased:
 
     event_seq: int
 
-    step: StepField
+    step: int
 
-    child: RunField
+    child: uuid.UUID
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -931,7 +671,7 @@ class WorkflowRunNoticeSignalNotConsumedAtEnd:
 
     event_seq: int
 
-    signal: NameField
+    signal: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -951,7 +691,7 @@ class WorkflowRunNoticeVersionMoved:
 
     event_seq: int
 
-    version: SmallNumberField
+    version: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -962,7 +702,7 @@ class WorkflowRunNoticeVersionMoveRefused:
 
     event_seq: int
 
-    version: SmallNumberField
+    version: int
 
     detail: str
 
@@ -1179,19 +919,6 @@ def _read_child_process_exit_kind(value: object, at: _At) -> ChildProcessExitKin
     return at.refuse(f'ChildProcessExitKind has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
-_WORKFLOW_RUN_STATE_CODE_MEMBERS: Final[dict[str, WorkflowRunStateCode]] = {
-    member.value: member for catalog in (WorkflowRunStateCode,) for member in catalog
-}
-
-
-def _read_workflow_run_state_code(value: object, at: _At) -> WorkflowRunStateCode | MalformedEvent:
-    if not isinstance(value, str):
-        return at.refuse('expected a JSON string')
-    if value in _WORKFLOW_RUN_STATE_CODE_MEMBERS:
-        return _WORKFLOW_RUN_STATE_CODE_MEMBERS[value]
-    return at.refuse(f'WorkflowRunStateCode has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
 _BUILT_IN_CODE_MEMBERS: Final[dict[str, BuiltInCode]] = {
     member.value: member for catalog in (BuiltInCode,) for member in catalog
 }
@@ -1244,19 +971,6 @@ def _read_workflow_failure_cause(value: object, at: _At) -> WorkflowFailureCause
     return at.refuse(f'WorkflowFailureCause has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
-_WORKFLOW_STATE_CHANGE_CAUSE_MEMBERS: Final[dict[str, WorkflowStateChangeCause]] = {
-    member.value: member for catalog in (WorkflowStateChangeCause,) for member in catalog
-}
-
-
-def _read_workflow_state_change_cause(value: object, at: _At) -> WorkflowStateChangeCause | MalformedEvent:
-    if not isinstance(value, str):
-        return at.refuse('expected a JSON string')
-    if value in _WORKFLOW_STATE_CHANGE_CAUSE_MEMBERS:
-        return _WORKFLOW_STATE_CHANGE_CAUSE_MEMBERS[value]
-    return at.refuse(f'WorkflowStateChangeCause has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
 _RUN_END_KIND_MEMBERS: Final[dict[str, RunEndKind]] = {
     member.value: member for catalog in (RunEndKind,) for member in catalog
 }
@@ -1294,6 +1008,32 @@ def _read_wake_up_end_code(value: object, at: _At) -> WakeUpEndCode | MalformedE
     if value in _WAKE_UP_END_CODE_MEMBERS:
         return _WAKE_UP_END_CODE_MEMBERS[value]
     return at.refuse(f'WakeUpEndCode has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+_WORKFLOW_STATE_CHANGE_CAUSE_MEMBERS: Final[dict[str, WorkflowStateChangeCause]] = {
+    member.value: member for catalog in (WorkflowStateChangeCause,) for member in catalog
+}
+
+
+def _read_workflow_state_change_cause(value: object, at: _At) -> WorkflowStateChangeCause | MalformedEvent:
+    if not isinstance(value, str):
+        return at.refuse('expected a JSON string')
+    if value in _WORKFLOW_STATE_CHANGE_CAUSE_MEMBERS:
+        return _WORKFLOW_STATE_CHANGE_CAUSE_MEMBERS[value]
+    return at.refuse(f'WorkflowStateChangeCause has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+_WORKFLOW_RUN_STATE_CODE_MEMBERS: Final[dict[str, WorkflowRunStateCode]] = {
+    member.value: member for catalog in (WorkflowRunStateCode,) for member in catalog
+}
+
+
+def _read_workflow_run_state_code(value: object, at: _At) -> WorkflowRunStateCode | MalformedEvent:
+    if not isinstance(value, str):
+        return at.refuse('expected a JSON string')
+    if value in _WORKFLOW_RUN_STATE_CODE_MEMBERS:
+        return _WORKFLOW_RUN_STATE_CODE_MEMBERS[value]
+    return at.refuse(f'WorkflowRunStateCode has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
 _QUARANTINE_REASON_MEMBERS: Final[dict[str, QuarantineReason]] = {
@@ -1500,7 +1240,7 @@ def _read_optional_step_absent(fields: list[object], here: _At) -> OptionalStepA
 def _read_optional_step_present(fields: list[object], here: _At) -> OptionalStepPresent | MalformedEvent:
     if len(fields) != 1:
         return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_whole_number(fields[0], here.inside('value'), 0, 2147483647)
+    value_value = _read_whole_number(fields[0], here.inside('value'), 1, 2147483647)
     if isinstance(value_value, MalformedEvent):
         return value_value
     return OptionalStepPresent(
@@ -1595,115 +1335,38 @@ def _read_optional_reason_present(fields: list[object], here: _At) -> OptionalRe
     )
 
 
-def _read_name_field(value: object, at: _At) -> NameField | MalformedEvent:
-    parsed = _read_variant(value, at, 'NameField')
+def _read_run_ref_notice(value: object, at: _At) -> RunRefNotice | MalformedEvent:
+    parsed = _read_variant(value, at, 'RunRefNotice')
     if isinstance(parsed, MalformedEvent):
         return parsed
     tag, fields = parsed
-    if tag == 'Known':
-        return _read_name_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_name_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_name_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'NameField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+    if tag == 'Task':
+        return _read_run_ref_notice_task(fields, at.inside('Task'))
+    elif tag == 'Workflow':
+        return _read_run_ref_notice_workflow(fields, at.inside('Workflow'))
+    return at.refuse(f'RunRefNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
-def _read_name_field_known(fields: list[object], here: _At) -> NameFieldKnown | MalformedEvent:
+def _read_run_ref_notice_task(fields: list[object], here: _At) -> RunRefNoticeTask | MalformedEvent:
     if len(fields) != 1:
         return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_text(fields[0], here.inside('value'), 255)
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return NameFieldKnown(
-        value=value_value,
+    value_id = _read_uuid(fields[0], here.inside('id'))
+    if isinstance(value_id, MalformedEvent):
+        return value_id
+    return RunRefNoticeTask(
+        id=value_id,
     )
 
 
-def _read_name_field_not_packed(fields: list[object], here: _At) -> NameFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return NameFieldNotPacked()
-
-
-def _read_name_field_dropped_by_retention(fields: list[object], here: _At) -> NameFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return NameFieldDroppedByRetention()
-
-
-def _read_time_field(value: object, at: _At) -> TimeField | MalformedEvent:
-    parsed = _read_variant(value, at, 'TimeField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_time_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_time_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_time_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'TimeField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_time_field_known(fields: list[object], here: _At) -> TimeFieldKnown | MalformedEvent:
+def _read_run_ref_notice_workflow(fields: list[object], here: _At) -> RunRefNoticeWorkflow | MalformedEvent:
     if len(fields) != 1:
         return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_time(fields[0], here.inside('value'))
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return TimeFieldKnown(
-        value=value_value,
+    value_id = _read_uuid(fields[0], here.inside('id'))
+    if isinstance(value_id, MalformedEvent):
+        return value_id
+    return RunRefNoticeWorkflow(
+        id=value_id,
     )
-
-
-def _read_time_field_not_packed(fields: list[object], here: _At) -> TimeFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return TimeFieldNotPacked()
-
-
-def _read_time_field_dropped_by_retention(fields: list[object], here: _At) -> TimeFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return TimeFieldDroppedByRetention()
-
-
-def _read_run_field(value: object, at: _At) -> RunField | MalformedEvent:
-    parsed = _read_variant(value, at, 'RunField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_run_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_run_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_run_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'RunField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_run_field_known(fields: list[object], here: _At) -> RunFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_uuid(fields[0], here.inside('value'))
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return RunFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_run_field_not_packed(fields: list[object], here: _At) -> RunFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return RunFieldNotPacked()
-
-
-def _read_run_field_dropped_by_retention(fields: list[object], here: _At) -> RunFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return RunFieldDroppedByRetention()
 
 
 def _read_step_kind_notice(value: object, at: _At) -> StepKindNotice | MalformedEvent:
@@ -1772,265 +1435,6 @@ def _read_step_state_notice(value: object, at: _At) -> StepStateNotice | Malform
     return at.refuse('expected a JSON string')
 
 
-def _read_step_kind_field(value: object, at: _At) -> StepKindField | MalformedEvent:
-    parsed = _read_variant(value, at, 'StepKindField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_step_kind_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_step_kind_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_step_kind_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'StepKindField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_step_kind_field_known(fields: list[object], here: _At) -> StepKindFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_step_kind_notice(fields[0], here.inside('value'))
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return StepKindFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_step_kind_field_not_packed(fields: list[object], here: _At) -> StepKindFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return StepKindFieldNotPacked()
-
-
-def _read_step_kind_field_dropped_by_retention(fields: list[object], here: _At) -> StepKindFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return StepKindFieldDroppedByRetention()
-
-
-def _read_step_field(value: object, at: _At) -> StepField | MalformedEvent:
-    parsed = _read_variant(value, at, 'StepField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_step_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_step_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_step_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'StepField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_step_field_known(fields: list[object], here: _At) -> StepFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_whole_number(fields[0], here.inside('value'), 0, 2147483647)
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return StepFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_step_field_not_packed(fields: list[object], here: _At) -> StepFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return StepFieldNotPacked()
-
-
-def _read_step_field_dropped_by_retention(fields: list[object], here: _At) -> StepFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return StepFieldDroppedByRetention()
-
-
-def _read_optional_step_field(value: object, at: _At) -> OptionalStepField | MalformedEvent:
-    parsed = _read_variant(value, at, 'OptionalStepField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_optional_step_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_optional_step_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_optional_step_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'OptionalStepField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_optional_step_field_known(fields: list[object], here: _At) -> OptionalStepFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_optional_step(fields[0], here.inside('value'))
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return OptionalStepFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_optional_step_field_not_packed(fields: list[object], here: _At) -> OptionalStepFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return OptionalStepFieldNotPacked()
-
-
-def _read_optional_step_field_dropped_by_retention(fields: list[object], here: _At) -> OptionalStepFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return OptionalStepFieldDroppedByRetention()
-
-
-def _read_sequence_field(value: object, at: _At) -> SequenceField | MalformedEvent:
-    parsed = _read_variant(value, at, 'SequenceField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_sequence_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_sequence_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_sequence_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'SequenceField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_sequence_field_known(fields: list[object], here: _At) -> SequenceFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_whole_number(fields[0], here.inside('value'), -9223372036854775808, 9223372036854775807)
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return SequenceFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_sequence_field_not_packed(fields: list[object], here: _At) -> SequenceFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return SequenceFieldNotPacked()
-
-
-def _read_sequence_field_dropped_by_retention(fields: list[object], here: _At) -> SequenceFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return SequenceFieldDroppedByRetention()
-
-
-def _read_small_number_field(value: object, at: _At) -> SmallNumberField | MalformedEvent:
-    parsed = _read_variant(value, at, 'SmallNumberField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_small_number_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_small_number_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_small_number_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'SmallNumberField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_small_number_field_known(fields: list[object], here: _At) -> SmallNumberFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_whole_number(fields[0], here.inside('value'), 0, 65535)
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return SmallNumberFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_small_number_field_not_packed(fields: list[object], here: _At) -> SmallNumberFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return SmallNumberFieldNotPacked()
-
-
-def _read_small_number_field_dropped_by_retention(fields: list[object], here: _At) -> SmallNumberFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return SmallNumberFieldDroppedByRetention()
-
-
-def _read_hook_number_field(value: object, at: _At) -> HookNumberField | MalformedEvent:
-    parsed = _read_variant(value, at, 'HookNumberField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_hook_number_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_hook_number_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_hook_number_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'HookNumberField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_hook_number_field_known(fields: list[object], here: _At) -> HookNumberFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_whole_number(fields[0], here.inside('value'), 1, 65536)
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return HookNumberFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_hook_number_field_not_packed(fields: list[object], here: _At) -> HookNumberFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return HookNumberFieldNotPacked()
-
-
-def _read_hook_number_field_dropped_by_retention(fields: list[object], here: _At) -> HookNumberFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return HookNumberFieldDroppedByRetention()
-
-
-def _read_state_field(value: object, at: _At) -> StateField | MalformedEvent:
-    parsed = _read_variant(value, at, 'StateField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_state_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_state_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_state_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'StateField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_state_field_known(fields: list[object], here: _At) -> StateFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_workflow_run_state_code(fields[0], here.inside('value'))
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return StateFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_state_field_not_packed(fields: list[object], here: _At) -> StateFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return StateFieldNotPacked()
-
-
-def _read_state_field_dropped_by_retention(fields: list[object], here: _At) -> StateFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return StateFieldDroppedByRetention()
-
-
 def _read_failure_notice(value: object, at: _At) -> FailureNotice | MalformedEvent:
     parsed = _read_variant(value, at, 'FailureNotice')
     if isinstance(parsed, MalformedEvent):
@@ -2065,43 +1469,6 @@ def _read_failure_notice_declared_error(fields: list[object], here: _At) -> Fail
     )
 
 
-def _read_failure_field(value: object, at: _At) -> FailureField | MalformedEvent:
-    parsed = _read_variant(value, at, 'FailureField')
-    if isinstance(parsed, MalformedEvent):
-        return parsed
-    tag, fields = parsed
-    if tag == 'Known':
-        return _read_failure_field_known(fields, at.inside('Known'))
-    elif tag == 'NotPacked':
-        return _read_failure_field_not_packed(fields, at.inside('NotPacked'))
-    elif tag == 'DroppedByRetention':
-        return _read_failure_field_dropped_by_retention(fields, at.inside('DroppedByRetention'))
-    return at.refuse(f'FailureField has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
-
-
-def _read_failure_field_known(fields: list[object], here: _At) -> FailureFieldKnown | MalformedEvent:
-    if len(fields) != 1:
-        return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_value = _read_failure_notice(fields[0], here.inside('value'))
-    if isinstance(value_value, MalformedEvent):
-        return value_value
-    return FailureFieldKnown(
-        value=value_value,
-    )
-
-
-def _read_failure_field_not_packed(fields: list[object], here: _At) -> FailureFieldNotPacked | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return FailureFieldNotPacked()
-
-
-def _read_failure_field_dropped_by_retention(fields: list[object], here: _At) -> FailureFieldDroppedByRetention | MalformedEvent:
-    if len(fields) != 0:
-        return here.refuse(f'expected 0 items, found {len(fields)}')
-    return FailureFieldDroppedByRetention()
-
-
 def _read_origin_notice(value: object, at: _At) -> OriginNotice | MalformedEvent:
     parsed = _read_variant(value, at, 'OriginNotice')
     if isinstance(parsed, MalformedEvent):
@@ -2129,10 +1496,10 @@ def _read_origin_notice_sent_by_caller(fields: list[object], here: _At) -> Origi
 def _read_origin_notice_scheduled_fire(fields: list[object], here: _At) -> OriginNoticeScheduledFire | MalformedEvent:
     if len(fields) != 2:
         return here.refuse(f'expected 2 items, found {len(fields)}')
-    value_schedule = _read_name_field(fields[0], here.inside('schedule'))
+    value_schedule = _read_text(fields[0], here.inside('schedule'), 255)
     if isinstance(value_schedule, MalformedEvent):
         return value_schedule
-    value_fire_time = _read_time_field(fields[1], here.inside('fire_time'))
+    value_fire_time = _read_time(fields[1], here.inside('fire_time'))
     if isinstance(value_fire_time, MalformedEvent):
         return value_fire_time
     return OriginNoticeScheduledFire(
@@ -2144,10 +1511,10 @@ def _read_origin_notice_scheduled_fire(fields: list[object], here: _At) -> Origi
 def _read_origin_notice_sent_by_run(fields: list[object], here: _At) -> OriginNoticeSentByRun | MalformedEvent:
     if len(fields) != 2:
         return here.refuse(f'expected 2 items, found {len(fields)}')
-    value_run = _read_run_field(fields[0], here.inside('run'))
+    value_run = _read_run_ref_notice(fields[0], here.inside('run'))
     if isinstance(value_run, MalformedEvent):
         return value_run
-    value_step = _read_optional_step_field(fields[1], here.inside('step'))
+    value_step = _read_optional_step(fields[1], here.inside('step'))
     if isinstance(value_step, MalformedEvent):
         return value_step
     return OriginNoticeSentByRun(
@@ -2159,7 +1526,7 @@ def _read_origin_notice_sent_by_run(fields: list[object], here: _At) -> OriginNo
 def _read_origin_notice_rerun_of(fields: list[object], here: _At) -> OriginNoticeRerunOf | MalformedEvent:
     if len(fields) != 1:
         return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_source = _read_run_field(fields[0], here.inside('source'))
+    value_source = _read_run_ref_notice(fields[0], here.inside('source'))
     if isinstance(value_source, MalformedEvent):
         return value_source
     return OriginNoticeRerunOf(
@@ -2170,10 +1537,10 @@ def _read_origin_notice_rerun_of(fields: list[object], here: _At) -> OriginNotic
 def _read_origin_notice_end_hook_of(fields: list[object], here: _At) -> OriginNoticeEndHookOf | MalformedEvent:
     if len(fields) != 2:
         return here.refuse(f'expected 2 items, found {len(fields)}')
-    value_run = _read_run_field(fields[0], here.inside('run'))
+    value_run = _read_uuid(fields[0], here.inside('run'))
     if isinstance(value_run, MalformedEvent):
         return value_run
-    value_step = _read_optional_step_field(fields[1], here.inside('step'))
+    value_step = _read_optional_step(fields[1], here.inside('step'))
     if isinstance(value_step, MalformedEvent):
         return value_step
     return OriginNoticeEndHookOf(
@@ -2271,8 +1638,10 @@ def _read_workflow_end_cause_notice(value: object, at: _At) -> WorkflowEndCauseN
         return _read_workflow_end_cause_notice_declared_error(fields, at.inside('DeclaredError'))
     elif tag == 'WorkflowFailure':
         return _read_workflow_end_cause_notice_workflow_failure(fields, at.inside('WorkflowFailure'))
-    elif tag == 'Stored':
-        return _read_workflow_end_cause_notice_stored(fields, at.inside('Stored'))
+    elif tag == 'Cancel':
+        return _read_workflow_end_cause_notice_cancel(fields, at.inside('Cancel'))
+    elif tag == 'Deadline':
+        return _read_workflow_end_cause_notice_deadline(fields, at.inside('Deadline'))
     return at.refuse(f'WorkflowEndCauseNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
 
 
@@ -2315,13 +1684,24 @@ def _read_workflow_end_cause_notice_workflow_failure(fields: list[object], here:
     )
 
 
-def _read_workflow_end_cause_notice_stored(fields: list[object], here: _At) -> WorkflowEndCauseNoticeStored | MalformedEvent:
+def _read_workflow_end_cause_notice_cancel(fields: list[object], here: _At) -> WorkflowEndCauseNoticeCancel | MalformedEvent:
     if len(fields) != 1:
         return here.refuse(f'expected 1 items, found {len(fields)}')
-    value_cause = _read_workflow_state_change_cause(fields[0], here.inside('cause'))
+    value_cause = _read_cancel_cause(fields[0], here.inside('cause'))
     if isinstance(value_cause, MalformedEvent):
         return value_cause
-    return WorkflowEndCauseNoticeStored(
+    return WorkflowEndCauseNoticeCancel(
+        cause=value_cause,
+    )
+
+
+def _read_workflow_end_cause_notice_deadline(fields: list[object], here: _At) -> WorkflowEndCauseNoticeDeadline | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_cause = _read_deadline_cause(fields[0], here.inside('cause'))
+    if isinstance(value_cause, MalformedEvent):
+        return value_cause
+    return WorkflowEndCauseNoticeDeadline(
         cause=value_cause,
     )
 
@@ -2469,7 +1849,7 @@ def _read_task_run_notice_attempt_superseded(fields: list[object], here: _At) ->
     value_ended_how = _read_seat_end_code(fields[2], here.inside('ended_how'))
     if isinstance(value_ended_how, MalformedEvent):
         return value_ended_how
-    value_code = _read_failure_field(fields[3], here.inside('code'))
+    value_code = _read_failure_notice(fields[3], here.inside('code'))
     if isinstance(value_code, MalformedEvent):
         return value_code
     return TaskRunNoticeAttemptSuperseded(
@@ -2549,7 +1929,7 @@ def _read_workflow_run_notice_signal_accepted(fields: list[object], here: _At) -
     value_run = _read_uuid(fields[0], here.inside('run'))
     if isinstance(value_run, MalformedEvent):
         return value_run
-    value_signal = _read_name_field(fields[1], here.inside('signal'))
+    value_signal = _read_text(fields[1], here.inside('signal'), 255)
     if isinstance(value_signal, MalformedEvent):
         return value_signal
     value_delivery = _read_signal_delivery_notice(fields[2], here.inside('delivery'))
@@ -2568,7 +1948,7 @@ def _read_workflow_run_notice_end_requested(fields: list[object], here: _At) -> 
     value_run = _read_uuid(fields[0], here.inside('run'))
     if isinstance(value_run, MalformedEvent):
         return value_run
-    value_window_ends_at = _read_time_field(fields[1], here.inside('window_ends_at'))
+    value_window_ends_at = _read_time(fields[1], here.inside('window_ends_at'))
     if isinstance(value_window_ends_at, MalformedEvent):
         return value_window_ends_at
     value_reason = _read_text(fields[2], here.inside('reason'), 1024)
@@ -2587,13 +1967,13 @@ def _read_workflow_run_notice_signal_consumed(fields: list[object], here: _At) -
     value_run = _read_uuid(fields[0], here.inside('run'))
     if isinstance(value_run, MalformedEvent):
         return value_run
-    value_signal = _read_name_field(fields[1], here.inside('signal'))
+    value_signal = _read_text(fields[1], here.inside('signal'), 255)
     if isinstance(value_signal, MalformedEvent):
         return value_signal
-    value_signal_seq = _read_sequence_field(fields[2], here.inside('signal_seq'))
+    value_signal_seq = _read_whole_number(fields[2], here.inside('signal_seq'), -9223372036854775808, 9223372036854775807)
     if isinstance(value_signal_seq, MalformedEvent):
         return value_signal_seq
-    value_step = _read_step_field(fields[3], here.inside('step'))
+    value_step = _read_whole_number(fields[3], here.inside('step'), 1, 2147483647)
     if isinstance(value_step, MalformedEvent):
         return value_step
     return WorkflowRunNoticeSignalConsumed(
@@ -2690,7 +2070,7 @@ def _read_workflow_run_notice_state_changed(fields: list[object], here: _At) -> 
     value_cause = _read_workflow_state_change_cause(fields[2], here.inside('cause'))
     if isinstance(value_cause, MalformedEvent):
         return value_cause
-    value_state = _read_state_field(fields[3], here.inside('state'))
+    value_state = _read_workflow_run_state_code(fields[3], here.inside('state'))
     if isinstance(value_state, MalformedEvent):
         return value_state
     value_command = _read_command_notice(fields[4], here.inside('command'))
@@ -2765,10 +2145,10 @@ def _read_workflow_run_notice_end_hook_not_started(fields: list[object], here: _
     value_run = _read_uuid(fields[0], here.inside('run'))
     if isinstance(value_run, MalformedEvent):
         return value_run
-    value_step = _read_optional_step_field(fields[1], here.inside('step'))
+    value_step = _read_optional_step(fields[1], here.inside('step'))
     if isinstance(value_step, MalformedEvent):
         return value_step
-    value_hook = _read_hook_number_field(fields[2], here.inside('hook'))
+    value_hook = _read_whole_number(fields[2], here.inside('hook'), 1, 65536)
     if isinstance(value_hook, MalformedEvent):
         return value_hook
     value_cause = _read_hook_not_started_notice(fields[3], here.inside('cause'))
@@ -2791,10 +2171,10 @@ def _read_workflow_run_notice_step_recorded(fields: list[object], here: _At) -> 
     value_event_seq = _read_whole_number(fields[1], here.inside('event_seq'), -9223372036854775808, 9223372036854775807)
     if isinstance(value_event_seq, MalformedEvent):
         return value_event_seq
-    value_step = _read_step_field(fields[2], here.inside('step'))
+    value_step = _read_whole_number(fields[2], here.inside('step'), 1, 2147483647)
     if isinstance(value_step, MalformedEvent):
         return value_step
-    value_kind = _read_step_kind_field(fields[3], here.inside('kind'))
+    value_kind = _read_step_kind_notice(fields[3], here.inside('kind'))
     if isinstance(value_kind, MalformedEvent):
         return value_kind
     value_state = _read_step_state_notice(fields[4], here.inside('state'))
@@ -2818,10 +2198,10 @@ def _read_workflow_run_notice_child_step_released(fields: list[object], here: _A
     value_event_seq = _read_whole_number(fields[1], here.inside('event_seq'), -9223372036854775808, 9223372036854775807)
     if isinstance(value_event_seq, MalformedEvent):
         return value_event_seq
-    value_step = _read_step_field(fields[2], here.inside('step'))
+    value_step = _read_whole_number(fields[2], here.inside('step'), 1, 2147483647)
     if isinstance(value_step, MalformedEvent):
         return value_step
-    value_child = _read_run_field(fields[3], here.inside('child'))
+    value_child = _read_uuid(fields[3], here.inside('child'))
     if isinstance(value_child, MalformedEvent):
         return value_child
     return WorkflowRunNoticeChildStepReleased(
@@ -2841,7 +2221,7 @@ def _read_workflow_run_notice_signal_not_consumed_at_end(fields: list[object], h
     value_event_seq = _read_whole_number(fields[1], here.inside('event_seq'), -9223372036854775808, 9223372036854775807)
     if isinstance(value_event_seq, MalformedEvent):
         return value_event_seq
-    value_signal = _read_name_field(fields[2], here.inside('signal'))
+    value_signal = _read_text(fields[2], here.inside('signal'), 255)
     if isinstance(value_signal, MalformedEvent):
         return value_signal
     return WorkflowRunNoticeSignalNotConsumedAtEnd(
@@ -2875,7 +2255,7 @@ def _read_workflow_run_notice_version_moved(fields: list[object], here: _At) -> 
     value_event_seq = _read_whole_number(fields[1], here.inside('event_seq'), -9223372036854775808, 9223372036854775807)
     if isinstance(value_event_seq, MalformedEvent):
         return value_event_seq
-    value_version = _read_small_number_field(fields[2], here.inside('version'))
+    value_version = _read_whole_number(fields[2], here.inside('version'), 0, 65535)
     if isinstance(value_version, MalformedEvent):
         return value_version
     return WorkflowRunNoticeVersionMoved(
@@ -2894,7 +2274,7 @@ def _read_workflow_run_notice_version_move_refused(fields: list[object], here: _
     value_event_seq = _read_whole_number(fields[1], here.inside('event_seq'), -9223372036854775808, 9223372036854775807)
     if isinstance(value_event_seq, MalformedEvent):
         return value_event_seq
-    value_version = _read_small_number_field(fields[2], here.inside('version'))
+    value_version = _read_whole_number(fields[2], here.inside('version'), 0, 65535)
     if isinstance(value_version, MalformedEvent):
         return value_version
     value_detail = _read_text(fields[3], here.inside('detail'), 512)

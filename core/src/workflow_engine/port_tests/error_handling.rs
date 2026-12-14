@@ -82,12 +82,12 @@ async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cl
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "cycle",
                 GraphTaskNodeSpec::new("t.a"),
-                vec![GraphEdge::succeeded(0)],
+                vec![GraphEdge::succeeded(1)],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.command_applies(
@@ -112,12 +112,12 @@ async fn missing_raising_and_invalid_builders_quarantine_and_unblock_rebuilds_cl
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "ok_node",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let d3 = h.read_run(run_id, None).await;
@@ -156,15 +156,15 @@ async fn built_shape_is_frozen_forever_even_if_builder_code_changes_later() {
         bc.fetch_add(1, Ordering::SeqCst);
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "step_a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(1, "step_a", GraphTaskNodeSpec::new("t.a"), vec![]),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "step_b",
                     GraphTaskNodeSpec::new("t.b"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
 
@@ -205,16 +205,16 @@ async fn failed_graph_drains_running_sibling_before_terminal_failed_with_no_outp
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "req_fail", GraphTaskNodeSpec::new("t.fail"), vec![]),
-                GraphNodeSpec::task(1, "running_sib", GraphTaskNodeSpec::new("t.slow"), vec![]),
+                GraphNodeSpec::task(1, "req_fail", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(2, "running_sib", GraphTaskNodeSpec::new("t.slow"), vec![]),
                 GraphNodeSpec::task(
-                    2,
+                    3,
                     "after_both",
                     GraphTaskNodeSpec::new("t.c"),
-                    vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                    vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
         })
     });
 
@@ -304,10 +304,10 @@ async fn refuse_and_wait_task_run_limits_handle_full_slots_cleanly() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "slot1", GraphTaskNodeSpec::new("t.refuse_lim"), vec![]),
-                GraphNodeSpec::task(1, "slot2", GraphTaskNodeSpec::new("t.refuse_lim"), vec![]),
+                GraphNodeSpec::task(1, "slot1", GraphTaskNodeSpec::new("t.refuse_lim"), vec![]),
+                GraphNodeSpec::task(2, "slot2", GraphTaskNodeSpec::new("t.refuse_lim"), vec![]),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(0), GraphEdge::ended(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1), GraphEdge::ended(2)]),
         })
     });
 
@@ -354,10 +354,10 @@ async fn refuse_and_wait_task_run_limits_handle_full_slots_cleanly() {
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "w1", GraphTaskNodeSpec::new("t.wait_lim"), vec![]),
-                GraphNodeSpec::task(1, "w2", GraphTaskNodeSpec::new("t.wait_lim"), vec![]),
+                GraphNodeSpec::task(1, "w1", GraphTaskNodeSpec::new("t.wait_lim"), vec![]),
+                GraphNodeSpec::task(2, "w2", GraphTaskNodeSpec::new("t.wait_lim"), vec![]),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
         })
     });
     let r2 = h.start_graph("wf.child", 1, br#"{}"#).await;
@@ -391,8 +391,8 @@ async fn step_retries_park_when_workflow_paused_and_succeed_after_resume() {
         let mut spec = GraphTaskNodeSpec::new("t.a");
         spec.max_attempts = 3;
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(0, "flaky", spec, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::task(1, "flaky", spec, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -486,15 +486,15 @@ mod text_builder {
         json!({
             "data_version": 1,
             "nodes": [{
-                "step_seq": 0,
+                "step_seq": 1,
                 "node_id": "only",
                 "dependencies": [],
                 "join": "ALL_OF",
                 "body": body,
             }],
             "end": {
-                "output_step_seq": 0,
-                "completes_when_members": [{"from_step_seq": 0, "allow_failure": false}],
+                "output_step_seq": 1,
+                "completes_when_members": [{"from_step_seq": 1, "allow_failure": false}],
                 "completes_when_rule": "ALL_OF",
             },
         })
@@ -629,11 +629,11 @@ mod lost_and_failed_steps {
     async fn a_step_whose_worker_is_lost_fails_skips_its_dependents_and_runs_the_tolerant_one() {
         let mut graph = HeldGraph::start(
             vec![
-                held_task(0, "lost", vec![]),
-                held_task(1, "needs", vec![GraphEdge::succeeded(0)]),
-                held_task(2, "tolerant", vec![GraphEdge::ended(0)]),
+                held_task(1, "lost", vec![]),
+                held_task(2, "needs", vec![GraphEdge::succeeded(1)]),
+                held_task(3, "tolerant", vec![GraphEdge::ended(1)]),
             ],
-            GraphEndRule::all_of(None, vec![GraphEdge::ended(1), GraphEdge::ended(2)]),
+            GraphEndRule::all_of(None, vec![GraphEdge::ended(2), GraphEdge::ended(3)]),
         )
         .await;
 
@@ -665,8 +665,8 @@ mod lost_and_failed_steps {
     #[tokio::test]
     async fn a_run_whose_required_step_lost_its_worker_fails() {
         let mut graph = HeldGraph::start(
-            vec![held_task(0, "lost", vec![])],
-            GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            vec![held_task(1, "lost", vec![])],
+            GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         )
         .await;
 
@@ -684,10 +684,10 @@ mod lost_and_failed_steps {
     async fn a_run_with_two_failed_steps_carries_the_error_of_the_first_step_in_node_order() {
         let mut graph = HeldGraph::start(
             vec![
-                held_task(0, "first", vec![]),
-                held_task(1, "second", vec![]),
+                held_task(1, "first", vec![]),
+                held_task(2, "second", vec![]),
             ],
-            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)]),
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
         )
         .await;
 
@@ -732,7 +732,7 @@ mod unregistered_targets {
         h.register_builder("wf.main", 1, move |_| {
             Ok(GraphBlueprint {
                 nodes: vec![node.clone()],
-                end: GraphEndRule::all_of(None, vec![GraphEdge::ended(0)]),
+                end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1)]),
             })
         });
         let _run = h.start_graph("wf.main", 1, br#"{}"#).await;
@@ -756,19 +756,19 @@ mod unregistered_targets {
         other_version.version = Some(9);
         let cases = [
             (
-                GraphNodeSpec::task(0, "n", other_queue, vec![]),
+                GraphNodeSpec::task(1, "n", other_queue, vec![]),
                 QuarantineReason::StepStartDeploymentProblem,
             ),
             (
-                GraphNodeSpec::child(0, "n", other_version, vec![]),
+                GraphNodeSpec::child(1, "n", other_version, vec![]),
                 QuarantineReason::StepStartDeploymentProblem,
             ),
             (
-                GraphNodeSpec::task(0, "n", GraphTaskNodeSpec::new("t.unregistered"), vec![]),
+                GraphNodeSpec::task(1, "n", GraphTaskNodeSpec::new("t.unregistered"), vec![]),
                 QuarantineReason::GraphBuildRefused,
             ),
             (
-                GraphNodeSpec::child(0, "n", GraphChildNodeSpec::new("wf.unregistered"), vec![]),
+                GraphNodeSpec::child(1, "n", GraphChildNodeSpec::new("wf.unregistered"), vec![]),
                 QuarantineReason::GraphBuildRefused,
             ),
         ];

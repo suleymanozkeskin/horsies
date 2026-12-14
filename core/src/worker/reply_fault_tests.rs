@@ -82,8 +82,8 @@ async fn fixture() -> GraphTestHarness {
         let mut step = GraphTaskNodeSpec::new("t.a");
         step.publish_as = Some(OUTPUT.to_owned());
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(0, "only", step, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::task(1, "only", step, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h

@@ -597,7 +597,7 @@ fn begun_attempt() -> PreparedBegunAttempt {
         trace_carrier: None,
         rerun_root_task_run_id: None,
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
-        tree_root: Uuid::from_u128(42),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(42)),
         decoded_input: Some(b"{}".to_vec()),
         options_encoded: br#"{"timeout_ms": 5000, "cancel_grace_ms": 500}"#.to_vec(),
         stop_requested_before_launch: None,
