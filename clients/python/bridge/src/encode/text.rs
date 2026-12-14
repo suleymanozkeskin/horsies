@@ -9,9 +9,70 @@
 //! - floats in the `repr` form of Python (`1e-05`, `1e+16`, `123.0`),
 //!   written by the float formatter of the core.
 
-use horsies_core::core::codec::to_json_bytes_strict;
-
 use super::blocks::{OutputBlocks, OverBound};
+
+/// The decimal exponents that Python writes in fixed notation (`Python/pystrtod.c`).
+const PYTHON_FIXED_EXPONENTS: std::ops::RangeInclusive<i32> = -4..=15;
+
+/// Python's `repr` text of a finite float from Rust's `{:e}` text. Pure.
+fn python_float_text(scientific: &str) -> String {
+    let (negative, unsigned) = match scientific.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, scientific),
+    };
+    let (mantissa, exponent) = unsigned
+        .split_once('e')
+        .expect("Rust {:e} float text has an exponent");
+    let exponent: i32 = exponent
+        .parse()
+        .expect("Rust {:e} float text has a decimal exponent");
+    let digits: String = mantissa.chars().filter(|&ch| ch != '.').collect();
+    let mut text = String::with_capacity(digits.len() + 8);
+    if negative {
+        text.push('-');
+    }
+    match PYTHON_FIXED_EXPONENTS.contains(&exponent) {
+        true => push_fixed(&mut text, &digits, exponent),
+        false => push_scientific(&mut text, &digits, exponent),
+    }
+    text
+}
+
+fn push_fixed(text: &mut String, digits: &str, exponent: i32) {
+    match usize::try_from(exponent) {
+        Ok(power) => {
+            let integer_digits = power + 1;
+            if digits.len() <= integer_digits {
+                text.push_str(digits);
+                text.extend(std::iter::repeat_n('0', integer_digits - digits.len()));
+                text.push_str(".0");
+            } else {
+                let (integer, fraction) = digits.split_at(integer_digits);
+                text.push_str(integer);
+                text.push('.');
+                text.push_str(fraction);
+            }
+        }
+        Err(_) => {
+            let leading_zeros =
+                usize::try_from(exponent.unsigned_abs() - 1).expect("u32 fits usize");
+            text.push_str("0.");
+            text.extend(std::iter::repeat_n('0', leading_zeros));
+            text.push_str(digits);
+        }
+    }
+}
+
+fn push_scientific(text: &mut String, digits: &str, exponent: i32) {
+    let (first, rest) = digits.split_at(1);
+    text.push_str(first);
+    if !rest.is_empty() {
+        text.push('.');
+        text.push_str(rest);
+    }
+    let sign = if exponent < 0 { '-' } else { '+' };
+    text.push_str(&format!("e{sign}{:02}", exponent.unsigned_abs()));
+}
 
 /// Why the encoder refused a value. The refusal is the outcome of the run:
 /// the caller reports it with the position and runs no other path.
@@ -150,12 +211,8 @@ pub(super) fn push_float(out: &mut OutputBlocks, value: f64) -> Result<(), Float
     if !value.is_finite() {
         return Err(FloatStop::NotFinite(NotFinite));
     }
-    // The core writes a finite `f64` with its Python float formatter; for a
-    // finite value the encoder cannot fail.
-    match to_json_bytes_strict(&value) {
-        Ok(text) => out.push(&text).map_err(FloatStop::OverBound),
-        Err(_) => Err(FloatStop::NotFinite(NotFinite)),
-    }
+    let text = python_float_text(&format!("{value:e}"));
+    out.push(text.as_bytes()).map_err(FloatStop::OverBound)
 }
 
 /// Write a JSON `true` or `false`.

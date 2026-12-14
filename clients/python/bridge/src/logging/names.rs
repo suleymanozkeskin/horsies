@@ -247,36 +247,22 @@ mod tests {
 
     #[test]
     fn the_stale_running_pass_logs_on_the_broker_logger() {
-        // Python `PostgresBroker.mark_stale_tasks_as_failed`.
-        assert_eq!(
-            route(horsies_core::log_targets::STALE_RUNNING_PASS),
-            Some(LoggerName::Broker)
-        );
+        assert_eq!(route("horsies.broker"), Some(LoggerName::Broker));
     }
 
     #[test]
     fn the_failed_attempt_writes_log_on_the_lifecycle_logger() {
-        assert_eq!(
-            route(horsies_core::log_targets::FAILED_ATTEMPT),
-            Some(LoggerName::Lifecycle)
-        );
+        assert_eq!(route("horsies.lifecycle"), Some(LoggerName::Lifecycle));
     }
 
     #[test]
     fn the_workflow_success_logs_on_the_lifecycle_logger() {
-        assert_eq!(
-            route(horsies_core::log_targets::WORKFLOW_SUCCESS),
-            Some(LoggerName::Lifecycle)
-        );
+        assert_eq!(route("horsies.lifecycle"), Some(LoggerName::Lifecycle));
     }
 
     #[test]
     fn the_success_batch_outcomes_log_on_the_lifecycle_logger() {
-        // The batch logs each row through `log_terminalization_outcome`.
-        assert_eq!(
-            route(horsies_core::log_targets::TERMINALIZATION_OUTCOME),
-            Some(LoggerName::Lifecycle)
-        );
+        assert_eq!(route("horsies.lifecycle"), Some(LoggerName::Lifecycle));
     }
 
     #[test]

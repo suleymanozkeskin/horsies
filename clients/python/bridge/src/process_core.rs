@@ -39,7 +39,6 @@ use horsies_core::process_runtime::{
 use pyo3::prelude::*;
 use tokio::sync::watch;
 
-use crate::bridge::callback_thread::{CallbackThreadSlot, CALLBACK_QUEUE_CAPACITY};
 use crate::logging::{self, DrainOutcome, LogBridge, RecordLevel};
 
 /// Worker threads of the runtime of a producer process. In the bridge
@@ -133,7 +132,6 @@ pub struct Core {
     first_panic: OnceLock<PanicReport>,
     stop_signal: watch::Sender<bool>,
     log: LogBridge,
-    callbacks: CallbackThreadSlot,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -158,11 +156,6 @@ impl Core {
     /// The log bridge of this process.
     pub fn log(&self) -> &LogBridge {
         &self.log
-    }
-
-    /// The callback thread of this process, started at the first callback.
-    pub fn callbacks(&self) -> &CallbackThreadSlot {
-        &self.callbacks
     }
 
     /// Stop the core in this process: keep the first report, wake every call
@@ -362,14 +355,12 @@ fn start_core() -> Result<&'static Core, CallRefusal> {
         })
     })?;
     let (stop_signal, _first_receiver) = watch::channel(false);
-    let callbacks = CallbackThreadSlot::new(CALLBACK_QUEUE_CAPACITY, log.dispatch().clone());
     let core = Core {
         pid: std::process::id(),
         runtime,
         first_panic: OnceLock::new(),
         stop_signal,
         log,
-        callbacks,
     };
     // The start lock is held and the cell is empty, so this stores `core`.
     Ok(CORE.get_or_init(|| core))
@@ -595,7 +586,7 @@ logging.basicConfig(stream=sys.stderr, level=logging.INFO, format='LOG %(name)s 
             let globals = pyo3::types::PyDict::new(py);
             globals.set_item("core", &module)?;
             py.run(
-                c"encoded = core.encode_child_frame(core.ReadyFrame(pid=4321, rss_mb=25.0))
+                c"encoded = core.encode_preload_ready(4321)
 assert isinstance(encoded, bytes), encoded",
                 Some(&globals),
                 None,

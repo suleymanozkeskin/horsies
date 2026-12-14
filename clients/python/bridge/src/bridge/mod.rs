@@ -26,7 +26,6 @@
 //! awaits its outcome, and only that thread attaches.
 
 pub mod blocking;
-pub mod callback_thread;
 pub mod completion_queue;
 pub mod service_run;
 
@@ -34,13 +33,14 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
-use pyo3::panic::PanicException;
+use horsies_core::refusal::{CoreComponent, HorsiesDefect};
 use pyo3::prelude::*;
 use tracing::instrument::WithSubscriber;
 
+use crate::defect::{defect_py_err, panic_to_defect};
 use crate::errors::CoreStopped;
 use crate::logging::RecordLevel;
-use crate::process_core::{take_panic_cause, Core, PanicReport};
+use crate::process_core::{Core, PanicReport};
 
 /// Whether an operation changes database state. It decides what a cancel
 /// does.
@@ -66,9 +66,9 @@ impl CallKind {
 /// How one guarded operation ended.
 pub enum Guarded<T> {
     Done(T),
-    /// The operation panicked; the core runs on.
+    /// The operation raised a defect or panicked; the core runs on.
     Panicked {
-        cause: String,
+        defect: HorsiesDefect,
     },
     /// A core background task panicked while the operation ran.
     CoreStopped(PanicReport),
@@ -89,12 +89,12 @@ where
         outcome = operation => match outcome {
             Ok(value) => Guarded::Done(value),
             Err(payload) => {
-                let cause = take_panic_cause(payload.as_ref());
+                let defect = panic_to_defect(payload, CoreComponent::Dispatch);
                 core.log().push_bridge_record(
                     RecordLevel::Error,
-                    format!("panic in core operation {subject}: {cause}"),
+                    format!("defect in core operation {subject}: {defect}"),
                 );
-                Guarded::Panicked { cause }
+                Guarded::Panicked { defect }
             }
         },
         report = stopped(core, &mut stop) => Guarded::CoreStopped(report),
@@ -117,12 +117,14 @@ async fn stopped(core: &Core, stop: &mut tokio::sync::watch::Receiver<bool>) -> 
 }
 
 /// The Python result of a guarded operation.
-pub fn guarded_into_result<T>(subject: &'static str, guarded: Guarded<T>) -> PyResult<T> {
+pub fn guarded_into_result<T>(
+    py: Python<'_>,
+    _subject: &'static str,
+    guarded: Guarded<T>,
+) -> PyResult<T> {
     match guarded {
         Guarded::Done(value) => Ok(value),
-        Guarded::Panicked { cause } => Err(PanicException::new_err(format!(
-            "panic in core operation {subject}: {cause}"
-        ))),
+        Guarded::Panicked { defect } => Err(defect_py_err(py, &defect)),
         Guarded::CoreStopped(report) => Err(CoreStopped::new_err((report.subject, report.cause))),
     }
 }

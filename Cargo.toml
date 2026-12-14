@@ -4,10 +4,11 @@ members = [
     "core",
     "core/derive",
     "core/tests/outside-client",
+    "clients/python/bridge",
+    "clients/python/codegen",
 ]
 # Unported crates remain on disk and are re-included per phase as they port to 0.9.0:
 # - Rust client & tests: deferred to client phase
-# - Python bridge & codegen: deferred to client phase
 # - TypeScript bridge & codegen: deferred to client phase
 # - Contract check tool: deferred to client phase
 # - Rust examples & docs-check: deferred to verification phase
@@ -22,8 +23,6 @@ exclude = [
     "clients/rust/tests/support",
     "clients/rust/tests/worker",
     "clients/rust/tests/queue_mismatch",
-    "clients/python/bridge",
-    "clients/python/codegen",
     "clients/typescript/bridge",
     "clients/typescript/codegen",
     "tools/contract-check",

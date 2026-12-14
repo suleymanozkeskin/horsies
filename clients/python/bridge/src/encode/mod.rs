@@ -24,11 +24,11 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
-use horsies_core::core::task::RefusedOutcome;
 use horsies_core::frame_protocol::MAX_BODY_BYTES;
-use pyo3::exceptions::PyRuntimeError;
+use horsies_core::values::STORED_VALUE_MAXIMUM;
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyList;
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use pyo3::IntoPyObjectExt;
 
 use self::plan::Plan;
@@ -75,19 +75,6 @@ impl EncodedText {
     fn decoded_text(&self) -> PyResult<String> {
         String::from_utf8(self.blocks.concat())
             .map_err(|_| PyRuntimeError::new_err("the encoder wrote text that is not valid UTF-8"))
-    }
-}
-
-impl EncodedText {
-    /// Block `index`, counted from 0; `None` from `block_count` on. The
-    /// frame of the run that holds the text writes the blocks in order.
-    pub(crate) fn block(&self, index: usize) -> Option<&[u8]> {
-        self.blocks.get(index).map(Vec::as_slice)
-    }
-
-    /// The number of blocks.
-    pub(crate) fn block_total(&self) -> usize {
-        self.blocks.len()
     }
 }
 
@@ -294,26 +281,134 @@ fn encode_ok_value(
     }
 }
 
-/// The text of the stored envelope of an ok value of task `task_name` that is
-/// above the bound of a frame body. The core writes it (the same text that
-/// the child host of the core writes for the same result); Python builds no
-/// text of this error.
+/// Maximum JSON nesting depth allowed for user values.
+const MAX_USER_VALUE_DEPTH: usize = 300;
+
+/// Encode a JSON-native Python value into strict canonical UTF-8 JSON bytes
+/// matching Python `json.dumps(..., ensure_ascii=False, separators=(',', ':'),
+/// allow_nan=False)`. Rejects NaN, Infinity, lone surrogates, unsupported types,
+/// nesting above 300, and sizes above `STORED_VALUE_MAXIMUM`.
 #[pyfunction]
-fn result_over_bound_envelope_text(task_name: &str) -> String {
-    horsies_core::core::task::result_over_bound_envelope_text(task_name, &RefusedOutcome::Value)
+fn encode_user_value<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let mut out = blocks::OutputBlocks::new(STORED_VALUE_MAXIMUM);
+    write_json_value(&mut out, value, 0)?;
+    Ok(PyBytes::new(py, &out.into_bytes()))
 }
 
-/// The text of the stored envelope of an error of task `task_name` that is
-/// above the bound of a frame body: the same over-bound error, with the stored
-/// code `error_code` of the refused error in its data. The core writes it.
-#[pyfunction]
-fn error_over_bound_envelope_text(task_name: &str, error_code: &str) -> String {
-    horsies_core::core::task::result_over_bound_envelope_text(
-        task_name,
-        &RefusedOutcome::Error {
-            code: error_code.to_owned(),
-        },
-    )
+fn write_json_value(
+    out: &mut blocks::OutputBlocks,
+    value: &Bound<'_, PyAny>,
+    depth: usize,
+) -> PyResult<()> {
+    if depth > MAX_USER_VALUE_DEPTH {
+        return Err(PyValueError::new_err(format!(
+            "value nesting depth exceeds {MAX_USER_VALUE_DEPTH}"
+        )));
+    }
+    if value.is_none() {
+        return out
+            .push(b"null")
+            .map_err(|_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM"));
+    }
+    if let Ok(b) = value.cast::<PyBool>() {
+        return text::push_bool(out, b.is_true())
+            .map_err(|_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM"));
+    }
+    if let Ok(i) = value.cast::<PyInt>() {
+        return write_py_int(out, i);
+    }
+    if let Ok(f) = value.cast::<PyFloat>() {
+        return match text::push_float(out, f.value()) {
+            Ok(()) => Ok(()),
+            Err(text::FloatStop::NotFinite(_)) => Err(PyValueError::new_err(
+                "non-finite float (NaN or Infinity) is not allowed",
+            )),
+            Err(text::FloatStop::OverBound(_)) => Err(PyValueError::new_err(
+                "encoded value exceeds STORED_VALUE_MAXIMUM",
+            )),
+        };
+    }
+    if let Ok(s) = value.cast::<PyString>() {
+        return write_py_string(out, s);
+    }
+    if let Ok(list) = value.cast::<PyList>() {
+        return write_sequence(out, list.iter(), depth + 1);
+    }
+    if let Ok(tuple) = value.cast::<PyTuple>() {
+        return write_sequence(out, tuple.iter(), depth + 1);
+    }
+    if let Ok(dict) = value.cast::<PyDict>() {
+        return write_py_dict(out, dict, depth + 1);
+    }
+    let ty_name = value.get_type().name()?.to_string_lossy().into_owned();
+    Err(PyTypeError::new_err(format!(
+        "value of type {ty_name} is not JSON-native"
+    )))
+}
+
+fn write_py_int(out: &mut blocks::OutputBlocks, value: &Bound<'_, PyInt>) -> PyResult<()> {
+    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
+    if let Ok(v) = value.extract::<i64>() {
+        return text::push_i64(out, v).map_err(over);
+    }
+    if let Ok(v) = value.extract::<u64>() {
+        return text::push_u64(out, v).map_err(over);
+    }
+    let text_obj = value.str()?;
+    let decimal = text_obj
+        .to_str()
+        .map_err(|_| PyValueError::new_err("integer string representation is not valid UTF-8"))?;
+    out.push(decimal.as_bytes()).map_err(over)
+}
+
+fn write_py_string(out: &mut blocks::OutputBlocks, value: &Bound<'_, PyString>) -> PyResult<()> {
+    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
+    let text_str = value
+        .to_str()
+        .map_err(|_| PyValueError::new_err("string contains a lone UTF-16 surrogate"))?;
+    out.push(b"\"").map_err(over)?;
+    text::push_escaped(out, text_str).map_err(over)?;
+    out.push(b"\"").map_err(over)
+}
+
+fn write_sequence<'py>(
+    out: &mut blocks::OutputBlocks,
+    items: impl Iterator<Item = Bound<'py, PyAny>>,
+    depth: usize,
+) -> PyResult<()> {
+    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
+    out.push(b"[").map_err(over)?;
+    for (idx, item) in items.enumerate() {
+        if idx > 0 {
+            out.push(b",").map_err(over)?;
+        }
+        write_json_value(out, &item, depth)?;
+    }
+    out.push(b"]").map_err(over)
+}
+
+fn write_py_dict(
+    out: &mut blocks::OutputBlocks,
+    dict: &Bound<'_, PyDict>,
+    depth: usize,
+) -> PyResult<()> {
+    let over = |_| PyValueError::new_err("encoded value exceeds STORED_VALUE_MAXIMUM");
+    out.push(b"{").map_err(over)?;
+    for (idx, (key, val)) in dict.iter().enumerate() {
+        if idx > 0 {
+            out.push(b",").map_err(over)?;
+        }
+        let key_str = key
+            .cast::<PyString>()
+            .map_err(|_| PyTypeError::new_err("JSON object key must be str"))?;
+        write_py_string(out, key_str)?;
+        out.push(b":").map_err(over)?;
+        write_json_value(out, &val, depth)?;
+    }
+    out.push(b"}").map_err(over)
 }
 
 pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -326,7 +421,6 @@ pub fn add_encode(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<EncodeYielded>()?;
     module.add_function(wrap_pyfunction!(build_encode_plan, module)?)?;
     module.add_function(wrap_pyfunction!(encode_ok_value, module)?)?;
-    module.add_function(wrap_pyfunction!(result_over_bound_envelope_text, module)?)?;
-    module.add_function(wrap_pyfunction!(error_over_bound_envelope_text, module)?)?;
+    module.add_function(wrap_pyfunction!(encode_user_value, module)?)?;
     Ok(())
 }

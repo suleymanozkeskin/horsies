@@ -85,8 +85,7 @@ impl OutputBlocks {
         blocks
     }
 
-    /// The bytes as one buffer of their exact size: a copy, for tests.
-    #[cfg(test)]
+    /// The bytes as one buffer of their exact size.
     pub(super) fn into_bytes(self) -> Vec<u8> {
         let mut joined = Vec::with_capacity(self.written);
         for block in self.full {

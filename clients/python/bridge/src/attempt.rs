@@ -1,0 +1,364 @@
+//! `CoreAttempt`: PyO3 wrapper around `horsies_core::client::AttemptHandle`
+//! plus attempt facts and live stop-request state.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use horsies_core::client::{AttemptHandle, ClientFamily};
+use horsies_core::host::{
+    run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, RootOrigin, RunCancelSignal,
+    RunStopRequest, TaskAttempt,
+};
+use horsies_core::operations::wire::{WireCall, WireReply};
+use horsies_core::testing::AttemptView;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PyTuple};
+
+use crate::bridge::blocking::{call_blocking_within, BlockingBound};
+use crate::bridge::completion_queue::call_async;
+use crate::bridge::CallKind;
+use crate::errors::refusal_error;
+use crate::process_core::core_for_call;
+
+/// Wire reply returned across PyO3: `(answered: bool, meta: bytes, values: bytes)`.
+pub struct PyWireReply(pub WireReply);
+
+impl<'py> IntoPyObject<'py> for PyWireReply {
+    type Target = PyTuple;
+    type Output = Bound<'py, PyTuple>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        match self.0 {
+            WireReply::Answered { meta, values } => PyTuple::new(
+                py,
+                [
+                    true.into_pyobject(py)?.to_owned().into_any(),
+                    PyBytes::new(py, &meta).into_any(),
+                    PyBytes::new(py, &values).into_any(),
+                ],
+            ),
+            WireReply::Refused { meta } => PyTuple::new(
+                py,
+                [
+                    false.into_pyobject(py)?.to_owned().into_any(),
+                    PyBytes::new(py, &meta).into_any(),
+                    PyBytes::new(py, &[]).into_any(),
+                ],
+            ),
+        }
+    }
+}
+
+/// Shared stop-request observation captured from `run_stop_request()` when a
+/// task's `RunCancelSignal` fires.
+#[derive(Clone, Default)]
+pub struct StopSlot {
+    observed: Arc<Mutex<Option<(CancelCause, i64)>>>,
+}
+
+impl StopSlot {
+    pub fn record(&self, cause: CancelCause, requested_at_us: i64) {
+        let mut guard = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some((cause, requested_at_us));
+        }
+    }
+
+    pub fn get(&self) -> Option<(CancelCause, i64)> {
+        *self.observed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Clone)]
+struct AttemptMeta {
+    task_run_id: String,
+    task_name: String,
+    attempt: i32,
+    max_attempts: i32,
+    operation_key: String,
+    workflow_run_id: Option<String>,
+    worker_id: Option<i32>,
+    fencing_token: Option<i64>,
+    origin: Option<AttemptOrigin>,
+    root_origin: Option<RootOrigin>,
+}
+
+/// Attempt metadata and handle passed to a Python task body or stand-in.
+#[pyclass(module = "horsies._core", frozen)]
+pub struct CoreAttempt {
+    handle: AttemptHandle,
+    meta: AttemptMeta,
+    cancel_signal: Option<RunCancelSignal>,
+    stop_slot: StopSlot,
+}
+
+impl CoreAttempt {
+    /// Build from live child host scope (`run_task_attempt` + `run_cancel_signal`).
+    pub fn from_scope(
+        handle: AttemptHandle,
+        task_name: String,
+        scope: Option<TaskAttempt>,
+        cancel_signal: Option<RunCancelSignal>,
+        stop_slot: StopSlot,
+    ) -> Self {
+        let meta = match scope {
+            Some(facts) => {
+                let worker_id = match facts.place() {
+                    AttemptPlace::Claimed(p) => Some(p.worker_id),
+                    AttemptPlace::TestRun => None,
+                };
+                let workflow_run_id = match facts.origin() {
+                    AttemptOrigin::SentByRun { run, .. } | AttemptOrigin::EndHookOf { run, .. } => {
+                        Some(run.uuid().to_string())
+                    }
+                    AttemptOrigin::SentByCaller
+                    | AttemptOrigin::ScheduledFire { .. }
+                    | AttemptOrigin::RerunOf { .. } => None,
+                };
+                AttemptMeta {
+                    task_run_id: facts.task_id().to_string(),
+                    task_name,
+                    attempt: i32::try_from(facts.attempt().get()).unwrap_or(1),
+                    max_attempts: i32::try_from(facts.max_retries().get().saturating_add(1))
+                        .unwrap_or(1),
+                    operation_key: facts.operation_key(),
+                    workflow_run_id,
+                    worker_id,
+                    fencing_token: Some(i64::try_from(facts.fencing_token().value()).unwrap_or(0)),
+                    origin: Some(facts.origin().clone()),
+                    root_origin: Some(facts.root_origin().clone()),
+                }
+            }
+            None => AttemptMeta {
+                task_run_id: String::new(),
+                task_name,
+                attempt: 1,
+                max_attempts: 1,
+                operation_key: String::new(),
+                workflow_run_id: None,
+                worker_id: None,
+                fencing_token: None,
+                origin: None,
+                root_origin: None,
+            },
+        };
+        Self {
+            handle,
+            meta,
+            cancel_signal,
+            stop_slot,
+        }
+    }
+
+    /// Build from a `TestRuntime` stand-in `AttemptView`.
+    pub fn from_view(handle: AttemptHandle, view: &AttemptView) -> Self {
+        Self {
+            handle,
+            meta: AttemptMeta {
+                task_run_id: view.task_run_id.to_string(),
+                task_name: view.task_name.clone(),
+                attempt: i32::from(view.attempt),
+                max_attempts: i32::from(view.max_attempts),
+                operation_key: view.task_run_id.to_string(),
+                workflow_run_id: view.workflow_run_id.map(|u| u.to_string()),
+                worker_id: None,
+                fencing_token: Some(i64::from(view.attempt)),
+                origin: Some(AttemptOrigin::SentByCaller),
+                root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
+            },
+            cancel_signal: None,
+            stop_slot: StopSlot::default(),
+        }
+    }
+}
+
+#[pymethods]
+impl CoreAttempt {
+    #[getter]
+    fn task_run_id(&self) -> &str {
+        &self.meta.task_run_id
+    }
+
+    #[getter]
+    fn task_name(&self) -> &str {
+        &self.meta.task_name
+    }
+
+    #[getter]
+    fn attempt(&self) -> i32 {
+        self.meta.attempt
+    }
+
+    #[getter]
+    fn max_attempts(&self) -> i32 {
+        self.meta.max_attempts
+    }
+
+    #[getter]
+    fn operation_key(&self) -> &str {
+        &self.meta.operation_key
+    }
+
+    #[getter]
+    fn workflow_run_id(&self) -> Option<&str> {
+        self.meta.workflow_run_id.as_deref()
+    }
+
+    #[getter]
+    fn worker_id(&self) -> Option<i32> {
+        self.meta.worker_id
+    }
+
+    #[getter]
+    fn fencing_token(&self) -> Option<i64> {
+        self.meta.fencing_token
+    }
+
+    #[getter]
+    fn origin<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        match &self.meta.origin {
+            Some(o) => attempt_origin_to_py(py, o).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    #[getter]
+    fn root_origin<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        match &self.meta.root_origin {
+            Some(RootOrigin::Known(o)) => attempt_origin_to_py(py, o).map(Some),
+            Some(RootOrigin::NoLongerStored) => {
+                let d = PyDict::new(py);
+                d.set_item("kind", "NO_LONGER_STORED")?;
+                Ok(Some(d))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn stop_requested(&self) -> bool {
+        if self.stop_slot.get().is_some() {
+            return true;
+        }
+        if let Some(sig) = &self.cancel_signal {
+            if sig.is_cancelled() {
+                return true;
+            }
+        }
+        matches!(run_stop_request(), RunStopRequest::Requested { .. })
+    }
+
+    fn stop_cause(&self) -> Option<&'static str> {
+        if let Some((cause, _)) = self.stop_slot.get() {
+            return Some(cancel_cause_name(cause));
+        }
+        match run_stop_request() {
+            RunStopRequest::Requested { cause, .. } => Some(cancel_cause_name(cause)),
+            RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
+        }
+    }
+
+    fn stop_requested_at_us(&self) -> Option<i64> {
+        if let Some((_, at)) = self.stop_slot.get() {
+            return Some(at);
+        }
+        if let Some(sig) = &self.cancel_signal {
+            if let Some(at) = sig.requested_at() {
+                return Some(at.timestamp_micros());
+            }
+        }
+        match run_stop_request() {
+            RunStopRequest::Requested { requested_at, .. } => Some(requested_at.timestamp_micros()),
+            RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
+        }
+    }
+
+    fn run_wire_async<'py>(
+        &self,
+        py: Python<'py>,
+        meta: &[u8],
+        values: &[u8],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let handle = self.handle.clone();
+        let call = WireCall {
+            meta: meta.to_vec(),
+            values: values.to_vec(),
+        };
+        call_async(
+            py,
+            core,
+            "CoreAttempt.run_wire_async",
+            CallKind::Write,
+            async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
+        )
+    }
+
+    fn run_wire_blocking(&self, py: Python<'_>, meta: &[u8], values: &[u8]) -> PyResult<Py<PyAny>> {
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let handle = self.handle.clone();
+        let call = WireCall {
+            meta: meta.to_vec(),
+            values: values.to_vec(),
+        };
+        call_blocking_within(
+            py,
+            core,
+            "CoreAttempt.run_wire_blocking",
+            CallKind::Write,
+            BlockingBound::UntilTheOperationEnds,
+            async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
+        )
+    }
+}
+
+fn attempt_origin_to_py<'py>(
+    py: Python<'py>,
+    origin: &AttemptOrigin,
+) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    match origin {
+        AttemptOrigin::SentByCaller => {
+            d.set_item("kind", "SENT_BY_CALLER")?;
+        }
+        AttemptOrigin::ScheduledFire {
+            schedule,
+            fire_time,
+        } => {
+            d.set_item("kind", "SCHEDULED_FIRE")?;
+            d.set_item("schedule", schedule)?;
+            d.set_item("fire_time_us", fire_time.timestamp_micros())?;
+        }
+        AttemptOrigin::SentByRun { run, step } => {
+            d.set_item("kind", "SENT_BY_RUN")?;
+            d.set_item("run_id", run.uuid().to_string())?;
+            d.set_item("step", *step)?;
+        }
+        AttemptOrigin::RerunOf { source } => {
+            d.set_item("kind", "RERUN_OF")?;
+            d.set_item("source_id", source.uuid().to_string())?;
+        }
+        AttemptOrigin::EndHookOf { run, step } => {
+            d.set_item("kind", "END_HOOK_OF")?;
+            d.set_item("run_id", run.uuid().to_string())?;
+            d.set_item("step", *step)?;
+        }
+    }
+    Ok(d)
+}
+
+fn cancel_cause_name(cause: CancelCause) -> &'static str {
+    match cause {
+        CancelCause::Deadline => "DEADLINE",
+        CancelCause::Operator => "OPERATOR",
+        CancelCause::ClaimLost => "CLAIM_LOST",
+    }
+}
