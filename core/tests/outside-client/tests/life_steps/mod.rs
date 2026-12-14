@@ -40,6 +40,8 @@ pub enum LifeFailure {
     TestRuntime { step: &'static str, cause: String },
     #[error("the serve task ended without an answer: {0}")]
     ServeTask(String),
+    #[error("{step} ended without an answer: {cause}")]
+    StepPanicked { step: &'static str, cause: String },
 }
 
 impl LifeFailure {
@@ -86,18 +88,43 @@ fn problems_text(invalid: &InvalidConfig) -> String {
 pub async fn run_life() -> Result<(), LifeFailure> {
     let server = TestServer::from_environment()?;
     let served_url = server.create("life").await?;
-    let served = serve_life(&served_url).await;
+    let served = in_own_task(
+        "the served life",
+        async move { serve_life(&served_url).await },
+    )
+    .await;
     let dropped = server.drop("life").await;
     served?;
     dropped?;
     println!("the served client ran its life");
     let runtime_url = server.create("runtime").await?;
-    let tested = runtime::runtime_life(&runtime_url).await;
+    let tested = in_own_task("the test runtime life", async move {
+        runtime::runtime_life(&runtime_url).await
+    })
+    .await;
     let dropped = server.drop("runtime").await;
     tested?;
     dropped?;
     println!("the test runtime ran the same app");
     Ok(())
+}
+
+/// Runs `step` on a task of its own, so that a panic of the core (a
+/// `HorsiesDefect`) ends the step and not the life: the life still drops its
+/// databases.
+///
+/// Errors: the failure of the step, or [`LifeFailure::StepPanicked`].
+async fn in_own_task<F>(name: &'static str, step: F) -> Result<(), LifeFailure>
+where
+    F: std::future::Future<Output = Result<(), LifeFailure>> + Send + 'static,
+{
+    match tokio::spawn(step).await {
+        Ok(ended) => ended,
+        Err(join) => Err(LifeFailure::StepPanicked {
+            step: name,
+            cause: join.to_string(),
+        }),
+    }
 }
 
 /// The checked and created client on `url` with `worker`.
