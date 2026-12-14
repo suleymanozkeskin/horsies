@@ -55,6 +55,9 @@ const SHORT_CHECKOUT_WAIT_SECONDS: u32 = 2;
 /// time that the published values are locked after them: the two windows
 /// together are longer than the checkout wait, one window is shorter.
 const LOCK_WINDOW: Duration = Duration::from_millis(1200);
+/// The places of a worker on the default pool of 5 connections: the 5
+/// connections less the 2 that batch work leaves free.
+const DEFAULT_POOL_PLACES: usize = 3;
 /// The calls of the default pool test: the most that a worker relays at once.
 const DEFAULT_POOL_CALLS: u64 = ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER as u64;
 /// The name of the value that the load reads.
@@ -366,12 +369,11 @@ async fn a_worker_with_the_default_pool_relays_eight_calls_at_once_and_fails_non
     } = flood_on(&load, pools, connections);
 
     // A call reads the value names, then the published values. The value
-    // names are locked for one window and the published values for two: a
-    // call that runs holds its connection through both windows, longer than a
-    // checkout may wait, and each of its statements waits less than the
-    // statement bound. The worker has 3 places for 8 calls: a call that waits
-    // for a connection instead of a place is cut by the checkout wait and
-    // fails.
+    // names are locked for one window and the published values for two, so a
+    // call holds its place through both windows, longer than a checkout may
+    // wait, and each statement waits less than the statement bound. The
+    // worker has 3 places for 8 calls: the 5 calls above the places wait for
+    // a place, and every call is answered.
     let names_locker = crate::test_support::connect(load.fixture.pool.url()).await;
     names_locker
         .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
@@ -414,6 +416,11 @@ async fn a_worker_with_the_default_pool_relays_eight_calls_at_once_and_fails_non
     })
     .await
     .expect("every call is answered once the lock is gone");
+    assert_eq!(
+        runner.free_places(),
+        DEFAULT_POOL_PLACES,
+        "the worker has the places of its pool, and each is free again"
+    );
     let unanswered: Vec<_> = line
         .replies
         .lock()
