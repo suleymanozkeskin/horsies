@@ -29,7 +29,8 @@ pub use call::{FirstCall, LostCallUnreadable, RepeatAnswer, RepeatedAnswer, Repe
 
 use crate::client::Connected;
 use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, OperationFuture,
+    sealed, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, NoWaitOperation,
+    OperationFuture,
 };
 use crate::refusal::{RefusalCode, RunId, SubjectTarget};
 
@@ -68,6 +69,8 @@ impl Repeat {
 }
 
 impl sealed::Sealed for Repeat {}
+
+impl NoWaitOperation for Repeat {}
 
 impl CoreOperation for Repeat {
     const CALL: CallName = CallName::Repeat;

@@ -57,7 +57,8 @@ use crate::worker::scheduler::calculator::{
     canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES,
     SCHEDULE_TIMEZONE_MAX_BYTES,
 };
-use crate::{wire_answer, wire_choice, wire_request};
+use crate::operations::wire::families::sends::answers::u32_of;
+use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request};
 
 /// The largest count of missed fire times that a fire skipped.
 const SKIPPED_MAXIMUM: i64 = u32::MAX as i64;
@@ -356,17 +357,23 @@ wire_choice!(ScheduleOwner {
     ScheduleOwner::Data => "DATA",
 });
 
-wire_answer!(ScheduleCreated {
+wire_answer_rw!(ScheduleCreated {
     first_fire_at: DateTime<Utc> = |answer| answer.first_fire_at,
     effect: CommandEffect = |answer| answer.effect,
-});
+} reads ScheduleCreated { first_fire_at, effect });
 
-wire_answer!(ScheduleFired {
+wire_answer_rw!(ScheduleFired {
     fire_time: DateTime<Utc> = |answer| answer.fire_time,
     run: RunId = |answer| answer.run,
     skipped_before: Int<0, SKIPPED_MAXIMUM> = |answer| Int(i64::from(answer.skipped_before)),
     already_fired: bool = |answer| answer.already_fired,
     effect: CommandEffect = |answer| answer.effect,
+} reads ScheduleFired {
+    fire_time,
+    run,
+    skipped_before: u32_of(skipped_before),
+    already_fired,
+    effect,
 });
 
 wire_answer!(ScheduleStateRead {

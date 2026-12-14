@@ -24,6 +24,7 @@ use crate::catalog::RunEndKind;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
 use crate::operations::sends::workflow_start::{Answered, CopyOutcome};
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Decimal, Int, Items};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
@@ -150,7 +151,7 @@ pub(crate) fn u32_of<const MIN: i64, const MAX: i64>(value: Int<MIN, MAX>) -> u3
 }
 
 /// Raises the defect of a bounded wire integer that does not fit its column.
-fn raise_unreadable() -> ! {
+pub(crate) fn raise_unreadable() -> ! {
     HorsiesDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
@@ -161,7 +162,7 @@ fn raise_unreadable() -> ! {
 }
 
 /// The replayed end that a wire member `end` reads back as.
-fn replayed_end_of(end: Option<RunEndKind>) -> ReplayedRunEnd {
+pub(crate) fn replayed_end_of(end: Option<RunEndKind>) -> ReplayedRunEnd {
     match end {
         None => ReplayedRunEnd::NotEnded,
         Some(kind) => ReplayedRunEnd::Ended(kind),
@@ -235,9 +236,9 @@ wire_answer_rw!(SendTaskAnswer {
     item: SendItemOutcome = |answer| answer.item.clone(),
 } reads SendTaskAnswer { item });
 
-wire_answer!(SendTaskBatchAnswer {
+wire_answer_rw!(SendTaskBatchAnswer {
     items: Items<SendItemOutcome, BATCH_ITEM_MAXIMUM> = |answer| Items(answer.items.clone()),
-});
+} reads SendTaskBatchAnswer { items: items.into_items() });
 
 unit_union!(WorkflowForm, {
     WorkflowForm::Graph => "graph",
@@ -281,10 +282,10 @@ wire_answer_rw!(StartWorkflowAnswer {
     item: StartWorkflowItemOutcome = |answer| answer.item.clone(),
 } reads StartWorkflowAnswer { item });
 
-wire_answer!(StartWorkflowBatchAnswer {
+wire_answer_rw!(StartWorkflowBatchAnswer {
     items: Items<StartWorkflowItemOutcome, BATCH_ITEM_MAXIMUM> =
         |answer| Items(answer.items.clone()),
-});
+} reads StartWorkflowBatchAnswer { items: items.into_items() });
 
 unit_union!(CopyOutcome, {
     CopyOutcome::FirstCopy => "first_copy",
@@ -297,15 +298,15 @@ wire_answer_rw!(Answered<StartWorkflowAnswer> {
     copy: CopyOutcome = |answered| answered.copy,
 } reads Answered { answer, copy });
 
-wire_answer!(Answered<StartWorkflowBatchAnswer> {
+wire_answer_rw!(Answered<StartWorkflowBatchAnswer> {
     answer: StartWorkflowBatchAnswer = |answered| answered.answer.clone(),
     copy: CopyOutcome = |answered| answered.copy,
-});
+} reads Answered { answer, copy });
 
-wire_answer!(Answered<WorkflowRerunAnswer> {
+wire_answer_rw!(Answered<WorkflowRerunAnswer> {
     answer: WorkflowRerunAnswer = |answered| answered.answer.clone(),
     copy: CopyOutcome = |answered| answered.copy,
-});
+} reads Answered { answer, copy });
 
 /// A task rerun that ran: the answer of `RerunTaskRun` and of its repeat.
 /// `apply` turns a refused rerun into a refusal of the call, so an answer
@@ -394,7 +395,7 @@ fn ran(answer: &TaskRerunAnswer) -> TaskRerunRan {
     }
 }
 
-wire_union!(TaskRerunRan, "kind", {
+wire_union_rw!(TaskRerunRan, "kind", {
     TaskRerunRan::Enqueued {
         command_id, new_task_run_id, source_task_run_id, rerun_root_task_run_id, due_at, deadline,
         route_id, limit,
@@ -407,6 +408,15 @@ wire_union!(TaskRerunRan, "kind", {
         deadline: Option<DateTime<Utc>> = *deadline,
         route_id: Int4 = Int(i64::from(*route_id)),
         limit: SendLimitDisposition = *limit,
+    } => TaskRerunRan::Enqueued {
+        command_id,
+        new_task_run_id: run.uuid(),
+        source_task_run_id: source.uuid(),
+        rerun_root_task_run_id: rerun_root.uuid(),
+        due_at,
+        deadline,
+        route_id: int4_of(route_id),
+        limit,
     },
     TaskRerunRan::KeyReplayed {
         command_id, existing_task_run_id, source_task_run_id, rerun_root_task_run_id, end_kind,
@@ -418,6 +428,13 @@ wire_union!(TaskRerunRan, "kind", {
         rerun_root: TaskRunId = TaskRunId::new(*rerun_root_task_run_id),
         end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
+    } => TaskRerunRan::KeyReplayed {
+        command_id,
+        existing_task_run_id: run.uuid(),
+        source_task_run_id: source.uuid(),
+        rerun_root_task_run_id: rerun_root.uuid(),
+        end_kind: replayed_end_of(end),
+        kept_until,
     },
     TaskRerunRan::AlreadyApplied {
         command_id, new_task_run_id, source_task_run_id, rerun_root_task_run_id, replayed,
@@ -427,8 +444,74 @@ wire_union!(TaskRerunRan, "kind", {
         source: TaskRunId = TaskRunId::new(*source_task_run_id),
         rerun_root: TaskRunId = TaskRunId::new(*rerun_root_task_run_id),
         replayed: bool = *replayed,
+    } => TaskRerunRan::AlreadyApplied {
+        command_id,
+        new_task_run_id: run.uuid(),
+        source_task_run_id: source.uuid(),
+        rerun_root_task_run_id: rerun_root.uuid(),
+        replayed,
     },
 });
+
+/// The answer that a task rerun that ran gives. A rerun that was refused is
+/// no answer: `apply` turns it into a refusal of the call.
+fn answer_of_ran(ran: TaskRerunRan) -> TaskRerunAnswer {
+    match ran {
+        TaskRerunRan::Enqueued {
+            command_id,
+            new_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            due_at,
+            deadline,
+            route_id,
+            limit,
+        } => TaskRerunAnswer::Enqueued {
+            command_id,
+            new_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            due_at,
+            deadline,
+            route_id,
+            limit,
+        },
+        TaskRerunRan::KeyReplayed {
+            command_id,
+            existing_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            end_kind,
+            kept_until,
+        } => TaskRerunAnswer::KeyReplayed {
+            command_id,
+            existing_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            end_kind,
+            kept_until,
+        },
+        TaskRerunRan::AlreadyApplied {
+            command_id,
+            new_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            replayed,
+        } => TaskRerunAnswer::AlreadyApplied {
+            command_id,
+            new_task_run_id,
+            source_task_run_id,
+            rerun_root_task_run_id,
+            replayed,
+        },
+    }
+}
+
+impl ReadWire for TaskRerunAnswer {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        TaskRerunRan::read(from).map(answer_of_ran)
+    }
+}
 
 impl WireShape for TaskRerunAnswer {
     const SHAPE: WireType = TaskRerunRan::SHAPE;
@@ -440,23 +523,32 @@ impl WriteWire for TaskRerunAnswer {
     }
 }
 
-wire_union!(WorkflowRerunAnswer, "kind", {
+wire_union_rw!(WorkflowRerunAnswer, "kind", {
     WorkflowRerunAnswer::Started { workflow_run_id, rerun_root_workflow_run_id, due_at, limit } =>
         "started" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
         rerun_root: WorkflowRunId = WorkflowRunId::new(*rerun_root_workflow_run_id),
         due_at: DateTime<Utc> = *due_at,
         limit: StartLimitDisposition = *limit,
+    } => WorkflowRerunAnswer::Started {
+        workflow_run_id: run.uuid(),
+        rerun_root_workflow_run_id: rerun_root.uuid(),
+        due_at,
+        limit,
     },
     WorkflowRerunAnswer::KeyReplayed { workflow_run_id, end_kind, kept_until } => "key_replayed" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
         end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
+    } => WorkflowRerunAnswer::KeyReplayed {
+        workflow_run_id: run.uuid(),
+        end_kind: replayed_end_of(end),
+        kept_until,
     },
     WorkflowRerunAnswer::AlreadyApplied { workflow_run_id, replayed } => "already_applied" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
         replayed: bool = *replayed,
-    },
+    } => WorkflowRerunAnswer::AlreadyApplied { workflow_run_id: run.uuid(), replayed },
 });
 
 unit_union!(SignalDelivery, {

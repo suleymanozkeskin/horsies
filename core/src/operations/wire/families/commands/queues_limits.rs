@@ -132,11 +132,24 @@ impl WireOperation for SetMaxOpen {
     }
 }
 
-wire_answer!(MaxOpenChanged {
+wire_answer_rw!(MaxOpenChanged {
     max_open: MaxOpen = |answer| answer.max_open,
     holders_above: Decimal<0, INT8_MAXIMUM> = |answer| count_text(u64::from(answer.holders_above)),
     effect: CommandEffect = |answer| answer.effect,
+} reads MaxOpenChanged {
+    max_open,
+    holders_above: holders_above_of(holders_above),
+    effect,
 });
+
+/// The count of holders above the bound that a wire count holds. The core
+/// wrote it from a `u32`, so a count above 32 bits is a defect of the reply.
+fn holders_above_of(count: Decimal<0, INT8_MAXIMUM>) -> u32 {
+    match u32::try_from(count.0) {
+        Ok(holders) => holders,
+        Err(_) => crate::operations::wire::families::sends::answers::raise_unreadable(),
+    }
+}
 
 impl WireOperation for ReadLimitState {
     const NAME: &'static str = "read_limit_state";

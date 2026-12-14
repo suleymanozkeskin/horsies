@@ -41,7 +41,7 @@ use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;
 use crate::refusal::CallField;
-use crate::{wire_answer, wire_request, wire_union};
+use crate::{wire_answer_rw, wire_request, wire_union_rw};
 
 crate::wire_family!(Repeat);
 
@@ -109,7 +109,7 @@ wire_request!(RepeatRequest {
 
 impl WireOperation for Repeat {
     const NAME: &'static str = "repeat";
-    const REACHED_FROM: ReachedFrom = ReachedFrom::AppOnly;
+    const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
     type Request = RepeatRequest;
 
     fn build<'a>(request: RepeatRequest, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
@@ -117,90 +117,96 @@ impl WireOperation for Repeat {
     }
 }
 
-wire_answer!(RepeatAnswer {
+wire_answer_rw!(RepeatAnswer {
     first_call_committed: bool = |repaired| matches!(repaired.first_call, FirstCall::Committed),
     repaired: RepeatedAnswer = |repaired| repaired.answer.clone(),
+} reads RepeatAnswer {
+    answer: repaired,
+    first_call: match first_call_committed {
+        true => FirstCall::Committed,
+        false => FirstCall::AppliedByRepeat,
+    },
 });
 
-wire_union!(RepeatedAnswer, "call", {
+wire_union_rw!(RepeatedAnswer, "call", {
     RepeatedAnswer::TaskSend(answer) => "send_task" {
         answer: <SendTask as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::TaskSend(answer),
     RepeatedAnswer::TaskSendBatch(answer) => "send_task_batch" {
         answer: <SendTaskBatch as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::TaskSendBatch(answer),
     RepeatedAnswer::WorkflowStart(answer) => "start_workflow" {
         answer: <StartWorkflow as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::WorkflowStart(answer),
     RepeatedAnswer::WorkflowStartBatch(answer) => "start_workflow_batch" {
         answer: <StartWorkflowBatch as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::WorkflowStartBatch(answer),
     RepeatedAnswer::Signal(answer) => "signal_workflow" {
         answer: <SignalWorkflow as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::Signal(answer),
     RepeatedAnswer::SignalOrStart(answer) => "signal_or_start_workflow" {
         answer: <SignalOrStartWorkflow as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::SignalOrStart(answer),
     RepeatedAnswer::TaskRerun(answer) => "rerun_task_run" {
         answer: <RerunTaskRun as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::TaskRerun(answer),
     RepeatedAnswer::WorkflowRerun(answer) => "rerun_workflow_run" {
         answer: <RerunWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::WorkflowRerun(answer),
     RepeatedAnswer::CancelTaskRun(answer) => "cancel_task_run" {
         answer: <CancelTaskRun as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::CancelTaskRun(answer),
     RepeatedAnswer::CancelWorkflowRun(answer) => "cancel_workflow_run" {
         answer: <CancelWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::CancelWorkflowRun(answer),
     RepeatedAnswer::PauseWorkflowRun(answer) => "pause_workflow_run" {
         answer: <PauseWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::PauseWorkflowRun(answer),
     RepeatedAnswer::ResumeWorkflowRun(answer) => "resume_workflow_run" {
         answer: <ResumeWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::ResumeWorkflowRun(answer),
     RepeatedAnswer::UnblockWorkflowRun(answer) => "unblock_workflow_run" {
         answer: <UnblockWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::UnblockWorkflowRun(answer),
     RepeatedAnswer::FailWorkflowRun(answer) => "fail_workflow_run" {
         answer: <FailWorkflowRun as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::FailWorkflowRun(answer),
     RepeatedAnswer::RequestWorkflowEnd(answer) => "request_workflow_end" {
         answer: <RequestWorkflowEnd as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::RequestWorkflowEnd(answer),
     RepeatedAnswer::MoveWorkflowToVersion(answer) => "move_workflow_to_version" {
         answer: <MoveWorkflowToVersion as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::MoveWorkflowToVersion(answer),
     RepeatedAnswer::CreateSchedule(answer) => "create_schedule" {
         answer: <CreateSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::CreateSchedule(answer),
     RepeatedAnswer::ChangeSchedule(answer) => "change_schedule" {
         answer: <ChangeSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::ChangeSchedule(answer),
     RepeatedAnswer::RemoveSchedule(answer) => "remove_schedule" {
         answer: <RemoveSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::RemoveSchedule(answer),
     RepeatedAnswer::PauseSchedule(answer) => "pause_schedule" {
         answer: <PauseSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::PauseSchedule(answer),
     RepeatedAnswer::ResumeSchedule(answer) => "resume_schedule" {
         answer: <ResumeSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::ResumeSchedule(answer),
     RepeatedAnswer::FireSchedule(answer) => "fire_schedule" {
         answer: <FireSchedule as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::FireSchedule(answer),
     RepeatedAnswer::PauseQueue(answer) => "pause_queue" {
         answer: <PauseQueue as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::PauseQueue(answer),
     RepeatedAnswer::ResumeQueue(answer) => "resume_queue" {
         answer: <ResumeQueue as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::ResumeQueue(answer),
     RepeatedAnswer::SetMaxOpen(answer) => "set_max_open" {
         answer: <SetMaxOpen as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::SetMaxOpen(answer),
     RepeatedAnswer::DrainWorker(answer) => "drain_worker" {
         answer: <DrainWorker as CoreOperation>::Answer = Clone::clone(answer),
-    },
+    } => RepeatedAnswer::DrainWorker(answer),
 });
 
 #[cfg(test)]

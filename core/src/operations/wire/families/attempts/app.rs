@@ -33,6 +33,7 @@ use crate::operations::commands::{
 use crate::operations::reads::{
     ReadTaskPublished, ReadTaskState, ReadWorkflowPublished, ReadWorkflowState,
 };
+use crate::operations::repeat::Repeat;
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::sends::workflow_start::StartWorkflow;
@@ -74,6 +75,7 @@ attempt_app_operations!(
     FailWorkflowRun,
     RequestWorkflowEnd,
     MoveWorkflowToVersion,
+    Repeat,
 );
 
 /// Runs the operation `O` built from `request`, in this process, as the
