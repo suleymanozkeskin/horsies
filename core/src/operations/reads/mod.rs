@@ -64,9 +64,9 @@ pub use hooks::{ReadRunEndHooks, ReadStepEndHooks};
 pub use input::{ReadTaskInput, ReadWorkflowInput};
 pub use paging::PageAsked;
 pub use public_state::{
-    OperationKey, PublicLiveAttempt, PublicLiveWakeUp, PublicQuarantine, PublicTaskRunEnd,
-    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState, PublicWorkflowRunFacts,
-    PublicWorkflowRunState,
+    OperationKey, PublicLiveAttempt, PublicLiveWakeUp, PublicQuarantine, PublicRunOrigin,
+    PublicTaskRunEnd, PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState,
+    PublicWorkflowRunEnd, PublicWorkflowRunFacts, PublicWorkflowRunState,
 };
 pub use published::{ReadTaskPublished, ReadWorkflowPublished};
 pub use reply::WaitReply;
@@ -75,6 +75,7 @@ pub use steps::{ReadStep, ReadSteps};
 pub use target::ExpectedDefinition;
 // The value of an end, and the origin and the stop cause of a task run, as
 // the answers of the reads hold them.
+pub use crate::catalog::EndedBy;
 pub use crate::core::history::reads::detail::DecodedValue;
 pub use crate::core::task::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 // The members of the answers of the reads and waits.

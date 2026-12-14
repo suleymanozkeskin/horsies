@@ -102,21 +102,21 @@ impl WorkflowWorld {
         h.register_builder("wf.main", 1, |_| {
             Ok(GraphBlueprint {
                 nodes: vec![
-                    GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
-                    GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
+                    GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                    GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
                     GraphNodeSpec::task(
-                        2,
+                        3,
                         "c",
                         GraphTaskNodeSpec::new("t.c"),
-                        vec![GraphEdge::succeeded(0)],
+                        vec![GraphEdge::succeeded(1)],
                     ),
                 ],
                 end: GraphEndRule::all_of(
-                    Some(2),
+                    Some(3),
                     vec![
-                        GraphEdge::succeeded(0),
                         GraphEdge::succeeded(1),
                         GraphEdge::succeeded(2),
+                        GraphEdge::succeeded(3),
                     ],
                 ),
             })
@@ -244,7 +244,7 @@ pub(super) async fn publish(
             retention_class_id: fx.period_14d_class,
             value_name_id,
             value: value.to_vec(),
-            codec_root: run.uuid(),
+            codec_root: crate::core::value_codec::CodecRoot::TaskRun(run),
             stored_value_limit: None,
         },
         None,
@@ -269,7 +269,7 @@ pub(super) async fn write_chunk(
             retention_class_id: fx.period_14d_class,
             seq,
             data: data.to_vec(),
-            codec_root: run.uuid(),
+            codec_root: crate::core::value_codec::CodecRoot::TaskRun(run),
         },
         None,
     )

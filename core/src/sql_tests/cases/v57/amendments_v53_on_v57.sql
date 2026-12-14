@@ -233,7 +233,7 @@ BEGIN
     GET DIAGNOSTICS v_n = ROW_COUNT;
     IF v_n = 1 THEN
         INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, target_workflow_run_id, hook_target_ids)
-        SELECT p_run, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, k, NULL, NULL, NULL, NULL, CASE WHEN k = 0 THEN 0 ELSE 1 END, 0, 0, 1, 1, 5, NULL, (CASE WHEN CASE WHEN (1) IN (13, 14) THEN false END IS TRUE THEN coalesce(NULL, '{}'::integer[]) || (SELECT n.signal_name_id FROM horsies_signal_names n JOIN horsies_workflow_versions v ON v.workflow_id = n.workflow_id JOIN horsies_workflow_runs r ON r.workflow_version_id = v.workflow_version_id WHERE r.id = p_run AND r.retention_class_id = 3 AND n.name = 'horsies.end_request') ELSE NULL END), NULL, NULL, NULL FROM generate_series(0, p_nodes - 1) k;
+        SELECT p_run, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, k, NULL, NULL, NULL, NULL, CASE WHEN k = 1 THEN 0 ELSE 1 END, 0, 0, 1, 1, 5, NULL, (CASE WHEN CASE WHEN (1) IN (13, 14) THEN false END IS TRUE THEN coalesce(NULL, '{}'::integer[]) || (SELECT n.signal_name_id FROM horsies_signal_names n JOIN horsies_workflow_versions v ON v.workflow_id = n.workflow_id JOIN horsies_workflow_runs r ON r.workflow_version_id = v.workflow_version_id WHERE r.id = p_run AND r.retention_class_id = 3 AND n.name = 'horsies.end_request') ELSE NULL END), NULL, NULL, NULL FROM generate_series(1, p_nodes) k;
     END IF;
     RETURN v_n;
 END $f$;
@@ -426,7 +426,7 @@ SELECT am_check('a child whose built graph breaks a rule is quarantined with rea
 \echo '== a signal repeat compares its request id, then the canonical payload bytes'
 -- the signal row stores the request id of the accepted send and its first answer (2: buffered, no wait
 -- consumed it).
-WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, accept_answer, payload) VALUES ('00000000-0000-7000-8000-0000000a0001', md5('dedup-1')::uuid, '00000000-0000-7000-8000-0000000a4301', md5('\x0a0b')::uuid, 1, horsies_now(), 1, NULL, 5, 2, '\x0a0b') RETURNING workflow_run_id AS feed_subject, arrived_at AS feed_at)
+WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, accept_answer, buffered_count, payload) VALUES ('00000000-0000-7000-8000-0000000a0001', md5('dedup-1')::uuid, '00000000-0000-7000-8000-0000000a4301', md5('\x0a0b')::uuid, 1, horsies_now(), 1, NULL, 5, 2, 1, '\x0a0b') RETURNING workflow_run_id AS feed_subject, arrived_at AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(5::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
 -- a send with a used dedup key finds the row by the key. Its own request id: AlreadyApplied with the first answer.
 -- Another request id: the canonical payload bytes decide.
@@ -503,9 +503,9 @@ SELECT a_check('J8 a sleep (no work outside the record) carries no hook list and
     a_slice_record_ends(:'r1', 5, ARRAY[5], ARRAY[1]) = 'steps ended 1, hook task runs 0, hook workflow runs 0, not started 0');
 SELECT a_id(2, '0000000000a2') AS r2 \gset
 SELECT a_run(:'r2', 1::smallint, 1, 5, 2::smallint, 1::smallint);
-SELECT a_graph_node(:'r2', 0, 1::smallint, 3::smallint, 0::smallint);
+SELECT a_graph_node(:'r2', 1, 1::smallint, 3::smallint, 0::smallint);
 SELECT a_check('J9 a graph step takes its node''s hook target list from the shape (no list on the step row)',
-    a_slice_record_ends(:'r2', 5, ARRAY[0], ARRAY[2], ARRAY[1]) = 'steps ended 1, hook task runs 1, hook workflow runs 0, not started 0');
+    a_slice_record_ends(:'r2', 5, ARRAY[1], ARRAY[2], ARRAY[1]) = 'steps ended 1, hook task runs 1, hook workflow runs 0, not started 0');
 UPDATE horsies_workflow_versions SET hook_target_ids = ARRAY[1, 2, 3] WHERE workflow_version_id = 2;
 SELECT a_id(3, '0000000000a3') AS r3 \gset
 SELECT a_run(:'r3', 1::smallint, 0, 8, 2::smallint);

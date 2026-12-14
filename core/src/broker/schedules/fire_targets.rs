@@ -431,7 +431,8 @@ fn holder_of(
                 | TaskRunOrigin::WorkflowStep
                 | TaskRunOrigin::StepHook
                 | TaskRunOrigin::RunHook
-                | TaskRunOrigin::SentByDurableFunction,
+                | TaskRunOrigin::SentByDurableFunction
+                | TaskRunOrigin::SentByTaskRun,
             ) => false,
             None => panic!(
                 "a task run has origin {}, outside its CHECK",
@@ -445,7 +446,8 @@ fn holder_of(
                 | WorkflowOrigin::ChildStart
                 | WorkflowOrigin::Rerun
                 | WorkflowOrigin::DurableStart
-                | WorkflowOrigin::EndHook,
+                | WorkflowOrigin::EndHook
+                | WorkflowOrigin::StartedByTaskRun,
             ) => false,
             None => panic!(
                 "a workflow run has origin {}, outside its CHECK",

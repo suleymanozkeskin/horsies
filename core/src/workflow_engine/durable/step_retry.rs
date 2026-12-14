@@ -120,10 +120,10 @@ mod tests {
 
     /// Stored options that retry `FLAKY` three times, doubling from 2 s,
     /// with no jitter.
-    const THREE_RETRIES: &[u8] = br#"{"retry_policy":{"max_retries":3,"intervals_seconds":[2],"backoff_strategy":"exponential","jitter":false,"max_delay_seconds":null,"retry_for":["FLAKY"]}}"#;
+    const THREE_RETRIES: &[u8] = br#"{"retry_policy":{"max_retries":3,"intervals_micros":[2000000],"backoff_strategy":"exponential","jitter_percent":0,"max_delay_micros":null,"retry_for":["FLAKY"]}}"#;
 
-    /// Stored options that retry `FLAKY` once after 5 s, with jitter.
-    const JITTERED_RETRY: &[u8] = br#"{"retry_policy":{"max_retries":1,"intervals_seconds":[5],"backoff_strategy":"fixed","jitter":true,"max_delay_seconds":null,"retry_for":["FLAKY"]}}"#;
+    /// Stored options that retry `FLAKY` once after 5 s, with symmetric ±25% jitter.
+    const JITTERED_RETRY: &[u8] = br#"{"retry_policy":{"max_retries":1,"intervals_micros":[5000000],"backoff_strategy":"fixed","jitter_percent":25,"max_delay_micros":null,"retry_for":["FLAKY"]}}"#;
 
     #[test]
     fn options_with_no_retry_policy_give_no_retry() {
@@ -169,12 +169,12 @@ mod tests {
     }
 
     #[test]
-    fn the_jitter_only_adds_to_the_delay_and_the_delay_never_falls_below_the_floor() {
+    fn the_jitter_varies_symmetrically_and_the_delay_never_falls_below_the_floor() {
         let retry = StepRetry::from_stored_options(JITTERED_RETRY);
         for _ in 0..50 {
             match retry.after_failure(1, "FLAKY") {
                 AfterFailure::RetryAfter(delay) => {
-                    assert!(delay >= Duration::from_secs(5), "{delay:?}");
+                    assert!(delay >= Duration::from_millis(3_750), "{delay:?}");
                     assert!(delay <= Duration::from_millis(6_250), "{delay:?}");
                     assert!(delay >= RECLAIM_FLOOR);
                 }

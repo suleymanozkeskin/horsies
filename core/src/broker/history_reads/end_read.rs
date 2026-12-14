@@ -52,7 +52,7 @@ use crate::broker::value_tree_root::{owner_root_of_facts_on, TaskRunTreeFacts};
 use crate::core::history::reads::{
     TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord,
 };
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
 
 const END_PROBE_STATEMENT: &str = "history_reads_task_run_end_probe";
@@ -122,7 +122,7 @@ struct EndReadRequest<'a> {
     task_run_id: Uuid,
     expected: ExpectedTaskName<'a>,
     codec: Option<&'a dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 }
 
 /// Probes the end of a task run: live, ended, or absent. Checks out a pooled
@@ -138,7 +138,7 @@ pub(crate) async fn read_task_run_end_checked(
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
     expected: ExpectedTaskName<'_>,
 ) -> Result<TaskReadOutcome<CheckedEndRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
@@ -401,7 +401,7 @@ async fn complete_step_end(
     class_id: i16,
     meta: RetentionClassMeta,
     facts: TaskRunTreeFacts,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
     end: &mut TaskRunEndRecord,
 ) -> Result<(), TaskReadError> {
     match values_source_of(end, facts)? {
@@ -439,7 +439,7 @@ async fn codec_root_of_end_row(
     class_id: i16,
     meta: RetentionClassMeta,
     facts: TaskRunTreeFacts,
-) -> Result<Uuid, BrokerError> {
+) -> Result<CodecRoot, BrokerError> {
     if let Some(supplied) = request.codec_root_override {
         return Ok(supplied);
     }

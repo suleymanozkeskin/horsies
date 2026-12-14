@@ -45,7 +45,7 @@ use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::lifecycle::ExitFacts;
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -298,7 +298,7 @@ where
         Some(codec),
         &req.plain_input,
         &CodecContext {
-            root: req.root_workflow_run_id,
+            root: CodecRoot::workflow_run(req.root_workflow_run_id),
             role: CodecRole::Input,
         },
         Some(req.config.stored_value_limit),
@@ -412,7 +412,15 @@ where
             BodyRunOutcome::WakeUpTimeLimitHit
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
-            let fut = body(
+            let inline_signal = crate::worker::executor::child_host::RunCancelSignal::new();
+            let attempt_number =
+                crate::events::AttemptNumber::try_from(u32::try_from(attempt).unwrap_or(1))
+                    .unwrap_or(crate::events::AttemptNumber::SMALLEST);
+            let max_retries = crate::events::MaxRetries::try_from(
+                u32::try_from(max_attempts.saturating_sub(1)).unwrap_or(0),
+            )
+            .unwrap_or(crate::events::MaxRetries::SMALLEST);
+            let raw_fut = body(
                 InlineAttemptFacts {
                     worker_id: req.worker_id,
                     claim_generation: req.claim_generation,
@@ -420,6 +428,13 @@ where
                     step_task_run_id: task_run_id,
                 },
                 req.plain_input.clone(),
+            );
+            let fut = crate::worker::executor::child_host::with_inline_step_scope(
+                task_run_id,
+                attempt_number,
+                max_retries,
+                inline_signal.clone(),
+                raw_fut,
             );
             tokio::pin!(fut);
 
@@ -431,19 +446,44 @@ where
                 tokio::pin!(step_sleep);
                 tokio::select! {
                     biased;
-                    () = cancel.cancelled() => BodyRunOutcome::WakeUpTimeLimitHit,
-                    () = &mut wake_sleep => BodyRunOutcome::WakeUpTimeLimitHit,
+                    () = cancel.cancelled() => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
+                        );
+                        BodyRunOutcome::WakeUpTimeLimitHit
+                    }
+                    () = &mut wake_sleep => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
+                        );
+                        BodyRunOutcome::WakeUpTimeLimitHit
+                    }
                     res = &mut fut => match res {
                         Ok(out) => BodyRunOutcome::Ok(out),
                         Err(err) => BodyRunOutcome::Err(err),
                     },
-                    () = &mut step_sleep => BodyRunOutcome::StepTimedOut,
+                    () = &mut step_sleep => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::Deadline,
+                        );
+                        BodyRunOutcome::StepTimedOut
+                    }
                 }
             } else {
                 tokio::select! {
                     biased;
-                    () = cancel.cancelled() => BodyRunOutcome::WakeUpTimeLimitHit,
-                    () = &mut wake_sleep => BodyRunOutcome::WakeUpTimeLimitHit,
+                    () = cancel.cancelled() => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
+                        );
+                        BodyRunOutcome::WakeUpTimeLimitHit
+                    }
+                    () = &mut wake_sleep => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
+                        );
+                        BodyRunOutcome::WakeUpTimeLimitHit
+                    }
                     res = &mut fut => match res {
                         Ok(out) => BodyRunOutcome::Ok(out),
                         Err(err) => BodyRunOutcome::Err(err),
@@ -460,7 +500,7 @@ where
                     Some(codec),
                     &plain_output,
                     &CodecContext {
-                        root: req.root_workflow_run_id,
+                        root: CodecRoot::workflow_run(req.root_workflow_run_id),
                         role: CodecRole::Output,
                     },
                     Some(req.config.stored_value_limit),
@@ -1170,7 +1210,7 @@ async fn finish_inline_failure_tx(
             Some(codec),
             plain,
             &CodecContext {
-                root: req.root_workflow_run_id,
+                root: CodecRoot::workflow_run(req.root_workflow_run_id),
                 role: CodecRole::ErrorData,
             },
             Some(req.config.stored_value_limit),
@@ -2351,7 +2391,7 @@ mod lost_attempt_tests {
 
     /// Stored options whose retry policy retries the loss in a shared child
     /// and the neighbour kill of a stuck occupant, twice.
-    const RETRIES_TWO_LOSSES: &[u8] = br#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS","NEIGHBOUR_STUCK"]}}"#;
+    const RETRIES_TWO_LOSSES: &[u8] = br#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS","NEIGHBOUR_STUCK"]}}"#;
 
     /// A loss or a kill keeps the seat end of the wake-up record and its
     /// error code; a time limit of the wake-up is code 22; a record that

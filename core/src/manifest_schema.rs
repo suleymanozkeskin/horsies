@@ -749,7 +749,10 @@ mod tests {
                     };
                     let outside = [
                         bound.min.checked_sub(1),
-                        Some(bound.max + 1).filter(|_| bound.max < u64::from(u32::MAX)),
+                        bound
+                            .max
+                            .checked_add(1)
+                            .filter(|_| bound.max < u64::from(u32::MAX)),
                     ];
                     for value in outside.into_iter().flatten() {
                         let mut document = sample_text.clone();
@@ -910,7 +913,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "WHOLE_SECONDS",
+                "WHOLE_MILLISECONDS",
                 "KEEPALIVE_SECONDS",
                 "KEEPALIVE_PROBES",
                 "TCP_USER_TIMEOUT_MS",
@@ -932,12 +935,12 @@ mod tests {
         assert_eq!(
             names,
             [
-                "WHOLE_SECONDS",
+                "WHOLE_MILLISECONDS",
                 "KEEPALIVE_SECONDS",
                 "KEEPALIVE_PROBES",
                 "TCP_USER_TIMEOUT_MS",
                 "TASK_LIMIT",
-                "MEMORY_LIMIT_MB",
+                "MEMORY_LIMIT_BYTES",
                 "CHILD_POOL_CONNECTIONS",
                 "DEFAULT_EXECUTOR_THREADS",
                 "CHILD_POOL_MIN_SIZE",

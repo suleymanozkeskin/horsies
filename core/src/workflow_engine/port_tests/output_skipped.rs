@@ -13,52 +13,52 @@ use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerO
 
 #[test]
 fn output_node_not_required_to_succeed_by_end_join_is_refused_before_run() {
-    // End uses AnyOf([0, 1]) while declaring output = Some(0): if node 1 succeeds
-    // and node 0 skips/fails, end join would be met without an output value.
+    // End uses AnyOf([1, 2]) while declaring output = Some(1): if node 2 succeeds
+    // and node 1 skips/fails, end join would be met without an output value.
     let bp_any = GraphBlueprint {
         nodes: vec![
-            GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
-            GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
+            GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+            GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
         ],
         end: GraphEndRule::any_of(
-            Some(0),
-            vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+            Some(1),
+            vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
         ),
     };
     let errs = validate_graph_blueprint(&bp_any).unwrap_err();
     assert!(errs.iter().any(|p| matches!(
         p,
-        GraphValidationProblem::OutputNodeNotRequiredByEndJoin { output_step_seq: 0 }
+        GraphValidationProblem::OutputNodeNotRequiredByEndJoin { output_step_seq: 1 }
     )));
 
-    // End uses AllOf([0.ended()]) while declaring output = Some(0): also refused!
+    // End uses AllOf([1.ended()]) while declaring output = Some(1): also refused!
     let bp_ended = GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "a",
             GraphTaskNodeSpec::new("t.a"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::ended(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::ended(1)]),
     };
     let errs2 = validate_graph_blueprint(&bp_ended).unwrap_err();
     assert!(errs2.iter().any(|p| matches!(
         p,
-        GraphValidationProblem::OutputNodeNotRequiredByEndJoin { output_step_seq: 0 }
+        GraphValidationProblem::OutputNodeNotRequiredByEndJoin { output_step_seq: 1 }
     )));
 
     // Omitting a sink node from `completes_when` is also refused!
     let bp_sink = GraphBlueprint {
         nodes: vec![
-            GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
-            GraphNodeSpec::task(1, "orphan_sink", GraphTaskNodeSpec::new("t.b"), vec![]),
+            GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+            GraphNodeSpec::task(2, "orphan_sink", GraphTaskNodeSpec::new("t.b"), vec![]),
         ],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     };
     let errs3 = validate_graph_blueprint(&bp_sink).unwrap_err();
     assert!(errs3.iter().any(|p| matches!(
         p,
-        GraphValidationProblem::SinkNodeNotInEndJoin { step_seq: 1, .. }
+        GraphValidationProblem::SinkNodeNotInEndJoin { step_seq: 2, .. }
     )));
 }
 
@@ -75,10 +75,10 @@ async fn outputless_graph_with_any_of_end_join_completes_cleanly_with_no_output(
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.fail"), vec![]),
             ],
-            end: GraphEndRule::any_of(None, vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)]),
+            end: GraphEndRule::any_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
         })
     });
 
@@ -93,8 +93,8 @@ async fn outputless_graph_with_any_of_end_join_completes_cleanly_with_no_output(
     h.teardown().await;
 }
 
-/// A parent graph of a task `sibling` (step 0), a child workflow `child`
-/// (step 1) that fails, and a node `gate` (step 2) joined over both with
+/// A parent graph of a task `sibling` (step 1), a child workflow `child`
+/// (step 2) that fails, and a node `gate` (step 3) joined over both with
 /// `rule`. Runs it until nothing is ready and returns the state of `gate`.
 async fn state_of_a_join_over_a_sibling_and_a_failed_child(
     sibling_task: &'static str,
@@ -109,28 +109,28 @@ async fn state_of_a_join_over_a_sibling_and_a_failed_child(
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "child_task",
                 GraphTaskNodeSpec::new("t.fail"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.main", 1, move |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "sibling", GraphTaskNodeSpec::new(sibling_task), vec![]),
-                GraphNodeSpec::child(1, "child", GraphChildNodeSpec::new("wf.child"), vec![]),
+                GraphNodeSpec::task(1, "sibling", GraphTaskNodeSpec::new(sibling_task), vec![]),
+                GraphNodeSpec::child(2, "child", GraphChildNodeSpec::new("wf.child"), vec![]),
                 GraphNodeSpec::task(
-                    2,
+                    3,
                     "gate",
                     GraphTaskNodeSpec::new("t.a"),
-                    vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                    vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
                 )
                 .with_join_rule(rule),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
         })
     });
     let run = h.start_graph("wf.main", 1, br#"{}"#).await;
@@ -195,23 +195,23 @@ async fn an_outputless_child_completes_its_parent_step_with_a_null_value() {
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "work",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "child",
                 GraphChildNodeSpec::new("wf.child"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let run = h.start_graph("wf.main", 1, br#"{}"#).await;

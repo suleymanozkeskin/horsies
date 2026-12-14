@@ -22,7 +22,7 @@ use crate::core::config::bounded::BoundedU32;
 use crate::core::task::ExecutionMode;
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
-    FeedEvent, FeedField, FireRefusalCode, IncidentExecutionMode, IncidentSuspects, RunOrigin,
+    FeedEvent, FireRefusalCode, IncidentExecutionMode, IncidentSuspects, RunOrigin,
     ScheduleFireRefused, TaskRunEndCause, TaskRunEvent, WorkflowRunEvent,
 };
 use crate::telemetry::labels::ReplaceReason;
@@ -208,22 +208,6 @@ fn workflow_notice(event: WorkflowRunNotice) -> AnyEvent {
     notice(FeedEventNotice::WorkflowRun { event })
 }
 
-fn known_name(value: &str) -> NameField {
-    NameField::Known { value: text(value) }
-}
-
-fn step(number_value: u32) -> StepField {
-    StepField::Known {
-        value: number(number_value),
-    }
-}
-
-fn small_known(value: u32) -> SmallNumberField {
-    SmallNumberField::Known {
-        value: number(value),
-    }
-}
-
 /// The task run events of the vectors.
 fn task_vectors() -> Vec<(&'static str, AnyEvent)> {
     let sent = |origin: OriginNotice| {
@@ -245,34 +229,28 @@ fn task_vectors() -> Vec<(&'static str, AnyEvent)> {
         (
             "task_run_sent_by_schedule",
             sent(OriginNotice::ScheduledFire {
-                schedule: known_name("nightly"),
-                fire_time: TimeField::Known {
-                    value: time(VECTOR_AT),
-                },
+                schedule: text("nightly"),
+                fire_time: time(VECTOR_AT),
             }),
         ),
         (
             "task_run_sent_by_a_run_step",
             sent(OriginNotice::SentByRun {
-                run: RunField::Known { value: other_run() },
-                step: OptionalStepField::Known {
-                    value: OptionalStep::Present { value: number(2) },
-                },
+                run: RunRefNotice::Workflow { id: other_run() },
+                step: OptionalStep::Present { value: number(2) },
             }),
         ),
         (
-            "task_run_sent_as_a_rerun_of_a_swept_source",
+            "task_run_sent_as_a_rerun",
             sent(OriginNotice::RerunOf {
-                source: RunField::DroppedByRetention,
+                source: RunRefNotice::Task { id: other_run() },
             }),
         ),
         (
-            "task_run_sent_by_an_end_hook_not_packed",
+            "task_run_sent_by_an_end_hook",
             sent(OriginNotice::EndHookOf {
-                run: RunField::NotPacked,
-                step: OptionalStepField::Known {
-                    value: OptionalStep::Absent,
-                },
+                run: other_run(),
+                step: OptionalStep::Absent,
             }),
         ),
         (
@@ -328,20 +306,20 @@ fn task_vectors() -> Vec<(&'static str, AnyEvent)> {
                 run: vector_run(),
                 attempt: number(2),
                 ended_how: SeatEndCode::ALL[0],
-                code: FailureField::Known {
-                    value: FailureNotice::BuiltIn {
-                        code: BuiltInCode::TaskStuck,
-                    },
+                code: FailureNotice::BuiltIn {
+                    code: BuiltInCode::TaskStuck,
                 },
             }),
         ),
         (
-            "attempt_superseded_with_a_swept_code",
+            "attempt_superseded_with_a_declared_error",
             task_notice(TaskRunNotice::AttemptSuperseded {
                 run: vector_run(),
                 attempt: number(1),
                 ended_how: SeatEndCode::ALL[0],
-                code: FailureField::DroppedByRetention,
+                code: FailureNotice::DeclaredError {
+                    code: text("TRANSIENT_DOWN"),
+                },
             }),
         ),
     ]
@@ -370,7 +348,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             "workflow_signal_accepted",
             workflow_notice(WorkflowRunNotice::SignalAccepted {
                 run: vector_run(),
-                signal: known_name("approved"),
+                signal: text("approved"),
                 delivery: SignalDeliveryNotice::Buffered,
             }),
         ),
@@ -378,9 +356,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             "workflow_end_requested",
             workflow_notice(WorkflowRunNotice::EndRequested {
                 run: vector_run(),
-                window_ends_at: TimeField::Known {
-                    value: time(VECTOR_AT),
-                },
+                window_ends_at: time(VECTOR_AT),
                 reason: text("maintenance"),
             }),
         ),
@@ -388,9 +364,9 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             "workflow_signal_consumed",
             workflow_notice(WorkflowRunNotice::SignalConsumed {
                 run: vector_run(),
-                signal: known_name("approved"),
-                signal_seq: SequenceField::Known { value: 7 },
-                step: step(1),
+                signal: text("approved"),
+                signal_seq: 7,
+                step: number(1),
             }),
         ),
         (
@@ -452,8 +428,8 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
                 run: vector_run(),
                 event_seq: 20,
                 end: RunEndKind::Cancelled,
-                cause: WorkflowEndCauseNotice::Stored {
-                    cause: WorkflowStateChangeCause::ALL[9],
+                cause: WorkflowEndCauseNotice::Cancel {
+                    cause: CancelCause::CancelledByOperator,
                 },
                 command: command.clone(),
                 reason: OptionalReason::Present {
@@ -462,14 +438,25 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             }),
         ),
         (
+            "workflow_ended_past_deadline",
+            workflow_notice(WorkflowRunNotice::Ended {
+                run: vector_run(),
+                event_seq: 22,
+                end: RunEndKind::DeadlinePassed,
+                cause: WorkflowEndCauseNotice::Deadline {
+                    cause: DeadlineCause::WorkflowRunDeadlinePassed,
+                },
+                command: CommandNotice::NoCommand,
+                reason: OptionalReason::Absent,
+            }),
+        ),
+        (
             "workflow_state_changed_by_a_command",
             workflow_notice(WorkflowRunNotice::StateChanged {
                 run: vector_run(),
                 event_seq: 9,
                 cause: WorkflowStateChangeCause::ALL[0],
-                state: StateField::Known {
-                    value: WorkflowRunStateCode::Paused,
-                },
+                state: WorkflowRunStateCode::Paused,
                 command: command.clone(),
                 reason: OptionalReason::Present {
                     value: text("deploy window"),
@@ -482,9 +469,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
                 run: vector_run(),
                 event_seq: 12,
                 cause: WorkflowStateChangeCause::QuarantineLiftedByOperatorCancel,
-                state: StateField::Known {
-                    value: WorkflowRunStateCode::Ending,
-                },
+                state: WorkflowRunStateCode::Ending,
                 command: CommandNotice::Command {
                     command_id: other_run(),
                     issued_by: CommandIssuerNotice::Operator,
@@ -498,21 +483,8 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
                 run: vector_run(),
                 event_seq: 13,
                 cause: WorkflowStateChangeCause::QuarantineLiftedByRunCancel,
-                state: StateField::Known {
-                    value: WorkflowRunStateCode::Ending,
-                },
+                state: WorkflowRunStateCode::Ending,
                 command: command.clone(),
-                reason: OptionalReason::Absent,
-            }),
-        ),
-        (
-            "workflow_state_changed_state_not_packed",
-            workflow_notice(WorkflowRunNotice::StateChanged {
-                run: vector_run(),
-                event_seq: 10,
-                cause: WorkflowStateChangeCause::ALL[0],
-                state: StateField::NotPacked,
-                command: CommandNotice::NoCommand,
                 reason: OptionalReason::Absent,
             }),
         ),
@@ -542,10 +514,8 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             "workflow_end_hook_not_started",
             workflow_notice(WorkflowRunNotice::EndHookNotStarted {
                 run: vector_run(),
-                step: OptionalStepField::NotPacked,
-                hook: HookNumberField::Known {
-                    value: HookNumber::try_from(1).expect("a hook number"),
-                },
+                step: OptionalStep::Absent,
+                hook: HookNumber::try_from(1).expect("a hook number"),
                 cause: HookNotStartedNotice::RunLimitFull,
             }),
         ),
@@ -554,10 +524,8 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             workflow_notice(WorkflowRunNotice::StepRecorded {
                 run: vector_run(),
                 event_seq: 13,
-                step: step(2),
-                kind: StepKindField::Known {
-                    value: StepKindNotice::Sleep,
-                },
+                step: number(2),
+                kind: StepKindNotice::Sleep,
                 state: StepStateNotice::Succeeded,
             }),
         ),
@@ -566,8 +534,8 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             workflow_notice(WorkflowRunNotice::ChildStepReleased {
                 run: vector_run(),
                 event_seq: 14,
-                step: step(2),
-                child: RunField::Known { value: other_run() },
+                step: number(2),
+                child: other_run(),
             }),
         ),
         (
@@ -575,7 +543,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             workflow_notice(WorkflowRunNotice::SignalNotConsumedAtEnd {
                 run: vector_run(),
                 event_seq: 15,
-                signal: NameField::DroppedByRetention,
+                signal: text("approved"),
             }),
         ),
         (
@@ -590,7 +558,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             workflow_notice(WorkflowRunNotice::VersionMoved {
                 run: vector_run(),
                 event_seq: 16,
-                version: small_known(4),
+                version: number(4),
             }),
         ),
         (
@@ -598,7 +566,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             workflow_notice(WorkflowRunNotice::VersionMoveRefused {
                 run: vector_run(),
                 event_seq: 17,
-                version: SmallNumberField::NotPacked,
+                version: number(5),
                 detail: text("the call at step 3 has another input"),
             }),
         ),
@@ -1044,7 +1012,7 @@ fn a_refused_version_move_carries_its_detail_in_words_and_a_quarantine_carries_n
     let refused = FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoveRefused {
         run: vector_run(),
         event_seq: 5,
-        version: FeedField::Known(2),
+        version: 2,
         detail: "the call at step 3 has another input".to_owned(),
     });
     let wire_of = |event: &FeedEvent| {
@@ -1132,8 +1100,8 @@ fn the_command_facts_and_the_origin_convert_with_their_ids() {
         run: vector_run(),
         task_name: "send_email".to_owned(),
         origin: RunOrigin::SentByRun {
-            run: FeedField::Known(other_run()),
-            step: FeedField::Known(Some(2)),
+            run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(other_run())),
+            step: Some(2),
         },
     });
     assert!(matches!(
@@ -1157,7 +1125,7 @@ fn the_longest_error_code_text_has_a_wire_form_in_every_place_that_carries_a_dec
             run: vector_run(),
             attempt: 1,
             ended_how: SeatEndCode::ALL[0],
-            code: FeedField::Known(AttemptFailureCode::DeclaredError(declared())),
+            code: AttemptFailureCode::DeclaredError(declared()),
         }),
     ];
     for event in &events {
@@ -1193,7 +1161,7 @@ fn a_name_over_its_bound_refuses_the_conversion_with_its_field() {
         run: vector_run(),
         attempt: 70_000,
         ended_how: SeatEndCode::ALL[0],
-        code: FeedField::Known(AttemptFailureCode::BuiltIn(BuiltInCode::TaskStuck)),
+        code: AttemptFailureCode::BuiltIn(BuiltInCode::TaskStuck),
     });
     assert!(matches!(
         notice_of(&attempt),
@@ -1394,7 +1362,7 @@ fn an_event_with_the_longest_reason_of_control_characters_encodes_inside_the_bou
     let reason = "\u{1}".repeat(MAX_EVENT_REASON_CHARS);
     let event = workflow_notice(WorkflowRunNotice::EndRequested {
         run: vector_run(),
-        window_ends_at: TimeField::NotPacked,
+        window_ends_at: time(VECTOR_AT),
         reason: text(&reason),
     });
     let bytes = encode_event(&event).unwrap().to_string().len();
@@ -1494,8 +1462,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_three() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 23);
+fn the_contract_version_of_the_feed_notice_is_twenty_four() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 24);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {
@@ -1541,11 +1509,22 @@ fn of_event_gives_the_record_of_its_own_type_only() {
 #[test]
 fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from_one() {
     use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
+    let zero_step = FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+        run: vector_run(),
+        event_seq: 1,
+        step: 0,
+        kind: WorkflowStepKind::Sleep,
+        state: WorkflowStepState::Cancelled,
+    });
+    assert!(
+        notice_of(&zero_step).is_err(),
+        "step 0 is refused once all steps count from 1"
+    );
     let recorded = FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
         run: vector_run(),
         event_seq: 1,
-        step: FeedField::Known(0),
-        kind: FeedField::Known(WorkflowStepKind::Sleep),
+        step: 1,
+        kind: WorkflowStepKind::Sleep,
         state: WorkflowStepState::Cancelled,
     });
     let FeedEventNotice::WorkflowRun {
@@ -1554,17 +1533,12 @@ fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from
     else {
         panic!("a step recorded notice");
     };
-    assert_eq!(
-        step,
-        StepField::Known {
-            value: StepNumber::try_from(0).expect("a step number")
-        }
-    );
+    assert_eq!(step, StepNumber::try_from(1).expect("a step number"));
     assert_eq!(state, StepStateNotice::Cancelled);
     let not_started = FeedEvent::WorkflowRun(WorkflowRunEvent::EndHookNotStarted {
         run: vector_run(),
-        step: FeedField::Known(Some(2)),
-        hook: FeedField::Known(0),
+        step: Some(2),
+        hook: 0,
         cause: HookNotStartedCause::RunLimitFull,
     });
     let FeedEventNotice::WorkflowRun {
@@ -1575,18 +1549,11 @@ fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from
     };
     assert_eq!(
         step,
-        OptionalStepField::Known {
-            value: OptionalStep::Present {
-                value: StepNumber::try_from(2).expect("a step number")
-            }
+        OptionalStep::Present {
+            value: StepNumber::try_from(2).expect("a step number")
         }
     );
-    assert_eq!(
-        hook,
-        HookNumberField::Known {
-            value: HookNumber::try_from(1).expect("a hook number")
-        }
-    );
+    assert_eq!(hook, HookNumber::try_from(1).expect("a hook number"));
 }
 
 #[test]

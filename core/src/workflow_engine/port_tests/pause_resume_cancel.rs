@@ -27,12 +27,12 @@ async fn cancel_before_first_wake_up_ends_stage_2_graph_without_running_builder(
         br.store(true, Ordering::SeqCst);
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "a",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -71,10 +71,10 @@ async fn cancel_waiting_or_claimed_only_vs_include_running_policies() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "running_step", GraphTaskNodeSpec::new("t.slow"), vec![]),
-                GraphNodeSpec::task(1, "waiting_step", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(1, "running_step", GraphTaskNodeSpec::new("t.slow"), vec![]),
+                GraphNodeSpec::task(2, "waiting_step", GraphTaskNodeSpec::new("t.a"), vec![]),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
         })
     });
 
@@ -85,7 +85,7 @@ async fn cancel_waiting_or_claimed_only_vs_include_running_policies() {
         let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
         // Build & dispatch both steps.
         let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
-        // Claim and begin ONLY step 0 (`t.slow`), leaving step 1 (`t.a`) waiting!
+        // Claim and begin ONLY step 1 (`t.slow`), leaving step 2 (`t.a`) waiting!
         let mut running = None;
         for _ in 0..2 {
             if let Some(att) = h.claim_and_begin_one_task().await {
@@ -163,12 +163,12 @@ async fn a_paused_run_resumes_to_completion_and_a_fail_ends_a_quarantined_run_wi
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "step0",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let fail = WorkflowRunCommandAction::Fail {

@@ -85,26 +85,26 @@ async fn fixture() -> GraphTestHarness {
     h.register_builder(SLEEPING_GRAPH, 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::sleep(0, "nap", GraphTimerTarget::after_duration(HOUR), vec![]),
+                GraphNodeSpec::sleep(1, "nap", GraphTimerTarget::after_duration(HOUR), vec![]),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "after_the_nap",
                     GraphTaskNodeSpec::new("t.a"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
     h.register_builder(PARENT_GRAPH, 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "child",
                 GraphChildNodeSpec::new("wf.child"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h
@@ -357,7 +357,7 @@ async fn a_graph_sleep_node_completes_once_when_its_due_wake_up_runs_twice() {
         "the step after the sleep started once"
     );
     let ends = "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
-                WHERE workflow_run_id = $1 AND step_seq = 0 AND state = 4";
+                WHERE workflow_run_id = $1 AND step_seq = 1 AND state = 4";
     assert_eq!(count_of(&h, ends, run).await, 1, "the sleep ended once");
     a_stale_generation_is_refused_by_the_claim_fence(&h, run, &begun).await;
     h.teardown().await;
@@ -464,7 +464,7 @@ async fn a_graph_child_start_run_twice_makes_one_child_run() {
         .await
         .expect("the child run")
         .get(0);
-    let minted = mint_child_workflow_run_id(run, run, 0).expect("a minted child id");
+    let minted = mint_child_workflow_run_id(run, run, 1).expect("a minted child id");
     assert_eq!(
         stored, minted,
         "the child id is minted from the run and the step"

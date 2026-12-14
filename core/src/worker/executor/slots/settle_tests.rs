@@ -336,8 +336,8 @@ fn reported(envelope: ResultEnvelopeText) -> AttemptEnd {
 fn retrying(code: &str) -> String {
     format!(
         r#"{{"timeout_ms": 1000, "cancel_grace_ms": 500, "retry_policy": {{
-    "max_retries": 2, "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["{code}"]}}}}"#
+    "max_retries": 2, "intervals_micros": [5000000, 5000000], "backoff_strategy": "fixed", "jitter_percent": 0,
+    "max_delay_micros": null, "retry_for": ["{code}"]}}}}"#
     )
 }
 

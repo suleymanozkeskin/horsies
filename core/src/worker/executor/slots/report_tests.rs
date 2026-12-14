@@ -35,7 +35,7 @@ use crate::worker::executor::protocol::{ProcessId, ResultEnvelopeText, TaskTimeo
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause, PartialFrame};
 use crate::worker::retry::read_stored_options;
 
-pub(super) const TIMEOUT_RETRY_OPTIONS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,2],"backoff_strategy":"fixed","jitter":false,"retry_for":["TASK_TIMEOUT"]}}"#;
+pub(super) const TIMEOUT_RETRY_OPTIONS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["TASK_TIMEOUT"]}}"#;
 
 const OK_ENVELOPE: &str = r#"{"__h_task_result__":true,"ok":{"n":7},"err":null}"#;
 

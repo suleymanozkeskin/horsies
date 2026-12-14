@@ -43,8 +43,6 @@ pub(crate) const TAG: &str = "kind";
 /// for a delay, a deadline or a key window.
 pub(crate) const WIRE_DURATION_MAXIMUM_MICROS: i64 = JSON_INTEGER_MAXIMUM;
 
-const MICROS_PER_SECOND: u128 = 1_000_000;
-
 /// A member `name` of the wire type `T`.
 pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {
     WireField {
@@ -149,10 +147,10 @@ impl WriteWire for RetentionWire {
 }
 
 /// The keep window of a key: `{"kind": "window", "keep": micros}` (whole
-/// seconds, the unit of the stored key window) or `{"kind": "forever"}`.
+/// microseconds) or `{"kind": "forever"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepWire {
-    Seconds(u64),
+    Micros(u64),
     Forever,
 }
 
@@ -177,16 +175,9 @@ impl ReadWire for KeepWire {
         match union_tag(from, Self::SHAPE)? {
             "window" => {
                 let keep: Span<WIRE_DURATION_MAXIMUM_MICROS> = inner(from, "keep")?;
-                let micros = keep.0.as_micros();
-                match micros % MICROS_PER_SECOND {
-                    0 => u64::try_from(micros / MICROS_PER_SECOND)
-                        .map(Self::Seconds)
-                        .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange)),
-                    _ => Err(from.refuse(
-                        InvalidCallCode::DurationOutOfRange,
-                        "a key window is a whole number of seconds",
-                    )),
-                }
+                u64::try_from(keep.0.as_micros())
+                    .map(Self::Micros)
+                    .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
             }
             "forever" => Ok(Self::Forever),
             _ => Err(unknown_variant(from)),
@@ -197,11 +188,9 @@ impl ReadWire for KeepWire {
 impl WriteWire for KeepWire {
     fn write(&self, out: &mut WireOut) -> Value {
         match self {
-            Self::Seconds(seconds) => {
-                let micros = u128::from(*seconds).saturating_mul(MICROS_PER_SECOND);
-                let keep = Span::<WIRE_DURATION_MAXIMUM_MICROS>(std::time::Duration::from_micros(
-                    u64::try_from(micros).unwrap_or(u64::MAX),
-                ));
+            Self::Micros(micros) => {
+                let keep =
+                    Span::<WIRE_DURATION_MAXIMUM_MICROS>(std::time::Duration::from_micros(*micros));
                 tagged_json("window", vec![("keep", keep.write(out))])
             }
             Self::Forever => tagged_json("forever", Vec::new()),
@@ -227,7 +216,7 @@ impl ReadWire for OnceWire {
         let keep: KeepWire = inner(from, "keep")
             .map_err(|failure| failure.in_field(crate::refusal::CallField::KeyKeep))?;
         let once = match keep {
-            KeepWire::Seconds(seconds) => SendOnce::new(key.0, seconds),
+            KeepWire::Micros(micros) => SendOnce::from_micros(key.0, micros),
             KeepWire::Forever => SendOnce::forever(key.0),
         };
         once.map(Self).map_err(|error| match error {
@@ -243,8 +232,8 @@ impl ReadWire for OnceWire {
 
 impl WriteWire for OnceWire {
     fn write(&self, out: &mut WireOut) -> Value {
-        let keep = match self.0.keep_secs {
-            Some(seconds) => KeepWire::Seconds(seconds),
+        let keep = match self.0.keep_micros {
+            Some(micros) => KeepWire::Micros(micros),
             None => KeepWire::Forever,
         };
         let mut object = Map::new();

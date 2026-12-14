@@ -47,7 +47,8 @@ use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
-    register_worker, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind, WorkerIdentity,
+    register_worker_with_codec, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind,
+    WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::PoolProfile;
@@ -375,13 +376,19 @@ pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
 async fn register(
     main: &CorePool,
     request: &RegistrationRequest,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
 ) -> Result<RegisteredIds, RegistrationRefused> {
     let bound = main.caller_work_bound();
     let mut connection = main
         .checkout(CheckoutClass::Batch)
         .await
         .map_err(RegistrationRefused::Checkout)?;
-    match tokio::time::timeout(bound, register_worker(connection.client_mut(), request)).await {
+    match tokio::time::timeout(
+        bound,
+        register_worker_with_codec(connection.client_mut(), request, codec),
+    )
+    .await
+    {
         Ok(Ok(ids)) => Ok(ids),
         Ok(Err(error)) => Err(RegistrationRefused::Refused(error)),
         Err(_elapsed) => {
@@ -768,9 +775,17 @@ async fn boot_connected(
     )
     .await;
     log_boot_step(BootStep::Registration);
-    let ids = register(pools.main(), &registration_of(&start.definitions, plan))
-        .await
-        .map_err(WorkerStartRefused::Registration)?;
+    let codec = match &start.codec {
+        crate::worker::from_manifest::AppCodec::PlainValues => None,
+        crate::worker::from_manifest::AppCodec::Codec(codec) => Some(codec.as_ref()),
+    };
+    let ids = register(
+        pools.main(),
+        &registration_of(&start.definitions, plan),
+        codec,
+    )
+    .await
+    .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
     let beats = StartedBeats::start(plan, ids.worker_id, &start.self_stop, log)?;
     let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id);

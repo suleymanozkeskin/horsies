@@ -113,7 +113,7 @@ async fn a_steps_read_pages_the_steps_in_order_and_ends_with_no_cursor() {
     };
     let first = run(&on, steps(first_page(2))).await.expect("page 1");
     assert_eq!(first.items.len(), 2);
-    assert_eq!(first.items[0].step_seq, 0);
+    assert_eq!(first.items[0].step_seq, 1);
     let cursor = first.next.expect("one step remains");
     let second = run(
         &on,
@@ -125,8 +125,61 @@ async fn a_steps_read_pages_the_steps_in_order_and_ends_with_no_cursor() {
     .await
     .expect("page 2");
     assert_eq!(second.items.len(), 1);
-    assert_eq!(second.items[0].step_seq, 2);
+    assert_eq!(second.items[0].step_seq, 3);
     assert_eq!(second.next, None);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
+    let (h, on) = world().await;
+    let id = h.start_graph("wf.main", 1, b"{}").await;
+    h.drive_until_quiescent(None, 20).await;
+    let all = run(
+        &on,
+        ReadSteps {
+            run: run_id(id),
+            expected: ExpectedDefinition::Any,
+            page: first_page(10),
+        },
+    )
+    .await
+    .expect("the graph steps");
+    let seqs: Vec<i32> = all.items.iter().map(|item| item.step_seq).collect();
+    assert_eq!(seqs, vec![1, 2, 3]);
+    let by_seq = |seq: i32| ReadStep {
+        run: run_id(id),
+        expected: ExpectedDefinition::Any,
+        step: StepAddress(StepSelector::BySeq(seq)),
+        definition: StepDefinition(NamedTarget {
+            kind: NameKind::Task,
+            name: name_of("t.a"),
+        }),
+    };
+    let first = run(&on, by_seq(1)).await.expect("step 1");
+    assert_eq!(first.step_seq, 1);
+    assert_eq!(first.node_id.as_deref(), Some("a"));
+    assert_eq!(
+        refusal_of(&on, by_seq(0)).await,
+        RefusalKind::StepNotInGraph
+    );
+    let durable = h.start_graph("dur.w", 1, b"{}").await;
+    assert_eq!(
+        refusal_of(
+            &on,
+            ReadStep {
+                run: run_id(durable),
+                expected: ExpectedDefinition::Any,
+                step: StepAddress(StepSelector::BySeq(0)),
+                definition: StepDefinition(NamedTarget {
+                    kind: NameKind::Task,
+                    name: name_of("t.a"),
+                }),
+            }
+        )
+        .await,
+        RefusalKind::StepNotRecordedYet
+    );
     h.teardown().await;
 }
 

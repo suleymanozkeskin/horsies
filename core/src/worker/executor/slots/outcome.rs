@@ -615,7 +615,7 @@ mod unit_tests {
     fn sample_task() -> ClaimedTask {
         ClaimedTask {
             task_id: Uuid::new_v4(),
-            tree_root: Uuid::new_v4(),
+            tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::new_v4()),
             operation_chain_root: Uuid::new_v4(),
             lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_name: "demo.task".to_owned(),

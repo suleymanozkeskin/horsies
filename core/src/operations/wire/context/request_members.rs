@@ -280,11 +280,11 @@ impl From<StartDeadlineWire> for WorkflowStartDeadline {
 
 context_union! {
     /// How long an idempotency key stays after its run ends: forever, or a
-    /// number of whole seconds (the unit of the core field, whose range passes
-    /// the JSON integer range, so it crosses as decimal text).
+    /// number of whole microseconds (whose range passes the JSON integer
+    /// range, so it crosses as decimal text).
     pub enum KeepWire, tag "kind" {
         Forever = "forever" {},
-        AfterEnd = "after_end" { seconds: Decimal<0, { i64::MAX }> },
+        AfterEnd = "after_end" { micros: Decimal<0, { i64::MAX }> },
     }
 }
 
@@ -300,9 +300,9 @@ impl From<OnceWire> for SendOnce {
     fn from(wire: OnceWire) -> Self {
         Self {
             key: wire.key.0,
-            keep_secs: match wire.keep {
+            keep_micros: match wire.keep {
                 KeepWire::Forever {} => None,
-                KeepWire::AfterEnd { seconds } => Some(seconds.0.unsigned_abs()),
+                KeepWire::AfterEnd { micros } => Some(micros.0.unsigned_abs()),
             },
         }
     }

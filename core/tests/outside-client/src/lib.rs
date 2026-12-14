@@ -267,12 +267,12 @@ fn db_send_flow() -> Arc<dyn DurableBody> {
 fn one_echo_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
     Ok(GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "echo",
             GraphTaskNodeSpec::new(ECHO_TASK),
             Vec::new(),
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     })
 }
 

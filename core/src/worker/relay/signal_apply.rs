@@ -48,7 +48,7 @@ use crate::broker::workflow_reads::{
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::SIGNAL_OR_START_TRIES;
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{Transaction, WorkDeadline};
 use crate::workflow_engine::signals::{
@@ -209,12 +209,14 @@ fn plain_values(
     command_id: Uuid,
     values: &HeldSignalValues,
 ) -> Result<(Vec<u8>, PreparedMatchKey), CallRefusedAtApply> {
-    let payload_context = CodecContext::new(CodecRole::SignalPayload, command_id);
+    let payload_context =
+        CodecContext::new(CodecRole::SignalPayload, CodecRoot::HeldCall(command_id));
     let payload = decode_value(codec, &values.stored_payload, payload_context)?;
     let match_key = match &values.match_key {
         HeldMatchKey::NoKey => PreparedMatchKey::NoKey,
         HeldMatchKey::Key { stored_text } => {
-            let context = CodecContext::new(CodecRole::MatchKeyText, command_id);
+            let context =
+                CodecContext::new(CodecRole::MatchKeyText, CodecRoot::HeldCall(command_id));
             let plain = decode_value(codec, stored_text, context)?;
             let text = String::from_utf8(plain).map_err(|_| codec_refused())?;
             prepare_match_key(SignalMatchKey::Key(text)).map_err(|_| codec_refused())?

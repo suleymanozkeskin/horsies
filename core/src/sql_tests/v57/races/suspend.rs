@@ -451,7 +451,7 @@ async fn assert_one_outcome_of_the_wait(h: &GraphTestHarness, run: Uuid) -> i16 
     let kinds: Vec<i16> = observer
         .query(
             "SELECT outcome_kind FROM horsies.horsies_workflow_run_step_outcomes \
-             WHERE workflow_run_id = $1 AND step_seq = 0",
+             WHERE workflow_run_id = $1 AND step_seq = 1",
             &[&run],
         )
         .await
@@ -525,7 +525,7 @@ async fn a_signal_that_races_the_timeout_of_a_graph_signal_wait_gives_one_outcom
             "SELECT s.arrived_at >= st.due_at AS arrived_after_due \
              FROM horsies.horsies_workflow_run_signals s \
              JOIN horsies.horsies_workflow_run_steps st \
-               ON st.workflow_run_id = s.workflow_run_id AND st.step_seq = 0 \
+               ON st.workflow_run_id = s.workflow_run_id AND st.step_seq = 1 \
              WHERE s.workflow_run_id = $1",
             &[&run],
         )
@@ -574,7 +574,7 @@ async fn fast_graph_fixture() -> GraphTestHarness {
     h.register_builder(FAST_GRAPH, 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::signal_wait(
-                0,
+                1,
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: APPROVAL.to_owned(),
@@ -584,7 +584,7 @@ async fn fast_graph_fixture() -> GraphTestHarness {
                 },
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h

@@ -30,7 +30,7 @@ use crate::broker::value_tree_root::TaskRunTreeFacts;
 use crate::catalog::RunEndKind;
 use crate::core::history::reads::{DecodedValue, TaskRunEndRecord};
 use crate::core::task::TaskRunOrigin;
-use crate::core::value_codec::{CodecRole, ValueCodec};
+use crate::core::value_codec::{CodecRole, CodecRoot, ValueCodec};
 use crate::db::{ParameterType, PooledConnection, Transaction, WorkDeadline};
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, is_step_error_envelope};
 
@@ -109,7 +109,8 @@ pub(super) fn values_source_of(
             | TaskRunOrigin::Rerun
             | TaskRunOrigin::StepHook
             | TaskRunOrigin::RunHook
-            | TaskRunOrigin::SentByDurableFunction,
+            | TaskRunOrigin::SentByDurableFunction
+            | TaskRunOrigin::SentByTaskRun,
             _,
         ) => Ok(StepValuesSource::EndRow),
     }
@@ -245,7 +246,7 @@ pub(super) fn step_run_values(
     outcome: RunEndKind,
     row: &StepOutcomeRow,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
 ) -> Result<StepRunValues, TaskReadError> {
     let shape = |reason: String| -> TaskReadError {
         row_shape(
@@ -284,7 +285,7 @@ pub(super) fn step_run_values(
 fn error_values(
     envelope: &[u8],
     codec: Option<&dyn ValueCodec>,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
     shape: &dyn Fn(String) -> TaskReadError,
 ) -> Result<StepRunValues, TaskReadError> {
     if !is_step_error_envelope(envelope) {
@@ -345,7 +346,7 @@ mod tests {
             RunEndKind::Completed,
             &row(1, Some(b"\x00{\"a\":1}".to_vec())),
             None,
-            Uuid::nil(),
+            CodecRoot::workflow_run(Uuid::nil()),
         )
         .expect("the values");
         assert_eq!(
@@ -362,7 +363,7 @@ mod tests {
             RunEndKind::Completed,
             &row(2, Some(b"x".to_vec())),
             None,
-            Uuid::nil(),
+            CodecRoot::workflow_run(Uuid::nil()),
         );
         assert!(read.is_err());
     }
@@ -374,7 +375,7 @@ mod tests {
             RunEndKind::Failed,
             &row(2, None),
             None,
-            Uuid::nil(),
+            CodecRoot::workflow_run(Uuid::nil()),
         );
         assert!(read.is_err());
     }

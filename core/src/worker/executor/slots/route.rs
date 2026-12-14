@@ -188,6 +188,16 @@ pub enum IsolatedCancelStop {
     KillAfterGrace(CancelGraceMs),
 }
 
+impl IsolatedCancelStop {
+    /// The public stop-request policy of this isolated cancel stop.
+    pub const fn on_stop_request(self) -> crate::core::task::OnStopRequest {
+        match self {
+            Self::KillAfterGrace(_) => crate::core::task::OnStopRequest::KillAfterGrace,
+            Self::CooperativeOnly => crate::core::task::OnStopRequest::LeaveToBody,
+        }
+    }
+}
+
 /// What an isolated parent does after it sent the stop of a run whose claim
 /// is lost. The deadline of the run stays a bound. Unlike an operator
 /// cancel, a lost claim always ends in a kill when the run does not end:

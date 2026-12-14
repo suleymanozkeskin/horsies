@@ -48,7 +48,7 @@ use crate::workflow_engine::durable::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, InlineStepConfig,
 };
 use crate::workflow_engine::signals::SignalSendRequest;
-use crate::workflow_engine::start::WorkflowStartItem;
+use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartItem};
 
 /// The name of a queue.
 pub type QueueText = Text<QUEUE_NAME_MAX_BYTES>;
@@ -218,6 +218,7 @@ context_record! {
         when_parent_ends: ChildAtParentEndWire => WhenParentEnds,
         limit_key_text: Option<PlainTextSlot>,
         end_hooks: EndHooks => EndHooks,
+        deadline: Option<StartDeadlineWire> => Deadline,
     }
 }
 
@@ -231,6 +232,9 @@ impl From<ChildCall> for DurableChildRequest {
             when_parent_ends: call.when_parent_ends.into(),
             limit_key_text: call.limit_key_text.map(|text| text.0),
             end_hooks: hook_specs(call.end_hooks),
+            deadline: call
+                .deadline
+                .map_or(WorkflowStartDeadline::OfVersion, Into::into),
         }
     }
 }

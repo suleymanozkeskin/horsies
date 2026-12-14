@@ -80,7 +80,7 @@ impl ErasableXorCodec {
 
 impl ValueCodec for ErasableXorCodec {
     fn encode(&self, plain: &[u8], ctx: &CodecContext) -> Vec<u8> {
-        let salt = self.key_byte ^ ctx.root.as_bytes()[15];
+        let salt = self.key_byte ^ ctx.root.uuid().as_bytes()[15];
         plain.iter().map(|b| b ^ salt).collect()
     }
 
@@ -88,7 +88,7 @@ impl ValueCodec for ErasableXorCodec {
         if self.erased.load(Ordering::SeqCst) {
             return None;
         }
-        let salt = self.key_byte ^ ctx.root.as_bytes()[15];
+        let salt = self.key_byte ^ ctx.root.uuid().as_bytes()[15];
         Some(encoded.iter().map(|b| b ^ salt).collect())
     }
 }
@@ -327,7 +327,10 @@ async fn setup_workflow_class_and_seed_origin_task(
     let encoded_input = encode_stored_bytes(
         None,
         plain_input,
-        &CodecContext::new(CodecRole::Input, wf_run_id),
+        &CodecContext::new(
+            CodecRole::Input,
+            crate::core::value_codec::CodecRoot::workflow_run(wf_run_id),
+        ),
         None,
     )
     .unwrap();

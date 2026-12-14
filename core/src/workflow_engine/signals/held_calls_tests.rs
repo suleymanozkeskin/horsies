@@ -29,7 +29,9 @@ use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::enqueue::DeclaredRunLimit;
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
 use crate::db::{IsolationLevel, TypedStatement};
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands, RelayPassReport};
@@ -83,15 +85,15 @@ async fn held_fixture() -> GraphTestHarness {
 /// One call of the value codec: the hook, the role and the root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CodecCall {
-    Encode(CodecRole, Uuid),
-    Decode(CodecRole, Uuid),
+    Encode(CodecRole, CodecRoot),
+    Decode(CodecRole, CodecRoot),
 }
 
 /// An XOR codec that records every call and answers `None` (a destroyed key)
 /// for the roots it was told to erase.
 struct RecordingCodec {
     calls: Mutex<Vec<CodecCall>>,
-    erased_roots: Mutex<Vec<Uuid>>,
+    erased_roots: Mutex<Vec<CodecRoot>>,
 }
 
 impl RecordingCodec {
@@ -106,7 +108,7 @@ impl RecordingCodec {
         std::mem::take(&mut *self.calls.lock().expect("calls"))
     }
 
-    fn erase(&self, root: Uuid) {
+    fn erase(&self, root: CodecRoot) {
         self.erased_roots.lock().expect("erased").push(root);
     }
 }
@@ -320,6 +322,7 @@ async fn a_held_signal_answers_the_first_answer_of_its_own_request_and_duplicate
         sent(SignalSendAnswer::AlreadyApplied {
             signal_seq,
             delivery: SignalDelivery::Buffered,
+            buffered: Some(1),
             sent: direct_sent,
         })
     );
@@ -499,8 +502,8 @@ async fn the_values_of_held_signals_are_stored_under_the_call_id_and_encoded_aga
     assert_eq!(
         codec.take_calls(),
         vec![
-            CodecCall::Encode(CodecRole::SignalPayload, id),
-            CodecCall::Encode(CodecRole::MatchKeyText, id),
+            CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::HeldCall(id)),
+            CodecCall::Encode(CodecRole::MatchKeyText, CodecRoot::HeldCall(id)),
         ]
     );
     let client = crate::test_support::connect(h.db.url()).await;
@@ -520,10 +523,10 @@ async fn the_values_of_held_signals_are_stored_under_the_call_id_and_encoded_aga
     assert_eq!(
         codec.take_calls(),
         vec![
-            CodecCall::Decode(CodecRole::SignalPayload, id),
-            CodecCall::Decode(CodecRole::MatchKeyText, id),
-            CodecCall::Encode(CodecRole::SignalPayload, run),
-            CodecCall::Encode(CodecRole::MatchKeyText, run),
+            CodecCall::Decode(CodecRole::SignalPayload, CodecRoot::HeldCall(id)),
+            CodecCall::Decode(CodecRole::MatchKeyText, CodecRoot::HeldCall(id)),
+            CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::workflow_run(run)),
+            CodecCall::Encode(CodecRole::MatchKeyText, CodecRoot::workflow_run(run)),
         ]
     );
     let row = client
@@ -534,12 +537,12 @@ async fn the_values_of_held_signals_are_stored_under_the_call_id_and_encoded_aga
         )
         .await
         .expect("signal row");
-    let receiving = CodecContext::new(CodecRole::SignalPayload, run);
+    let receiving = CodecContext::new(CodecRole::SignalPayload, CodecRoot::workflow_run(run));
     let payload: Vec<u8> = row.get(0);
     let plain = decode_stored_bytes(with(&codec), &payload, &receiving).expect("decode");
     assert_eq!(plain, b"\"plain\"".to_vec());
     let match_key: Vec<u8> = row.get(1);
-    let receiving = CodecContext::new(CodecRole::MatchKeyText, run);
+    let receiving = CodecContext::new(CodecRole::MatchKeyText, CodecRoot::workflow_run(run));
     let text = decode_stored_bytes(with(&codec), &match_key, &receiving).expect("decode");
     assert_eq!(text, b"eu".to_vec());
 }
@@ -557,9 +560,9 @@ async fn a_held_signal_or_start_encodes_its_payload_for_the_new_run_or_for_the_o
     assert_eq!(
         codec.take_calls(),
         vec![
-            CodecCall::Encode(CodecRole::SignalPayload, run),
-            CodecCall::Decode(CodecRole::SignalPayload, run),
-            CodecCall::Encode(CodecRole::SignalPayload, run),
+            CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::HeldCall(run)),
+            CodecCall::Decode(CodecRole::SignalPayload, CodecRoot::HeldCall(run)),
+            CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::workflow_run(run)),
         ],
         "the new root run's id is the call id"
     );
@@ -570,9 +573,9 @@ async fn a_held_signal_or_start_encodes_its_payload_for_the_new_run_or_for_the_o
     assert_eq!(
         codec.take_calls(),
         vec![
-            CodecCall::Encode(CodecRole::SignalPayload, id),
-            CodecCall::Decode(CodecRole::SignalPayload, id),
-            CodecCall::Encode(CodecRole::SignalPayload, run),
+            CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::HeldCall(id)),
+            CodecCall::Decode(CodecRole::SignalPayload, CodecRoot::HeldCall(id)),
+            CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::workflow_run(run)),
         ],
         "the open run's tree receives the second signal"
     );
@@ -589,14 +592,14 @@ async fn a_destroyed_codec_key_answers_value_erased_and_a_relay_without_the_code
     let item = keyed_item(&h, "dur.peer", "erased-1");
     let start_call = signal_or_start_call(&item, b"1", SignalDedup::ByRequestId);
     let erased_start = hold_signal_or_start(&h, with(&codec), &start_call).await;
-    codec.erase(erased.command_id);
-    codec.erase(erased_start.command_id);
+    codec.erase(CodecRoot::HeldCall(erased.command_id));
+    codec.erase(CodecRoot::HeldCall(erased_start.command_id));
     assert_eq!(relay(&h, with(&codec)).await.refused, 2);
     for call in [&erased, &erased_start] {
         assert_eq!(
             answer_of(&h, call).await,
             refused(CallRefusedAtApply::ValueErased {
-                root: call.command_id
+                root: CodecRoot::HeldCall(call.command_id)
             })
         );
     }
@@ -989,18 +992,17 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
     );
     let signal_id = calls[2].command_id;
     let calls_seen = codec.take_calls();
-    assert!(calls_seen.contains(&CodecCall::Decode(CodecRole::SignalPayload, signal_id)));
-    assert!(calls_seen.contains(&CodecCall::Encode(CodecRole::SignalPayload, run)));
+    let decoded_held = CodecCall::Decode(CodecRole::SignalPayload, CodecRoot::HeldCall(signal_id));
+    let encoded_run = CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::workflow_run(run));
+    assert!(calls_seen.contains(&decoded_held));
+    assert!(calls_seen.contains(&encoded_run));
     let client = crate::test_support::connect(app_db.url()).await;
     let left: i64 = client
         .query_one("SELECT count(*) FROM horsies_app_outbox", &[])
         .await
         .expect("outbox")
         .get(0);
-    assert_eq!(
-        left, 0,
-        "every outbox row is deleted after its horsies commit"
-    );
+    assert_eq!(left, 0, "every outbox row is deleted after commit");
 }
 
 // ---------------------------------------------------------------------------

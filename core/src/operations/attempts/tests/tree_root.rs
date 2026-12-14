@@ -26,7 +26,7 @@ use crate::broker::published_values::{
 };
 use crate::broker::value_tree_root::{TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN_ROOT_STATEMENT};
 use crate::client::{AttemptHandle, Connected, ConnectedScope, FaultSeam};
-use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::operations::attempts::{
     OutputChunk, OutputSeq, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
     ReadPublishedFromAttempt, WriteOutput,
@@ -42,13 +42,14 @@ struct RootFramedCodec;
 
 impl ValueCodec for RootFramedCodec {
     fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
-        let mut framed = context.root.as_bytes().to_vec();
+        let mut framed = format!("{}|", context.root.to_text()).into_bytes();
         framed.extend_from_slice(data);
         framed
     }
 
     fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
-        match data.strip_prefix(context.root.as_bytes().as_slice()) {
+        let prefix = format!("{}|", context.root.to_text());
+        match data.strip_prefix(prefix.as_bytes()) {
             Some(plain) => Some(plain.to_vec()),
             None => Some(WRONG_ROOT_MARKER.to_vec()),
         }
@@ -57,8 +58,8 @@ impl ValueCodec for RootFramedCodec {
 
 /// The tree root of the attempts of these tests: not the id of their run, so
 /// a write that took the run id as its root is a failed test.
-fn tree_root() -> Uuid {
-    Uuid::from_u128(0x7ee)
+fn tree_root() -> CodecRoot {
+    CodecRoot::task_run(Uuid::from_u128(0x7ee))
 }
 
 /// An attempt of a run in a tree of root [`tree_root`], with the statements
@@ -114,7 +115,10 @@ async fn a_publish_is_encoded_under_the_tree_root_of_the_attempt_and_runs_no_roo
     assert_eq!(root_reads(&capture), 0, "the publish reads no root");
     for (root, expected) in [
         (tree_root(), br#"{"pct":5}"#.to_vec()),
-        (attempt.fence.task_run_id, WRONG_ROOT_MARKER.to_vec()),
+        (
+            CodecRoot::task_run(attempt.fence.task_run_id),
+            WRONG_ROOT_MARKER.to_vec(),
+        ),
     ] {
         let read = read_published_value(
             &attempt.fixture.core,
@@ -159,7 +163,10 @@ async fn an_output_chunk_is_encoded_under_the_tree_root_of_the_attempt_and_runs_
     );
     for (root, expected) in [
         (tree_root(), b"chunk".to_vec()),
-        (attempt.fence.task_run_id, WRONG_ROOT_MARKER.to_vec()),
+        (
+            CodecRoot::task_run(attempt.fence.task_run_id),
+            WRONG_ROOT_MARKER.to_vec(),
+        ),
     ] {
         request.codec_root = Some(root);
         let read = read_output_chunks(
@@ -184,7 +191,7 @@ fn an_attempt_of_a_run_that_is_its_own_root_carries_its_own_id_as_the_root() {
         crate::core::lifecycle::AttemptFence::new(Uuid::from_u128(5), 1, 1, 1).expect("a fence");
     assert_eq!(
         QueuedAttempt::of_own_root(fence).tree_root,
-        Uuid::from_u128(5)
+        CodecRoot::task_run(Uuid::from_u128(5))
     );
 }
 

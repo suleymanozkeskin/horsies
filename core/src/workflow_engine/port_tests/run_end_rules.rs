@@ -53,27 +53,27 @@ async fn a_skipped_node_skips_its_own_dependent_and_an_ended_edge_still_runs() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "bad", GraphTaskNodeSpec::new("t.fail"), vec![]),
-                GraphNodeSpec::task(
-                    1,
-                    "skipped_first",
-                    GraphTaskNodeSpec::new("t.a"),
-                    vec![GraphEdge::succeeded(0)],
-                ),
+                GraphNodeSpec::task(1, "bad", GraphTaskNodeSpec::new("t.fail"), vec![]),
                 GraphNodeSpec::task(
                     2,
-                    "skipped_second",
-                    GraphTaskNodeSpec::new("t.b"),
+                    "skipped_first",
+                    GraphTaskNodeSpec::new("t.a"),
                     vec![GraphEdge::succeeded(1)],
                 ),
                 GraphNodeSpec::task(
                     3,
+                    "skipped_second",
+                    GraphTaskNodeSpec::new("t.b"),
+                    vec![GraphEdge::succeeded(2)],
+                ),
+                GraphNodeSpec::task(
+                    4,
                     "tolerant",
                     GraphTaskNodeSpec::new("t.c"),
-                    vec![GraphEdge::ended(1)],
+                    vec![GraphEdge::ended(2)],
                 ),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(2), GraphEdge::succeeded(3)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(3), GraphEdge::succeeded(4)]),
         })
     });
 
@@ -101,15 +101,15 @@ async fn a_cancel_skips_the_unstarted_nodes_and_sets_the_end_time_of_the_run() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "running", GraphTaskNodeSpec::new("t.slow"), vec![]),
+                GraphNodeSpec::task(1, "running", GraphTaskNodeSpec::new("t.slow"), vec![]),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "unstarted",
                     GraphTaskNodeSpec::new("t.a"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(0), GraphEdge::ended(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1), GraphEdge::ended(2)]),
         })
     });
 
@@ -147,19 +147,19 @@ fn sleep_then_task_graph() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![
             GraphNodeSpec::sleep(
-                0,
+                1,
                 "nap",
                 GraphTimerTarget::after_duration(Duration::from_secs(60)),
                 vec![],
             ),
             GraphNodeSpec::task(
-                1,
+                2,
                 "after_nap",
                 GraphTaskNodeSpec::new("t.a"),
-                vec![GraphEdge::succeeded(0)],
+                vec![GraphEdge::succeeded(1)],
             ),
         ],
-        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
     }
 }
 
@@ -210,15 +210,15 @@ async fn a_signal_wait_resolves_while_the_run_is_paused() {
     h.register_builder("wf.sig", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::signal_wait(0, "approval", approval_wait(3600), vec![]),
+                GraphNodeSpec::signal_wait(1, "approval", approval_wait(3600), vec![]),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "after_approval",
                     GraphTaskNodeSpec::new("t.a"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
 
@@ -274,14 +274,14 @@ async fn a_node_after_a_timed_out_signal_wait_reads_signal_wait_timed_out() {
             .input_bindings
             .push(NodeInputBinding::NodeOutcome {
                 field: "wait".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             });
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::signal_wait(0, "approval", approval_wait(60), vec![]),
-                GraphNodeSpec::task(1, "inspector", inspector, vec![GraphEdge::ended(0)]),
+                GraphNodeSpec::signal_wait(1, "approval", approval_wait(60), vec![]),
+                GraphNodeSpec::task(2, "inspector", inspector, vec![GraphEdge::ended(1)]),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
 
@@ -308,12 +308,12 @@ async fn a_step_parked_at_its_begin_returns_unchanged_at_the_resume() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -357,12 +357,12 @@ async fn a_step_parked_at_its_begin_returns_unchanged_at_the_resume() {
 fn parent_of_one_child(child: &'static str) -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::child(
-            0,
+            1,
             "child_call",
             GraphChildNodeSpec::new(child),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -449,12 +449,12 @@ async fn a_parent_cancel_reaches_a_grandchild_and_every_level_ends_cancelled() {
     h.register_builder("wf.grandchild", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "slow",
                 GraphTaskNodeSpec::new("t.slow"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.child", 1, |_| Ok(parent_of_one_child("wf.grandchild")));
@@ -494,17 +494,17 @@ async fn an_any_of_join_over_child_nodes_completes_at_the_first_success() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::child(0, "fast", GraphChildNodeSpec::new("wf.child"), vec![]),
-                GraphNodeSpec::child(1, "slow", GraphChildNodeSpec::new("wf.child_slow"), vec![]),
+                GraphNodeSpec::child(1, "fast", GraphChildNodeSpec::new("wf.child"), vec![]),
+                GraphNodeSpec::child(2, "slow", GraphChildNodeSpec::new("wf.child_slow"), vec![]),
                 GraphNodeSpec::task(
-                    2,
+                    3,
                     "after_any",
                     GraphTaskNodeSpec::new("t.b"),
-                    vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                    vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
                 )
                 .with_join_rule(GraphJoinRule::AnyOf),
             ],
-            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
         })
     });
 
@@ -540,12 +540,12 @@ async fn an_any_of_join_over_child_nodes_completes_at_the_first_success() {
 fn task_graph(task: &'static str) -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "work",
             GraphTaskNodeSpec::new(task),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -579,10 +579,10 @@ async fn a_child_node_at_a_full_wait_limit_waits_in_line_and_starts_when_a_place
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::child(0, "first", GraphChildNodeSpec::new("wf.lim_child"), vec![]),
-                GraphNodeSpec::child(1, "second", GraphChildNodeSpec::new("wf.lim_child"), vec![]),
+                GraphNodeSpec::child(1, "first", GraphChildNodeSpec::new("wf.lim_child"), vec![]),
+                GraphNodeSpec::child(2, "second", GraphChildNodeSpec::new("wf.lim_child"), vec![]),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
         })
     });
 

@@ -81,7 +81,7 @@ pub(in crate::worker::from_manifest) const STUCK_ONCE_FLOW: &str = "app.flows.st
 
 /// The stored options whose retry policy gives the inline step of
 /// [`INLINE_ABORT_ONCE_FLOW`] two attempts.
-const INLINE_STEP_OPTIONS: &[u8] = br#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
+const INLINE_STEP_OPTIONS: &[u8] = br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
 
 /// The attempts of the queued steps of [`TIMEOUT_ONCE_STEP_FLOW`] and
 /// [`ABORT_ONCE_STEP_FLOW`].

@@ -45,6 +45,9 @@ use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIM
 use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{assemble_step_input, NodeInputBinding};
+use crate::workflow_engine::durable::step_deadline::{
+    resolve_child_deadline, resolve_step_deadline,
+};
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
     GraphTaskNodeSpec,
@@ -93,17 +96,19 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
          SELECT \
              u.id, $1, NULL, u.limit_key_digest, NULL, \
              NULL, NULL, NULL, NULL, NULL, \
-             $2, u.due_at, NULL, u.task_name_id, u.route_id, \
+             $2, u.due_at, u.deadline, u.task_name_id, u.route_id, \
              u.options_id, u.step_seq, NULL, u.run_limit_id, NULL, \
              NULL, u.priority, u.max_attempts, $3, 4::smallint, \
-             NULL, NULL, NULL, 1::smallint, u.input, \
+             NULL, NULL, u.deadline_scope, 1::smallint, u.input, \
              NULL, NULL \
          FROM unnest( \
              $4::uuid[], $5::uuid[], $6::timestamptz[], $7::int4[], $8::int4[], \
-             $9::int4[], $10::int4[], $11::int4[], $12::int2[], $13::int2[], $14::bytea[] \
+             $9::int4[], $10::int4[], $11::int4[], $12::int2[], $13::int2[], $14::bytea[], \
+             $15::timestamptz[], $16::int2[] \
          ) WITH ORDINALITY AS u( \
              id, limit_key_digest, due_at, task_name_id, route_id, \
-             options_id, step_seq, run_limit_id, priority, max_attempts, input, ord \
+             options_id, step_seq, run_limit_id, priority, max_attempts, input, \
+             deadline, deadline_scope, ord \
          ) \
          ORDER BY u.ord \
          RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
@@ -144,6 +149,8 @@ static INSERT_STEP_TASK_RUNS_WITH_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,        // $12 priorities
         ParameterType::Int2Array,        // $13 max_attempts
         ParameterType::ByteaArray,       // $14 inputs
+        ParameterType::TimestamptzArray, // $15 deadlines
+        ParameterType::Int2Array,        // $16 deadline_scopes
     ],
 );
 
@@ -162,16 +169,16 @@ static INSERT_STEP_ATTEMPT_QUEUE_ROWS: TypedStatement = TypedStatement::new(
      SELECT \
          u.task_run_id, $1, u.limit_key_digest, u.due_at, NULL, \
          NULL, NULL, u.parked_at, NULL, u.limit_wait_seq, \
-         NULL, NULL, NULL, u.route_id, NULL, \
+         NULL, NULL, u.deadline, u.route_id, NULL, \
          u.task_name_id, u.run_limit_id, u.priority, u.state, 1::smallint, 0::smallint, \
          4::smallint, 0::smallint, NULL, $2, \
          NULL, NULL \
      FROM unnest( \
          $3::uuid[], $4::uuid[], $5::timestamptz[], $6::timestamptz[], $7::int8[], \
-         $8::int4[], $9::int4[], $10::int4[], $11::int2[], $12::int2[] \
+         $8::int4[], $9::int4[], $10::int4[], $11::int2[], $12::int2[], $13::timestamptz[] \
      ) WITH ORDINALITY AS u( \
          task_run_id, limit_key_digest, due_at, parked_at, limit_wait_seq, \
-         route_id, task_name_id, run_limit_id, priority, state, ord \
+         route_id, task_name_id, run_limit_id, priority, state, deadline, ord \
      ) \
      ORDER BY u.ord",
     &[
@@ -187,6 +194,7 @@ static INSERT_STEP_ATTEMPT_QUEUE_ROWS: TypedStatement = TypedStatement::new(
         ParameterType::Int4Array,        // $10 run_limit_ids
         ParameterType::Int2Array,        // $11 priorities
         ParameterType::Int2Array,        // $12 states (1 or 6)
+        ParameterType::TimestamptzArray, // $13 deadlines
     ],
 );
 
@@ -400,6 +408,7 @@ struct StartedTaskRoot {
     task_run_id: Uuid,
     step_seq: i32,
     placement: Placement,
+    run_due_at: DateTime<Utc>,
     task_name_id: i32,
     route_id: i32,
     options_id: i32,
@@ -407,6 +416,8 @@ struct StartedTaskRoot {
     priority: i16,
     max_attempts: i16,
     input: Vec<u8>,
+    deadline: Option<DateTime<Utc>>,
+    deadline_scope: Option<i16>,
 }
 
 /// A child workflow root that starts: the row values of its run and its first
@@ -416,6 +427,7 @@ struct StartedChildRoot {
     child_run_id: Uuid,
     step_seq: i32,
     placement: Placement,
+    run_due_at: DateTime<Utc>,
     request_digest: Uuid,
     workflow_version_id: i32,
     form: i16,
@@ -622,6 +634,37 @@ async fn refuse_root_in(
     Ok(DispatchStepResult::FailedImmediately)
 }
 
+/// Fails step `step_seq` at once with `DEADLINE_PASSED_BEFORE_ATTEMPT`: its
+/// absolute deadline already passed by the time the step was ready to dispatch.
+async fn fail_deadline_passed_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    run: &mut WorkflowRunLeafRow,
+    steps: &mut BTreeMap<i32, StepRow>,
+    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    step_seq: i32,
+    message: &str,
+) -> Result<DispatchStepResult, BrokerError> {
+    record_immediate_step_failure_in(
+        tx,
+        ctx.log,
+        ctx.outcomes_leaf,
+        ctx.begun.workflow_run_id,
+        ctx.begun.retention_class_id,
+        run,
+        ctx.reg,
+        steps,
+        outcomes,
+        step_seq,
+        BuiltInCode::DeadlinePassedBeforeAttempt.as_str(),
+        message,
+        ctx.db_now,
+        ctx.deadline,
+    )
+    .await?;
+    Ok(DispatchStepResult::FailedImmediately)
+}
+
 /// The limit of a task root, when its task declares one.
 fn limited_task<'a>(
     meta: &'a TaskDispatchMeta,
@@ -696,6 +739,10 @@ pub(super) async fn prepare_task_root_in(
         Ok(input) => input,
         Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     };
+    let Ok(initial_deadline) = resolve_step_deadline(spec.deadline, ctx.db_now) else {
+        let message = "task step deadline passed before dispatch";
+        return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
+    };
     let limited = limited_task(meta, spec, task_run_id);
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
@@ -704,10 +751,16 @@ pub(super) async fn prepare_task_root_in(
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
         }
     };
+    let (run_due_at, (deadline, deadline_scope)) =
+        match resolve_step_deadline(spec.deadline, placement.due_at) {
+            Ok(resolved) => (placement.due_at, resolved.columns()),
+            Err(_) => (ctx.db_now, initial_deadline.columns()),
+        };
     starts.tasks.push(StartedTaskRoot {
         task_run_id,
         step_seq,
         placement,
+        run_due_at,
         task_name_id: meta.task_name_id,
         route_id,
         options_id: meta.options_id,
@@ -715,6 +768,8 @@ pub(super) async fn prepare_task_root_in(
         priority,
         max_attempts: spec.max_attempts,
         input,
+        deadline,
+        deadline_scope,
     });
     if let Some(step) = steps.get_mut(&step_seq) {
         step.state = 3;
@@ -771,7 +826,9 @@ fn started_child_root(
     meta: &ChildVersionDispatchMeta,
     spec: &GraphChildNodeSpec,
     input: Vec<u8>,
+    timing: (DateTime<Utc>, Option<DateTime<Utc>>),
 ) -> StartedChildRoot {
+    let (run_due_at, run_deadline) = timing;
     let priority = spec
         .priority_override
         .unwrap_or(meta.wake_up_priority)
@@ -788,6 +845,7 @@ fn started_child_root(
         child_run_id,
         step_seq,
         placement,
+        run_due_at,
         request_digest: workflow_request_digest(&spec.workflow_name, meta.version, &input, &[]),
         workflow_version_id: meta.workflow_version_id,
         form: meta.form,
@@ -797,12 +855,8 @@ fn started_child_root(
         run_limit_id: meta.run_limit_id,
         route_id: meta.route_id,
         priority,
-        run_deadline: meta.run_deadline.instant_after(placement.due_at),
-        entry_deadline: child_entry_deadline(
-            placement.state.code(),
-            meta.run_deadline,
-            placement.due_at,
-        ),
+        run_deadline,
+        entry_deadline: child_entry_deadline(placement.state.code(), run_deadline),
         input,
     }
 }
@@ -855,6 +909,11 @@ pub(super) async fn prepare_child_root_in(
         Ok(input) => input,
         Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     };
+    let Ok(initial_deadline) = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now)
+    else {
+        let message = "child workflow step deadline passed before dispatch";
+        return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
+    };
     let limited = limited_child(meta, spec, child_run_id);
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
@@ -863,6 +922,10 @@ pub(super) async fn prepare_child_root_in(
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
         }
     };
+    let timing = match resolve_child_deadline(spec.deadline, meta.run_deadline, placement.due_at) {
+        Ok(resolved) => (placement.due_at, resolved),
+        Err(_) => (ctx.db_now, initial_deadline),
+    };
     starts.children.push(started_child_root(
         child_run_id,
         step_seq,
@@ -870,6 +933,7 @@ pub(super) async fn prepare_child_root_in(
         meta,
         spec,
         input,
+        timing,
     ));
     if let Some(step) = steps.get_mut(&step_seq) {
         step.state = 3;
@@ -905,7 +969,7 @@ async fn write_task_roots_in(
     let retention = ctx.begun.retention_class_id;
     let ids: Vec<Uuid> = roots.iter().map(|r| r.task_run_id).collect();
     let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
-    let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
+    let run_due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.run_due_at).collect();
     let task_names: Vec<i32> = roots.iter().map(|r| r.task_name_id).collect();
     let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
     let options: Vec<i32> = roots.iter().map(|r| r.options_id).collect();
@@ -914,6 +978,8 @@ async fn write_task_roots_in(
     let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
     let attempts: Vec<i16> = roots.iter().map(|r| r.max_attempts).collect();
     let inputs: Vec<&[u8]> = roots.iter().map(|r| r.input.as_slice()).collect();
+    let deadlines: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.deadline).collect();
+    let deadline_scopes: Vec<Option<i16>> = roots.iter().map(|r| r.deadline_scope).collect();
     let feed_groups = execute_in(
         tx,
         ctx.log,
@@ -924,7 +990,7 @@ async fn write_task_roots_in(
             .value(&retention)
             .value(&ids)
             .value(&digests)
-            .value(&due_ats)
+            .value(&run_due_ats)
             .value(&task_names)
             .value(&routes)
             .value(&options)
@@ -933,14 +999,35 @@ async fn write_task_roots_in(
             .value(&priorities)
             .value(&attempts)
             .value(&inputs)
+            .value(&deadlines)
+            .value(&deadline_scopes)
             .finish(),
         ctx.deadline,
     )
     .await?;
     expect_rows_written(ROOT_TASK_RUNS_INSERT, feed_groups, 1)?;
+    write_task_entries_in(tx, ctx, roots).await
+}
+
+/// Writes the first attempt queue entries of the task runs of `roots`.
+async fn write_task_entries_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    roots: &[StartedTaskRoot],
+) -> Result<(), BrokerError> {
+    let workflow_run_id = ctx.begun.workflow_run_id;
+    let retention = ctx.begun.retention_class_id;
+    let ids: Vec<Uuid> = roots.iter().map(|r| r.task_run_id).collect();
+    let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
+    let entry_due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
     let parked: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.placement.parked_at).collect();
     let wait_seqs: Vec<Option<i64>> = roots.iter().map(|r| r.placement.limit_wait_seq).collect();
+    let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
+    let task_names: Vec<i32> = roots.iter().map(|r| r.task_name_id).collect();
+    let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
+    let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
     let states: Vec<i16> = roots.iter().map(|r| r.placement.state.code()).collect();
+    let deadlines: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.deadline).collect();
     let entries = execute_in(
         tx,
         ctx.log,
@@ -950,7 +1037,7 @@ async fn write_task_roots_in(
             .value(&retention)
             .value(&ids)
             .value(&digests)
-            .value(&due_ats)
+            .value(&entry_due_ats)
             .value(&parked)
             .value(&wait_seqs)
             .value(&routes)
@@ -958,6 +1045,7 @@ async fn write_task_roots_in(
             .value(&limits)
             .value(&priorities)
             .value(&states)
+            .value(&deadlines)
             .finish(),
         ctx.deadline,
     )
@@ -977,7 +1065,7 @@ async fn write_child_roots_in(
     let retention = ctx.begun.retention_class_id;
     let ids: Vec<Uuid> = roots.iter().map(|r| r.child_run_id).collect();
     let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
-    let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
+    let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.run_due_at).collect();
     let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
     let requests: Vec<Uuid> = roots.iter().map(|r| r.request_digest).collect();
     let versions: Vec<i32> = roots.iter().map(|r| r.workflow_version_id).collect();

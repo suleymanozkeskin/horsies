@@ -543,12 +543,12 @@ async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 GraphTaskNodeSpec::new("t.echo"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let wf_live = h.start_graph("wf.main", 1, b"{}").await;
@@ -603,12 +603,12 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 GraphTaskNodeSpec::new("t.echo"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let handler = handler_on(h.db.url());

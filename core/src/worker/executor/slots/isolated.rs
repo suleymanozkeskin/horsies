@@ -304,6 +304,10 @@ enum RunWait {
     Answer(FirstAnswer),
     /// A stop was routed to the run for this cause, and the slot took it.
     StopRequested(StopCause),
+    /// The worker began draining while this run is in flight; notify the child
+    /// once with `CancelRunCause::WorkerDraining` and keep waiting for its
+    /// normal result until the drain deadline.
+    WorkerDraining,
 }
 
 /// Whether the slot watches for a stop of the run (an operator cancel, or
@@ -765,11 +769,8 @@ fn after_task(shared: &PoolShared, tasks_done: u64, rss: RssReading) -> AfterTas
         TaskLimit::After(limit) => tasks_done >= limit.get(),
     };
     let memory_reached = match (shared.config.memory_per_child, rss) {
-        (MemoryLimit::AtMb(limit), RssReading::Mb(rss)) => {
-            // The limit is a whole number of MiB; the RSS a finite number.
-            rss.get() >= limit.get() as f64
-        }
-        (MemoryLimit::Off, _) | (MemoryLimit::AtMb(_), RssReading::Unreadable) => false,
+        (MemoryLimit::AtBytes(limit), RssReading::Mb(rss)) => rss.bytes() >= limit.get() as f64,
+        (MemoryLimit::Off, _) | (MemoryLimit::AtBytes(_), RssReading::Unreadable) => false,
     };
     match (count_reached, memory_reached) {
         (true, _) => AfterTask::Recycle(ReplaceReason::TaskCount),
@@ -846,6 +847,7 @@ async fn first_answer_or_cancel(
     channel: &mut ChildChannel,
     until: Option<Instant>,
     watch: CancelWatch<'_>,
+    draining_notified: bool,
 ) -> RunWait {
     let (bell, held) = match watch {
         CancelWatch::Watching(bell, held) => (bell, held),
@@ -859,6 +861,9 @@ async fn first_answer_or_cancel(
             wait = channel.await_frame(bound) => return RunWait::Answer(FirstAnswer::Wait(wait)),
             () = shared.board.drain_deadline.cancelled() => {
                 return RunWait::Answer(FirstAnswer::DrainDeadline)
+            }
+            () = shared.board.stop.cancelled(), if !draining_notified => {
+                return RunWait::WorkerDraining
             }
             () = bell.rung() => held.take_stop(),
         };
@@ -964,7 +969,7 @@ async fn run_one(
             claim_generation: frame.claim_generation,
             worker_id: frame.worker_id,
             attempt: frame.attempt,
-            tree_root: frame.tree_root,
+            tree_root: frame.codec_root(),
         },
     );
     answer.child_took_it(channel.pid());
@@ -1082,8 +1087,10 @@ async fn first_answer_of_sent_run(
 ) -> SentRunWait {
     let until = timeout.map(|timeout| Instant::now() + Duration::from_millis(timeout.get()));
     let mut clock = RunClock::Deadline { until };
+    let mut draining_notified = false;
     loop {
-        match first_answer_or_cancel(shared, channel, clock.until(), watch).await {
+        match first_answer_or_cancel(shared, channel, clock.until(), watch, draining_notified).await
+        {
             RunWait::Answer(FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(
                 end_path,
             )))) if end_path.task_id == task_id => {
@@ -1104,6 +1111,15 @@ async fn first_answer_of_sent_run(
                     cause,
                     until: clock.until(),
                 }
+            }
+            RunWait::WorkerDraining => {
+                draining_notified = true;
+                let _ = channel
+                    .send(&ParentFrame::CancelRun {
+                        target: CancelTarget::Isolated { task_id },
+                        cause: CancelRunCause::WorkerDraining,
+                    })
+                    .await;
             }
         }
     }

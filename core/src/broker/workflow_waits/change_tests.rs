@@ -667,8 +667,8 @@ async fn a_published_value_wait_answers_the_publish_of_the_first_node_of_a_graph
         let mut node = GraphTaskNodeSpec::new("t.a");
         node.publish_as = Some("status".to_owned());
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(0, "a", node, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::task(1, "a", node, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let run = h.start_graph("wf.pub", 1, b"{}").await;

@@ -27,39 +27,39 @@ async fn step_and_shape_reads_cover_unbuilt_built_succeeded_failed_skipped_and_c
     h.register_builder("wf.child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "leaf",
                 GraphTaskNodeSpec::new("t.b"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "ok_task", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "bad_task", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(1, "ok_task", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "bad_task", GraphTaskNodeSpec::new("t.fail"), vec![]),
                 GraphNodeSpec::task(
-                    2,
+                    3,
                     "skipped_task",
                     GraphTaskNodeSpec::new("t.a"),
-                    vec![GraphEdge::succeeded(1)],
+                    vec![GraphEdge::succeeded(2)],
                 ),
                 GraphNodeSpec::child(
-                    3,
+                    4,
                     "sub_call",
                     GraphChildNodeSpec::new("wf.child"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
             end: GraphEndRule::all_of(
-                Some(3),
+                Some(4),
                 vec![
-                    GraphEdge::succeeded(3),
-                    GraphEdge::ended(1),
+                    GraphEdge::succeeded(4),
                     GraphEdge::ended(2),
+                    GraphEdge::ended(3),
                 ],
             ),
         })
@@ -167,7 +167,7 @@ async fn step_and_shape_reads_cover_unbuilt_built_succeeded_failed_skipped_and_c
     assert_eq!(child_detail.run.state, WorkflowRunState::Completed);
     assert_eq!(child_detail.run.root_workflow_run_id, run_id);
     assert_eq!(child_detail.run.parent_workflow_run_id, Some(run_id));
-    assert_eq!(child_detail.run.parent_step_seq, Some(3));
+    assert_eq!(child_detail.run.parent_step_seq, Some(4));
 
     let child_step = match h
         .read_step(child_id, &StepSelector::ByNodeId("leaf".to_owned()), None)

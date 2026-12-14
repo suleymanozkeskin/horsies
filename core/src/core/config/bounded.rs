@@ -3,7 +3,7 @@
 //! The config parser builds each bounded value, so a value outside its
 //! bounds never exists past the parse. A refused value names its bounds.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 
@@ -87,6 +87,89 @@ impl<'de, const MIN: u32, const MAX: u32> Deserialize<'de> for BoundedU32<MIN, M
         D: Deserializer<'de>,
     {
         let value = u32::deserialize(deserializer)?;
+        Self::try_from(value).map_err(D::Error::custom)
+    }
+}
+
+/// A 64-bit whole number from `MIN` to `MAX`, both included. Only
+/// [`TryFrom<u64>`] and [`BoundedU64::from_constant`] build one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BoundedU64<const MIN: u64, const MAX: u64>(u64);
+
+/// A 64-bit number outside the bounds of its [`BoundedU64`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{value} is outside {min}..={max}")]
+pub struct OutOfBoundsU64 {
+    pub value: u64,
+    pub min: u64,
+    pub max: u64,
+}
+
+impl<const MIN: u64, const MAX: u64> BoundedU64<MIN, MAX> {
+    /// The smallest value, `MIN`.
+    pub const SMALLEST: Self = Self::from_constant(MIN);
+    /// The largest value, `MAX`.
+    pub const LARGEST: Self = Self::from_constant(MAX);
+
+    /// A constant value. Use it only in a `const` item: a value outside the
+    /// bounds then fails the build. Called at run time, it panics instead.
+    pub const fn from_constant(value: u64) -> Self {
+        assert!(
+            MIN <= value && value <= MAX,
+            "a bounded constant is outside its bounds"
+        );
+        Self(value)
+    }
+
+    /// The number.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl<const MIN: u64, const MAX: u64> TryFrom<u64> for BoundedU64<MIN, MAX> {
+    type Error = OutOfBoundsU64;
+
+    fn try_from(value: u64) -> Result<Self, OutOfBoundsU64> {
+        match (MIN..=MAX).contains(&value) {
+            true => Ok(Self(value)),
+            false => Err(OutOfBoundsU64 {
+                value,
+                min: MIN,
+                max: MAX,
+            }),
+        }
+    }
+}
+
+impl<const MIN: u64, const MAX: u64> From<BoundedU64<MIN, MAX>> for u64 {
+    fn from(bounded: BoundedU64<MIN, MAX>) -> Self {
+        bounded.0
+    }
+}
+
+/// A count whose smallest value is 1 is never 0.
+impl<const MAX: u64> From<BoundedU64<1, MAX>> for NonZeroU64 {
+    fn from(bounded: BoundedU64<1, MAX>) -> Self {
+        NonZeroU64::MIN.saturating_add(bounded.0 - 1)
+    }
+}
+
+impl<const MIN: u64, const MAX: u64> Serialize for BoundedU64<MIN, MAX> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u64(self.0)
+    }
+}
+
+impl<'de, const MIN: u64, const MAX: u64> Deserialize<'de> for BoundedU64<MIN, MAX> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = u64::deserialize(deserializer)?;
         Self::try_from(value).map_err(D::Error::custom)
     }
 }

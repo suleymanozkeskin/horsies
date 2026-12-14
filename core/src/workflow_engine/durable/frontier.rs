@@ -55,8 +55,8 @@ use crate::core::history::identity::keys::{
 };
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
-    RECORDED_VALUE_MAXIMUM,
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, RECORDED_VALUE_MAXIMUM,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -94,7 +94,9 @@ use crate::workflow_engine::durable::replay::{
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
-use crate::workflow_engine::durable::step_deadline::resolve_step_deadline;
+use crate::workflow_engine::durable::step_deadline::{
+    resolve_child_deadline, resolve_step_deadline,
+};
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
@@ -131,6 +133,7 @@ use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
+use crate::workflow_engine::start::WorkflowStartDeadline;
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
@@ -790,6 +793,10 @@ pub struct DurableChildRequest {
     /// The step's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets), written
     /// as target ids with the step row.
     pub end_hooks: Vec<HookTargetSpec>,
+    /// The run deadline override of the child workflow run, resolved at its due
+    /// time; `WorkflowStartDeadline::OfVersion` takes the child version's run
+    /// deadline. Not part of the call's identity.
+    pub deadline: WorkflowStartDeadline,
 }
 
 impl DurableChildRequest {
@@ -802,6 +809,7 @@ impl DurableChildRequest {
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_text: None,
             end_hooks: Vec::new(),
+            deadline: WorkflowStartDeadline::OfVersion,
         }
     }
 }
@@ -1242,7 +1250,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
@@ -1830,7 +1838,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
@@ -2136,6 +2144,9 @@ impl DurableContext {
             )
             .await?;
 
+            let resolved_deadline = resolve_child_deadline(req.deadline, run_deadline, due_at)
+                .map_err(DurableBodyError::InvalidCall)?;
+
             let _ = execute_in(
                 &mut tx,
                 self.log,
@@ -2158,7 +2169,7 @@ impl DurableContext {
                     .value(&child_build_stage)
                     .value(&self.begun.retention_class_id)
                     .value(&encoded_input)
-                    .value(&run_deadline.instant_after(due_at))
+                    .value(&resolved_deadline)
                     .finish(),
                 deadline,
             )
@@ -2179,7 +2190,7 @@ impl DurableContext {
                     .value(&priority)
                     .value(&queue_state)
                     .value(&self.begun.retention_class_id)
-                    .value(&child_entry_deadline(queue_state, run_deadline, due_at))
+                    .value(&child_entry_deadline(queue_state, resolved_deadline))
                     .finish(),
                 deadline,
             )
@@ -4329,7 +4340,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             plain_bytes,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::RecordedValue,
             },
             Some(max_bytes),
@@ -5502,7 +5513,7 @@ fn result_exceeds_limit(ctx: &DurableContext, plain_output: &[u8]) -> bool {
             Some(ctx.codec.as_ref()),
             plain_output,
             &CodecContext {
-                root: ctx.root_workflow_run_id,
+                root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                 role: CodecRole::Output,
             },
             Some(ctx.stored_value_limit),
@@ -5538,7 +5549,7 @@ async fn settle_durable_terminal_return(
                     Some(ctx.codec.as_ref()),
                     plain,
                     &CodecContext {
-                        root: ctx.root_workflow_run_id,
+                        root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                         role: CodecRole::Output,
                     },
                     Some(ctx.stored_value_limit),
@@ -5562,7 +5573,7 @@ async fn settle_durable_terminal_return(
                 Some(ctx.codec.as_ref()),
                 plain,
                 &CodecContext {
-                    root: ctx.root_workflow_run_id,
+                    root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                     role: CodecRole::ErrorData,
                 },
                 Some(ctx.stored_value_limit),

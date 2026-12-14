@@ -12,7 +12,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind};
+use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, EndedBy};
 use crate::core::history::reads::detail::{
     DecodedValue, TaskAttemptEntryStatus, TaskRunAttemptEntry,
 };
@@ -32,7 +32,7 @@ pub struct PublicTaskAttempt {
     pub began_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
     pub retry_due_at: Option<DateTime<Utc>>,
-    pub ended_by: Option<AttemptEndedBy>,
+    pub ended_by: Option<EndedBy>,
     /// The built-in code of the seat end of the attempt. A body that ended, and
     /// a stop that the body saw, have none.
     pub ended_how: Option<BuiltInCode>,
@@ -62,7 +62,7 @@ impl From<&TaskRunAttemptEntry> for PublicTaskAttempt {
             began_at: entry.began_at,
             ended_at: entry.ended_at,
             retry_due_at: entry.retry_due_at,
-            ended_by: entry.ended_by,
+            ended_by: entry.ended_by.map(AttemptEndedBy::ended_by),
             ended_how: entry
                 .ended_how
                 .and_then(crate::catalog::SeatEndCode::attempt_built_in_code),

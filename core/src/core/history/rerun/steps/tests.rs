@@ -201,7 +201,7 @@ fn an_idempotency_key_of_no_bytes_or_over_its_bound_is_refused_with_its_length()
     for length in [0, KEY_TEXT_PLAIN_MAXIMUM + 1] {
         let once = SendOnce {
             key: "k".repeat(length),
-            keep_secs: None,
+            keep_micros: None,
         };
         match prepared_with(b"{}", Some(once)) {
             Err(TaskRerunError::Validation(SendValidationError::InvalidKey { actual_bytes })) => {
@@ -213,7 +213,7 @@ fn an_idempotency_key_of_no_bytes_or_over_its_bound_is_refused_with_its_length()
 
     let at_the_bound = SendOnce {
         key: "k".repeat(KEY_TEXT_PLAIN_MAXIMUM),
-        keep_secs: None,
+        keep_micros: None,
     };
     let prepared = prepared_with(b"{}", Some(at_the_bound)).expect("a key at the bound");
     assert!(prepared.send.once.is_some());
@@ -224,14 +224,14 @@ fn an_idempotency_key_of_no_bytes_or_over_its_bound_is_refused_with_its_length()
 /// request digest (`1e-06` and `0.000001` are two requests).
 #[test]
 fn the_input_bytes_of_a_rerun_keep_their_exponent_spelling_and_drive_the_digest() {
-    use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole};
+    use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, CodecRoot};
 
     let spelled = br#"{"v":1e-06,"nested":[1e+20,0.0001,-0.0]}"#;
     let plain = br#"{"v":0.000001,"nested":[100000000000000000000,0.0001,-0.0]}"#;
     let from_spelled = prepared_with(spelled, None).expect("a rerun of the spelled input");
     let from_plain = prepared_with(plain, None).expect("a rerun of the plain input");
 
-    let root = from_spelled.lineage.rerun_root_task_run_id;
+    let root = CodecRoot::task_run(from_spelled.lineage.rerun_root_task_run_id);
     let context = CodecContext::new(CodecRole::Input, root);
     let stored = decode_stored_bytes(None, &from_spelled.send.encoded_input, &context)
         .expect("the input decodes under the root of the rerun tree");

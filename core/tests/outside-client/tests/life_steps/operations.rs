@@ -11,8 +11,8 @@ use horsies_core::operations::commands::queues::{
 };
 use horsies_core::operations::commands::types::OperatorReason;
 use horsies_core::operations::reads::{
-    DecodedValue, ExpectedDefinition, ReadTaskState, TaskWaitAnswer, WaitTaskRun, WaitWorkflowRun,
-    WorkflowWaitAnswer,
+    DecodedValue, ExpectedDefinition, PublicWorkflowRunEnd, ReadTaskState, TaskWaitAnswer,
+    WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
 };
 use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask};
 use horsies_core::operations::sends::workflow_start::{StartWorkflow, StartWorkflowItemOutcome};
@@ -305,10 +305,13 @@ pub(super) async fn wait_completed(
         .await
         .map_err(refused)?;
     match client.run(wait, ASYNC).await.map_err(refused)? {
-        WorkflowWaitAnswer::Ended(state) if state.run.end_kind == Some(RunEndKind::Completed) => {
-            decoded("a workflow wait", state.result_or_error)
-        }
-        other @ (WorkflowWaitAnswer::Ended(_) | WorkflowWaitAnswer::TimedOut { .. }) => {
+        WorkflowWaitAnswer::Ended(state) => match state.end {
+            Some(PublicWorkflowRunEnd::Completed { value, .. }) => {
+                decoded("a workflow wait", value)
+            }
+            _ => Err(LifeFailure::unexpected("a workflow wait", &state)),
+        },
+        other @ WorkflowWaitAnswer::TimedOut { .. } => {
             Err(LifeFailure::unexpected("a workflow wait", &other))
         }
     }

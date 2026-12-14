@@ -128,7 +128,7 @@ const TASK: &str = "0190f5a2-7b1c-7d3e-8f00-0000000000bb";
 fn claimed(execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
-        tree_root: Uuid::parse_str(TASK).unwrap(),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::parse_str(TASK).unwrap()),
         operation_chain_root: Uuid::parse_str(TASK).unwrap(),
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.shared".to_owned(),
@@ -311,7 +311,7 @@ async fn run_one(
             init: init_frame(kind),
             worker_id: 1,
             pending_limit: NonZeroUsize::new(4).unwrap(),
-            tasks_per_seat: TaskLimit::Off,
+            tasks_per_child: TaskLimit::Off,
             memory_per_child: MemoryLimit::Off,
             child_cpus: ChildCpus::Inherited,
             kill_wait: CHILD_KILL_WAIT,
@@ -515,7 +515,7 @@ async fn the_free_seats_of_an_open_child_less_the_submitted_tasks() {
             init: init_frame(kind),
             worker_id: 1,
             pending_limit: NonZeroUsize::new(4).unwrap(),
-            tasks_per_seat: TaskLimit::Off,
+            tasks_per_child: TaskLimit::Off,
             memory_per_child: MemoryLimit::Off,
             child_cpus: ChildCpus::Inherited,
             kill_wait: CHILD_KILL_WAIT,

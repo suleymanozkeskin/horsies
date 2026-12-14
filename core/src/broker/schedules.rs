@@ -1661,22 +1661,22 @@ fn validate_operator_command_fields(
     Ok(())
 }
 
-struct PreparedScheduleDef {
-    name: String,
-    pattern: SchedulePattern,
-    pattern_text: String,
-    timezone: String,
-    target: ScheduleTarget,
-    deadline_after_us: Option<i64>,
-    priority: Option<i16>,
-    retention_class_id: i16,
-    catch_up: i32,
-    request_digest: Uuid,
-    encoded_input: Vec<u8>,
-    config_hash: [u8; 32],
+pub(crate) struct PreparedScheduleDef {
+    pub(crate) name: String,
+    pub(crate) pattern: SchedulePattern,
+    pub(crate) pattern_text: String,
+    pub(crate) timezone: String,
+    pub(crate) target: ScheduleTarget,
+    pub(crate) deadline_after_us: Option<i64>,
+    pub(crate) priority: Option<i16>,
+    pub(crate) retention_class_id: i16,
+    pub(crate) catch_up: i32,
+    pub(crate) request_digest: Uuid,
+    pub(crate) encoded_input: Vec<u8>,
+    pub(crate) config_hash: [u8; 32],
 }
 
-fn prepare_schedule_definition(
+pub(crate) fn prepare_schedule_definition(
     name: &str,
     pattern: &SchedulePattern,
     timezone: &str,

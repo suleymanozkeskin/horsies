@@ -126,6 +126,10 @@ fn step_value_present(record: &WorkflowStepRecord) -> Result<(), Failure> {
             payload: Some(payload),
             ..
         }) => plain_of(payload.clone()).map(drop),
+        Some(WorkflowStepOutcomeRead::EndJoinNotMetErased(erased)) => Err(Failure::refused(
+            RefusalKind::ValueErased,
+            &erased.to_string(),
+        )),
         Some(WorkflowStepOutcomeRead::Failed { data: None, .. })
         | Some(WorkflowStepOutcomeRead::SignalConsumed { payload: None, .. })
         | Some(

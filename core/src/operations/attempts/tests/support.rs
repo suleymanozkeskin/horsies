@@ -27,7 +27,7 @@ use crate::client::{
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::{CodecContext, NoValueCodec, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRoot, NoValueCodec, ValueCodec};
 use crate::operations::attempts::{AttemptRun, RetentionClassId};
 use crate::operations::{sealed, CallName, CallOrigin, InlineStepFence, OperationFuture};
 use crate::refusal::{CoreComponent, DefectSubject, HorsiesDefect, TaskRunId, WorkflowRunId};
@@ -38,7 +38,7 @@ use crate::workflow_engine::quarantine::WakeUpFence;
 /// A value codec that flips every byte with `key`; the root `erased_root` reads as erased.
 pub(super) struct XorCodec {
     pub(super) key: u8,
-    pub(super) erased_root: Option<Uuid>,
+    pub(super) erased_root: Option<CodecRoot>,
 }
 
 impl ValueCodec for XorCodec {

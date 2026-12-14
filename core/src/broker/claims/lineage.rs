@@ -137,7 +137,7 @@ pub(super) fn read_lineage(
     };
     let origin = facts.origin()?;
     let pending = match code {
-        1 | 2 | 7 => PendingRoot::Known(RootOrigin::Known(origin.clone())),
+        1 | 2 | 7 | 8 => PendingRoot::Known(RootOrigin::Known(origin.clone())),
         3 => PendingRoot::ChainRoot {
             root: rerun_of.ok_or_else(|| missing_fact(task_run_id, code, "rerun source"))?,
         },
@@ -253,6 +253,12 @@ impl TaskOriginFacts<'_> {
                 )),
                 step: Some(self.sent_by_step.ok_or_else(|| missing("sender step"))?),
             }),
+            8 => Ok(AttemptOrigin::SentByRun {
+                run: RunId::Task(TaskRunId::new(
+                    self.sent_by.ok_or_else(|| missing("sender task run"))?,
+                )),
+                step: None,
+            }),
             other => Err(BrokerError::HistoryReadContract(format!(
                 "task run {id} has origin {other}, outside its CHECK"
             ))),
@@ -272,8 +278,8 @@ fn attempt_origin_of(origin: WorkflowRunOrigin) -> AttemptOrigin {
             fire_time,
         },
         WorkflowRunOrigin::SentByRun { run, step } => AttemptOrigin::SentByRun {
-            run: RunId::Workflow(WorkflowRunId::new(run)),
-            step: Some(step),
+            run,
+            step: step.and_then(|s| i32::try_from(s).ok()),
         },
         WorkflowRunOrigin::RerunOf { source } => AttemptOrigin::RerunOf {
             source: RunId::Workflow(WorkflowRunId::new(source)),
@@ -630,9 +636,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_row_that_lacks_a_fact_of_its_origin_or_has_a_code_outside_one_to_seven_is_refused() {
-        for (code, broken) in [
+    fn missing_origin_cases() -> [(i16, TaskOriginFacts<'static>); 11] {
+        [
             (
                 2,
                 TaskOriginFacts {
@@ -689,9 +694,21 @@ mod tests {
                     ..facts(7)
                 },
             ),
+            (
+                8,
+                TaskOriginFacts {
+                    sent_by: None,
+                    ..facts(8)
+                },
+            ),
             (0, facts(0)),
-            (8, facts(8)),
-        ] {
+            (9, facts(9)),
+        ]
+    }
+
+    #[test]
+    fn a_row_that_lacks_a_fact_of_its_origin_or_has_a_code_outside_one_to_eight_is_refused() {
+        for (code, broken) in missing_origin_cases() {
             let refused = broken.origin();
             assert!(
                 matches!(&refused, Err(BrokerError::HistoryReadContract(text)) if text.contains(&format!("origin {code}"))),
@@ -705,7 +722,10 @@ mod tests {
         use crate::workflow_engine::durable::{HookSubject, WorkflowRunOrigin};
         let run = Uuid::from_u128(9);
         assert_eq!(
-            attempt_origin_of(WorkflowRunOrigin::SentByRun { run, step: 2 }),
+            attempt_origin_of(WorkflowRunOrigin::SentByRun {
+                run: workflow(9),
+                step: Some(2),
+            }),
             AttemptOrigin::SentByRun {
                 run: workflow(9),
                 step: Some(2)

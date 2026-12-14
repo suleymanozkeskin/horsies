@@ -11,6 +11,7 @@ use CancelCause
 use ChildProcessExitKind
 use DeadlineCause
 use DeployCode
+use EndedBy
 use EndingTaskPolicy
 use GraphBuildStage
 use InvalidCallCode

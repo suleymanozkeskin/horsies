@@ -73,7 +73,7 @@ use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::SqlStateOf;
 use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
@@ -704,7 +704,7 @@ async fn prepare_step(
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
     let input_context = CodecContext {
-        root: req.root_workflow_run_id,
+        root: CodecRoot::workflow_run(req.root_workflow_run_id),
         role: CodecRole::Input,
     };
     let encoded_input = encode_stored_bytes(
@@ -1430,7 +1430,7 @@ async fn end_returned(
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
     let context = CodecContext {
-        root: call.req.root_workflow_run_id,
+        root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
         role: CodecRole::Output,
     };
     let limit = Some(call.req.config.stored_value_limit);
@@ -1581,7 +1581,7 @@ fn stored_error_data(
         return Ok(None);
     };
     let context = CodecContext {
-        root: call.req.root_workflow_run_id,
+        root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
         role: CodecRole::ErrorData,
     };
     let limit = Some(call.req.config.stored_value_limit);

@@ -32,7 +32,7 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, uuid7_birth_at};
-use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole};
+use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole, CodecRoot};
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
@@ -683,7 +683,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             plain_value,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::Reply,
             },
             Some(self.stored_value_limit),

@@ -49,12 +49,12 @@ fn durable_body() -> Arc<dyn DurableBody> {
 fn one_node_blueprint() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only".to_owned(),
             GraphTaskNodeSpec::new("t.a"),
             vec![],
         )],
-        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -227,8 +227,8 @@ fn build_context() -> GraphBuildContext {
         parent_workflow_run_id: None,
         workflow_name: "wf.g".to_owned(),
         version: 1,
-        origin: crate::catalog::WorkflowOrigin::CallerStart,
-        root_origin: crate::catalog::WorkflowOrigin::CallerStart,
+        origin: WorkflowRunOrigin::SentByCaller,
+        root_origin: WorkflowRunOrigin::SentByCaller,
         depth: 0,
         plain_input: Some(b"{}".to_vec()),
         stored_input: vec![0, b'{', b'}'],

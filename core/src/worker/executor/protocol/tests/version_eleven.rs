@@ -95,13 +95,15 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
 }
 
 #[test]
-fn cancel_run_round_trips_all_five_causes() {
+fn cancel_run_round_trips_all_seven_causes() {
     for cause in [
         CancelRunCause::Operator,
         CancelRunCause::WorkflowEnding,
         CancelRunCause::WorkflowStopSteps,
         CancelRunCause::RunCancel,
         CancelRunCause::ClaimLost,
+        CancelRunCause::WakeUpTimeLimit,
+        CancelRunCause::WorkerDraining,
     ] {
         let frame = ParentFrame::CancelRun {
             target: CancelTarget::Isolated {
@@ -140,7 +142,7 @@ fn v10_init_is_protocol_mismatch_and_invalid_origin_or_generation_is_rejected() 
         "retention_class_id": 1,
         "tree_root": "00000000-0000-0000-0000-000000007007",
         "operation_chain_root": "00000000-0000-0000-0000-000000007007",
-        "origin": 8,
+        "origin": 9,
         "work": {"kind": "run"},
         "trace": {"kind": "no_carrier"},
         "run_lease": {"kind": "not_enforced"},

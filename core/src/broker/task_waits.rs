@@ -35,7 +35,7 @@ use crate::core::history::reads::{
     TaskAbsenceReason, TaskEndRead, TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome,
     TaskRunEndRecord,
 };
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::{CorePool, PayloadFilter, WakeEvent, WakeSubscription};
 
 /// Default bounded internal repoll slice while awaiting a listener wake.
@@ -52,8 +52,8 @@ pub struct TaskWaitOptions {
     pub timeout: Option<Duration>,
     /// Optional known `retention_class_id` for O(1) single-leaf point probes.
     pub known_retention_class_id: Option<i16>,
-    /// Optional explicit [`ValueCodec`] root UUID override.
-    pub codec_root_override: Option<Uuid>,
+    /// Optional explicit [`ValueCodec`] root override.
+    pub codec_root_override: Option<CodecRoot>,
     /// Bounded internal repoll interval used alongside `ProcessListener` wakes
     /// (and as the sole cadence when no listener is available).
     pub repoll_slice: Duration,
@@ -95,7 +95,7 @@ impl TaskWaitOptions {
         self
     }
 
-    pub fn with_codec_root(mut self, codec_root: Uuid) -> Self {
+    pub fn with_codec_root(mut self, codec_root: CodecRoot) -> Self {
         self.codec_root_override = Some(codec_root);
         self
     }

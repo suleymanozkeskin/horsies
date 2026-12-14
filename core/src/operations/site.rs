@@ -10,12 +10,14 @@
     clippy::unused_result_ok
 )]
 
+use uuid::Uuid;
+
 use crate::broker::repeat::TextFormKind;
 use crate::core::lifecycle::AttemptFence;
+use crate::core::value_codec::CodecRoot;
 use crate::operations::CallName;
 use crate::refusal::ids::{BoundedRunIds, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::WakeUpFence;
-use uuid::Uuid;
 
 /// The fence of an inline step of a workflow wake-up: the fence of the wake-up
 /// that runs the step and the two runs that the step names.
@@ -35,7 +37,7 @@ pub struct InlineStepFence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueuedAttempt {
     pub fence: AttemptFence,
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
 }
 
 impl QueuedAttempt {
@@ -44,7 +46,7 @@ impl QueuedAttempt {
     pub fn of_own_root(fence: AttemptFence) -> Self {
         Self {
             fence,
-            tree_root: fence.task_run_id,
+            tree_root: CodecRoot::task_run(fence.task_run_id),
         }
     }
 }

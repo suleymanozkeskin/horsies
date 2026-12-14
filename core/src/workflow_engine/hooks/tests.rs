@@ -156,8 +156,8 @@ pub(super) fn limit(name: &str, when_full: RunLimitWhenFull) -> RunLimitDeclarat
 
 pub(super) fn one_task_graph(node: GraphTaskNodeSpec) -> GraphBlueprint {
     GraphBlueprint {
-        nodes: vec![GraphNodeSpec::task(0, "only", node, vec![])],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        nodes: vec![GraphNodeSpec::task(1, "only", node, vec![])],
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -350,7 +350,7 @@ async fn a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_ste
         Ok(one_task_graph(node))
     });
     let run = h.start_graph("wf.plain", 1, b"{}").await;
-    let step = EndHooksSubject::Step(StepSelector::BySeq(0));
+    let step = EndHooksSubject::Step(StepSelector::BySeq(1));
     assert_eq!(
         read(&h, run, step.clone()).await,
         EndHooksRead::GraphNotBuiltYet
@@ -369,11 +369,11 @@ async fn a_graph_step_end_starts_its_step_hooks_once_and_end_hooks_reads_the_ste
     assert_eq!(tasks.len(), 1);
     assert_eq!(
         (tasks[0].0, tasks[0].1, tasks[0].2, tasks[0].3),
-        (5, Some(0), 1, None)
+        (5, Some(1), 1, None)
     );
     assert_eq!(
         hook_workflow_runs(&h, run).await,
-        vec![(1, run, Some(0), 2)]
+        vec![(1, run, Some(1), 2)]
     );
     let EndHooksRead::Started(runs) = read(&h, run, step).await else {
         panic!("the step ended");
@@ -687,8 +687,8 @@ async fn a_step_hook_whose_task_a_later_deploy_made_a_database_step_task_starts_
         hook_task_runs(&h, run).await.is_empty(),
         "the hook starts nothing"
     );
-    assert_eq!(not_started_events(&h, run).await, vec![(Some(0), 3, 1)]);
-    let step = EndHooksSubject::Step(StepSelector::BySeq(0));
+    assert_eq!(not_started_events(&h, run).await, vec![(Some(1), 3, 1)]);
+    let step = EndHooksSubject::Step(StepSelector::BySeq(1));
     assert_eq!(read(&h, run, step).await, EndHooksRead::Started(Vec::new()));
     let code = HookNotStartedCause::from_db_code(3);
     assert_eq!(code, Some(HookNotStartedCause::TargetIsNotAQueuedTask));
@@ -1471,12 +1471,12 @@ async fn a_graph_child_run_takes_its_version_run_deadline() {
     h.register_builder("wf.plain", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "kid",
                 GraphChildNodeSpec::new("wf.timed"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let parent = h.start_graph("wf.plain", 1, b"{}").await;

@@ -35,15 +35,18 @@ use crate::catalog::WorkflowOrigin;
 use crate::core::defaults::{
     GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
 };
+use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
+pub use crate::workflow_engine::durable::origin::WorkflowRunOrigin;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::{
     check_end_hook_declaration, EndHookDeclarationRefusal,
 };
+use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// Maximum UTF-8 byte length of a graph node ID.
 pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
@@ -316,6 +319,9 @@ pub struct GraphTaskNodeSpec {
     /// Optional resolved run-limit key text (for `InputField` scope limits).
     #[serde(default, skip_serializing)]
     pub static_limit_key_text: Option<String>,
+    /// Optional deadline before which an attempt of the task step may begin.
+    #[serde(default)]
+    pub deadline: Option<TaskSendDeadline>,
 }
 
 impl GraphTaskNodeSpec {
@@ -332,6 +338,7 @@ impl GraphTaskNodeSpec {
             end_hooks: Vec::new(),
             run_limit_key_field: None,
             static_limit_key_text: None,
+            deadline: None,
         }
     }
 }
@@ -360,6 +367,10 @@ pub struct GraphChildNodeSpec {
     pub run_limit_key_field: Option<String>,
     #[serde(default, skip_serializing)]
     pub static_limit_key_text: Option<String>,
+    /// Run deadline override of the child workflow (`OfVersion` uses the
+    /// child version's run deadline).
+    #[serde(default)]
+    pub deadline: WorkflowStartDeadline,
 }
 
 impl GraphChildNodeSpec {
@@ -376,6 +387,7 @@ impl GraphChildNodeSpec {
             when_parent_ends: ChildAtParentEnd::Cancel,
             run_limit_key_field: None,
             static_limit_key_text: None,
+            deadline: WorkflowStartDeadline::OfVersion,
         }
     }
 }
@@ -476,7 +488,7 @@ impl GraphNodeKind {
 /// One node in a [`GraphBlueprint`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphNodeSpec {
-    /// Dense 0-based node index matching `horsies_workflow_run_steps.step_seq`.
+    /// Dense 1-based step number matching `horsies_workflow_run_steps.step_seq`.
     pub step_seq: i32,
     /// Stable human-readable node identifier (`1..=255` UTF-8 bytes, unique per graph).
     pub node_id: String,
@@ -635,8 +647,8 @@ pub struct GraphBuildContext {
     pub parent_workflow_run_id: Option<Uuid>,
     pub workflow_name: String,
     pub version: i16,
-    pub origin: WorkflowOrigin,
-    pub root_origin: WorkflowOrigin,
+    pub origin: WorkflowRunOrigin,
+    pub root_origin: WorkflowRunOrigin,
     pub depth: i16,
     /// Decoded plain canonical input bytes when readable, or `None` if opaque.
     pub plain_input: Option<Vec<u8>>,
@@ -803,7 +815,7 @@ pub enum GraphValidationProblem {
     GraphEmpty,
     /// Graph exceeds [`GRAPH_NODE_COUNT_MAXIMUM`] (`10,000`) nodes.
     GraphTooManyNodes { count: usize, maximum: usize },
-    /// Node `step_seq` values are not dense `0..node_count`.
+    /// Node `step_seq` values are not dense `1..=node_count`.
     InvalidStepSeq { expected: i32, actual: i32 },
     /// Node ID is empty or exceeds 255 UTF-8 bytes.
     InvalidNodeId { step_seq: i32, node_id: String },
@@ -874,6 +886,8 @@ pub enum GraphValidationProblem {
     InvalidPriority { step_seq: i32, priority: i16 },
     /// Sleep or signal-wait relative duration is `<= 0` (no upper cap!).
     TimerDurationNotPositive { step_seq: i32, duration_micros: i64 },
+    /// Task or child node relative deadline duration is zero or past the time range.
+    InvalidDeadline { step_seq: i32 },
     /// Graph signal wait names reserved `horsies.end_request` (forbidden on graphs).
     SignalWaitEndRequestForbidden { step_seq: i32 },
     /// Signal wait has empty signal name.
@@ -932,6 +946,7 @@ impl GraphValidationProblem {
             Self::InvalidMaxAttempts { .. } => "GRAPH_INVALID_MAX_ATTEMPTS",
             Self::InvalidPriority { .. } => "GRAPH_INVALID_PRIORITY",
             Self::TimerDurationNotPositive { .. } => "GRAPH_TIMER_DURATION_NOT_POSITIVE",
+            Self::InvalidDeadline { .. } => "GRAPH_INVALID_DEADLINE",
             Self::SignalWaitEndRequestForbidden { .. } => "GRAPH_SIGNAL_WAIT_END_REQUEST_FORBIDDEN",
             Self::SignalWaitNameEmpty { .. } => "GRAPH_SIGNAL_WAIT_NAME_EMPTY",
             Self::RunLimitFieldIsNodeReference { .. } => "RUN_LIMIT_FIELD_IS_NODE_REFERENCE",
@@ -997,7 +1012,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
     let mut seen_ids: HashMap<&str, i32> = HashMap::with_capacity(node_count);
 
     for (idx, node) in bp.nodes.iter().enumerate() {
-        let expected_seq = i32::try_from(idx).unwrap_or(i32::MAX);
+        let expected_seq = i32::try_from(idx + 1).unwrap_or(i32::MAX);
         if node.step_seq != expected_seq {
             problems.push(GraphValidationProblem::InvalidStepSeq {
                 expected: expected_seq,
@@ -1055,6 +1070,13 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         });
                     }
                 }
+                if let Some(TaskSendDeadline::AfterDue { duration, .. }) = spec.deadline {
+                    if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
+                        problems.push(GraphValidationProblem::InvalidDeadline {
+                            step_seq: node.step_seq,
+                        });
+                    }
+                }
             }
             GraphNodeKind::ChildWorkflow(spec) => {
                 if let Some(prio) = spec.priority_override {
@@ -1062,6 +1084,13 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         problems.push(GraphValidationProblem::InvalidPriority {
                             step_seq: node.step_seq,
                             priority: prio,
+                        });
+                    }
+                }
+                if let WorkflowStartDeadline::AfterDue(duration) = spec.deadline {
+                    if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
+                        problems.push(GraphValidationProblem::InvalidDeadline {
+                            step_seq: node.step_seq,
                         });
                     }
                 }
@@ -1453,8 +1482,8 @@ pub async fn check_graph_inputs(
             parent_workflow_run_id: None,
             workflow_name: workflow_name.to_owned(),
             version,
-            origin: WorkflowOrigin::CallerStart,
-            root_origin: WorkflowOrigin::CallerStart,
+            origin: WorkflowRunOrigin::SentByCaller,
+            root_origin: WorkflowRunOrigin::SentByCaller,
             depth: 0,
             plain_input: Some(plain.clone()),
             stored_input: stored,
@@ -1503,9 +1532,11 @@ pub struct DecodedGraphShape {
 }
 
 impl DecodedGraphShape {
-    /// Looks up a node metadata entry by `step_seq`.
+    /// Looks up a node metadata entry by 1-based `step_seq`.
     pub fn node(&self, step_seq: i32) -> Option<&ShapeNodeMeta> {
-        let idx = usize::try_from(step_seq).ok()?;
+        let idx = step_seq
+            .checked_sub(1)
+            .and_then(|zero_based| usize::try_from(zero_based).ok())?;
         let found = self.nodes.get(idx)?;
         (found.step_seq == step_seq).then_some(found)
     }
@@ -1848,31 +1879,31 @@ mod tests {
         let mut t1 = GraphTaskNodeSpec::new("step_b");
         t1.input_bindings.push(NodeInputBinding::NodeValue {
             field: "a_out".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("step_a"), vec![]),
-                GraphNodeSpec::task(1, "b", t1, vec![GraphEdge::succeeded(0)]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("step_a"), vec![]),
+                GraphNodeSpec::task(2, "b", t1, vec![GraphEdge::succeeded(1)]),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         }
     }
 
     #[test]
     fn deterministic_step_and_child_ids_anchor_to_root_birth_time() {
         let root = mint_workflow_id().unwrap();
-        let parent = mint_child_workflow_run_id(root, root, 0).unwrap();
-        let parent_again = mint_child_workflow_run_id(root, root, 0).unwrap();
+        let parent = mint_child_workflow_run_id(root, root, 1).unwrap();
+        let parent_again = mint_child_workflow_run_id(root, root, 1).unwrap();
         assert_eq!(parent, parent_again);
         assert_eq!(
             uuid_time_birth_at(root).unwrap(),
             uuid_time_birth_at(parent).unwrap()
         );
 
-        let task_a = mint_step_task_run_id(root, parent, 0).unwrap();
-        let task_a_again = mint_step_task_run_id(root, parent, 0).unwrap();
-        let task_b = mint_step_task_run_id(root, parent, 1).unwrap();
+        let task_a = mint_step_task_run_id(root, parent, 1).unwrap();
+        let task_a_again = mint_step_task_run_id(root, parent, 1).unwrap();
+        let task_b = mint_step_task_run_id(root, parent, 2).unwrap();
         assert_eq!(task_a, task_a_again);
         assert_ne!(task_a, task_b);
         assert_ne!(task_a, parent);
@@ -1889,19 +1920,19 @@ mod tests {
         let bp = GraphBlueprint {
             nodes: vec![
                 GraphNodeSpec::sleep(
-                    0,
+                    1,
                     "long_sleep",
                     GraphTimerTarget::after_duration(sleep_1000d),
                     vec![],
                 ),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "after_sleep",
                     GraphTaskNodeSpec::new("wake_task"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         };
         validate_graph_blueprint(&bp).unwrap();
     }
@@ -1911,7 +1942,7 @@ mod tests {
         let mut too_many = Vec::with_capacity(GRAPH_NODE_COUNT_MAXIMUM + 1);
         for i in 0..=GRAPH_NODE_COUNT_MAXIMUM {
             too_many.push(GraphNodeSpec::task(
-                i as i32,
+                (i + 1) as i32,
                 format!("n_{i}"),
                 GraphTaskNodeSpec::new("t"),
                 vec![],
@@ -1919,19 +1950,19 @@ mod tests {
         }
         let bp_huge = GraphBlueprint {
             nodes: too_many,
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
         };
         let errs = validate_graph_blueprint(&bp_huge).unwrap_err();
         assert!(errs.iter().any(|p| p.code() == "GRAPH_TOO_MANY_NODES"));
 
         let bp_zero_sleep = GraphBlueprint {
             nodes: vec![GraphNodeSpec::sleep(
-                0,
+                1,
                 "bad_sleep",
                 GraphTimerTarget::after_duration(Duration::ZERO),
                 vec![],
             )],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
         };
         let errs2 = validate_graph_blueprint(&bp_zero_sleep).unwrap_err();
         assert!(errs2
@@ -1944,12 +1975,12 @@ mod tests {
         // Output node marked `.ended()` in end join -> refused OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN.
         let bp_bad_out = GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "a",
                 GraphTaskNodeSpec::new("t"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::ended(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::ended(1)]),
         };
         let errs = validate_graph_blueprint(&bp_bad_out).unwrap_err();
         assert!(errs
@@ -1959,12 +1990,12 @@ mod tests {
         // Output node in AnyOf([a, b]) -> refused OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN.
         let bp_any_out = GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
-                GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t"), vec![]),
             ],
             end: GraphEndRule::any_of(
-                Some(0),
-                vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                Some(1),
+                vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
             ),
         };
         let errs2 = validate_graph_blueprint(&bp_any_out).unwrap_err();
@@ -1976,14 +2007,14 @@ mod tests {
         let mut t1 = GraphTaskNodeSpec::new("consumer");
         t1.input_bindings.push(NodeInputBinding::NodeValue {
             field: "v".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         let bp_val_on_ended = GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
-                GraphNodeSpec::task(1, "b", t1, vec![GraphEdge::ended(0)]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(2, "b", t1, vec![GraphEdge::ended(1)]),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         };
         let errs3 = validate_graph_blueprint(&bp_val_on_ended).unwrap_err();
         assert!(errs3
@@ -1994,14 +2025,14 @@ mod tests {
         let mut t1_ok = GraphTaskNodeSpec::new("consumer");
         t1_ok.input_bindings.push(NodeInputBinding::NodeOutcome {
             field: "o".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         let bp_outcome_ok = GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
-                GraphNodeSpec::task(1, "b", t1_ok, vec![GraphEdge::ended(0)]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(2, "b", t1_ok, vec![GraphEdge::ended(1)]),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         };
         validate_graph_blueprint(&bp_outcome_ok).unwrap();
     }
@@ -2011,29 +2042,29 @@ mod tests {
         let bp_cycle = GraphBlueprint {
             nodes: vec![
                 GraphNodeSpec::task(
-                    0,
+                    1,
                     "a",
+                    GraphTaskNodeSpec::new("t"),
+                    vec![GraphEdge::succeeded(2)],
+                ),
+                GraphNodeSpec::task(
+                    2,
+                    "b",
                     GraphTaskNodeSpec::new("t"),
                     vec![GraphEdge::succeeded(1)],
                 ),
-                GraphNodeSpec::task(
-                    1,
-                    "b",
-                    GraphTaskNodeSpec::new("t"),
-                    vec![GraphEdge::succeeded(0)],
-                ),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(2)]),
         };
         let errs = validate_graph_blueprint(&bp_cycle).unwrap_err();
         assert!(errs.iter().any(|p| p.code() == "GRAPH_CYCLE_DETECTED"));
 
         let bp_missing_sink = GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
-                GraphNodeSpec::task(1, "orphan_sink", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(2, "orphan_sink", GraphTaskNodeSpec::new("t"), vec![]),
             ],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         };
         let errs2 = validate_graph_blueprint(&bp_missing_sink).unwrap_err();
         assert!(errs2
@@ -2042,7 +2073,7 @@ mod tests {
 
         let bp_end_req = GraphBlueprint {
             nodes: vec![GraphNodeSpec::signal_wait(
-                0,
+                1,
                 "bad_sig",
                 GraphSignalWaitNodeSpec {
                     signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
@@ -2052,7 +2083,7 @@ mod tests {
                 },
                 vec![],
             )],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
         };
         let errs3 = validate_graph_blueprint(&bp_end_req).unwrap_err();
         assert!(errs3
@@ -2063,14 +2094,14 @@ mod tests {
         lim_task.run_limit_key_field = Some("tenant".to_owned());
         lim_task.input_bindings.push(NodeInputBinding::NodeValue {
             field: "tenant".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         let bp_lim_ref = GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "src", GraphTaskNodeSpec::new("t"), vec![]),
-                GraphNodeSpec::task(1, "dst", lim_task, vec![GraphEdge::succeeded(0)]),
+                GraphNodeSpec::task(1, "src", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::task(2, "dst", lim_task, vec![GraphEdge::succeeded(1)]),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         };
         let errs4 = validate_graph_blueprint(&bp_lim_ref).unwrap_err();
         assert!(errs4
@@ -2157,17 +2188,17 @@ mod tests {
     fn validate_refuses_a_join_with_no_member() {
         let blueprint = GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t"), vec![]),
-                GraphNodeSpec::join(1, "empty_join", GraphJoinRule::AllOf, vec![]),
-                GraphNodeSpec::task(2, "empty_any", GraphTaskNodeSpec::new("t"), vec![])
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t"), vec![]),
+                GraphNodeSpec::join(2, "empty_join", GraphJoinRule::AllOf, vec![]),
+                GraphNodeSpec::task(3, "empty_any", GraphTaskNodeSpec::new("t"), vec![])
                     .with_join_rule(GraphJoinRule::AnyOf),
             ],
             end: GraphEndRule::all_of(
                 None,
                 vec![
-                    GraphEdge::succeeded(0),
                     GraphEdge::succeeded(1),
                     GraphEdge::succeeded(2),
+                    GraphEdge::succeeded(3),
                 ],
             ),
         };
@@ -2203,8 +2234,8 @@ mod tests {
             let mut task = GraphTaskNodeSpec::new("t");
             task.static_input = Some(encode_plain_json_bytes(text));
             let blueprint = GraphBlueprint {
-                nodes: vec![GraphNodeSpec::task(0, "a", task, vec![])],
-                end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                nodes: vec![GraphNodeSpec::task(1, "a", task, vec![])],
+                end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             };
 
             let problems = validate_graph_blueprint(&blueprint).unwrap_err();
@@ -2212,10 +2243,47 @@ mod tests {
             assert!(
                 problems.iter().any(|problem| matches!(
                     problem,
-                    GraphValidationProblem::InvalidStaticInput { step_seq: 0, .. }
+                    GraphValidationProblem::InvalidStaticInput { step_seq: 1, .. }
                 )),
                 "{text}: {problems:?}"
             );
         }
+    }
+
+    #[test]
+    fn step_seq_is_one_based_in_validation_and_decoded_shape_lookup() {
+        let zero_based = GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "a",
+                GraphTaskNodeSpec::new("t"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        };
+        let problems = validate_graph_blueprint(&zero_based).unwrap_err();
+        assert!(
+            problems.contains(&GraphValidationProblem::InvalidStepSeq {
+                expected: 1,
+                actual: 0,
+            }),
+            "{problems:?}"
+        );
+
+        let bp = sample_linear_blueprint();
+        let enc = encode_graph_shape(&bp, &BTreeMap::new()).unwrap();
+        let shape = decode_graph_shape(
+            1,
+            enc.shape_digest,
+            Utc::now(),
+            &enc.nodes,
+            &enc.edges,
+            &enc.policy,
+        )
+        .unwrap();
+        assert_eq!(shape.node(0), None);
+        assert_eq!(shape.node(1).map(|n| n.node_id.as_str()), Some("a"));
+        assert_eq!(shape.node(2).map(|n| n.node_id.as_str()), Some("b"));
+        assert_eq!(shape.node(3), None);
     }
 }

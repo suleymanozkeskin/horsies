@@ -49,7 +49,8 @@ use crate::core::history::reads::{
 };
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    ValueErased,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
@@ -355,6 +356,8 @@ pub enum WorkflowRunFailureCause {
         /// How many nodes did not complete, past the cap too.
         total: u32,
     },
+    /// A graph run ended with an unmet end join whose stored detail was erased.
+    EndJoinNotMetErased(ValueErased),
 }
 
 /// Decoded structured failure details from a failed workflow run's stored error envelope.
@@ -513,6 +516,9 @@ pub enum WorkflowStepOutcomeRead {
         not_completed: Vec<String>,
         total: u32,
     },
+    /// A child workflow step whose child run ended with an unmet end join whose
+    /// stored detail was erased.
+    EndJoinNotMetErased(ValueErased),
     /// A graph node that never ran: its `waits_for` join can no longer hold.
     NodeSkipped { node: String },
     /// The parent run ended and left this child step's run running.
@@ -1104,7 +1110,10 @@ pub async fn read_workflow_run(
             let decoded_data = match env.data_stored {
                 None => None,
                 Some(raw_data) => {
-                    let ctx = CodecContext::new(CodecRole::ErrorData, run.root_workflow_run_id);
+                    let ctx = CodecContext::new(
+                        CodecRole::ErrorData,
+                        CodecRoot::workflow_run(run.root_workflow_run_id),
+                    );
                     Some(decode_value_with_erasure(codec, &raw_data, &ctx)?)
                 }
             };
@@ -1129,7 +1138,7 @@ pub async fn read_workflow_run(
                 }
                 _ => CodecRole::Output,
             };
-            let ctx = CodecContext::new(role, run.root_workflow_run_id);
+            let ctx = CodecContext::new(role, CodecRoot::workflow_run(run.root_workflow_run_id));
             (Some(decode_value_with_erasure(codec, &bytes, &ctx)?), None)
         }
     };
@@ -1646,7 +1655,7 @@ pub async fn read_workflow_step(
                 return Ok(WorkflowStepReadOutcome::NodeIdOnDurableFunctionRun);
             }
             StepSelector::BySeq(seq) => {
-                if *seq < 0 {
+                if *seq < 1 {
                     roll_back(tx, deadline).await?;
                     return Ok(WorkflowStepReadOutcome::StepNotRecordedYet);
                 }
@@ -2516,21 +2525,26 @@ fn failure_cause_of(
             Ok(WorkflowRunFailureCause::FailedByOperator)
         }
         Some(WorkflowFailureCause::FailedByRun) => Ok(WorkflowRunFailureCause::FailedByRun),
-        Some(WorkflowFailureCause::EndJoinNotMet) => {
-            let Some(DecodedValue::Decoded(json)) = data else {
-                return Err(shape(
-                    "an unmet end join stores no readable detail".to_owned(),
-                ));
-            };
-            let detail = serde_json::from_slice::<EndJoinNotMetDetail>(json)
-                .map_err(|cause| shape(format!("the end join detail does not read: {cause}")))?;
-            let total = u32::try_from(detail.total_not_completed)
-                .map_err(|_| shape("the end join total is over u32".to_owned()))?;
-            Ok(WorkflowRunFailureCause::EndJoinNotMet {
-                not_completed: detail.not_completed_node_ids,
-                total,
-            })
-        }
+        Some(WorkflowFailureCause::EndJoinNotMet) => match data {
+            Some(DecodedValue::Decoded(json)) => {
+                let detail =
+                    serde_json::from_slice::<EndJoinNotMetDetail>(json).map_err(|cause| {
+                        shape(format!("the end join detail does not read: {cause}"))
+                    })?;
+                let total = u32::try_from(detail.total_not_completed)
+                    .map_err(|_| shape("the end join total is over u32".to_owned()))?;
+                Ok(WorkflowRunFailureCause::EndJoinNotMet {
+                    not_completed: detail.not_completed_node_ids,
+                    total,
+                })
+            }
+            Some(DecodedValue::Erased(erased)) => {
+                Ok(WorkflowRunFailureCause::EndJoinNotMetErased(*erased))
+            }
+            None => Err(shape(
+                "an unmet end join stores no readable detail".to_owned(),
+            )),
+        },
         None => ErrorCodeText::parse(code)
             .map(|text| WorkflowRunFailureCause::Declared(DeclaredErrorCode { code: text }))
             .map_err(|refusal| shape(format!("the failure code is refused: {refusal}"))),
@@ -2623,7 +2637,10 @@ fn decode_workflow_step_row(
             if let Some(sseq) = signal_seq {
                 let decoded_payload = match signal_payload_raw {
                     Some(raw) => {
-                        let ctx = CodecContext::new(CodecRole::SignalPayload, root_workflow_run_id);
+                        let ctx = CodecContext::new(
+                            CodecRole::SignalPayload,
+                            CodecRoot::workflow_run(root_workflow_run_id),
+                        );
                         Some(decode_value_with_erasure(codec, raw, &ctx)?)
                     }
                     None => None,
@@ -2640,7 +2657,10 @@ fn decode_workflow_step_row(
                             .to_owned(),
                     })
                 })?;
-                let ctx = CodecContext::new(CodecRole::Output, root_workflow_run_id);
+                let ctx = CodecContext::new(
+                    CodecRole::Output,
+                    CodecRoot::workflow_run(root_workflow_run_id),
+                );
                 let value = decode_value_with_erasure(codec, &raw, &ctx)?;
                 Some(WorkflowStepOutcomeRead::Succeeded { value })
             }
@@ -2668,7 +2688,10 @@ fn decode_workflow_step_row(
                 let data = match env.data_stored {
                     None => None,
                     Some(data_bytes) => {
-                        let ctx = CodecContext::new(CodecRole::ErrorData, root_workflow_run_id);
+                        let ctx = CodecContext::new(
+                            CodecRole::ErrorData,
+                            CodecRoot::workflow_run(root_workflow_run_id),
+                        );
                         Some(decode_value_with_erasure(codec, &data_bytes, &ctx)?)
                     }
                 };
@@ -2679,7 +2702,10 @@ fn decode_workflow_step_row(
                     error_code_id: err_id,
                 })
             } else {
-                let ctx = CodecContext::new(CodecRole::ErrorData, root_workflow_run_id);
+                let ctx = CodecContext::new(
+                    CodecRole::ErrorData,
+                    CodecRoot::workflow_run(root_workflow_run_id),
+                );
                 let data = Some(decode_value_with_erasure(codec, &raw, &ctx)?);
                 Some(WorkflowStepOutcomeRead::Failed {
                     code: error_code_col.unwrap_or_else(|| "UNKNOWN_ERROR".to_owned()),
@@ -2854,21 +2880,26 @@ fn classify_failed_step(
         return Ok(WorkflowStepOutcomeRead::DeadlinePassed { cause });
     }
     match WorkflowFailureCause::from_str_code(&code) {
-        Some(WorkflowFailureCause::EndJoinNotMet) => {
-            let Some(DecodedValue::Decoded(json)) = data.as_ref() else {
-                return Err(shape(
-                    "an unmet end join stores no readable detail".to_owned(),
-                ));
-            };
-            let detail = serde_json::from_slice::<EndJoinNotMetDetail>(json)
-                .map_err(|cause| shape(format!("the end join detail does not read: {cause}")))?;
-            let total = u32::try_from(detail.total_not_completed)
-                .map_err(|_| shape("the end join total is over u32".to_owned()))?;
-            Ok(WorkflowStepOutcomeRead::EndJoinNotMet {
-                not_completed: detail.not_completed_node_ids,
-                total,
-            })
-        }
+        Some(WorkflowFailureCause::EndJoinNotMet) => match data {
+            Some(DecodedValue::Decoded(json)) => {
+                let detail =
+                    serde_json::from_slice::<EndJoinNotMetDetail>(&json).map_err(|cause| {
+                        shape(format!("the end join detail does not read: {cause}"))
+                    })?;
+                let total = u32::try_from(detail.total_not_completed)
+                    .map_err(|_| shape("the end join total is over u32".to_owned()))?;
+                Ok(WorkflowStepOutcomeRead::EndJoinNotMet {
+                    not_completed: detail.not_completed_node_ids,
+                    total,
+                })
+            }
+            Some(DecodedValue::Erased(erased)) => {
+                Ok(WorkflowStepOutcomeRead::EndJoinNotMetErased(erased))
+            }
+            None => Err(shape(
+                "an unmet end join stores no readable detail".to_owned(),
+            )),
+        },
         Some(
             cause @ (WorkflowFailureCause::FailedByOperator | WorkflowFailureCause::FailedByRun),
         ) => Ok(WorkflowStepOutcomeRead::SystemFailure {
@@ -3193,7 +3224,7 @@ fn decode_workflow_key_text(
     let Some(bytes) = stored else {
         return Ok(None);
     };
-    let ctx = CodecContext::new(CodecRole::KeyText, run_id);
+    let ctx = CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(run_id));
     match decode_value_with_erasure(codec, &bytes, &ctx)? {
         DecodedValue::Decoded(plain) => String::from_utf8(plain)
             .map(|text| Some(RunKeyText::Decoded(text)))
@@ -3386,7 +3417,8 @@ fn decode_workflow_run_row(
         | WorkflowOrigin::ChildStart
         | WorkflowOrigin::Rerun
         | WorkflowOrigin::DurableStart
-        | WorkflowOrigin::EndHook => None,
+        | WorkflowOrigin::EndHook
+        | WorkflowOrigin::StartedByTaskRun => None,
     };
     let record = WorkflowRunRecord {
         workflow_run_id,
@@ -3592,7 +3624,9 @@ mod tests {
     use crate::core::history::periods::aligned_range_for_date;
     use crate::core::history::reads::TaskListCursor;
     use crate::core::task::SendOnce;
-    use crate::core::value_codec::{encode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+    use crate::core::value_codec::{
+        encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    };
     use crate::test_support::partitions::covered_workflow_range;
     use crate::test_support::TestDatabase;
 
@@ -3867,7 +3901,7 @@ mod tests {
         }
 
         // End durable run with a plain-framed output payload via horsies_end_workflow_run.
-        let out_ctx = CodecContext::new(CodecRole::Output, d_id);
+        let out_ctx = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(d_id));
         let stored_out = encode_stored_bytes(None, br#"{"ok":true}"#, &out_ctx, None).unwrap();
         let end_status: String = fx
             .db
@@ -4145,7 +4179,7 @@ mod tests {
             other => panic!("expected Started, got {other:?}"),
         };
 
-        let out_ctx = CodecContext::new(CodecRole::Output, wf_id);
+        let out_ctx = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(wf_id));
         let stored_out =
             encode_stored_bytes(Some(&codec), br#"{"result":42}"#, &out_ctx, None).unwrap();
         let _ = fx
@@ -4516,7 +4550,7 @@ mod tests {
                 &fx.pool,
                 StatementLog::Off,
                 missing_id,
-                &StepSelector::BySeq(0),
+                &StepSelector::BySeq(1),
                 Some(fx.period_class_id),
                 None,
             )
@@ -4592,7 +4626,7 @@ mod tests {
                 &fx.pool,
                 StatementLog::Off,
                 dur_id,
-                &StepSelector::BySeq(0),
+                &StepSelector::BySeq(1),
                 Some(fx.period_class_id),
                 None,
             )

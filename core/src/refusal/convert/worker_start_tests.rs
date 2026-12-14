@@ -408,8 +408,8 @@ fn a_child_baseline_over_its_memory_limit_has_its_own_deploy_code() {
     let over = ChildrenStartFailed::BaselineOverLimit(
         crate::worker::executor::slots::start::BaselineOverLimit {
             class: crate::worker::executor::slots::dispatch::ExecutionMode::Isolated,
-            baseline_mb: 900.0,
-            limit_mb: NonZeroU64::new(512).expect("a limit"),
+            baseline_bytes: 900 * 1_048_576,
+            limit_bytes: NonZeroU64::new(512 * 1_048_576).expect("a limit"),
         },
     );
     assert_eq!(

@@ -324,7 +324,6 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         version: 1,
     };
 
-    let next_fire = Utc.with_ymd_and_hms(2026, 12, 8, 12, 0, 0).unwrap();
     let req = RegistrationRequest {
         worker: default_worker("full-roundtrip-worker"),
         prefetch_buffer: 0,
@@ -475,13 +474,12 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                     deadline_after: Some(Duration::from_secs(300)),
                     retention: task_rc_14.kind,
                 },
-                pattern: "*/5 * * * *".to_owned(),
+                pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+                    every: Duration::from_secs(300),
+                }),
                 time_zone: "UTC".to_owned(),
                 catch_up: 3,
-                input: b"\x01{\"hello\":\"world\"}".to_vec(),
-                request_digest: Uuid::new_v4(),
-                next_fire_at: next_fire,
-                config_hash: [0x11; 32],
+                input: b"{\"hello\":\"world\"}".to_vec(),
             },
             CodeScheduleDeclaration {
                 name: "sched.workflow".to_owned(),
@@ -490,13 +488,13 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                     version: 1,
                     retention: wf_rc_365.kind,
                 },
-                pattern: "0 0 * * *".to_owned(),
+                pattern: crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
+                    minute: 0,
+                    second: 0,
+                }),
                 time_zone: "America/New_York".to_owned(),
                 catch_up: 1,
-                input: b"\x01{}".to_vec(),
-                request_digest: Uuid::new_v4(),
-                next_fire_at: next_fire,
-                config_hash: [0x22; 32],
+                input: b"{}".to_vec(),
             },
         ],
         cluster_settings: ClusterSettingsDeclaration {
@@ -697,7 +695,13 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
         kind: RetentionKind::Period { days: 7 },
     };
     let t1 = Utc.with_ymd_and_hms(2026, 12, 8, 1, 0, 0).unwrap();
-    let t2 = Utc.with_ymd_and_hms(2026, 12, 8, 2, 0, 0).unwrap();
+    let initial_pattern = crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
+        minute: 0,
+        second: 0,
+    });
+    let updated_pattern = crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+        every: Duration::from_secs(900),
+    });
 
     let mut req = empty_request("worker-v1");
     req.retention_classes.push(task_rc);
@@ -717,25 +721,22 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
             deadline_after: None,
             retention: task_rc.kind,
         },
-        pattern: "0 * * * *".to_owned(),
+        pattern: initial_pattern.clone(),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input: b"\x01{}".to_vec(),
-        request_digest: Uuid::new_v4(),
-        next_fire_at: t1,
-        config_hash: [0xAA; 32],
+        input: b"{}".to_vec(),
     });
 
     let ids1 = register_worker(&mut client, &req).await.unwrap();
 
-    // Simulate schedule having fired and been paused.
+    // Simulate schedule having fired and been paused, with pinned next_fire_at.
     let sched_id = *ids1.schedule_names.get("sched.keep").unwrap();
     let last_fire_id = Uuid::new_v4();
     let pause_cmd_id = Uuid::new_v4();
     client
         .execute(
             "UPDATE horsies.horsies_schedule_state \
-             SET last_fire_at = $2, last_fire_subject_id = $3, fire_count = 7, \
+             SET next_fire_at = $2, last_fire_at = $2, last_fire_subject_id = $3, fire_count = 7, \
                  firing_state = 2, paused_at = $2, pause_command_id = $4 \
              WHERE schedule_name_id = $1",
             &[&sched_id, &t1, &last_fire_id, &pause_cmd_id],
@@ -777,9 +778,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     req3.tasks[0].options = new_opts.clone();
     req3.cluster_settings.stored_value_limit = 4_194_304;
     req3.cluster_settings.batches_at_once = 9;
-    req3.code_schedules[0].config_hash = [0xBB; 32];
-    req3.code_schedules[0].next_fire_at = t2;
-    req3.code_schedules[0].pattern = "*/15 * * * *".to_owned();
+    req3.code_schedules[0].pattern = updated_pattern.clone();
 
     let ids3 = register_worker(&mut client, &req3).await.unwrap();
     let task_row = client
@@ -819,10 +818,12 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
         )
         .await
         .unwrap();
-    assert_eq!(state_row3.get::<_, chrono::DateTime<Utc>>(0), t2);
+    let expected_hash =
+        crate::worker::scheduler::config_digest::config_digest(&updated_pattern, "UTC");
+    assert_ne!(state_row3.get::<_, chrono::DateTime<Utc>>(0), t1);
     assert_eq!(state_row3.get::<_, i32>(1), 7);
     assert_eq!(state_row3.get::<_, i16>(2), 2);
-    assert_eq!(state_row3.get::<_, Vec<u8>>(3), vec![0xBB; 32]);
+    assert_eq!(state_row3.get::<_, Vec<u8>>(3), expected_hash.to_vec());
 
     // Cluster settings reflect worker 3.
     let cs = stored_cluster_settings(&client).await;
@@ -1116,7 +1117,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     };
     let fire_at = Utc.with_ymd_and_hms(2026, 12, 8, 6, 0, 0).unwrap();
 
-    let make_sched = |name: &str, hash: u8| CodeScheduleDeclaration {
+    let make_sched = |name: &str| CodeScheduleDeclaration {
         name: name.to_owned(),
         target: ScheduleTargetSpec::Task {
             task_name: "t.sched".to_owned(),
@@ -1124,13 +1125,13 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
             deadline_after: None,
             retention: task_rc.kind,
         },
-        pattern: "0 * * * *".to_owned(),
+        pattern: crate::core::SchedulePattern::Hourly(crate::core::HourlySchedule {
+            minute: 0,
+            second: 0,
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input: b"\x01{}".to_vec(),
-        request_digest: Uuid::new_v4(),
-        next_fire_at: fire_at,
-        config_hash: [hash; 32],
+        input: b"{}".to_vec(),
     };
 
     let mut req1 = empty_request("sched-w1");
@@ -1138,7 +1139,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     req1.queues.push(uncapped_queue("default", 50));
     req1.tasks
         .push(queued_task("t.sched", "default", ExecutionMode::Isolated));
-    req1.code_schedules = vec![make_sched("code.keep", 1), make_sched("code.drop", 2)];
+    req1.code_schedules = vec![make_sched("code.keep"), make_sched("code.drop")];
 
     let ids1 = register_worker(&mut client, &req1).await.unwrap();
     let rc_id = *ids1.retention_classes.get(&task_rc).unwrap();
@@ -1192,9 +1193,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     // Attempt to register a code schedule with the data-owned name -> refused and rolled back.
     let mut req_conflict = req1.clone();
-    req_conflict
-        .code_schedules
-        .push(make_sched("data.owned", 3));
+    req_conflict.code_schedules.push(make_sched("data.owned"));
     let err = register_worker(&mut client, &req_conflict)
         .await
         .unwrap_err();
@@ -1206,7 +1205,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     // Re-register dropping `code.drop`: definition & state deleted, schedule_name kept, data.owned untouched.
     let mut req2 = req1.clone();
     req2.worker = default_worker("sched-w2");
-    req2.code_schedules = vec![make_sched("code.keep", 1)];
+    req2.code_schedules = vec![make_sched("code.keep")];
     let _ids2 = register_worker(&mut client, &req2).await.unwrap();
 
     let drop_def = client
@@ -1992,7 +1991,6 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
         family: RetentionFamily::Task,
         kind: RetentionKind::Period { days: 14 },
     };
-    let next_fire = Utc.with_ymd_and_hms(2026, 12, 8, 12, 0, 0).unwrap();
     let weekly_reuse = Duration::from_secs(7 * 86_400);
     let ninety_day_hook = Duration::from_secs(90 * 86_400);
     let four_hundred_day_deadline = Duration::from_secs(400 * 86_400);
@@ -2031,13 +2029,12 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
             deadline_after: Some(four_hundred_day_deadline),
             retention: task_rc.kind,
         },
-        pattern: "*/5 * * * *".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: Duration::from_secs(300),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 50_000,
-        input: b"\x01{}".to_vec(),
-        request_digest: Uuid::new_v4(),
-        next_fire_at: next_fire,
-        config_hash: [0x33; 32],
+        input: b"{}".to_vec(),
     });
 
     let ids = register_worker(&mut client, &req)
@@ -2926,13 +2923,12 @@ fn a_schedule_priority_outside_the_range_is_refused_by_the_bound_rule() {
             deadline_after: None,
             retention: RetentionKind::Forever,
         },
-        pattern: "* * * * *".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: Duration::from_secs(60),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input: Vec::new(),
-        request_digest: Uuid::nil(),
-        next_fire_at: Utc.with_ymd_and_hms(2026, 12, 8, 1, 0, 0).unwrap(),
-        config_hash: [0; 32],
+        input: b"{}".to_vec(),
     }];
     let error = validate_registration_request(&req).expect_err("a priority above 100");
     assert_eq!(refused_rule(error), CheckProblemCode::ValueOutOfBound);
@@ -2991,13 +2987,12 @@ async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
             deadline_after: None,
             retention: RetentionKind::Forever,
         },
-        pattern: "* * * * *".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: Duration::from_secs(60),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input: Vec::new(),
-        request_digest: Uuid::nil(),
-        next_fire_at: Utc.with_ymd_and_hms(2026, 12, 8, 1, 0, 0).unwrap(),
-        config_hash: [0; 32],
+        input: b"{}".to_vec(),
     }];
     let error = register_worker(&mut client, &req)
         .await
@@ -3111,4 +3106,111 @@ fn declared_task_options_that_break_a_rule_give_every_refusal() {
         ),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_clock_next_fire_at() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+
+    // Pin horsies.horsies_now() to a fixed future timestamp to prove next_fire_at uses
+    // the database clock rather than wall clock.
+    let pinned_clock = Utc.with_ymd_and_hms(2031, 4, 15, 10, 0, 0).unwrap();
+    client
+        .batch_execute(
+            "CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz \
+             LANGUAGE sql STABLE AS $$ SELECT '2031-04-15T10:00:00Z'::timestamptz $$",
+        )
+        .await
+        .expect("pin database clock");
+
+    let task_rc = RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Period { days: 14 },
+    };
+    let pattern = crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+        every: Duration::from_secs(300),
+    });
+    let plain_input = b"{\"order\":42}".to_vec();
+
+    let mut req = empty_request("sched-builder-worker");
+    req.retention_classes.push(task_rc);
+    req.queues.push(uncapped_queue("default", 50));
+    req.tasks.push(queued_task(
+        "t.scheduled",
+        "default",
+        ExecutionMode::Isolated,
+    ));
+    req.code_schedules.push(CodeScheduleDeclaration {
+        name: "sched.from_v9".to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: "t.scheduled".to_owned(),
+            priority: Some(25),
+            deadline_after: Some(Duration::from_secs(600)),
+            retention: task_rc.kind,
+        },
+        pattern: pattern.clone(),
+        time_zone: "UTC".to_owned(),
+        catch_up: 2,
+        input: plain_input.clone(),
+    });
+
+    let ids = register_worker(&mut client, &req)
+        .await
+        .expect("v9 code schedule registers cleanly");
+    let sched_id = *ids.schedule_names.get("sched.from_v9").unwrap();
+    let rc_id = *ids.retention_classes.get(&task_rc).unwrap();
+
+    let def_row = client
+        .query_one(
+            "SELECT request_digest, input, pattern, time_zone \
+             FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+            &[&sched_id],
+        )
+        .await
+        .unwrap();
+    let stored_digest: Uuid = def_row.get(0);
+    let stored_input: Vec<u8> = def_row.get(1);
+    let stored_pattern: String = def_row.get(2);
+    let stored_tz: String = def_row.get(3);
+
+    let expected_digest = crate::core::history::identity::fingerprint::schedule_task_request_digest(
+        "t.scheduled",
+        &plain_input,
+        Some(25),
+        Some(600_000_000),
+        rc_id,
+    );
+    assert_eq!(stored_digest, expected_digest);
+    assert_eq!(
+        stored_input[0],
+        crate::core::value_codec::CODEC_HEADER_PLAIN
+    );
+    assert_eq!(&stored_input[1..], plain_input.as_slice());
+    assert_eq!(
+        stored_pattern,
+        crate::worker::scheduler::calculator::canonical_pattern_text(&pattern).unwrap()
+    );
+    assert_eq!(stored_tz, "UTC");
+
+    let state_row = client
+        .query_one(
+            "SELECT next_fire_at, config_hash \
+             FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+            &[&sched_id],
+        )
+        .await
+        .unwrap();
+    let stored_next_fire: chrono::DateTime<Utc> = state_row.get(0);
+    let stored_hash: Vec<u8> = state_row.get(1);
+
+    let expected_next_fire =
+        crate::worker::scheduler::calculator::initial_next_fire_at(&pattern, pinned_clock, "UTC")
+            .unwrap()
+            .unwrap();
+    let expected_hash = crate::worker::scheduler::config_digest::config_digest(&pattern, "UTC");
+    assert_eq!(stored_next_fire, expected_next_fire);
+    assert_eq!(stored_hash, expected_hash.to_vec());
+
+    db.drop().await;
 }

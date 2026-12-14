@@ -41,7 +41,7 @@ struct ContextKeyedCodec;
 
 impl ContextKeyedCodec {
     fn mask(ctx: &CodecContext) -> u8 {
-        let root = ctx.root.as_bytes();
+        let root = ctx.root.uuid().into_bytes();
         root[0] ^ root[15] ^ ctx.role.as_str().as_bytes()[0] ^ 0x5a
     }
 }
@@ -135,7 +135,11 @@ fn past_fire_time(next_fire_at: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// The origin, the root origin and the plain input that a graph build saw.
-type BuildSeen = (WorkflowOrigin, WorkflowOrigin, Option<Vec<u8>>);
+type BuildSeen = (
+    crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+    crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+    Option<Vec<u8>>,
+);
 
 /// Origin, schedule, fired_by, fire command, skipped_before of a run.
 type FireFacts = (i16, Option<i32>, Option<i16>, Option<Uuid>, Option<i32>);
@@ -187,8 +191,8 @@ async fn assert_the_start_packs_its_fire(h: &GraphTestHarness, fire_time: DateTi
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::Started {
                     origin: crate::feed::event::RunOrigin::ScheduledFire {
-                        schedule: crate::feed::event::FeedField::Known(name),
-                        fire_time: crate::feed::event::FeedField::Known(packed),
+                        schedule: name,
+                        fire_time: packed,
                     },
                     ..
                 }
@@ -274,35 +278,8 @@ async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decod
     h.teardown().await;
 }
 
-#[tokio::test]
-async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_builds_with_the_scheduled_input(
-) {
-    let mut h = fixture().await;
-    let seen: Arc<Mutex<Vec<BuildSeen>>> = Arc::default();
-    let record = Arc::clone(&seen);
-    h.register_builder("wf.sched", 1, move |ctx| {
-        record
-            .lock()
-            .expect("record")
-            .push((ctx.origin, ctx.root_origin, ctx.plain_input.clone()));
-        Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(
-                0,
-                "a",
-                GraphTaskNodeSpec::new("t.a"),
-                vec![],
-            )],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
-        })
-    });
-    let (schedule, next_fire_at) = create(&h, "hourly.graph", "wf.sched", PLAIN_INPUT).await;
-    let request = FireScheduleNowRequest {
-        name: "hourly.graph".to_owned(),
-        fire_time: whole(next_fire_at),
-        command_id: mint_workflow_id().expect("command id"),
-        operator_reason: "fire by hand".to_owned(),
-    };
-    let run = match fire_schedule_now(&h.pool, StatementLog::Off, None, &request)
+async fn fire_graph_now_id(h: &GraphTestHarness, request: &FireScheduleNowRequest) -> Uuid {
+    match fire_schedule_now(&h.pool, StatementLog::Off, None, request)
         .await
         .expect("fire")
     {
@@ -315,21 +292,52 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
         | FireScheduleNowOutcome::AlreadyFired { .. }) => {
             panic!("expected a fired workflow run, got {other:?}")
         }
+    }
+}
+
+#[tokio::test]
+async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_builds_with_the_scheduled_input(
+) {
+    let mut h = fixture().await;
+    let seen: Arc<Mutex<Vec<BuildSeen>>> = Arc::default();
+    let record = Arc::clone(&seen);
+    h.register_builder("wf.sched", 1, move |ctx| {
+        record.lock().expect("record").push((
+            ctx.origin.clone(),
+            ctx.root_origin.clone(),
+            ctx.plain_input.clone(),
+        ));
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "a",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let (schedule, next_fire_at) = create(&h, "hourly.graph", "wf.sched", PLAIN_INPUT).await;
+    let request = FireScheduleNowRequest {
+        name: "hourly.graph".to_owned(),
+        fire_time: whole(next_fire_at),
+        command_id: mint_workflow_id().expect("command id"),
+        operator_reason: "fire by hand".to_owned(),
     };
-    assert_eq!(
-        fire_facts(&h, run).await,
-        (
-            2,
-            Some(schedule),
-            Some(2),
-            Some(request.command_id),
-            Some(0)
-        )
+    let run = fire_graph_now_id(&h, &request).await;
+    let expected_facts = (
+        2,
+        Some(schedule),
+        Some(2),
+        Some(request.command_id),
+        Some(0),
     );
+    assert_eq!(fire_facts(&h, run).await, expected_facts);
+    let repeat = fire_schedule_now(&h.pool, StatementLog::Off, None, &request)
+        .await
+        .expect("repeat");
     assert!(matches!(
-        fire_schedule_now(&h.pool, StatementLog::Off, None, &request)
-            .await
-            .expect("repeat"),
+        repeat,
         FireScheduleNowOutcome::AlreadyApplied {
             run: FiredRun::Workflow { workflow_run_id },
             ..
@@ -338,14 +346,18 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
 
     let built = h.pump_one_wake_up(Some(&ContextKeyedCodec)).await;
     assert!(matches!(built, Some((id, _)) if id == run));
-    assert_eq!(
-        seen.lock().expect("seen").as_slice(),
-        [(
-            WorkflowOrigin::ScheduleFire,
-            WorkflowOrigin::ScheduleFire,
-            Some(PLAIN_INPUT.to_vec())
-        )]
-    );
+    let fire_time =
+        chrono::DateTime::from_timestamp_millis(next_fire_at.timestamp_millis()).expect("time");
+    let expected_origin = crate::workflow_engine::graph_runtime::WorkflowRunOrigin::ScheduledFire {
+        schedule: "hourly.graph".to_owned(),
+        fire_time,
+    };
+    let expected_seen = [(
+        expected_origin.clone(),
+        expected_origin,
+        Some(PLAIN_INPUT.to_vec()),
+    )];
+    assert_eq!(seen.lock().expect("seen").as_slice(), expected_seen);
     h.teardown().await;
 }
 

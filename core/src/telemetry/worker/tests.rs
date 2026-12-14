@@ -192,7 +192,7 @@ use crate::worker::recovery::ReaperPassReport;
 fn claimed_task(execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: uuid::Uuid::from_u128(7),
-        tree_root: uuid::Uuid::from_u128(7),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::from_u128(7)),
         operation_chain_root: uuid::Uuid::from_u128(7),
         lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.send_email".to_owned(),

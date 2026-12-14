@@ -63,7 +63,8 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
             Code(CheckProblemCode::NodeValueNotRequiredByWaitsFor)
         }
         GraphValidationProblem::InvalidMaxAttempts { .. }
-        | GraphValidationProblem::InvalidPriority { .. } => Code(CheckProblemCode::ValueOutOfBound),
+        | GraphValidationProblem::InvalidPriority { .. }
+        | GraphValidationProblem::InvalidDeadline { .. } => Code(CheckProblemCode::ValueOutOfBound),
         GraphValidationProblem::TimerDurationNotPositive { .. } => {
             Code(CheckProblemCode::DurationNotAboveZero)
         }

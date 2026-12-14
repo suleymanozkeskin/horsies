@@ -165,12 +165,12 @@ async fn a_child_run_starts_its_own_run_hooks_at_its_end_and_none_of_them_belong
     h.register_builder("wf.plain", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "kid",
                 GraphChildNodeSpec::new("wf.with_hooks"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let parent = h.start_graph("wf.plain", 1, b"{}").await;
@@ -565,15 +565,15 @@ async fn a_paused_run_records_a_step_end_and_starts_its_step_hooks_and_starts_no
         first.end_hooks = vec![task_target("t.hook", None)];
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "first", first, vec![]),
+                GraphNodeSpec::task(1, "first", first, vec![]),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "second",
                     GraphTaskNodeSpec::new("t.b"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
     let run = h.start_graph("wf.plain", 1, b"{}").await;
@@ -587,7 +587,7 @@ async fn a_paused_run_records_a_step_end_and_starts_its_step_hooks_and_starts_no
     assert_eq!(run_state_and_reason(&h, run).await.0, 2, "still paused");
     let tasks = hook_task_runs(&h, run).await;
     assert_eq!(tasks.len(), 1, "the step hook started: {tasks:?}");
-    assert_eq!((tasks[0].0, tasks[0].1), (5, Some(0)));
+    assert_eq!((tasks[0].0, tasks[0].1), (5, Some(1)));
     let steps =
         "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = 4";
     assert_eq!(scalar(&h, steps, run).await, 1, "no new step starts");

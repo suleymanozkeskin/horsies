@@ -59,8 +59,8 @@ const EXPECTED_AMENDMENTS_V54_CHECKS: usize = 40;
 const EXPECTED_AMENDMENTS_V55_CHECKS: usize = 60;
 const EXPECTED_AMENDMENTS_V56_CHECKS: usize = 69;
 const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
-const EXPECTED_TOTAL_CHECKS: usize = 255;
-const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 102;
+const EXPECTED_TOTAL_CHECKS: usize = 257;
+const EXPECTED_COMPACT_CHANGED_CHECKS: usize = 104;
 const EXPECTED_COMPACT_UNCHANGED_CHECKS: usize = 153;
 /// Objects of the schema `horsies` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,

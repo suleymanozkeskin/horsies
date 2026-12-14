@@ -6,6 +6,7 @@ mod fleet
 mod labels
 mod listen
 mod logs
+mod otlp
 mod registry
 mod trace_carrier
 mod worker

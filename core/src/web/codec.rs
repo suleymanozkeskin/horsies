@@ -37,7 +37,10 @@ mod tests {
 
     #[test]
     fn a_value_of_a_custom_codec_reads_as_present_with_its_stored_size() {
-        let context = CodecContext::new(CodecRole::Output, Uuid::nil());
+        let context = CodecContext::new(
+            CodecRole::Output,
+            crate::core::value_codec::CodecRoot::task_run(Uuid::nil()),
+        );
         let mut stored = vec![CODEC_HEADER_CUSTOM];
         stored.extend_from_slice(b"sealed");
         let read = decode_stored_bytes(Some(&WebPresenceCodec), &stored, &context)

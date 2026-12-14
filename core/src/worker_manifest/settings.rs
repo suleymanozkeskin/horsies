@@ -38,13 +38,14 @@ use super::{
     ChildCommandManifest, ChildLaunchManifest, ChildPoolConnections, ChildPoolMinSize,
     ChildStartHookManifest, ChildStartHookMs, ClaimCount, ClaimLease, ClaimLimitsManifest,
     ClusterWideCap, CustomQueueManifest, DatabaseStepConnections, DefaultExecutor, DrainTimeoutMs,
-    EventHandlers, Isolated, IsolatedCount, IsolatedPoolManifest, IsolatedRecycleManifest, LimitMb,
-    LimitTasks, MaxDrainTimeMs, MemoryLimit, MetricsEndpoint, Milliseconds, ParentPoolManifest,
-    PoolMaxSize, Preload, PreloadLaunch, QueueConcurrency, QueueConcurrencyLimit, QueuePriority,
-    Queues, SharedAsync, SharedAsyncCount, SharedAsyncSeatCount, SharedPoolManifest,
-    SharedRecycleManifest, SharedThread, SharedThreadCount, SharedThreadSeatCount, TaskLimit,
-    WorkerClaimManifest, WorkerDatabaseManifest, WorkerEndedSpans, WorkerManifest,
-    WorkerManifestVersion, WorkerProfileManifest,
+    EventHandlers, Isolated, IsolatedCount, IsolatedPoolManifest, IsolatedRecycleManifest,
+    LimitBytes, LimitTasks, MaxDrainTimeMs, MemoryLimit, MetricsEndpoint, Milliseconds,
+    ParentPoolManifest, PoolMaxSize, Preload, PreloadLaunch, QueueConcurrency,
+    QueueConcurrencyLimit, QueuePriority, Queues, SharedAsync, SharedAsyncCount,
+    SharedAsyncSeatCount, SharedPoolManifest, SharedRecycleManifest, SharedThread,
+    SharedThreadCount, SharedThreadSeatCount, TaskLimit, WorkerClaimManifest,
+    WorkerDatabaseManifest, WorkerEndedSpans, WorkerManifest, WorkerManifestVersion,
+    WorkerProfileManifest,
 };
 use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::client::worker_settings::{
@@ -57,19 +58,16 @@ use crate::client::{
     DatabaseSettings, MetricsPort, OtlpEndpoint, SessionConnection, TelemetrySettings,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::config::bounded::BoundedU32;
+use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::child_sizing::DEFAULT_ISOLATED_POOL_CONNECTIONS;
-use crate::core::config::worker_profile::{ParentCpu, ProfileRequest, MAX_MEMORY_LIMIT_MB};
+use crate::core::config::worker_profile::{ParentCpu, ProfileRequest, MAX_MEMORY_LIMIT_BYTES};
 use crate::core::config::{PayloadPolicy, PostgresConfig, RecoveryConfig, RetentionConfig};
 use crate::core::defaults::MAX_CLAIM_RENEW_AGE_MS;
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
-use crate::manifest::{SendManifest, SessionDatabase, WholeSeconds};
+use crate::manifest::{SendManifest, SessionDatabase};
 use crate::telemetry::listen::{ListenHost, ListenPort};
 use crate::worker::executor::supervisor::spawner::ChildCommand;
 use crate::worker_manifest::{SchedulerCheckIntervalSeconds, SchedulerChoice};
-
-/// The bytes of one MiB: the unit of the memory limit of a child process.
-const MIB: u64 = 1_048_576;
 
 /// The host of the metrics endpoint: v9 binds the metrics port on
 /// localhost.
@@ -324,39 +322,38 @@ fn default_bounded<const MIN: u32, const MAX: u32>(value: u64, what: &str) -> Bo
 const CLAIM_RENEW_AGE: Milliseconds =
     Milliseconds(BoundedU32::from_constant(MAX_CLAIM_RENEW_AGE_MS));
 
-/// The recycle count of a child process of `seats_per_process` seats: the
-/// v9 count of the child process divided by its seats, rounded up. Pure.
+/// The recycle count of a child process: runs per child process. Pure.
 fn task_limit(
     after: RecycleAfterCount,
-    seats_per_process: u32,
     field: WorkerSettingField,
 ) -> Result<TaskLimit, WorkerSettingRefused> {
     match after {
         RecycleAfterCount::NoLimit => Ok(TaskLimit::NoLimit),
         RecycleAfterCount::Attempts(attempts) => {
-            let per_seat = attempts.div_ceil(seats_per_process.max(1));
-            bounded(u64::from(per_seat), field).map(|tasks| TaskLimit::Tasks {
+            bounded(u64::from(attempts), field).map(|tasks| TaskLimit::Tasks {
                 tasks: LimitTasks(tasks),
             })
         }
     }
 }
 
-/// The memory limit of a child process: the v9 bytes, rounded up to whole
-/// MiB. Pure.
+/// The memory limit of a child process, in exact bytes. Pure.
 ///
 /// Errors: [`WorkerSettingCause::OutsideBound`] in bytes for 0 and above
-/// the largest limit.
+/// [`MAX_MEMORY_LIMIT_BYTES`].
 fn memory_limit(
     above: RecycleAboveMemory,
     field: WorkerSettingField,
 ) -> Result<MemoryLimit, WorkerSettingRefused> {
-    let maximum = u64::from(MAX_MEMORY_LIMIT_MB) * MIB;
     match above {
         RecycleAboveMemory::NoLimit => Ok(MemoryLimit::NoLimit),
-        RecycleAboveMemory::Bytes(bytes) => bounded(bytes.div_ceil(MIB), field)
-            .map(|mb| MemoryLimit::Megabytes { mb: LimitMb(mb) })
-            .map_err(|_| outside(field, 1, maximum)),
+        RecycleAboveMemory::Bytes(bytes) => {
+            BoundedU64::<1, MAX_MEMORY_LIMIT_BYTES>::try_from(bytes)
+                .map(|bytes| MemoryLimit::Bytes {
+                    bytes: LimitBytes(bytes),
+                })
+                .map_err(|_| outside(field, 1, MAX_MEMORY_LIMIT_BYTES))
+        }
     }
 }
 
@@ -373,7 +370,6 @@ fn isolated_of(settings: IsolatedProcessesSettings) -> Result<Isolated, WorkerSe
             recycle: IsolatedRecycleManifest {
                 after: task_limit(
                     recycle.after_count,
-                    1,
                     field(ProcessSettingField::RecycleAfterCount),
                 )?,
                 above: memory_limit(
@@ -404,11 +400,7 @@ fn shared_parts(
         above_memory,
     } = settings.recycle;
     let recycle = SharedRecycleManifest {
-        after_per_seat: task_limit(
-            after_count,
-            settings.seats_per_process,
-            field(ProcessSettingField::RecycleAfterCount),
-        )?,
+        after: task_limit(after_count, field(ProcessSettingField::RecycleAfterCount))?,
         above: memory_limit(
             above_memory,
             field(ProcessSettingField::RecycleAboveMemoryBytes),
@@ -794,7 +786,7 @@ fn database_of(database: &DatabaseSettings, connect: &PostgresConfig) -> WorkerD
         },
         pool_pre_ping: connect.pool_pre_ping,
         worker_pool_pre_ping: connect.worker_pool_pre_ping,
-        pool_timeout_seconds: WholeSeconds::from_secs(connect.pool_timeout_seconds),
+        pool_timeout_ms: connect.pool_timeout,
         pool_recycle: connect.pool_recycle,
         echo: connect.echo,
         tcp_keepalives: default_inside(connect.tcp_keepalives.checked(), "TCP keepalives"),
@@ -866,9 +858,11 @@ impl WorkerManifest {
                 "key horizon",
             ),
             handlers: EventHandlers::NoHandlers,
-            worker_ended_spans: match parts.telemetry.otlp_trace {
+            worker_ended_spans: match &parts.telemetry.otlp_trace {
                 OtlpEndpoint::Off => WorkerEndedSpans::NoSpans,
-                OtlpEndpoint::Endpoint(_) => WorkerEndedSpans::MakeSpans,
+                OtlpEndpoint::Endpoint(endpoint) => WorkerEndedSpans::MakeSpans {
+                    endpoint: endpoint.clone(),
+                },
             },
             child_launch: launch_of(&worker.launch, worker.child_process_start)?,
             app_databases: parts.app_databases.clone(),
