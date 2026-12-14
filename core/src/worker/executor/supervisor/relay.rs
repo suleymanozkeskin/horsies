@@ -46,6 +46,7 @@ use tokio::sync::Semaphore;
 use crate::broker::client_family::ClientFamily;
 use crate::caught_future::caught;
 use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
+use crate::core::config::child_sizing::relay_places;
 use crate::core::lifecycle::{AttemptFence, AttemptFenceError};
 use crate::events::AttemptNumber;
 use crate::operations::wire::families::attempts::run_attempt_wire;
@@ -363,7 +364,9 @@ impl<L: ReplyLine> RunningCall<L> {
 }
 
 /// The runner of a worker: its calls run on the pool of the worker parent,
-/// under a semaphore of [`ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER`].
+/// under a semaphore of [`relay_places`] places: at most
+/// [`ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER`], and never more than the batch
+/// work of the pool may hold. A call waits for a place and fails nothing.
 pub struct WorkerAttemptCalls {
     connected: Arc<Connected>,
     family: ClientFamily,
@@ -373,11 +376,13 @@ pub struct WorkerAttemptCalls {
 }
 
 impl WorkerAttemptCalls {
-    /// The runner on `connected` (the pools of the worker parent). The text of
-    /// each refusal follows the client family `family`. `app` is the client
-    /// that builds the `attempt.app` operations of the calls.
+    /// The runner on `connected` (the pools of the worker parent, whose main
+    /// pool has `pool_connections` connections). The text of each refusal
+    /// follows the client family `family`. `app` is the client that builds
+    /// the `attempt.app` operations of the calls.
     pub fn new(
         connected: Arc<Connected>,
+        pool_connections: u32,
         family: ClientFamily,
         faults: FaultSeam,
         app: AttemptApp,
@@ -387,7 +392,10 @@ impl WorkerAttemptCalls {
             family,
             faults,
             app,
-            permits: Semaphore::new(ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER),
+            permits: Semaphore::new(
+                usize::try_from(relay_places(pool_connections))
+                    .unwrap_or(ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER),
+            ),
         }
     }
 

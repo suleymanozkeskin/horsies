@@ -39,6 +39,7 @@ pub use servers::{
 
 use crate::broker::core_rows::{column, one_row, StatementLog};
 use crate::broker::BrokerError;
+use crate::core::config::child_sizing::relay_places;
 use crate::core::config::worker_profile::{
     profile_path, quoted_profile_name, IsolatedSetting, SharedAsyncSetting, SharedThreadSetting,
     WorkerProfile,
@@ -48,7 +49,6 @@ use crate::core::config::AppConfig;
 use crate::core::config::PostgresConfig;
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 use crate::db::{CheckoutClass, CorePool, TypedStatement};
-use crate::worker::executor::protocol::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
 
 /// Connections of the process listener of a worker: one connection carries
 /// every `LISTEN` of the process.
@@ -339,7 +339,8 @@ impl WorkerConnectionNeed {
         format!(
             "counted in the parent pool max_size {}: the attempt calls that the children relay \
              (task sends among them) use at most {} of its connections at once",
-            self.parent_pool, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
+            self.parent_pool,
+            relay_places(self.parent_pool),
         )
     }
 }

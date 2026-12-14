@@ -242,7 +242,7 @@ fn a_shared_slot_counts_the_connections_of_its_draining_child() {
     assert_eq!(async_pools.database_step_total(), 6);
     assert!(need
         .relay_places_note()
-        .contains(&ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER.to_string()));
+        .contains(&relay_places(need.parent_pool).to_string()));
     let wake_up_connections: u64 = wake_up_seat_sizing(&profile)
         .iter()
         .map(WakeUpSeatPoolSizing::connections)

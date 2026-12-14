@@ -1046,6 +1046,7 @@ fn attempt_route_of(context: &BootContext<'_>) -> AttemptRoute {
     );
     AttemptRoute::Served(Arc::new(WorkerAttemptCalls::new(
         Arc::new(connected),
+        context.pools.main().sizing().size(),
         context.start.family,
         FaultSeam::Production,
         context.start.app.clone(),
