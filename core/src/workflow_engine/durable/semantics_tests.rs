@@ -902,7 +902,7 @@ async fn a_database_step_past_its_declared_timeout_ends_task_timeout_and_retries
     };
     let run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
-    let retry_on_timeout = br#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["TASK_TIMEOUT"]}}"#;
+    let retry_on_timeout = br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TASK_TIMEOUT"]}}"#;
     for wake_up in 0..2 {
         let (target, counted) = (target.clone(), Arc::clone(&tries));
         let config = DatabaseStepConfig {
@@ -1015,7 +1015,7 @@ async fn a_step_retry_with_an_exponential_delay_waits_each_doubled_delay_within_
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
     };
-    let options = br#"{"retry_policy":{"max_retries":3,"intervals_seconds":[10],"backoff_strategy":"exponential","jitter":true,"max_delay_seconds":null,"retry_for":["FLAKY"]}}"#;
+    let options = br#"{"retry_policy":{"max_retries":3,"intervals_micros":[10000000],"backoff_strategy":"exponential","jitter_percent":25,"max_delay_micros":null,"retry_for":["FLAKY"]}}"#;
     let _run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
     for (attempt, base_seconds) in [(1_i64, 10_i64), (2, 20)] {

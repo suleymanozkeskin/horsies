@@ -65,6 +65,24 @@ fn code(name: &str, text: &str) -> TaskErrorCode {
     }
 }
 
+fn whole_u64(name: &str, value: &Value) -> Option<u64> {
+    match value {
+        Value::Null => None,
+        given => Some(
+            given
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: {given} is not a u64")),
+        ),
+    }
+}
+
+fn whole_u8(name: &str, value: &Value) -> u8 {
+    value
+        .as_u64()
+        .and_then(|number| u8::try_from(number).ok())
+        .unwrap_or_else(|| panic!("{name}: {value} is not a u8"))
+}
+
 /// The core's `TaskOptions` of a vector's options.
 fn core_options(vector: &OptionsVector) -> TaskOptions {
     let name = vector.name.as_str();
@@ -78,11 +96,11 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
                 Some("exponential") => BackoffStrategy::Exponential,
                 other => panic!("{name}: backoff_strategy {other:?}"),
             };
-            let intervals_seconds = given["intervals_seconds"]
+            let intervals_micros = given["intervals_micros"]
                 .as_array()
-                .unwrap_or_else(|| panic!("{name}: intervals_seconds is a list"))
+                .unwrap_or_else(|| panic!("{name}: intervals_micros is a list"))
                 .iter()
-                .map(|interval| whole_number(name, interval).expect("an interval"))
+                .map(|interval| whole_u64(name, interval).expect("an interval"))
                 .collect();
             let codes = given["retry_for"]
                 .as_array()
@@ -93,10 +111,10 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
             (
                 Some(RetryPolicy {
                     max_retries: whole_number(name, &given["max_retries"]).expect("max_retries"),
-                    intervals_seconds,
+                    intervals_micros,
                     backoff_strategy,
-                    jitter: given["jitter"].as_bool().expect("jitter is a bool"),
-                    max_delay_seconds: whole_number(name, &given["max_delay_seconds"]),
+                    jitter_percent: whole_u8(name, &given["jitter_percent"]),
+                    max_delay_micros: whole_u64(name, &given["max_delay_micros"]),
                 }),
                 Some(codes),
             )

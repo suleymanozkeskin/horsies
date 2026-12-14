@@ -2315,9 +2315,10 @@ async fn an_inline_step_that_declares_a_code_outside_the_error_code_text_quarant
 /// Stored task options whose fixed retry policy retries `FLAKY` `retries`
 /// times, each `delay_seconds` after the failed attempt.
 pub(super) fn flaky_retry_options(retries: u32, delay_seconds: u32) -> Vec<u8> {
-    let intervals = vec![delay_seconds.to_string(); retries as usize].join(",");
+    let delay_micros = u64::from(delay_seconds) * 1_000_000;
+    let intervals = vec![delay_micros.to_string(); retries as usize].join(",");
     format!(
-        r#"{{"retry_policy":{{"max_retries":{retries},"intervals_seconds":[{intervals}],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["FLAKY"]}}}}"#
+        r#"{{"retry_policy":{{"max_retries":{retries},"intervals_micros":[{intervals}],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["FLAKY"]}}}}"#
     )
     .into_bytes()
 }

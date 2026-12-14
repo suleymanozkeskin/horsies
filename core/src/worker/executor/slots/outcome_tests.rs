@@ -188,7 +188,7 @@ async fn outcome_writer_settles_completed_retry_isolated_release_and_state5_over
 
     // 3. A timeout whose run its child reported stuck retries onto the
     //    ISOLATED route when its policy names TASK_TIMEOUT.
-    let retry_opts = r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,2],"backoff_strategy":"fixed","jitter":false,"retry_for":["TASK_TIMEOUT"]}}"#;
+    let retry_opts = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["TASK_TIMEOUT"]}}"#;
     let t_loop = make_claimed_task(&fx, 3, 3, Some(retry_opts)).await;
     let s_loop = writer
         .settle(

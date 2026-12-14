@@ -2351,7 +2351,7 @@ mod lost_attempt_tests {
 
     /// Stored options whose retry policy retries the loss in a shared child
     /// and the neighbour kill of a stuck occupant, twice.
-    const RETRIES_TWO_LOSSES: &[u8] = br#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS","NEIGHBOUR_STUCK"]}}"#;
+    const RETRIES_TWO_LOSSES: &[u8] = br#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS","NEIGHBOUR_STUCK"]}}"#;
 
     /// A loss or a kill keeps the seat end of the wake-up record and its
     /// error code; a time limit of the wake-up is code 22; a record that

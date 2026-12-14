@@ -1495,7 +1495,7 @@ mod tests {
         ];
         // Each suspect's stored retry policy names the code of a suspect.
         let options = read_stored_options(Some(
-            r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[1,2],"backoff_strategy":"fixed","jitter":false,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"]}}"#,
+            r#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"]}}"#,
         ));
         let exited: Vec<ExitedOccupant> = occs
             .iter()

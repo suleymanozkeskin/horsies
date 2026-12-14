@@ -30,9 +30,9 @@ pub use info::{
     TaskEndFacts, TaskInfo, TaskRunOrigin,
 };
 pub use options::{
-    check_cancel_grace_ms, BackoffStrategy, CancelGraceOutOfRange, RetryConfig, RetryConfigError,
-    RetryPolicy, RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MS,
-    DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
+    check_cancel_grace_ms, BackoffStrategy, CancelGraceOutOfRange, RetryPolicy, RetryPolicyError,
+    TaskOptions, DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_JITTER_PERCENT,
+    MAX_MAX_ATTEMPTS, MAX_RETRY_DURATION_MICROS, MIN_MAX_ATTEMPTS, MIN_RETRY_INTERVAL_MICROS,
 };
 pub use result::TaskResult;
 pub use result_blocks::{
@@ -73,56 +73,42 @@ mod model_tests {
     }
 
     #[test]
-    fn retry_config_bounds_fixed_jitter_default_and_codes_only_rules() {
-        assert_eq!(RetryConfig::none().max_attempts(), 1);
-        assert!(RetryConfig::none().validate().is_ok());
-
-        let fixed = RetryConfig::fixed(
-            vec![5, 10, 30],
-            vec![BuiltInCode::TaskTimeout.as_str().to_owned()],
+    fn retry_policy_bounds_fixed_jitter_default_and_subsecond_rules() {
+        let fixed = RetryPolicy::fixed_intervals(
+            vec![
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(30),
+            ],
+            DEFAULT_FIXED_JITTER_PERCENT,
         )
         .unwrap();
         assert_eq!(fixed.max_attempts(), 4);
-        assert!(matches!(
-            fixed,
-            RetryConfig::Fixed {
-                jitter_percent: 0,
-                ..
-            }
-        ));
+        assert_eq!(fixed.jitter_percent, 0);
 
-        let max_fixed = RetryConfig::fixed(
-            vec![1; options::MAX_RETRIES as usize],
-            vec!["CUSTOM_ERR".to_owned()],
-        )
-        .unwrap();
+        let max_fixed =
+            RetryPolicy::fixed_constant(std::time::Duration::from_secs(1), options::MAX_RETRIES, 0)
+                .unwrap();
         assert_eq!(max_fixed.max_attempts(), MAX_MAX_ATTEMPTS);
-        assert!(RetryConfig::fixed(
-            vec![1; options::MAX_RETRIES as usize + 1],
-            vec!["CUSTOM_ERR".to_owned()]
+        assert!(RetryPolicy::fixed_constant(
+            std::time::Duration::from_secs(1),
+            options::MAX_RETRIES + 1,
+            0,
         )
         .is_err());
 
-        assert_eq!(
-            RetryConfig::fixed(vec![1], vec![]),
-            Err(RetryConfigError::EmptyRetryCodes)
-        );
-        assert!(RetryConfig::fixed(
-            vec![1],
-            vec![BuiltInCode::DeadlinePassedBeforeAttempt.as_str().to_owned()]
+        assert!(RetryPolicy::exponential(std::time::Duration::from_secs(2), 0, 0).is_err());
+        let exp = RetryPolicy::exponential(
+            std::time::Duration::from_millis(1_500),
+            options::MAX_RETRIES,
+            25,
         )
-        .is_err());
-        assert!(RetryConfig::fixed(
-            vec![1],
-            vec![BuiltInCode::StoredInputUnreadable.as_str().to_owned()]
-        )
-        .is_err());
-
-        assert!(RetryConfig::exponential(2, 1, 0, None, vec!["E".to_owned()]).is_err());
-        assert!(RetryConfig::exponential(2, 0, 0, None, vec!["E".to_owned()]).is_err());
-        let exp = RetryConfig::exponential(2, MAX_MAX_ATTEMPTS, 25, Some(60), vec!["E".to_owned()])
-            .unwrap();
+        .unwrap()
+        .with_max_delay(std::time::Duration::from_secs(2 * 86_400))
+        .unwrap();
         assert_eq!(exp.max_attempts(), MAX_MAX_ATTEMPTS);
+        assert_eq!(exp.intervals_micros, vec![1_500_000]);
+        assert_eq!(exp.max_delay_micros, Some(172_800_000_000));
         assert!(check_max_attempts(1).is_ok());
         assert!(check_max_attempts(21).is_ok());
         assert!(check_max_attempts(MAX_MAX_ATTEMPTS).is_ok());

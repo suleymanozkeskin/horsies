@@ -56,8 +56,8 @@ mod deadline_tests;
 mod settle_tests;
 
 const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_retries": 2,
-    "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
+    "intervals_micros": [5000000, 5000000], "backoff_strategy": "fixed", "jitter_percent": 0,
+    "max_delay_micros": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
 
 // ---------------------------------------------------------------------------
 // Claim plan and routes
@@ -844,8 +844,8 @@ fn the_retry_delay_of_an_end_is_the_one_delay_form_of_the_retry_rule() {
         None,
         "a code that the policy does not name admits no retry"
     );
-    let exponential = r#"{"retry_policy": {"max_retries": 3, "intervals_seconds": [2],
-        "backoff_strategy": "exponential", "jitter": false, "max_delay_seconds": null,
+    let exponential = r#"{"retry_policy": {"max_retries": 3, "intervals_micros": [2000000],
+        "backoff_strategy": "exponential", "jitter_percent": 0, "max_delay_micros": null,
         "retry_for": ["TASK_TIMEOUT"]}}"#;
     let mut second = task(ExecutionMode::Isolated, exponential);
     second.retry.retry_count = 1;

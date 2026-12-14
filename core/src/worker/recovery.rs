@@ -38,17 +38,13 @@ use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::{MaintenancePassReport, PartitionSubStep};
 use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::core::lifecycle::AttemptFence;
-use crate::core::task::options::RetryConfig;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
 use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, RelayError, RelayPassReport, RelaySource,
 };
-use crate::worker::retry::{
-    admit_retry, evaluate_retry_config, read_stored_options, RetryAdmission, RetryConfigDecision,
-    RECLAIM_FLOOR,
-};
+use crate::worker::retry::{evaluate_retry, read_stored_options, RetryDecision, RECLAIM_FLOOR};
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 
 pub mod failure_log;
@@ -324,8 +320,7 @@ async fn load_task_retry_metadata(
 }
 
 /// Evaluates whether a dead worker's `state = 3` attempt should retry with
-/// `ATTEMPT_LOST_WITH_WORKER` based on stored task options (supporting both
-/// 0.9.0 `RetryConfig` JSON and stored `retry_policy` JSON).
+/// `ATTEMPT_LOST_WITH_WORKER` based on stored `retry_policy` task options.
 fn compute_recovery_retry(attempt: i16, meta: Option<&TaskRetryMeta>) -> Option<EndTaskRunRetry> {
     let meta = meta?;
     if meta.max_attempts <= 1 || attempt >= meta.max_attempts {
@@ -333,57 +328,23 @@ fn compute_recovery_retry(attempt: i16, meta: Option<&TaskRetryMeta>) -> Option<
     }
     let text = std::str::from_utf8(&meta.options_encoded).ok()?;
     let code = BuiltInCode::AttemptLostWithWorker.as_str();
-
-    #[derive(serde::Deserialize)]
-    struct StoredRetryWrapper {
-        retry: Option<RetryConfig>,
-    }
-
-    // 1. Check 0.9.0 `retry` / `RetryConfig` structure if present.
-    if let Ok(wrapper) = serde_json::from_str::<StoredRetryWrapper>(text) {
-        if let Some(cfg) = wrapper.retry {
-            return match evaluate_retry_config(
-                &cfg,
-                attempt,
-                meta.max_attempts,
-                SeatEndCode::WorkerLost,
-                code,
-                None,
-                Utc::now(),
-                None,
-            ) {
-                RetryConfigDecision::Retry { delay, .. } => Some(EndTaskRunRetry {
-                    delay: delay.max(RECLAIM_FLOOR),
-                    retry_route_id: None,
-                    next_suspect_count: None,
-                }),
-                RetryConfigDecision::Terminal(_) => None,
-            };
-        }
-    }
-
-    // 2. Fall back to `StoredOptions` (`retry_policy`) reader.
     let stored = read_stored_options(Some(text));
-    let retry_count = i32::from(attempt).saturating_sub(1);
-    let max_retries = i32::from(meta.max_attempts).saturating_sub(1);
-    match admit_retry(retry_count, max_retries, stored.retry(), Some(code)) {
-        RetryAdmission::Admitted(rule) => {
-            let next_retry = u32::try_from(retry_count).unwrap_or(0).saturating_add(1);
-            let secs = rule.delay_seconds(next_retry);
-            let delay = if secs.is_finite() && secs > 0.0 {
-                Duration::from_secs_f64(secs).max(RECLAIM_FLOOR)
-            } else {
-                RECLAIM_FLOOR
-            };
-            Some(EndTaskRunRetry {
-                delay,
-                retry_route_id: None,
-                next_suspect_count: None,
-            })
-        }
-        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
-            None
-        }
+    match evaluate_retry(
+        stored.retry(),
+        attempt,
+        meta.max_attempts,
+        SeatEndCode::WorkerLost,
+        code,
+        None,
+        Utc::now(),
+        None,
+    ) {
+        RetryDecision::Retry { delay, .. } => Some(EndTaskRunRetry {
+            delay: delay.max(RECLAIM_FLOOR),
+            retry_route_id: None,
+            next_suspect_count: None,
+        }),
+        RetryDecision::Terminal(_) => None,
     }
 }
 
@@ -1116,7 +1077,7 @@ mod dead_worker_releaser_tests {
         .unwrap();
 
         // Insert a retryable options row admitting ATTEMPT_LOST_WITH_WORKER.
-        let retry_opts_json = r#"{"retry":{"Exponential":{"base_seconds":2,"max_attempts":3,"jitter_percent":0,"max_delay_seconds":60,"codes":["ATTEMPT_LOST_WITH_WORKER"]}}}"#;
+        let retry_opts_json = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[2000000],"backoff_strategy":"exponential","jitter_percent":0,"max_delay_micros":60000000,"retry_for":["ATTEMPT_LOST_WITH_WORKER"]}}"#;
         let retry_options_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
              VALUES (9101, md5($1)::uuid, $2) RETURNING options_id",
