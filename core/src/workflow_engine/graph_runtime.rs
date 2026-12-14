@@ -39,6 +39,7 @@ use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_bir
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
+pub use crate::workflow_engine::durable::origin::WorkflowRunOrigin;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::{
@@ -635,8 +636,8 @@ pub struct GraphBuildContext {
     pub parent_workflow_run_id: Option<Uuid>,
     pub workflow_name: String,
     pub version: i16,
-    pub origin: WorkflowOrigin,
-    pub root_origin: WorkflowOrigin,
+    pub origin: WorkflowRunOrigin,
+    pub root_origin: WorkflowRunOrigin,
     pub depth: i16,
     /// Decoded plain canonical input bytes when readable, or `None` if opaque.
     pub plain_input: Option<Vec<u8>>,
@@ -1453,8 +1454,8 @@ pub async fn check_graph_inputs(
             parent_workflow_run_id: None,
             workflow_name: workflow_name.to_owned(),
             version,
-            origin: WorkflowOrigin::CallerStart,
-            root_origin: WorkflowOrigin::CallerStart,
+            origin: WorkflowRunOrigin::SentByCaller,
+            root_origin: WorkflowRunOrigin::SentByCaller,
             depth: 0,
             plain_input: Some(plain.clone()),
             stored_input: stored,

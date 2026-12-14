@@ -89,13 +89,20 @@ async fn a_child_node_takes_its_input_from_an_upstream_node_value() {
 async fn a_child_graphs_build_context_reads_its_roots_origin() {
     let mut h = GraphTestHarness::default_harness().await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!(1)));
-    let seen: Arc<Mutex<Vec<(WorkflowOrigin, WorkflowOrigin)>>> = Arc::default();
+    let seen: Arc<
+        Mutex<
+            Vec<(
+                crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+                crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+            )>,
+        >,
+    > = Arc::default();
     let record = Arc::clone(&seen);
     h.register_builder("wf.child", 1, move |ctx| {
         record
             .lock()
             .expect("record")
-            .push((ctx.origin, ctx.root_origin));
+            .push((ctx.origin.clone(), ctx.root_origin.clone()));
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
                 1,
@@ -127,7 +134,13 @@ async fn a_child_graphs_build_context_reads_its_roots_origin() {
     );
     assert_eq!(
         seen.lock().expect("seen").as_slice(),
-        [(WorkflowOrigin::ChildStart, WorkflowOrigin::CallerStart)]
+        [(
+            crate::workflow_engine::graph_runtime::WorkflowRunOrigin::SentByRun {
+                run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(run)),
+                step: Some(1),
+            },
+            crate::workflow_engine::graph_runtime::WorkflowRunOrigin::SentByCaller,
+        )]
     );
     h.teardown().await;
 }

@@ -119,6 +119,28 @@ impl ExecutionMode {
     }
 }
 
+/// What an isolated child process does at a stop request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum OnStopRequest {
+    /// The child process is killed after the cancel grace.
+    KillAfterGrace,
+    /// The body reads `stop_request()` and stops itself; no kill.
+    LeaveToBody,
+}
+
+impl OnStopRequest {
+    /// The stored `cancel_grace_ms` for an isolated task with this stop
+    /// policy: `Some(cancel_grace_ms)` when the child is killed after the
+    /// grace, `None` when stop handling is left to the body.
+    pub const fn isolated_cancel_grace_ms(self, cancel_grace_ms: u32) -> Option<u32> {
+        match self {
+            Self::KillAfterGrace => Some(cancel_grace_ms),
+            Self::LeaveToBody => None,
+        }
+    }
+}
+
 /// Whether a class needs a `timeout_ms`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutUse {
@@ -358,6 +380,54 @@ mod tests {
         assert_eq!(stored_execution(None), Ok(ExecutionMode::Isolated));
         let empty = options(serde_json::json!({}));
         assert_eq!(stored_execution(Some(&empty)), Ok(ExecutionMode::Isolated));
+    }
+
+    #[test]
+    fn isolated_on_stop_request_maps_between_policy_and_stored_grace() {
+        use crate::core::task::TaskOptions;
+        use crate::frame_protocol::CancelGraceMs;
+        use crate::worker::executor::slots::IsolatedCancelStop;
+
+        assert_eq!(
+            OnStopRequest::KillAfterGrace.isolated_cancel_grace_ms(500),
+            Some(500)
+        );
+        assert_eq!(
+            OnStopRequest::LeaveToBody.isolated_cancel_grace_ms(500),
+            None
+        );
+
+        let base = |execution, cancel_grace_ms| TaskOptions {
+            task_name: "t".to_owned(),
+            queue: None,
+            good_until: None,
+            retry_for: None,
+            retry_policy: None,
+            timeout_ms: None,
+            execution,
+            cancel_grace_ms,
+        };
+        assert_eq!(
+            base(ExecutionMode::Isolated, None).isolated_on_stop_request(),
+            Some(OnStopRequest::LeaveToBody)
+        );
+        assert_eq!(
+            base(ExecutionMode::Isolated, Some(250)).isolated_on_stop_request(),
+            Some(OnStopRequest::KillAfterGrace)
+        );
+        assert_eq!(
+            base(ExecutionMode::SharedAsync, Some(1_000)).isolated_on_stop_request(),
+            None
+        );
+        assert_eq!(
+            IsolatedCancelStop::CooperativeOnly.on_stop_request(),
+            OnStopRequest::LeaveToBody
+        );
+        assert_eq!(
+            IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(500).expect("grace"))
+                .on_stop_request(),
+            OnStopRequest::KillAfterGrace
+        );
     }
 
     #[test]

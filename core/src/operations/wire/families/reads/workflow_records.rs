@@ -27,18 +27,17 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::registries::WorkflowForm;
-use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{StepFailureCode, WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
     PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
-    WorkflowFailureCause, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    WorkflowFailureCause, WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, QUARANTINE_DETAIL_MAXIMUM};
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::core::value_codec::ValueErased;
 use crate::operations::reads::public_state::{
-    PublicLiveWakeUp, PublicQuarantine, PublicStepOutcome, PublicWorkflowRunEnd,
+    PublicLiveWakeUp, PublicQuarantine, PublicRunOrigin, PublicStepOutcome, PublicWorkflowRunEnd,
     PublicWorkflowRunFacts, PublicWorkflowRunState, PublicWorkflowStep,
 };
 use crate::operations::wire::scalars::{Items, Text};
@@ -123,21 +122,10 @@ wire_union_rw!(StepFailureCode, "kind", {
 wire_answer_rw!(PublicWorkflowRunFacts {
     workflow_run_id: Uuid = |run| run.workflow_run_id,
     root_workflow_run_id: Uuid = |run| run.root_workflow_run_id,
-    parent_workflow_run_id: Option<Uuid> = |run| run.parent_workflow_run_id,
-    parent_step_seq: Option<StoredInteger> = |run| run.parent_step_seq.map(integer),
     workflow_name: DefinitionNameText = |run| text(&run.workflow_name),
     version: StoredSmallint = |run| smallint(run.version),
     form: Code<WorkflowForm> = |run| Code(run.form),
-    origin: Code<WorkflowOrigin> = |run| Code(run.origin),
-    schedule_name: Option<DefinitionNameText> = |run| run.schedule_name.as_deref().map(text),
-    fire_time: Option<DateTime<Utc>> = |run| run.fire_time,
-    fired_by: Option<Code<ScheduleFiredBy>> = |run| run.fired_by.map(Code),
-    skipped_before: Option<StoredInteger> = |run| run.skipped_before.map(integer),
-    rerun_of_workflow_run_id: Option<Uuid> = |run| run.rerun_of_workflow_run_id,
-    started_by_workflow_run_id: Option<Uuid> = |run| run.started_by_workflow_run_id,
-    started_by_step_seq: Option<StoredInteger> = |run| run.started_by_step_seq.map(integer),
-    hook_of_workflow_run_id: Option<Uuid> = |run| run.hook_of_workflow_run_id,
-    hook_of_step_seq: Option<StoredInteger> = |run| run.hook_of_step_seq.map(integer),
+    origin: PublicRunOrigin = |run| run.origin.clone(),
     idempotency_key: Option<RunKeyText> = |run| run.idempotency_key.clone(),
     depth: StoredSmallint = |run| smallint(run.depth),
     state: Code<WorkflowRunState> = |run| Code(run.state),
@@ -173,21 +161,10 @@ wire_answer_rw!(PublicWorkflowRunFacts {
 } reads PublicWorkflowRunFacts {
     workflow_run_id,
     root_workflow_run_id,
-    parent_workflow_run_id,
-    parent_step_seq: parent_step_seq.map(int_of),
     workflow_name: workflow_name.0,
     version: small_of(version),
     form: form.0,
-    origin: origin.0,
-    schedule_name: schedule_name.map(|text| text.0),
-    fire_time,
-    fired_by: fired_by.map(|code| code.0),
-    skipped_before: skipped_before.map(int_of),
-    rerun_of_workflow_run_id,
-    started_by_workflow_run_id,
-    started_by_step_seq: started_by_step_seq.map(int_of),
-    hook_of_workflow_run_id,
-    hook_of_step_seq: hook_of_step_seq.map(int_of),
+    origin,
     idempotency_key,
     depth: small_of(depth),
     state: state.0,

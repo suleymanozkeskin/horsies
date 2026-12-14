@@ -12,9 +12,8 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, ChildProcessExitKind, LimitPlace, RunEndKind, TaskRunStateCode,
+    BuiltInCode, ChildProcessExitKind, EndedBy, LimitPlace, RunEndKind, TaskRunStateCode,
 };
 use crate::core::history::reads::detail::{
     DecodedValue, LiveAttemptFacts, RunKeyText, RunQueue, TaskRunEndRecord, TaskRunLifecycleState,
@@ -25,6 +24,7 @@ use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 use crate::core::task::send_types::DeadlineScope;
 use crate::feed::event::TaskRunEndCause;
+use crate::operations::reads::public_state::PublicRunOrigin;
 use crate::telemetry::trace_carrier::TraceIdHex;
 
 /// The operation key of a task run: the id of the first task run of its
@@ -62,20 +62,8 @@ pub struct PublicTaskRunFacts {
     pub idempotency_key: Option<RunKeyText>,
     pub priority: i16,
     pub max_attempts: i16,
-    pub origin: TaskRunOrigin,
+    pub origin: PublicRunOrigin,
     pub invocation: InvocationKind,
-    pub workflow_run_id: Option<Uuid>,
-    pub step_seq: Option<i32>,
-    pub hook_index: Option<i16>,
-    pub sent_by_workflow_run_id: Option<Uuid>,
-    pub sent_by_step_seq: Option<i32>,
-    pub schedule_name: Option<String>,
-    pub fire_time: Option<DateTime<Utc>>,
-    pub fired_by: Option<ScheduleFiredBy>,
-    pub fire_command_id: Option<Uuid>,
-    pub skipped_before: Option<i32>,
-    pub rerun_of_task_run_id: Option<Uuid>,
-    pub rerun_root_task_run_id: Option<Uuid>,
     /// The trace id as the log records write it: 32 lowercase hex digits.
     pub trace_id: Option<TraceIdHex>,
     pub sent_at: DateTime<Utc>,
@@ -111,7 +99,7 @@ pub struct PublicTaskRunEnd {
     pub task_run_id: Uuid,
     pub origin: TaskRunOrigin,
     pub outcome: RunEndKind,
-    pub ended_by: AttemptEndedBy,
+    pub ended_by: EndedBy,
     pub ended_at: DateTime<Utc>,
     pub final_attempt: Option<i16>,
     pub claims: Option<i16>,
@@ -176,9 +164,12 @@ impl PublicTaskRunLifecycle {
     }
 }
 
-impl From<&TaskRunRecord> for PublicTaskRunFacts {
-    fn from(run: &TaskRunRecord) -> Self {
-        Self {
+impl TryFrom<&TaskRunRecord> for PublicTaskRunFacts {
+    type Error = &'static str;
+
+    fn try_from(run: &TaskRunRecord) -> Result<Self, Self::Error> {
+        let origin = PublicRunOrigin::from_task(run)?;
+        Ok(Self {
             task_run_id: run.task_run_id,
             task_name: run.task_name.clone(),
             queue: run.queue.clone(),
@@ -186,26 +177,14 @@ impl From<&TaskRunRecord> for PublicTaskRunFacts {
             idempotency_key: run.idempotency_key.clone(),
             priority: run.priority,
             max_attempts: run.max_attempts,
-            origin: run.origin,
+            origin,
             invocation: run.invocation,
-            workflow_run_id: run.workflow_run_id,
-            step_seq: run.step_seq,
-            hook_index: run.hook_index,
-            sent_by_workflow_run_id: run.sent_by_workflow_run_id,
-            sent_by_step_seq: run.sent_by_step_seq,
-            schedule_name: run.schedule_name.clone(),
-            fire_time: run.fire_time,
-            fired_by: run.fired_by,
-            fire_command_id: run.fire_command_id,
-            skipped_before: run.skipped_before,
-            rerun_of_task_run_id: run.rerun_of_task_run_id,
-            rerun_root_task_run_id: run.rerun_root_task_run_id,
             trace_id: run.trace_id.map(TraceIdHex::of_uuid),
             sent_at: run.sent_at,
             due_at: run.due_at,
             deadline: run.deadline,
             deadline_scope: run.deadline_scope,
-        }
+        })
     }
 }
 
@@ -237,7 +216,7 @@ impl From<&TaskRunEndRecord> for PublicTaskRunEnd {
             task_run_id: end.task_run_id,
             origin: end.origin,
             outcome: end.outcome,
-            ended_by: end.ended_by,
+            ended_by: end.ended_by.ended_by(),
             ended_at: end.ended_at,
             final_attempt: end.final_attempt,
             claims: end.claims,
@@ -269,12 +248,14 @@ impl From<&TaskRunLifecycleState> for PublicTaskRunLifecycle {
     }
 }
 
-impl From<&TaskRunDetail> for PublicTaskRunState {
-    fn from(detail: &TaskRunDetail) -> Self {
-        Self {
-            run: PublicTaskRunFacts::from(&detail.run),
+impl TryFrom<&TaskRunDetail> for PublicTaskRunState {
+    type Error = &'static str;
+
+    fn try_from(detail: &TaskRunDetail) -> Result<Self, Self::Error> {
+        Ok(Self {
+            run: PublicTaskRunFacts::try_from(&detail.run)?,
             state: PublicTaskRunLifecycle::from(&detail.state),
             limit_place: limit_place_of(&detail.run, &detail.state),
-        }
+        })
     }
 }

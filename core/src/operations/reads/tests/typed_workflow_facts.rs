@@ -447,3 +447,76 @@ async fn a_signal_answer_gives_the_receiver_and_the_digest_that_a_reply_wait_nee
     );
     h.teardown().await;
 }
+
+#[tokio::test]
+async fn graph_build_context_carries_typed_origin_and_root_origin_for_parent_and_child() {
+    use crate::refusal::{RunId, WorkflowRunId};
+    use crate::workflow_engine::graph_runtime::WorkflowRunOrigin;
+    use std::sync::{Arc, Mutex};
+
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!(1)));
+    let seen = Arc::new(Mutex::new(Vec::<(
+        String,
+        WorkflowRunOrigin,
+        WorkflowRunOrigin,
+    )>::new()));
+    let seen_parent = Arc::clone(&seen);
+    let seen_child = Arc::clone(&seen);
+    h.register_builder("wf.child", 1, move |ctx| {
+        seen_child.lock().expect("lock").push((
+            "child".to_owned(),
+            ctx.origin.clone(),
+            ctx.root_origin.clone(),
+        ));
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "a",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.main", 1, move |ctx| {
+        seen_parent.lock().expect("lock").push((
+            "parent".to_owned(),
+            ctx.origin.clone(),
+            ctx.root_origin.clone(),
+        ));
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "sub",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let parent_id = h.start_graph("wf.main", 1, b"{}").await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+    let recorded = seen.lock().expect("lock").clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(
+        recorded[0],
+        (
+            "parent".to_owned(),
+            WorkflowRunOrigin::SentByCaller,
+            WorkflowRunOrigin::SentByCaller,
+        )
+    );
+    assert_eq!(
+        recorded[1],
+        (
+            "child".to_owned(),
+            WorkflowRunOrigin::SentByRun {
+                run: RunId::Workflow(WorkflowRunId::new(parent_id)),
+                step: Some(1),
+            },
+            WorkflowRunOrigin::SentByCaller,
+        )
+    );
+    h.teardown().await;
+}

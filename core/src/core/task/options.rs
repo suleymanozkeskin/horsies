@@ -426,6 +426,19 @@ pub struct TaskOptions {
 }
 
 impl TaskOptions {
+    /// What an isolated task does at a stop request, from its stored
+    /// `cancel_grace_ms`: `KillAfterGrace` when a grace is stored,
+    /// `LeaveToBody` when none is stored. `None` for shared execution modes.
+    pub const fn isolated_on_stop_request(&self) -> Option<super::execution::OnStopRequest> {
+        match self.execution {
+            ExecutionMode::Isolated => match self.cancel_grace_ms {
+                Some(_) => Some(super::execution::OnStopRequest::KillAfterGrace),
+                None => Some(super::execution::OnStopRequest::LeaveToBody),
+            },
+            ExecutionMode::SharedAsync | ExecutionMode::SharedThread => None,
+        }
+    }
+
     /// The stored `task_options` text of this task, in Python's layout
     /// (`clients/python/horsies/core/codec/task_options.py`, `serialize_task_options`), the
     /// one layout the core reads at enqueue and at dispatch:

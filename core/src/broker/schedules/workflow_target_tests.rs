@@ -135,7 +135,11 @@ fn past_fire_time(next_fire_at: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// The origin, the root origin and the plain input that a graph build saw.
-type BuildSeen = (WorkflowOrigin, WorkflowOrigin, Option<Vec<u8>>);
+type BuildSeen = (
+    crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+    crate::workflow_engine::graph_runtime::WorkflowRunOrigin,
+    Option<Vec<u8>>,
+);
 
 /// Origin, schedule, fired_by, fire command, skipped_before of a run.
 type FireFacts = (i16, Option<i32>, Option<i16>, Option<Uuid>, Option<i32>);
@@ -281,10 +285,11 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
     let seen: Arc<Mutex<Vec<BuildSeen>>> = Arc::default();
     let record = Arc::clone(&seen);
     h.register_builder("wf.sched", 1, move |ctx| {
-        record
-            .lock()
-            .expect("record")
-            .push((ctx.origin, ctx.root_origin, ctx.plain_input.clone()));
+        record.lock().expect("record").push((
+            ctx.origin.clone(),
+            ctx.root_origin.clone(),
+            ctx.plain_input.clone(),
+        ));
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
                 1,
@@ -338,11 +343,16 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
 
     let built = h.pump_one_wake_up(Some(&ContextKeyedCodec)).await;
     assert!(matches!(built, Some((id, _)) if id == run));
+    let expected_origin = crate::workflow_engine::graph_runtime::WorkflowRunOrigin::ScheduledFire {
+        schedule: "hourly.graph".to_owned(),
+        fire_time: chrono::DateTime::from_timestamp_millis(next_fire_at.timestamp_millis())
+            .expect("fire time"),
+    };
     assert_eq!(
         seen.lock().expect("seen").as_slice(),
         [(
-            WorkflowOrigin::ScheduleFire,
-            WorkflowOrigin::ScheduleFire,
+            expected_origin.clone(),
+            expected_origin,
             Some(PLAIN_INPUT.to_vec())
         )]
     );

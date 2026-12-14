@@ -22,7 +22,9 @@ pub use error::{
     UNDECLARED_LABEL,
 };
 pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
-pub use execution::{ExecutionMode, GraceUse, InvalidExecution, ReportedExecution, TimeoutUse};
+pub use execution::{
+    ExecutionMode, GraceUse, InvalidExecution, OnStopRequest, ReportedExecution, TimeoutUse,
+};
 pub use fencing::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 pub use info::{

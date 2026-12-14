@@ -81,10 +81,11 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
     .expect("read workflow state");
     assert_eq!(
         state.run.origin,
-        crate::catalog::WorkflowOrigin::StartedByTaskRun
+        crate::operations::reads::PublicRunOrigin::SentByRun {
+            run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(sender_id)),
+            step: None,
+        }
     );
-    assert_eq!(state.run.started_by_workflow_run_id, Some(sender_id));
-    assert_eq!(state.run.started_by_step_seq, None);
     let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
     assert!(
         events.iter().any(|event| matches!(

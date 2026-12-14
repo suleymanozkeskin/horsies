@@ -14,19 +14,19 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::registries::WorkflowForm;
-use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{
     LiveWakeUpFacts, StepFailureCode, WorkflowRunDetail, WorkflowRunFailureCause, WorkflowRunRecord,
 };
 use crate::catalog::{
     CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason,
     QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowFailureCause,
-    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::core::cut_text::cut_text_to_bytes;
 use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::core::value_codec::ValueErased;
+use crate::operations::reads::public_state::PublicRunOrigin;
 use crate::workflow_engine::hooks::end_cause::ResolvedEndCause;
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineId};
@@ -47,21 +47,10 @@ pub struct PublicQuarantine {
 pub struct PublicWorkflowRunFacts {
     pub workflow_run_id: Uuid,
     pub root_workflow_run_id: Uuid,
-    pub parent_workflow_run_id: Option<Uuid>,
-    pub parent_step_seq: Option<i32>,
     pub workflow_name: String,
     pub version: i16,
     pub form: WorkflowForm,
-    pub origin: WorkflowOrigin,
-    pub schedule_name: Option<String>,
-    pub fire_time: Option<DateTime<Utc>>,
-    pub fired_by: Option<ScheduleFiredBy>,
-    pub skipped_before: Option<i32>,
-    pub rerun_of_workflow_run_id: Option<Uuid>,
-    pub started_by_workflow_run_id: Option<Uuid>,
-    pub started_by_step_seq: Option<i32>,
-    pub hook_of_workflow_run_id: Option<Uuid>,
-    pub hook_of_step_seq: Option<i32>,
+    pub origin: PublicRunOrigin,
     pub idempotency_key: Option<RunKeyText>,
     pub depth: i16,
     pub state: WorkflowRunState,
@@ -178,26 +167,18 @@ impl From<&ListedQuarantine> for PublicQuarantine {
     }
 }
 
-impl From<&WorkflowRunRecord> for PublicWorkflowRunFacts {
-    fn from(run: &WorkflowRunRecord) -> Self {
-        Self {
+impl TryFrom<&WorkflowRunRecord> for PublicWorkflowRunFacts {
+    type Error = &'static str;
+
+    fn try_from(run: &WorkflowRunRecord) -> Result<Self, Self::Error> {
+        let origin = PublicRunOrigin::from_workflow(run)?;
+        Ok(Self {
             workflow_run_id: run.workflow_run_id,
             root_workflow_run_id: run.root_workflow_run_id,
-            parent_workflow_run_id: run.parent_workflow_run_id,
-            parent_step_seq: run.parent_step_seq,
             workflow_name: run.workflow_name.clone(),
             version: run.version,
             form: run.form,
-            origin: run.origin,
-            schedule_name: run.schedule_name.clone(),
-            fire_time: run.fire_time,
-            fired_by: run.fired_by,
-            skipped_before: run.skipped_before,
-            rerun_of_workflow_run_id: run.rerun_of_workflow_run_id,
-            started_by_workflow_run_id: run.started_by_workflow_run_id,
-            started_by_step_seq: run.started_by_step_seq,
-            hook_of_workflow_run_id: run.hook_of_workflow_run_id,
-            hook_of_step_seq: run.hook_of_step_seq,
+            origin,
             idempotency_key: run.idempotency_key.clone(),
             depth: run.depth,
             state: run.state,
@@ -228,7 +209,7 @@ impl From<&WorkflowRunRecord> for PublicWorkflowRunFacts {
             wake_up_worker_id: run.wake_up_worker_id,
             wake_up_crash_count: run.wake_up_crash_count,
             wake_up_suspect_count: run.wake_up_suspect_count,
-        }
+        })
     }
 }
 
@@ -354,7 +335,7 @@ impl TryFrom<&WorkflowRunDetail> for PublicWorkflowRunState {
     fn try_from(detail: &WorkflowRunDetail) -> Result<Self, Self::Error> {
         let end = PublicWorkflowRunEnd::from_detail(detail)?;
         Ok(Self {
-            run: PublicWorkflowRunFacts::from(&detail.run),
+            run: PublicWorkflowRunFacts::try_from(&detail.run)?,
             live_wake_up: detail.live_wake_up.as_ref().map(PublicLiveWakeUp::from),
             end,
         })

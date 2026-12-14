@@ -42,7 +42,7 @@ pub struct ReadWorkflowState {
 async fn read_task_state(on: &Connected, op: ReadTaskState) -> Result<PublicTaskRunState, Failure> {
     let ctx = ReadContext::open(on, CallName::State)?;
     let detail = task_detail(on, &ctx, CallName::State, op.run, &op.expected).await?;
-    Ok(PublicTaskRunState::from(&detail))
+    PublicTaskRunState::try_from(&detail).map_err(|_| read_contract_broken())
 }
 
 async fn read_workflow_state(

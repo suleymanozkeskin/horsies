@@ -1472,9 +1472,53 @@ impl AttemptEndedBy {
                 | Self::RefusedByRunLimit
         )
     }
+
+    /// Who wrote the attempt's end in the public API: its worker, or recovery.
+    pub const fn ended_by(self) -> EndedBy {
+        match self {
+            Self::Worker => EndedBy::Worker,
+            Self::Recovery
+            | Self::TaskRunCancel
+            | Self::WorkflowRunEnding
+            | Self::DeadlineExpiry
+            | Self::StoppedByWorkflowCode
+            | Self::TaskRunCancelByRun
+            | Self::RefusedByRunLimit => EndedBy::Recovery,
+        }
+    }
 }
 
 impl_str_code_boilerplate!(AttemptEndedBy, "AttemptEndedBy");
+
+/// Who wrote an attempt's end in the public API: its worker, or recovery (the
+/// reaper, a cancel or deadline path, or the next wake-up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EndedBy {
+    Worker,
+    Recovery,
+}
+
+impl EndedBy {
+    pub const ALL: [Self; 2] = [Self::Worker, Self::Recovery];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "WORKER",
+            Self::Recovery => "RECOVERY",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "WORKER" => Some(Self::Worker),
+            "RECOVERY" => Some(Self::Recovery),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(EndedBy, "EndedBy");
 
 // ---------------------------------------------------------------------------
 // 14. SeatEndCode (25 variants, DB smallint 1..=25)
@@ -3350,5 +3394,17 @@ mod tests {
         assert!(codes.contains(&TASK_CANCELLED_CODE));
         assert!(codes.contains(&"CANCELLED_BY_RUN"));
         assert_eq!(codes.len(), 43);
+    }
+
+    #[test]
+    fn attempt_ended_by_projects_to_two_member_ended_by() {
+        assert_eq!(EndedBy::ALL, [EndedBy::Worker, EndedBy::Recovery]);
+        assert_str_round_trip(&EndedBy::ALL, EndedBy::as_str, EndedBy::from_str_code);
+        assert_eq!(AttemptEndedBy::Worker.ended_by(), EndedBy::Worker);
+        for other in AttemptEndedBy::ALL {
+            if other != AttemptEndedBy::Worker {
+                assert_eq!(other.ended_by(), EndedBy::Recovery, "{other:?}");
+            }
+        }
     }
 }

@@ -35,11 +35,13 @@
 )]
 
 mod attempts;
+mod origin;
 mod steps;
 mod task;
 mod workflow;
 
 pub use attempts::{PublicTaskAttempt, PublicTaskAttempts};
+pub use origin::PublicRunOrigin;
 pub use steps::{PublicStepOutcome, PublicWorkflowStep};
 pub use task::{
     OperationKey, PublicLiveAttempt, PublicTaskRunEnd, PublicTaskRunFacts, PublicTaskRunLifecycle,

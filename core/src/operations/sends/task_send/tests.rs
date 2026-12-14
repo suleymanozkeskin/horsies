@@ -125,9 +125,13 @@ async fn a_task_attempt_send_records_sender_task_run_and_decodes_sent_by_task_ru
     )
     .await
     .expect("read task state");
-    assert_eq!(state.run.origin, crate::core::TaskRunOrigin::SentByTaskRun);
-    assert_eq!(state.run.sent_by_workflow_run_id, Some(sender_id));
-    assert_eq!(state.run.sent_by_step_seq, None);
+    assert_eq!(
+        state.run.origin,
+        crate::operations::reads::PublicRunOrigin::SentByRun {
+            run: RunId::Task(TaskRunId::new(sender_id)),
+            step: None,
+        }
+    );
     let events = crate::feed::support::assert_pending_events_known(fixture.pool.url()).await;
     assert!(
         events.iter().any(|event| matches!(

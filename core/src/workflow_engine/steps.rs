@@ -599,6 +599,7 @@ struct WorkflowRunLeafRow {
     result_or_error: Option<Vec<u8>>,
     /// The name of the schedule that fired the run (origin 2).
     schedule_name: Option<String>,
+    lineage: crate::workflow_engine::durable::origin::RunLineage,
 }
 
 #[derive(Debug, Clone)]
@@ -974,19 +975,27 @@ pub async fn execute_graph_wake_up(
             }
         };
 
+        let origin_code =
+            WorkflowOrigin::from_db_code(initial_run.origin).unwrap_or(WorkflowOrigin::CallerStart);
+        let origin = crate::workflow_engine::durable::origin::OriginFacts {
+            run: initial_run.id,
+            origin: origin_code,
+            schedule_name: initial_run.schedule_name.as_deref(),
+            parent_workflow_run_id: initial_run.parent_workflow_run_id,
+            lineage: initial_run.lineage,
+        }
+        .origin();
         let root_origin = if initial_run.root_workflow_run_id == initial_run.id {
-            WorkflowOrigin::from_db_code(initial_run.origin).unwrap_or(WorkflowOrigin::CallerStart)
+            origin.clone()
         } else {
-            load_root_origin_on(
+            crate::workflow_engine::durable::origin::load_root_origin_on(
                 &mut conn,
                 log,
                 &run_leaf,
-                initial_run.root_workflow_run_id,
-                begun.retention_class_id,
+                (initial_run.root_workflow_run_id, begun.retention_class_id),
                 deadline,
             )
             .await?
-            .unwrap_or(WorkflowOrigin::CallerStart)
         };
 
         let build_ctx = GraphBuildContext {
@@ -995,8 +1004,7 @@ pub async fn execute_graph_wake_up(
             parent_workflow_run_id: initial_run.parent_workflow_run_id,
             workflow_name: version_meta.workflow_name.clone(),
             version: version_meta.version,
-            origin: WorkflowOrigin::from_db_code(initial_run.origin)
-                .unwrap_or(WorkflowOrigin::CallerStart),
+            origin,
             root_origin,
             depth: initial_run.depth,
             plain_input: Some(plain_input),
@@ -4005,22 +4013,28 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
             .try_get("result_or_error")
             .map_err(col("result_or_error"))?,
         schedule_name: row.try_get("schedule_name").map_err(col("schedule_name"))?,
+        lineage: crate::workflow_engine::durable::origin::RunLineage::of_row(
+            row,
+            "graph_steps_load_run_leaf",
+        )?,
     })
 }
 
 fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
     let lock_suffix = if for_update { " FOR UPDATE" } else { "" };
+    let lineage = crate::workflow_engine::durable::origin::LINEAGE_COLUMNS;
     format!(
         "SELECT \
-             id, root_workflow_run_id, parent_workflow_run_id, workflow_version_id, \
-             pending_version_id, shape_id, open_steps, failed_steps, next_ended_rank, \
-             state, form, depth, build_stage, origin, wake_up_state, wake_up_generation, \
-             wake_up_worker_id, wake_up_placement, intended_end, ending_task_policy, \
-             run_limit_id, limit_key_digest, input, result_or_error, \
+             r.id, r.root_workflow_run_id, r.parent_workflow_run_id, r.workflow_version_id, \
+             r.pending_version_id, r.shape_id, r.open_steps, r.failed_steps, r.next_ended_rank, \
+             r.state, r.form, r.depth, r.build_stage, r.origin, r.wake_up_state, \
+             r.wake_up_generation, r.wake_up_worker_id, r.wake_up_placement, r.intended_end, \
+             r.ending_task_policy, r.run_limit_id, r.limit_key_digest, r.input, \
+             r.result_or_error, {lineage}, \
              (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = r.schedule_name_id) AS schedule_name \
          FROM horsies.{leaf} r \
-         WHERE id = $1 AND retention_class_id = $2{lock_suffix}"
+         WHERE r.id = $1 AND r.retention_class_id = $2{lock_suffix}"
     )
 }
 
@@ -4083,44 +4097,6 @@ async fn load_run_row_in(
         Some(row) => Ok(RunRowProbe::Found(Box::new(decode_run_row(&row)?))),
         None => Ok(RunRowProbe::Absent),
     }
-}
-
-async fn load_root_origin_on(
-    conn: &mut crate::db::PooledConnection,
-    log: StatementLog,
-    leaf: &str,
-    root_workflow_run_id: Uuid,
-    retention_class_id: i16,
-    deadline: WorkDeadline,
-) -> Result<Option<WorkflowOrigin>, BrokerError> {
-    let sql =
-        format!("SELECT origin FROM horsies.{leaf} WHERE id = $1 AND retention_class_id = $2");
-    let rows = match crate::broker::core_rows::query_unnamed_on(
-        conn,
-        log,
-        "graph_steps_load_root_origin",
-        &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&root_workflow_run_id, &retention_class_id],
-        deadline,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err(err) if is_undefined_table(&err) => return Ok(None),
-        Err(err) => return Err(BrokerError::Statement(err)),
-    };
-    let Some(row) = first_row(rows) else {
-        return Ok(None);
-    };
-    let code: i16 = row
-        .try_get("origin")
-        .map_err(|cause| RowDecodeError::Column {
-            statement: "graph_steps_load_root_origin",
-            column: "origin",
-            cause,
-        })?;
-    Ok(WorkflowOrigin::from_db_code(code))
 }
 
 async fn load_workflow_version_meta_on(
