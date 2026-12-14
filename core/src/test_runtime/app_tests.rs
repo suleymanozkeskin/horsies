@@ -444,6 +444,17 @@ async fn create_answers_its_v9_refusals() {
     };
     assert_eq!(refusal.code(), RefusalCode::CountOutOfRange);
 
+    let Err(error) = TestRuntime::create(definitions(), database.url())
+        .wake_up_crash_limit(1_001)
+        .await
+    else {
+        panic!("a crash limit of 1,001 is refused");
+    };
+    let CreateRefusal::Refused(refusal) = error.into_refusal() else {
+        panic!("a crash limit above 1,000 is a refusal");
+    };
+    assert_eq!(refusal.code(), RefusalCode::CountOutOfRange);
+
     let mut invalid = definitions();
     invalid.definitions.error_codes = vec!["not a code".to_owned()];
     let Err(error) = TestRuntime::create(invalid, database.url()).await else {

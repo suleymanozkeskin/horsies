@@ -86,6 +86,7 @@ use crate::client::{
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
 use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, LoopWork, HORSIES_SCHEMA};
 use crate::host::{
@@ -183,8 +184,9 @@ pub enum TestRuntimeError {
     /// A declared durable function version has no body.
     #[error("the durable function `{name}` version {version} has no body")]
     WorkflowBodyMissing { name: String, version: i16 },
-    /// The wake-up crash limit is outside `1..=32767`.
-    #[error("the wake-up crash limit {limit} is outside 1..=32767")]
+    /// The wake-up crash limit is outside `1..=1000`
+    /// ([`WAKE_UP_CRASH_LIMIT_MIN`]..=[`WAKE_UP_CRASH_LIMIT_MAX`]).
+    #[error("the wake-up crash limit {limit} is outside 1..=1000")]
     WakeUpCrashLimitOutOfRange { limit: u32 },
 }
 
@@ -231,7 +233,8 @@ pub struct CreateTestRuntime {
 }
 
 impl CreateTestRuntime {
-    /// Sets the wake-up crash limit of the in-process worker (`1..=32767`).
+    /// Sets the wake-up crash limit of the in-process worker (`1..=1000`, the
+    /// bound of the workflow policy of a worker).
     pub fn wake_up_crash_limit(mut self, limit: u32) -> CreateTestRuntime {
         self.wake_up_crash_limit = limit;
         self
@@ -362,7 +365,9 @@ impl TestRuntime {
         } = request;
         let limit = i16::try_from(wake_up_crash_limit)
             .ok()
-            .filter(|limit| *limit >= 1)
+            .filter(|_| {
+                (WAKE_UP_CRASH_LIMIT_MIN..=WAKE_UP_CRASH_LIMIT_MAX).contains(&wake_up_crash_limit)
+            })
             .ok_or(TestRuntimeError::WakeUpCrashLimitOutOfRange {
                 limit: wake_up_crash_limit,
             })?;
