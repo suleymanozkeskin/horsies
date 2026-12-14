@@ -54,7 +54,8 @@ pub use attempt_scope::{
     current_attempt, with_async_attempt, with_blocking_attempt, NoAttemptInScope,
 };
 pub use hosted_steps::{
-    DatabaseStepCall, HostedCode, InlineStepCall, StepConnection, StepConnectionOpened, StepTxToken,
+    DatabaseStepCall, HostedCode, InlineStepCall, StepCallerOutcome, StepConnection,
+    StepConnectionOpened, StepTxHandle, StepTxToken,
 };
 pub use step_statements::{
     transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,

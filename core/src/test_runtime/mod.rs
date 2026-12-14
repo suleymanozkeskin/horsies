@@ -321,6 +321,7 @@ fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
         },
         codec,
         sends_and_starts: SendsAndStarts::Allowed,
+        process_exit: crate::process_exit::ProcessExit::default(),
     }
 }
 

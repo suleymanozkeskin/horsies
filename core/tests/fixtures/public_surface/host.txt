@@ -221,6 +221,7 @@ use SignalSendAnswer
 use SignalSendRequest
 use SignalTargetKnowledge
 use StepCallKind
+use StepCallerOutcome
 use StepConnection
 use StepConnectionOpened
 use StepDefinitionMiss
@@ -231,6 +232,7 @@ use StepStatement
 use StepStatementFailure
 use StepStatementOutcome
 use StepStatementRefusal
+use StepTxHandle
 use StepTxToken
 use StepValue
 use StoredErrorRefused

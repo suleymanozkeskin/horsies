@@ -66,6 +66,55 @@ impl RerunTaskRunInCaller {
             app_database,
         }
     }
+    pub(crate) async fn apply_with_pool<T: CallerTransaction>(
+        self,
+        pool: &crate::db::CorePool,
+        log: crate::broker::core_rows::StatementLog,
+        codec: &dyn crate::core::value_codec::ValueCodec,
+        caller: &mut T,
+    ) -> Result<CallerRerunAnswer, crate::refusal::Failure> {
+        let prelude = prelude_site(CallName::Rerun);
+        let site = caller_site(CallName::Rerun);
+        let config = PrepareSendConfig::default().with_codec(codec);
+        let request = self.rerun.request();
+        let inline = matches!(self.database, CallerDatabase::Horsies) && request.once.is_none();
+        let prepared = match prepare_task_rerun_on_pool(pool, log, request, &config, inline)
+            .await
+            .map_err(|error| error.failure(&prelude))?
+        {
+            PrepareTaskRerunOutcome::Ready(prepared) => *prepared,
+            PrepareTaskRerunOutcome::Refused(refusal) => {
+                return Err(rerun_refusal_failure(
+                    refusal,
+                    self.rerun.new_run(),
+                    CallCopy::First,
+                ));
+            }
+        };
+        let payload = to_rerun_command_payload(&prepared);
+        let lineage = prepared.lineage;
+        let mut run = CallerRun::new(caller);
+        match &self.database {
+            CallerDatabase::Horsies => {
+                let outcome = rerun_in_caller(
+                    &mut run,
+                    self.app_database.clone(),
+                    prepared.command_id,
+                    &payload,
+                    SendMode::Fresh,
+                )
+                .await
+                .map_err(|error| error.failure(&site))?;
+                Ok(CallerRerunAnswer::Horsies(rerun_outcome(outcome, lineage)))
+            }
+            CallerDatabase::App(outbox) => {
+                outbox_rerun(&mut run, outbox, prepared.command_id, &payload)
+                    .await
+                    .map(|call| CallerRerunAnswer::Queued { lineage, call })
+                    .map_err(|error| error.failure(&site))
+            }
+        }
+    }
 }
 
 impl sealed::Sealed for RerunTaskRunInCaller {}
@@ -93,53 +142,14 @@ impl CallerOperation for RerunTaskRunInCaller {
     ) -> OperationFuture<'a, CallerRerunAnswer> {
         Box::pin(async move {
             let prelude = prelude_site(CallName::Rerun);
-            let site = caller_site(CallName::Rerun);
             let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
-            let config = PrepareSendConfig::default().with_codec(on.codec().as_ref());
-            let request = self.rerun.request();
-            let inline = matches!(self.database, CallerDatabase::Horsies) && request.once.is_none();
-            let prepared = match prepare_task_rerun_on_pool(
+            self.apply_with_pool(
                 pools.main(),
                 on.statement_log(),
-                request,
-                &config,
-                inline,
+                on.codec().as_ref(),
+                caller,
             )
             .await
-            .map_err(|error| error.failure(&prelude))?
-            {
-                PrepareTaskRerunOutcome::Ready(prepared) => *prepared,
-                PrepareTaskRerunOutcome::Refused(refusal) => {
-                    return Err(rerun_refusal_failure(
-                        refusal,
-                        self.rerun.new_run(),
-                        CallCopy::First,
-                    ));
-                }
-            };
-            let payload = to_rerun_command_payload(&prepared);
-            let lineage = prepared.lineage;
-            let mut run = CallerRun::new(caller);
-            match &self.database {
-                CallerDatabase::Horsies => {
-                    let outcome = rerun_in_caller(
-                        &mut run,
-                        self.app_database.clone(),
-                        prepared.command_id,
-                        &payload,
-                        SendMode::Fresh,
-                    )
-                    .await
-                    .map_err(|error| error.failure(&site))?;
-                    Ok(CallerRerunAnswer::Horsies(rerun_outcome(outcome, lineage)))
-                }
-                CallerDatabase::App(outbox) => {
-                    outbox_rerun(&mut run, outbox, prepared.command_id, &payload)
-                        .await
-                        .map(|call| CallerRerunAnswer::Queued { lineage, call })
-                        .map_err(|error| error.failure(&site))
-                }
-            }
         })
     }
 }

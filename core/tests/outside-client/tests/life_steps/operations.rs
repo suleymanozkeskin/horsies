@@ -25,9 +25,12 @@ use horsies_core::operations::wire::families::sends::requests::{
 use horsies_core::operations::wire::families::sends::values::{
     DueWire, RetentionWire, TaskSendDue, WorkflowDeadlineWire, WorkflowStartDeadline,
 };
+use horsies_core::operations::wire::read::{ReadWire, Reader, ValueArea};
 use horsies_core::operations::wire::scalars::{Int, SmallInt, UserJson};
 use horsies_core::refusal::{RefusalCode, RegisteredName, TaskRunId, WorkflowRunId};
-use horsies_outside_client::{ECHO_FLOW, ECHO_GRAPH, ECHO_TASK, QUEUE, RETENTION_DAYS};
+use horsies_outside_client::{
+    DB_SEND_FLOW, DB_SEND_PAYLOAD, ECHO_FLOW, ECHO_GRAPH, ECHO_TASK, QUEUE, RETENTION_DAYS,
+};
 
 use super::LifeFailure;
 
@@ -174,8 +177,12 @@ fn decoded(step: &'static str, value: Option<DecodedValue>) -> Result<Vec<u8>, L
     }
 }
 
-/// Waits for the end of the task run `run`: it completed with [`INPUT`].
-pub(super) async fn wait_echo(client: &ClientCore, run: TaskRunId) -> Result<(), LifeFailure> {
+/// Waits for the end of `run`: it completed with `expected`.
+async fn wait_task_with_output(
+    client: &ClientCore,
+    run: TaskRunId,
+    expected: &[u8],
+) -> Result<(), LifeFailure> {
     let refused = |refusal| LifeFailure::Refused {
         step: "the task wait",
         refusal: Box::new(refusal),
@@ -192,7 +199,7 @@ pub(super) async fn wait_echo(client: &ClientCore, run: TaskRunId) -> Result<(),
     match client.run(wait, ASYNC).await.map_err(refused)? {
         TaskWaitAnswer::Ended(end) if end.outcome == RunEndKind::Completed => {
             let output = decoded("the task wait", end.result)?;
-            match output.as_slice() == INPUT.as_bytes() {
+            match output.as_slice() == expected {
                 true => Ok(()),
                 false => Err(LifeFailure::unexpected("the task output", &output)),
             }
@@ -201,6 +208,81 @@ pub(super) async fn wait_echo(client: &ClientCore, run: TaskRunId) -> Result<(),
             Err(LifeFailure::unexpected("the task wait", &other))
         }
     }
+}
+
+/// Waits for the end of the task run `run`: it completed with [`INPUT`].
+pub(super) async fn wait_echo(client: &ClientCore, run: TaskRunId) -> Result<(), LifeFailure> {
+    wait_task_with_output(client, run, INPUT.as_bytes()).await
+}
+
+fn parse_db_send_result(output: &[u8]) -> Result<(bool, TaskRunId), LifeFailure> {
+    let value: serde_json::Value = serde_json::from_slice(output)
+        .map_err(|e| LifeFailure::unexpected("db_send output JSON", &e))?;
+    let committed = value
+        .get("committed")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or_else(|| LifeFailure::unexpected("db_send committed flag", &value))?;
+    let id_value = value
+        .get("task_run_id")
+        .ok_or_else(|| LifeFailure::unexpected("db_send task_run_id", &value))?;
+    let reader = Reader::root(id_value, ValueArea::new(&[]));
+    let task_run_id = TaskRunId::read(&reader)
+        .map_err(|e| LifeFailure::unexpected("db_send task_run_id parse", &e))?;
+    Ok((committed, task_run_id))
+}
+
+/// Proves that a task sent inside a database step's transaction runs only if
+/// the step commits: when the step fails, the sent task is absent; when the
+/// step commits, the sent task runs and completes with [`DB_SEND_PAYLOAD`].
+async fn database_step_caller_send_atomicity(client: &ClientCore) -> Result<(), LifeFailure> {
+    let rolled_back_wf = once_ready("db_send rollback start", || {
+        start(client, DB_SEND_FLOW, r#"{"commit":false}"#)
+    })
+    .await?;
+    let rolled_back_out = wait_completed(client, DB_SEND_FLOW, rolled_back_wf).await?;
+    let (committed, rolled_back_task) = parse_db_send_result(&rolled_back_out)?;
+    if committed {
+        return Err(LifeFailure::unexpected("db_send rollback", &committed));
+    }
+    let read_missing = client
+        .build::<ReadTaskState>(
+            ReadTaskState {
+                run: rolled_back_task,
+                expected: ExpectedDefinition::Named(name(ECHO_TASK)?),
+            },
+            ASYNC,
+        )
+        .await
+        .map_err(|refusal| LifeFailure::Refused {
+            step: "read rolled-back task build",
+            refusal: Box::new(refusal),
+        })?;
+    match client.run(read_missing, ASYNC).await {
+        Err(refusal)
+            if matches!(
+                refusal.code(),
+                RefusalCode::RunNotFound | RefusalCode::RunNotFoundMayStillCommit
+            ) => {}
+        other => {
+            return Err(LifeFailure::unexpected(
+                "rolled-back task must not exist",
+                &other,
+            ));
+        }
+    }
+
+    let committed_wf = once_ready("db_send commit start", || {
+        start(client, DB_SEND_FLOW, r#"{"commit":true}"#)
+    })
+    .await?;
+    let committed_out = wait_completed(client, DB_SEND_FLOW, committed_wf).await?;
+    let (committed, committed_task) = parse_db_send_result(&committed_out)?;
+    if !committed {
+        return Err(LifeFailure::unexpected("db_send commit", &committed));
+    }
+    wait_task_with_output(client, committed_task, DB_SEND_PAYLOAD.as_bytes()).await?;
+    println!("the database step caller send committed and rolled back atomically");
+    Ok(())
 }
 
 /// Waits for the end of the workflow run `run` of `workflow`: it completed.
@@ -335,6 +417,7 @@ pub async fn served_operations(client: &ClientCore) -> Result<(), LifeFailure> {
     }
     let graph_run = once_ready("the graph start", || start(client, ECHO_GRAPH, "{}")).await?;
     let _graph_output = wait_completed(client, ECHO_GRAPH, graph_run).await?;
+    database_step_caller_send_atomicity(client).await?;
     queue_commands(client).await?;
     println!("the served operations answered");
     Ok(())

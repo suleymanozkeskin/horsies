@@ -119,6 +119,7 @@ pub(super) struct ChildWakeUpCore {
     pool: Arc<CorePool>,
     log: StatementLog,
     hook_targets: Arc<HookTargetCache>,
+    registry_cache: Arc<crate::workflow_engine::durable::registry_cache::DurableRegistryCache>,
     /// The feed events that the transactions of the pool committed and the
     /// parent has not got yet; none when the parent does not forward
     /// notices.
@@ -220,6 +221,9 @@ pub(super) fn open_wake_up_database(
         pool,
         log: StatementLog::from_echo(config.echo),
         hook_targets: Arc::new(HookTargetCache::new()),
+        registry_cache: Arc::new(
+            crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
+        ),
         notice_tap,
     })))
 }
@@ -681,6 +685,7 @@ async fn durable_turn(
         cancel: context.cancel.clone(),
         notice_pump: Arc::clone(&turn.core.pools),
         hook_targets: Arc::clone(&turn.core.hook_targets),
+        registry_cache: Arc::clone(&turn.core.registry_cache),
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
     };

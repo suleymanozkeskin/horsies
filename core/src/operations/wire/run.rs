@@ -283,7 +283,7 @@ async fn build_operation<O: WireOperation>(
 ///
 /// Errors: `InvalidCall` with the argument of the first value outside its
 /// bound. A shape failure is a defect of the writer of the request.
-fn read_back<R: ReadWire + WriteWire>(
+pub(crate) fn read_back<R: ReadWire + WriteWire>(
     call: CallName,
     allowed: &[crate::refusal::RefusalCode],
     request: &R,
@@ -332,6 +332,20 @@ impl ClientCore {
         let request = read_back(O::CALL, O::REFUSALS, &request)?;
         build_caller_operation::<O>(self, request, form).await
     }
+}
+
+/// Runs the operation `O` in the database step's transaction `tx` for a wire call.
+///
+/// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
+/// payload.
+pub(crate) async fn run_one_in_database_step<O: WireCallerOperation>(
+    args: &Value,
+    area: ValueArea<'_>,
+    tx: &mut crate::workflow_engine::durable::database_step::DatabaseStepTx<'_, '_>,
+) -> Result<WireAnswer, Refusal> {
+    let request: O::Request = read_request(O::CALL, args, area, O::REFUSALS)?;
+    let answer = O::run_in_database_step(request, tx).await?;
+    Ok(encode_answer(&answer))
 }
 
 /// Runs the operation `O` in the caller's transaction `caller` for the call.

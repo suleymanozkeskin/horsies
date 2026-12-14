@@ -89,9 +89,10 @@ fn wait_for_first_exit(first_code: i32) -> ! {
 const EXIT_DRAIN_THREAD_NAME: &str = "horsies-exit-drain";
 
 /// How the core ends the process from one of its own threads.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub enum ProcessExit {
     /// `std::process::exit`: the exit handlers of the process run.
+    #[default]
     Standard,
     /// The drain, at most [`EXIT_DRAIN_BOUND`], then `libc::_exit`: no exit
     /// handler runs.
