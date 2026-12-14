@@ -18,9 +18,17 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
+use crate::broker::schedules::{
+    prepare_schedule_definition, ScheduleDeadline, ScheduleTarget,
+};
 use crate::check::CheckProblemCode;
+use crate::core::config::schedule::SchedulePattern;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;
+use crate::core::value_codec::ValueCodec;
 use crate::db::{error_scope, ErrorScope, RefusalCause, StatementFailure, UnknownOutcomeCause};
+use crate::worker::scheduler::calculator::{
+    canonical_pattern_text, initial_next_fire_at, parse_timezone,
+};
 use crate::workflow_engine::hooks::target_ids::{
     stored_run_limit_scope, HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM,
     INSERT_HOOK_TARGET_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
@@ -961,17 +969,21 @@ struct ScheduleTargetColumns {
 }
 
 /// Code-owned schedule declaration (`owner = 1`).
+///
+/// Holds only the v9 inputs that a client declares. During registration
+/// ([`register_worker`]), the core resolves the retention class id, encodes
+/// `input` with the app codec, computes the canonical pattern text,
+/// `request_digest` and `config_hash`, and computes `next_fire_at` from the
+/// database clock (`horsies.horsies_now()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeScheduleDeclaration {
     pub name: String,
     pub target: ScheduleTargetSpec,
-    pub pattern: String,
+    pub pattern: SchedulePattern,
     pub time_zone: String,
     pub catch_up: i32,
+    /// Plain input bytes (UTF-8 JSON); encoded with the app codec during registration.
     pub input: Vec<u8>,
-    pub request_digest: Uuid,
-    pub next_fire_at: DateTime<Utc>,
-    pub config_hash: [u8; 32],
 }
 
 impl CodeScheduleDeclaration {
@@ -1314,10 +1326,20 @@ pub async fn register_worker(
     client: &mut Client,
     req: &RegistrationRequest,
 ) -> Result<RegisteredIds, RegistrationError> {
+    register_worker_with_codec(client, req, None).await
+}
+
+/// Atomically registers a worker and all of its declared registries in a single
+/// transaction, encoding code schedule inputs with `codec` when present.
+pub(crate) async fn register_worker_with_codec(
+    client: &mut Client,
+    req: &RegistrationRequest,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<RegisteredIds, RegistrationError> {
     validate_registration_request(req)?;
 
     let tx = client.transaction().await?;
-    match register_worker_in_tx(&tx, req).await {
+    match register_worker_in_tx(&tx, req, codec).await {
         Ok(ids) => {
             tx.commit().await?;
             Ok(ids)
@@ -1760,12 +1782,24 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
     let mut schedule_names = HashSet::new();
     for sched in &req.code_schedules {
         validate_non_empty_text("schedule name", &sched.name, REGISTRY_NAME_MAX_BYTES)?;
-        validate_non_empty_text("schedule pattern", &sched.pattern, REGISTRY_NAME_MAX_BYTES)?;
+        let pattern_text = canonical_pattern_text(&sched.pattern).map_err(|err| {
+            RegistrationError::InvalidDeclaration(format!(
+                "schedule `{}` invalid pattern: {err}",
+                sched.name
+            ))
+        })?;
+        validate_non_empty_text("schedule pattern", &pattern_text, REGISTRY_NAME_MAX_BYTES)?;
         validate_non_empty_text(
             "schedule time_zone",
             &sched.time_zone,
             SCHEDULE_TIME_ZONE_MAX_BYTES,
         )?;
+        parse_timezone(&sched.time_zone).map_err(|err| {
+            RegistrationError::InvalidDeclaration(format!(
+                "schedule `{}` invalid time_zone `{}`: {err}",
+                sched.name, sched.time_zone
+            ))
+        })?;
         if sched.catch_up < 1 {
             return Err(RegistrationError::InvalidDeclaration(format!(
                 "schedule `{}` catch_up {} must be >= 1",
@@ -2665,6 +2699,7 @@ struct RegisteredVersionPass1 {
 async fn register_worker_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
+    codec: Option<&dyn ValueCodec>,
 ) -> Result<RegisteredIds, RegistrationError> {
     // 1. Acquire the exclusive registry order lock first and alone.
     acquire_registry_order_lock(tx).await?;
@@ -3445,6 +3480,14 @@ async fn register_worker_in_tx(
 
     // 16. Code-owned schedules: upsert declared list, delete unlisted code schedules + state
     //     while preserving horsies_schedule_names rows.
+    let db_now: Option<DateTime<Utc>> = match req.code_schedules.is_empty() {
+        true => None,
+        false => Some(
+            tx.query_one("SELECT horsies.horsies_now()", &[])
+                .await?
+                .get(0),
+        ),
+    };
     let mut listed_schedule_ids: Vec<i32> = Vec::with_capacity(req.code_schedules.len());
     for sched in &req.code_schedules {
         let retention_class_id =
@@ -3482,14 +3525,17 @@ async fn register_worker_in_tx(
             }
         }
 
-        let ScheduleTargetColumns {
-            target_kind,
-            task_name_id,
-            workflow_id,
-            workflow_version,
-            priority,
-            deadline_after_us,
-        } = match &sched.target {
+        let (
+            ScheduleTargetColumns {
+                target_kind,
+                task_name_id,
+                workflow_id,
+                workflow_version,
+                priority,
+                deadline_after_us,
+            },
+            schedule_target,
+        ) = match &sched.target {
             ScheduleTargetSpec::Task {
                 task_name,
                 priority,
@@ -3506,18 +3552,34 @@ async fn register_worker_in_tx(
                         ),
                     });
                 }
-                let deadline_us = match deadline_after {
-                    Some(d) => Some(duration_to_micros("schedule deadline_after", *d)?),
-                    None => None,
+                let (deadline_us, deadline_spec) = match deadline_after {
+                    Some(d) => {
+                        let us = duration_to_micros("schedule deadline_after", *d)?;
+                        let spec = ScheduleDeadline::new(*d).map_err(|err| {
+                            RegistrationError::InvalidDeclaration(format!(
+                                "schedule `{}` invalid deadline_after: {err}",
+                                sched.name
+                            ))
+                        })?;
+                        (Some(us), Some(spec))
+                    }
+                    None => (None, None),
                 };
-                ScheduleTargetColumns {
-                    target_kind: 1,
-                    task_name_id: Some(tid),
-                    workflow_id: None,
-                    workflow_version: None,
-                    priority: *priority,
-                    deadline_after_us: deadline_us,
-                }
+                (
+                    ScheduleTargetColumns {
+                        target_kind: 1,
+                        task_name_id: Some(tid),
+                        workflow_id: None,
+                        workflow_version: None,
+                        priority: *priority,
+                        deadline_after_us: deadline_us,
+                    },
+                    ScheduleTarget::Task {
+                        task_name: task_name.clone(),
+                        priority: *priority,
+                        deadline_after: deadline_spec,
+                    },
+                )
             }
             ScheduleTargetSpec::Workflow {
                 workflow_name,
@@ -3525,16 +3587,51 @@ async fn register_worker_in_tx(
                 ..
             } => {
                 let (wid, _) = lookup_workflow_info(tx, workflow_name).await?;
-                ScheduleTargetColumns {
-                    target_kind: 2,
-                    task_name_id: None,
-                    workflow_id: Some(wid),
-                    workflow_version: Some(*version),
-                    priority: None,
-                    deadline_after_us: None,
-                }
+                (
+                    ScheduleTargetColumns {
+                        target_kind: 2,
+                        task_name_id: None,
+                        workflow_id: Some(wid),
+                        workflow_version: Some(*version),
+                        priority: None,
+                        deadline_after_us: None,
+                    },
+                    ScheduleTarget::Workflow {
+                        workflow_name: workflow_name.clone(),
+                        version: *version,
+                    },
+                )
             }
         };
+
+        let prepared = prepare_schedule_definition(
+            &sched.name,
+            &sched.pattern,
+            &sched.time_zone,
+            &schedule_target,
+            &sched.input,
+            retention_class_id,
+            sched.catch_up,
+            codec,
+        )
+        .map_err(|err| {
+            RegistrationError::InvalidDeclaration(format!("schedule `{}`: {err}", sched.name))
+        })?;
+
+        let now = db_now.expect("code_schedules is non-empty when db_now is read");
+        let next_fire_at = initial_next_fire_at(&prepared.pattern, now, &prepared.timezone)
+            .map_err(|err| {
+                RegistrationError::InvalidDeclaration(format!(
+                    "schedule `{}` invalid time_zone `{}`: {err}",
+                    sched.name, sched.time_zone
+                ))
+            })?
+            .ok_or_else(|| {
+                RegistrationError::InvalidDeclaration(format!(
+                    "schedule `{}` has no computable next fire time",
+                    sched.name
+                ))
+            })?;
 
         tx.execute(
             "INSERT INTO horsies.horsies_schedule_definitions ( \
@@ -3565,7 +3662,7 @@ async fn register_worker_in_tx(
              WHERE horsies_schedule_definitions.owner = 1",
             &[
                 &schedule_name_id,
-                &sched.request_digest,
+                &prepared.request_digest,
                 &deadline_after_us,
                 &task_name_id,
                 &workflow_id,
@@ -3574,14 +3671,14 @@ async fn register_worker_in_tx(
                 &priority,
                 &retention_class_id,
                 &target_kind,
-                &sched.input,
-                &sched.pattern,
-                &sched.time_zone,
+                &prepared.encoded_input,
+                &prepared.pattern_text,
+                &prepared.timezone,
             ],
         )
         .await?;
 
-        let config_hash_slice: &[u8] = &sched.config_hash;
+        let config_hash_slice: &[u8] = &prepared.config_hash;
         let existing_state = tx
             .query_opt(
                 "SELECT config_hash FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
@@ -3600,7 +3697,7 @@ async fn register_worker_in_tx(
                          NULL, NULL, 0, 0, \
                          1, $3, horsies.horsies_now() \
                      )",
-                    &[&schedule_name_id, &sched.next_fire_at, &config_hash_slice],
+                    &[&schedule_name_id, &next_fire_at, &config_hash_slice],
                 )
                 .await?;
             }
@@ -3611,7 +3708,7 @@ async fn register_worker_in_tx(
                         "UPDATE horsies.horsies_schedule_state \
                          SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now() \
                          WHERE schedule_name_id = $1",
-                        &[&schedule_name_id, &sched.next_fire_at, &config_hash_slice],
+                        &[&schedule_name_id, &next_fire_at, &config_hash_slice],
                     )
                     .await?;
                 }

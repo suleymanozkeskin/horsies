@@ -985,13 +985,12 @@ fn schedule(name: &str, input: Vec<u8>) -> CodeScheduleDeclaration {
             deadline_after: None,
             retention: RetentionKind::Forever,
         },
-        pattern: "* * * * *".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: std::time::Duration::from_secs(60),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input,
-        request_digest: uuid::Uuid::nil(),
-        next_fire_at: chrono::Utc::now(),
-        config_hash: [0; 32],
     }
 }
 

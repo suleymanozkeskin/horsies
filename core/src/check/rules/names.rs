@@ -90,7 +90,10 @@ fn schedule_name_problems(defs: &AppDefinitions, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
         name_in_bounds(found, &owner, &schedule.name, REGISTRY_NAME_MAX_BYTES);
-        name_in_bounds(found, &owner, &schedule.pattern, REGISTRY_NAME_MAX_BYTES);
+        match crate::worker::scheduler::calculator::canonical_pattern_text(&schedule.pattern) {
+            Ok(pattern) => name_in_bounds(found, &owner, &pattern, REGISTRY_NAME_MAX_BYTES),
+            Err(cause) => found.add(CheckProblemCode::ValueOutOfBound, &owner, &cause.to_string()),
+        }
         name_in_bounds(
             found,
             &owner,
