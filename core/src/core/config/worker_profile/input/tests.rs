@@ -351,7 +351,8 @@ fn the_checked_profile_keeps_every_value() {
         },
     );
     // Exact byte memory bounds for isolated, shared_async, and shared_thread.
-    let byte_cases: [(&str, fn(u64) -> WorkerProfile); 3] = [
+    type ByteProfileCase = (&'static str, fn(u64) -> WorkerProfile);
+    let byte_cases: [ByteProfileCase; 3] = [
         ("isolated.recycle.above.bytes", |value| {
             isolated_with(|c| c.recycle.above = MemoryLimitSetting::MemoryLimit { bytes: value })
         }),

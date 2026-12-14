@@ -285,7 +285,7 @@ fn bounded_grace_error(raw: &Value) -> Option<String> {
             Some(ms) if ms < MIN_CANCEL_GRACE_MS => {
                 Some(format!("cancel_grace_ms is below {MIN_CANCEL_GRACE_MS} ms"))
             }
-            Some(ms) if ms > MAX_CANCEL_GRACE_MS => {
+            Some(ms) if i128::from(ms) > i128::from(MAX_CANCEL_GRACE_MS) => {
                 Some(format!("cancel_grace_ms is above {MAX_CANCEL_GRACE_MS} ms"))
             }
             Some(_) => None,
