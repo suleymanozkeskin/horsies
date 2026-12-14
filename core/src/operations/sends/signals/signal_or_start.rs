@@ -51,7 +51,7 @@ impl SignalOrStartWorkflow {
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse
     /// (`InvalidCall`), or whose text form does not fit its cap.
-    pub fn prepare(request: SignalOrStartRequest) -> Result<Self, Refusal> {
+    pub(crate) fn prepare(request: SignalOrStartRequest) -> Result<Self, Refusal> {
         let target = new_run_target(request.start.workflow_run_id);
         let prepared = prepare_signal_or_start(request, SignalSender::Caller).map_err(|error| {
             refusal_at_prepare(
@@ -75,7 +75,7 @@ impl SignalOrStartWorkflow {
     ///
     /// Errors: the invalid-call refusal for a call whose repair text is over
     /// its size bound.
-    pub fn of_prepared(prepared: PreparedSignalOrStart) -> Result<Self, Refusal> {
+    pub(crate) fn of_prepared(prepared: PreparedSignalOrStart) -> Result<Self, Refusal> {
         let target = new_run_target(prepared.new_run_id());
         let lost_call = lost_call_of(&prepared).map_err(|failure| {
             refusal_at_prepare(CallName::SignalOrStart, target, failure, Self::REFUSALS)
@@ -87,7 +87,7 @@ impl SignalOrStartWorkflow {
     }
 
     /// The prepared call.
-    pub fn prepared(&self) -> &PreparedSignalOrStart {
+    pub(crate) fn prepared(&self) -> &PreparedSignalOrStart {
         &self.prepared
     }
 

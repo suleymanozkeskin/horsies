@@ -55,7 +55,7 @@ pub enum CallerRerunAnswer {
 
 impl RerunTaskRunInCaller {
     /// The rerun `rerun` in the caller's transaction on `database`.
-    pub fn new(
+    pub(crate) fn new(
         rerun: RerunTaskRun,
         database: CallerDatabase,
         app_database: AppDatabaseName,

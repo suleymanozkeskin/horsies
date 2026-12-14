@@ -234,21 +234,91 @@ pub(crate) async fn run_one<O: WireOperation>(
     }
     let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
     let wait = O::connect_wait(&request);
-    let connected = call
-        .host
-        .connected(O::CALL, O::REFUSALS, call.form, wait)
-        .await?;
-    let (checked, ids) = call.host.build_facts();
+    let operation = build_operation::<O>(call.host, request, call.form, wait).await?;
+    let answer = call.host.run(operation, call.form, wait).await?;
+    Ok(encode_answer(&answer))
+}
+
+/// Builds the operation `O` from a request that passed the reader: the
+/// guards, the check of turned-off sends and starts and the lazy connect of
+/// `host`, then the build (the registry names, the value codec, the prepare
+/// step).
+///
+/// Errors: the refusal of those steps or of the build, for the subject of
+/// the call. A defect panics with a [`HorsiesDefect`] payload.
+async fn build_operation<O: WireOperation>(
+    host: WireHost<'_>,
+    request: O::Request,
+    form: CallForm,
+    wait: ConnectWait,
+) -> Result<O, Refusal> {
+    let connected = host.connected(O::CALL, O::REFUSALS, form, wait).await?;
+    let (checked, ids) = host.build_facts();
     let context = BuildContext {
         connected: &connected,
         checked,
         ids,
     };
-    let operation = O::build(request, &context)
+    O::build(request, &context)
         .await
-        .map_err(|failure| refusal_of_build(O::CALL, failure, O::REFUSALS))?;
-    let answer = call.host.run(operation, call.form, wait).await?;
-    Ok(encode_answer(&answer))
+        .map_err(|failure| refusal_of_build(O::CALL, failure, O::REFUSALS))
+}
+
+/// The request `request` after the reader of the wire: it is written to its
+/// wire form and read back, so every bound and every user value check of a
+/// wire call applies to a typed call too.
+///
+/// Errors: `InvalidCall` with the argument of the first value outside its
+/// bound. A shape failure is a defect of the writer of the request.
+fn read_back<R: ReadWire + WriteWire>(
+    call: CallName,
+    allowed: &[crate::refusal::RefusalCode],
+    request: &R,
+) -> Result<R, Refusal> {
+    let mut out = WireOut::new();
+    let args = request.write(&mut out);
+    let values = out.into_values();
+    read_request(call, &args, ValueArea::new(&values), allowed)
+}
+
+impl ClientCore {
+    /// Builds the operation `O` from its typed request: the boundary parser of
+    /// a typed call (the Rust client). Run the operation with
+    /// [`ClientCore::run`].
+    ///
+    /// Steps, in order: the request passes the reader of the wire (every v9
+    /// bound and every user value check, the answers of
+    /// [`ClientCore::run_wire`]); the guards, the check of turned-off sends
+    /// and starts and the lazy connect; the build (the registry names, the
+    /// value codec, the prepare step). Writes nothing.
+    ///
+    /// Errors: the refusal of the call: `InvalidCall` for a value outside its
+    /// bound, a refusal of the connect, or a refusal of the build (for
+    /// example `TASK_NOT_REGISTERED`). A defect panics with a
+    /// [`HorsiesDefect`] payload.
+    pub async fn build<O: WireOperation>(
+        &self,
+        request: O::Request,
+        form: CallForm,
+    ) -> Result<O, Refusal> {
+        let request = read_back(O::CALL, O::REFUSALS, &request)?;
+        let wait = O::connect_wait(&request);
+        build_operation::<O>(WireHost::App(self), request, form, wait).await
+    }
+
+    /// Builds the operation `O` of a caller's transaction from its typed
+    /// request: as [`ClientCore::build`], for [`ClientCore::run_caller`].
+    ///
+    /// Errors: as [`ClientCore::build`]. A defect panics with a
+    /// [`HorsiesDefect`] payload.
+    pub async fn build_caller<O: WireCallerOperation>(
+        &self,
+        request: O::Request,
+        form: CallForm,
+    ) -> Result<O, Refusal> {
+        let request = read_back(O::CALL, O::REFUSALS, &request)?;
+        build_caller_operation::<O>(self, request, form).await
+    }
 }
 
 /// Runs the operation `O` in the caller's transaction `caller` for the call.
@@ -260,26 +330,34 @@ pub(crate) async fn run_one_caller<O: WireCallerOperation, T: CallerTransaction>
     caller: &mut T,
 ) -> Result<WireAnswer, Refusal> {
     let request: O::Request = read_request(O::CALL, call.args, call.area, O::REFUSALS)?;
-    let connected = call
-        .core
-        .connected_for_wire(
-            O::CALL,
-            O::REFUSALS,
-            call.form,
-            crate::client::ConnectWait::ForConnectBound,
-        )
+    let operation = build_caller_operation::<O>(call.core, request, call.form).await?;
+    let answer = call.core.run_caller(operation, caller, call.form).await?;
+    Ok(encode_answer(&answer))
+}
+
+/// Builds the operation `O` in the caller's transaction from a request that
+/// passed the reader: the guards, the check of turned-off sends and starts,
+/// the lazy connect of `core`, then the build.
+///
+/// Errors: the refusal of those steps or of the build. A defect panics with
+/// a [`HorsiesDefect`] payload.
+async fn build_caller_operation<O: WireCallerOperation>(
+    core: &ClientCore,
+    request: O::Request,
+    form: CallForm,
+) -> Result<O, Refusal> {
+    let connected = core
+        .connected_for_wire(O::CALL, O::REFUSALS, form, ConnectWait::ForConnectBound)
         .await?;
-    let (checked, ids) = call.core.wire_facts();
+    let (checked, ids) = core.wire_facts();
     let context = BuildContext {
         connected: &connected,
         checked,
         ids,
     };
-    let operation = O::build(request, &context)
+    O::build(request, &context)
         .await
-        .map_err(|failure| refusal_of_build(O::CALL, failure, O::REFUSALS))?;
-    let answer = call.core.run_caller(operation, caller, call.form).await?;
-    Ok(encode_answer(&answer))
+        .map_err(|failure| refusal_of_build(O::CALL, failure, O::REFUSALS))
 }
 
 /// The wire call of the request `request` of the operation `O`: the writer

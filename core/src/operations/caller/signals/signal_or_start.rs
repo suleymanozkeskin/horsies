@@ -103,7 +103,7 @@ impl SignalOrStartWorkflowInCaller {
     /// connection. Pure.
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
-    pub fn on_horsies(
+    pub(crate) fn on_horsies(
         request: SignalOrStartRequest,
         app_database: AppDatabaseName,
     ) -> Result<Self, Refusal> {
@@ -117,7 +117,10 @@ impl SignalOrStartWorkflowInCaller {
     /// `outbox`. Pure.
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
-    pub fn on_outbox(request: SignalOrStartRequest, outbox: AppOutbox) -> Result<Self, Refusal> {
+    pub(crate) fn on_outbox(
+        request: SignalOrStartRequest,
+        outbox: AppOutbox,
+    ) -> Result<Self, Refusal> {
         Ok(Self {
             prepared: SignalOrStartWorkflow::prepare(request)?.into_prepared(),
             storage: Storage::Outbox(outbox),
