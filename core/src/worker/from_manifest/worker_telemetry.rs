@@ -328,6 +328,7 @@ mod tests {
         let WorkerTelemetry::On(on) = &boot.parts.telemetry else {
             panic!("a worker with a handler and an endpoint records telemetry");
         };
+        let _registry = on.registry();
         assert!(matches!(boot.handler_child, HandlerChildNeed::Needed(_)));
         #[cfg(feature = "metrics-endpoint")]
         {
