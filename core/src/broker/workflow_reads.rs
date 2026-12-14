@@ -22,12 +22,15 @@ use std::collections::HashSet;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::claims::{
+    is_undefined_table, load_classes_in, retention_leaf_name, RetentionClassMeta,
+};
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::registries::RetentionFamily;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::broker::schedules::ScheduleFiredBy;
@@ -2991,6 +2994,15 @@ async fn load_workflow_classes_in(
     class_hint: Option<i16>,
     deadline: WorkDeadline,
 ) -> Result<Vec<(i16, RetentionClassMeta)>, WorkflowReadError> {
+    if let Some(class_id) = class_hint {
+        let found = load_classes_in(tx, log, &[class_id], deadline).await?;
+        return Ok(found
+            .get(&class_id)
+            .filter(|class| class.family == RetentionFamily::Workflow)
+            .map(|class| (class_id, class.meta))
+            .into_iter()
+            .collect());
+    }
     let rows = query_in(
         tx,
         log,

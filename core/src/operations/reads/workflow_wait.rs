@@ -40,7 +40,7 @@ use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use crate::refusal::{
-    CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget,
+    CallField, Failure, NameKind, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget,
     WorkflowRunId,
 };
 
@@ -194,11 +194,12 @@ async fn wait_workflow_run(
 ) -> Result<WorkflowWaitAnswer, Failure> {
     let call = CallName::Wait;
     let ctx = ReadContext::open(on, call)?;
-    if let ExpectedDefinition::Named(_) = op.expected {
-        workflow_detail(on, &ctx, call, op.run, &op.expected).await?;
-    }
     let options = WorkflowWaitOptions {
         max_wait: Some(op.max_wait),
+        expected_workflow_name: match &op.expected {
+            ExpectedDefinition::Any => None,
+            ExpectedDefinition::Named(name) => Some(name.as_str().to_owned()),
+        },
         ..WorkflowWaitOptions::default()
     };
     let waited = wait_workflow_run_end(
@@ -222,6 +223,9 @@ async fn wait_workflow_run(
         WorkflowWaitOutcome::Absent { reason, .. } => {
             Err(workflow_absent_failure(reason, &op.run.uuid().to_string()))
         }
+        WorkflowWaitOutcome::OfAnotherDefinition { found_name, .. } => Err(op
+            .expected
+            .failure_of_found(NameKind::Workflow, &found_name)),
     }
 }
 

@@ -309,6 +309,50 @@ pub(crate) async fn codec_root_of_task_run_on(
     }
 }
 
+/// The codec root of the task run `task_run_id` whose own row holds `facts`:
+/// no read for a run that no workflow run owns, one read of the owning
+/// workflow run otherwise.
+///
+/// Errors: an owning workflow run with no row, or with no leaf, is a defect
+/// of the stored data (`HistoryReadContract`).
+pub(crate) async fn owner_root_of_facts_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    meta: crate::broker::claims::RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+    deadline: WorkDeadline,
+) -> Result<Uuid, BrokerError> {
+    let Some(workflow_run_id) = facts.workflow_run_id else {
+        return Ok(root_of_task_run(task_run_id, facts, None));
+    };
+    let workflow_runs_leaf = retention_leaf_name(
+        "horsies_workflow_runs",
+        workflow_run_id,
+        retention_class_id,
+        meta,
+    )?;
+    match read_owner_root_on(
+        conn,
+        log,
+        workflow_run_id,
+        retention_class_id,
+        &workflow_runs_leaf,
+        deadline,
+    )
+    .await?
+    {
+        OwnerRootRead::Root(owner_root) => Ok(root_of_task_run(task_run_id, facts, owner_root)),
+        OwnerRootRead::OwnerMissing => Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} names workflow run {workflow_run_id}, which has no row in {workflow_runs_leaf}"
+        ))),
+        OwnerRootRead::LeafMissing { leaf_name } => Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} names workflow run {workflow_run_id}, whose leaf {leaf_name} does not exist"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

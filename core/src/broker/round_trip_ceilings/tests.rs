@@ -48,16 +48,16 @@ use crate::core::lifecycle::AttemptFence;
 use crate::core::task::SendOnce;
 use crate::core::value_codec::NoValueCodec;
 use crate::db::CorePool;
-use crate::operations::reads::{
-    ExpectedDefinition, WaitTaskRun, WaitWorkflowRun,
-};
+use crate::operations::reads::{ExpectedDefinition, WaitTaskRun, WaitWorkflowRun};
 use crate::operations::{dispatch, CallMode, CoreOperation};
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig,
-};
+use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
+
+/// The statement log of the counted calls: it names the statements in the
+/// report of each count.
+const LOG: StatementLog = StatementLog::Info;
 
 /// The wait that expires at once after its first read: one read, no loop.
 const FIRST_READ_ONLY: Duration = Duration::from_nanos(1);
@@ -65,9 +65,29 @@ const FIRST_READ_ONLY: Duration = Duration::from_nanos(1);
 /// Runs `work` and gives the statements that the connections of `pool` sent
 /// meanwhile, with its answer.
 async fn counted<T, F: Future<Output = T>>(pool: &CorePool, work: F) -> (RoundTrips, T) {
+    let (count, _names, answer) = counted_named(pool, work).await;
+    (count, answer)
+}
+
+/// As [`counted`], with the names of the statements that the log of the
+/// work shows (a transaction command has no name there).
+async fn counted_named<T, F: Future<Output = T>>(
+    pool: &CorePool,
+    work: F,
+) -> (RoundTrips, Vec<String>, T) {
+    let capture = crate::test_support::LogCapture::new();
+    let _installed = capture.set_default();
     let before = pool.statements_sent();
     let answer = work.await;
-    (pool.statements_sent() - before, answer)
+    let count = pool.statements_sent() - before;
+    let names: Vec<String> = capture
+        .events()
+        .iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| event.field("statement").map(str::to_owned))
+        .collect();
+    eprintln!("STATEMENTS {names:?}");
+    (count, names, answer)
 }
 
 /// Pins `count` under `ceiling` and prints the pair for the report.
@@ -83,7 +103,7 @@ async fn send_item(fx: &TaskSendFixture, item: &TaskSendItem) -> Uuid {
     let prepared = prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare send");
     let answer = send_task(
         &fx.core,
-        StatementLog::Off,
+        LOG,
         NoticeDrain::LeaveInOutbox,
         &prepared,
         SendMode::Fresh,
@@ -127,13 +147,9 @@ fn claim_one(worker_id: i32, route: ClaimRouteInput) -> ClaimAttemptsRequest {
 }
 
 async fn claim_one_of(fx: &TaskSendFixture, route: ClaimRouteInput) -> ClaimedAttempt {
-    let claimed = claim_attempts(
-        &fx.core,
-        StatementLog::Off,
-        &claim_one(fx.ids.worker_id, route),
-    )
-    .await
-    .expect("claim");
+    let claimed = claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route))
+        .await
+        .expect("claim");
     claimed.claimed.into_iter().next().expect("one row due")
 }
 
@@ -169,11 +185,7 @@ async fn an_uncapped_claim_stays_within_its_ceiling() {
     let _due = send_item(&fx, &item).await;
     let (count, claimed) = counted(
         &fx.core,
-        claim_attempts(
-            &fx.core,
-            StatementLog::Off,
-            &claim_one(fx.ids.worker_id, route),
-        ),
+        claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route)),
     )
     .await;
     assert_eq!(claimed.expect("claim").claimed.len(), 1);
@@ -190,11 +202,7 @@ async fn a_claim_on_one_capped_pool_stays_within_its_ceiling() {
     let _due = send_item(&fx, &item).await;
     let (count, claimed) = counted(
         &fx.core,
-        claim_attempts(
-            &fx.core,
-            StatementLog::Off,
-            &claim_one(fx.ids.worker_id, route),
-        ),
+        claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route)),
     )
     .await;
     assert_eq!(claimed.expect("claim").claimed.len(), 1);
@@ -213,16 +221,12 @@ async fn claimed_plain_attempt(fx: &TaskSendFixture) -> ClaimedAttempt {
 async fn the_input_read_of_a_plain_attempt_stays_within_its_ceiling() {
     let fx = TaskSendFixture::new().await;
     let warm = claimed_plain_attempt(&fx).await;
-    let _warm = read_task_run_inputs(&fx.core, StatementLog::Off, &[TaskRunInputKey::of_claimed(&warm)])
+    let _warm = read_task_run_inputs(&fx.core, LOG, &[TaskRunInputKey::of_claimed(&warm)])
         .await
         .expect("warm read");
     let attempt = claimed_plain_attempt(&fx).await;
     let key = TaskRunInputKey::of_claimed(&attempt);
-    let (count, read) = counted(
-        &fx.core,
-        read_task_run_inputs(&fx.core, StatementLog::Off, &[key]),
-    )
-    .await;
+    let (count, read) = counted(&fx.core, read_task_run_inputs(&fx.core, LOG, &[key])).await;
     assert!(read.expect("read").found.contains_key(&attempt.task_run_id));
     within("input read, plain", count, INPUT_READ_PLAIN);
 }
@@ -232,13 +236,13 @@ async fn the_begin_of_a_plain_attempt_stays_within_its_ceiling() {
     let fx = TaskSendFixture::new().await;
     for _ in 0..2 {
         let warm = claimed_plain_attempt(&fx).await;
-        let read = read_task_run_inputs(&fx.core, StatementLog::Off, &[TaskRunInputKey::of_claimed(&warm)])
+        let read = read_task_run_inputs(&fx.core, LOG, &[TaskRunInputKey::of_claimed(&warm)])
             .await
             .expect("read");
         let scope = read.found[&warm.task_run_id].deadline_scope;
         let _begun = begin_attempt_batch(
             &fx.core,
-            StatementLog::Off,
+            LOG,
             fx.ids.worker_id,
             &[BeginAttemptItem::from_claimed(&warm, scope)],
             NoticeDrain::LeaveInOutbox,
@@ -247,7 +251,7 @@ async fn the_begin_of_a_plain_attempt_stays_within_its_ceiling() {
         .expect("begin");
     }
     let attempt = claimed_plain_attempt(&fx).await;
-    let read = read_task_run_inputs(&fx.core, StatementLog::Off, &[TaskRunInputKey::of_claimed(&attempt)])
+    let read = read_task_run_inputs(&fx.core, LOG, &[TaskRunInputKey::of_claimed(&attempt)])
         .await
         .expect("read");
     let scope = read.found[&attempt.task_run_id].deadline_scope;
@@ -256,7 +260,7 @@ async fn the_begin_of_a_plain_attempt_stays_within_its_ceiling() {
         &fx.core,
         begin_attempt_batch(
             &fx.core,
-            StatementLog::Off,
+            LOG,
             fx.ids.worker_id,
             &[item],
             NoticeDrain::LeaveInOutbox,
@@ -273,13 +277,13 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
     let mut counts = Vec::new();
     for _ in 0..2 {
         let attempt = claimed_plain_attempt(&fx).await;
-        let read = read_task_run_inputs(&fx.core, StatementLog::Off, &[TaskRunInputKey::of_claimed(&attempt)])
+        let read = read_task_run_inputs(&fx.core, LOG, &[TaskRunInputKey::of_claimed(&attempt)])
             .await
             .expect("read");
         let scope = read.found[&attempt.task_run_id].deadline_scope;
         let _begun = begin_attempt_batch(
             &fx.core,
-            StatementLog::Off,
+            LOG,
             fx.ids.worker_id,
             &[BeginAttemptItem::from_claimed(&attempt, scope)],
             NoticeDrain::LeaveInOutbox,
@@ -309,7 +313,7 @@ async fn the_end_batch_of_one_item_stays_within_its_ceiling() {
             &fx.core,
             end_task_run_batch(
                 &fx.core,
-                StatementLog::Off,
+                LOG,
                 None,
                 &[item],
                 EndBatchOptions::default(),
@@ -331,8 +335,8 @@ async fn connect_plain(url: &str) -> Connected {
     let inputs = crate::client::ConnectInputs::parse(config, crate::broker::PoolProfile::Producer)
         .expect("the settings of the test database parse");
     let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
-    .await
-    .expect("an app connects to the migrated test database");
+        .await
+        .expect("an app connects to the migrated test database");
     Connected::new(
         ConnectedScope::Client(Box::new(connection)),
         Arc::new(NoValueCodec),
@@ -402,7 +406,9 @@ async fn graph_harness() -> GraphTestHarness {
             )],
             end: crate::workflow_engine::graph_runtime::GraphEndRule::all_of(
                 Some(0),
-                vec![crate::workflow_engine::graph_runtime::GraphEdge::succeeded(0)],
+                vec![crate::workflow_engine::graph_runtime::GraphEdge::succeeded(
+                    0,
+                )],
             ),
         })
     });
@@ -411,11 +417,11 @@ async fn graph_harness() -> GraphTestHarness {
 
 async fn start_item(h: &GraphTestHarness) -> Uuid {
     let item = WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
-    let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
-        .expect("prepare");
+    let prepared =
+        prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).expect("prepare");
     match start_workflow(
         &h.pool,
-        StatementLog::Off,
+        LOG,
         NoticeDrain::LeaveInOutbox,
         &prepared,
         StartMode::Fresh,
@@ -452,16 +458,13 @@ fn wake_up_claim(h: &GraphTestHarness) -> ClaimWakeUpsRequest {
 async fn a_wake_up_claim_and_begin_stay_within_their_ceilings() {
     let h = graph_harness().await;
     let _ = start_item(&h).await;
-    let warm = claim_wake_ups(&h.pool, StatementLog::Off, &wake_up_claim(&h))
+    let warm = claim_wake_ups(&h.pool, LOG, &wake_up_claim(&h))
         .await
         .expect("warm claim");
     assert_eq!(warm.claimed.len(), 1);
     let _ = start_item(&h).await;
-    let (claim_count, claimed) = counted(
-        &h.pool,
-        claim_wake_ups(&h.pool, StatementLog::Off, &wake_up_claim(&h)),
-    )
-    .await;
+    let (claim_count, claimed) =
+        counted(&h.pool, claim_wake_ups(&h.pool, LOG, &wake_up_claim(&h))).await;
     let entry = claimed
         .expect("claim")
         .claimed
@@ -477,8 +480,7 @@ async fn a_wake_up_claim_and_begin_stay_within_their_ceilings() {
         served_version_ids: None,
         crash_limit: None,
     };
-    let (begin_count, begun) =
-        counted(&h.pool, begin_wake_up(&h.pool, StatementLog::Off, &request)).await;
+    let (begin_count, begun) = counted(&h.pool, begin_wake_up(&h.pool, LOG, &request)).await;
     assert!(matches!(
         begun.expect("begin"),
         BeginWakeUpOutcome::Begun(_)
@@ -503,7 +505,11 @@ async fn a_typed_workflow_wait_on_a_live_run_stays_within_its_ceiling() {
     let _warm = counted_call(&on, typed_workflow_wait(warm)).await;
     let run = start_item(&h).await;
     let (count, _) = counted_call(&on, typed_workflow_wait(run)).await;
-    within("typed workflow wait, live run", count, TYPED_WORKFLOW_WAIT_LIVE);
+    within(
+        "typed workflow wait, live run",
+        count,
+        TYPED_WORKFLOW_WAIT_LIVE,
+    );
     h.teardown().await;
 }
 
@@ -511,7 +517,9 @@ async fn a_typed_workflow_wait_on_a_live_run_stays_within_its_ceiling() {
 async fn a_typed_workflow_wait_on_an_ended_run_stays_within_its_ceiling() {
     let mut h = graph_harness().await;
     h.on_task("t.a", |_| {
-        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::ok_json(&serde_json::json!(1))
+        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::ok_json(
+            &serde_json::json!(1),
+        )
     });
     let on = connect_plain(h.db.url()).await;
     let warm = start_item(&h).await;
@@ -520,7 +528,11 @@ async fn a_typed_workflow_wait_on_an_ended_run_stays_within_its_ceiling() {
     let run = start_item(&h).await;
     let _ = h.drive_until_quiescent(None, 20).await;
     let (count, _) = counted_call(&on, typed_workflow_wait(run)).await;
-    within("typed workflow wait, ended run", count, TYPED_WORKFLOW_WAIT_ENDED);
+    within(
+        "typed workflow wait, ended run",
+        count,
+        TYPED_WORKFLOW_WAIT_ENDED,
+    );
     h.teardown().await;
 }
 
@@ -531,7 +543,7 @@ async fn claimed_step_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
     let _ = h.pump_one_wake_up(None).await.expect("the wake-up runs");
     let claimed = claim_attempts(
         &h.pool,
-        StatementLog::Off,
+        LOG,
         &ClaimAttemptsRequest {
             worker_id: h.ids.worker_id,
             routes: h.all_attempt_routes(),
@@ -550,13 +562,13 @@ async fn the_input_read_and_the_begin_of_a_step_attempt_stay_within_their_ceilin
     let h = graph_harness().await;
     for _ in 0..2 {
         let warm = claimed_step_attempt(&h).await;
-        let read = read_task_run_inputs(&h.pool, StatementLog::Off, &[TaskRunInputKey::of_claimed(&warm)])
+        let read = read_task_run_inputs(&h.pool, LOG, &[TaskRunInputKey::of_claimed(&warm)])
             .await
             .expect("read");
         let scope = read.found[&warm.task_run_id].deadline_scope;
         let _ = begin_attempt_batch(
             &h.pool,
-            StatementLog::Off,
+            LOG,
             h.ids.worker_id,
             &[BeginAttemptItem::from_claimed(&warm, scope)],
             NoticeDrain::LeaveInOutbox,
@@ -567,11 +579,7 @@ async fn the_input_read_and_the_begin_of_a_step_attempt_stay_within_their_ceilin
     let attempt = claimed_step_attempt(&h).await;
     assert_eq!(attempt.origin, crate::broker::claims::ORIGIN_WORKFLOW_STEP);
     let key = TaskRunInputKey::of_claimed(&attempt);
-    let (read_count, read) = counted(
-        &h.pool,
-        read_task_run_inputs(&h.pool, StatementLog::Off, &[key]),
-    )
-    .await;
+    let (read_count, read) = counted(&h.pool, read_task_run_inputs(&h.pool, LOG, &[key])).await;
     let scope = read.expect("read").found[&attempt.task_run_id].deadline_scope;
     within("input read, step", read_count, INPUT_READ_STEP);
     let item = BeginAttemptItem::from_claimed(&attempt, scope);
@@ -579,7 +587,7 @@ async fn the_input_read_and_the_begin_of_a_step_attempt_stay_within_their_ceilin
         &h.pool,
         begin_attempt_batch(
             &h.pool,
-            StatementLog::Off,
+            LOG,
             h.ids.worker_id,
             &[item],
             NoticeDrain::LeaveInOutbox,
@@ -589,4 +597,141 @@ async fn the_input_read_and_the_begin_of_a_step_attempt_stay_within_their_ceilin
     assert_eq!(begun.expect("begin").outcomes.len(), 1);
     within("begin, step", begin_count, BEGIN_STEP);
     h.teardown().await;
+}
+
+/// A batch with no workflow step reads no workflow run and locks none: the
+/// claim and the begin of plain attempts run no statement that names a
+/// workflow run.
+#[tokio::test]
+async fn a_batch_with_no_workflow_step_runs_no_workflow_lock_and_no_workflow_state_read() {
+    let fx = TaskSendFixture::new().await;
+    let route = route_of(&fx, "default", 50).await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let _ = send_item(&fx, &item).await;
+    let (_, claim_names, claimed) = counted_named(
+        &fx.core,
+        claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route)),
+    )
+    .await;
+    let attempt = claimed
+        .expect("claim")
+        .claimed
+        .into_iter()
+        .next()
+        .expect("one due");
+    let key = TaskRunInputKey::of_claimed(&attempt);
+    let (_, input_names, read) =
+        counted_named(&fx.core, read_task_run_inputs(&fx.core, LOG, &[key])).await;
+    let scope = read.expect("read").found[&attempt.task_run_id].deadline_scope;
+    let (_, begin_names, begun) = counted_named(
+        &fx.core,
+        begin_attempt_batch(
+            &fx.core,
+            LOG,
+            fx.ids.worker_id,
+            &[BeginAttemptItem::from_claimed(&attempt, scope)],
+            NoticeDrain::LeaveInOutbox,
+        ),
+    )
+    .await;
+    assert_eq!(begun.expect("begin").outcomes.len(), 1);
+    let workflow_statements: Vec<&String> = claim_names
+        .iter()
+        .chain(&input_names)
+        .chain(&begin_names)
+        .filter(|name| name.contains("workflow"))
+        .collect();
+    assert!(
+        workflow_statements.is_empty(),
+        "a batch with no step ran {workflow_statements:?}"
+    );
+}
+
+/// The statement of an autocommit claim sets `synchronous_commit = off` for
+/// its own implicit commit: a trigger that fires at the commit reads `off`.
+#[tokio::test]
+async fn an_autocommit_claim_commits_with_synchronous_commit_off() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(
+            "CREATE TABLE public.commit_setting_log (setting text NOT NULL); \
+             CREATE FUNCTION public.note_commit_setting() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 INSERT INTO public.commit_setting_log VALUES (current_setting('synchronous_commit')); \
+                 RETURN NULL; \
+             END $$; \
+             CREATE CONSTRAINT TRIGGER note_commit_setting AFTER UPDATE ON horsies.horsies_attempt_queue \
+                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.note_commit_setting();",
+        )
+        .await
+        .expect("install the commit probe");
+    let route = route_of(&fx, "default", 50).await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let plain_id = send_item(&fx, &item).await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue SET priority = priority WHERE task_run_id = $1",
+            &[&plain_id],
+        )
+        .await
+        .expect("an update that is not a claim");
+    let before_claim: Vec<String> = commit_settings(&client).await;
+    assert_eq!(
+        before_claim,
+        vec!["on".to_owned()],
+        "the control commits on"
+    );
+    let claimed = claim_attempts(&fx.core, LOG, &claim_one(fx.ids.worker_id, route))
+        .await
+        .expect("claim");
+    assert_eq!(claimed.claimed.len(), 1);
+    let after_claim = commit_settings(&client).await;
+    assert_eq!(
+        after_claim,
+        vec!["on".to_owned(), "off".to_owned()],
+        "the claim commits off"
+    );
+}
+
+async fn commit_settings(client: &tokio_postgres::Client) -> Vec<String> {
+    client
+        .query(
+            "SELECT setting FROM public.commit_setting_log ORDER BY ctid",
+            &[],
+        )
+        .await
+        .expect("read the log")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A cached list of the classes of a family that lacks the class of a run
+/// does not hide the run: the read lists the family again before it calls the
+/// run absent.
+#[tokio::test]
+async fn a_run_of_a_class_that_the_cached_list_lacks_is_found_after_the_family_is_listed_again() {
+    let fx = TaskSendFixture::new().await;
+    let item = TaskSendItem::new("plain_task", fx.period_30d_class, b"{}".to_vec());
+    let run = send_item(&fx, &item).await;
+    let _ = fx.end_task_run_completed(run, fx.period_30d_class).await;
+    let only_other_class = crate::broker::retention_class_cache::CachedClass {
+        family: crate::broker::registries::RetentionFamily::Task,
+        meta: crate::broker::claims::RetentionClassMeta::Period { leaf_days: 1 },
+    };
+    fx.core.retention_class_cache().remember_family(
+        crate::broker::registries::RetentionFamily::Task,
+        &[(fx.period_14d_class, only_other_class)],
+    );
+    let read =
+        crate::broker::history_reads::read_task_run_end(&fx.core, LOG, run, None, None, None)
+            .await
+            .expect("read");
+    assert!(matches!(
+        read,
+        crate::core::history::reads::TaskReadOutcome::Found(
+            crate::core::history::reads::TaskEndRead::Ended(_)
+        )
+    ));
 }

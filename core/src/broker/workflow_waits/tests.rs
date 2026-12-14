@@ -66,6 +66,7 @@ fn options(h: &GraphTestHarness, max_wait: Duration, slice: Duration) -> Workflo
         max_wait: Some(max_wait),
         known_retention_class_id: Some(h.workflow_class_id),
         repoll_slice: slice,
+        expected_workflow_name: None,
     }
 }
 
@@ -129,7 +130,9 @@ async fn a_wait_waits_through_a_pause_and_answers_the_end_at_the_run_end_notice(
         WorkflowWaitOutcome::Ended(detail) => {
             assert_eq!(detail.run.state, WorkflowRunState::Completed);
         }
-        other @ (WorkflowWaitOutcome::TimedOut { .. } | WorkflowWaitOutcome::Absent { .. }) => {
+        other @ (WorkflowWaitOutcome::TimedOut { .. }
+        | WorkflowWaitOutcome::Absent { .. }
+        | WorkflowWaitOutcome::OfAnotherDefinition { .. }) => {
             panic!("expected the end, got {other:?}")
         }
     }
