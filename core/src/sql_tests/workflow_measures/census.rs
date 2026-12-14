@@ -85,9 +85,16 @@ const POPULATION_RUNS: usize = 1_000;
 const POPULATION_SENDS: usize = 1_000;
 /// The step bound of a segment, above the population's sends.
 const POPULATION_SEGMENT_STEPS: i32 = 10_000;
-/// The most entries of the shared lock table that one workflow transaction
-/// takes. A transaction that names its own leaves takes far fewer.
-const WORKFLOW_TRANSACTION_LOCK_ENTRIES_MAXIMUM: i64 = 9;
+/// The lock modes that one transaction holds on one relation of the signal
+/// send: `ACCESS SHARE` for a read and `ROW EXCLUSIVE` for a write.
+const SIGNAL_SEND_MODES_PER_RELATION: i64 = 2;
+/// The most relation lock entries of the signal send on the relations that
+/// are not leaves of the run, step and signal tables: the lookup tables and
+/// the partitioned parents that it reads, their indexes, and the tables that
+/// it writes next to the signal (the wake-up queue, the inbox, the feed and
+/// the notice outbox). The path locks 48 of them on PostgreSQL 18.2; the
+/// number does not depend on the leaves of the database.
+const SIGNAL_SEND_OTHER_RELATION_ENTRIES_MAXIMUM: i64 = 52;
 /// The future leaf widths that the signal send test adds to the run tables,
 /// so that a plan which locks every leaf takes many entries.
 const SIGNAL_SEND_LEAD_LEAVES: u16 = 30;
@@ -512,10 +519,11 @@ async fn the_workflow_paths_name_their_statements_and_lock_entries_and_each_stat
     h.teardown().await;
 }
 
-/// The shared lock table entries of the one transaction of `noted` that wrote
-/// the signal rows.
-fn signal_send_lock_entries(noted: &[super::support::NotedTransaction]) -> i64 {
-    let sends: Vec<i64> = noted
+/// The one transaction of `noted` that wrote the signal rows.
+fn signal_send_transaction(
+    noted: &[super::support::NotedTransaction],
+) -> &super::support::NotedTransaction {
+    let sends: Vec<&super::support::NotedTransaction> = noted
         .iter()
         .filter(|tx| {
             tx.entries["written"].as_array().is_some_and(|written| {
@@ -526,7 +534,6 @@ fn signal_send_lock_entries(noted: &[super::support::NotedTransaction]) -> i64 {
                 })
             })
         })
-        .filter_map(|tx| tx.entries["shared_table_entries"].as_i64())
         .collect();
     assert_eq!(
         sends.len(),
@@ -534,6 +541,47 @@ fn signal_send_lock_entries(noted: &[super::support::NotedTransaction]) -> i64 {
         "one transaction sends the signal: {sends:?}"
     );
     sends[0]
+}
+
+/// The relation lock entries that the transaction `xid` holds, in the fast
+/// path and in the shared lock table together. A lock moves from the fast path
+/// to the shared table when a strong lock on its relation is held anywhere on
+/// the server, so only the sum does not depend on the other sessions.
+async fn relation_entries_of(observer: &Client, xid: &str) -> i64 {
+    observer
+        .query_one(
+            "SELECT coalesce(sum(entries), 0)::int8 FROM bench_lock_census \
+             WHERE xid = $1::text::xid8 AND locktype = 'relation'",
+            &[&xid],
+        )
+        .await
+        .expect("read the relation lock entries of the transaction")
+        .get(0)
+}
+
+/// The most relation lock entries that the send of a signal to `run` takes:
+/// each leaf that holds rows of the run (its run row, its steps and its
+/// signals) in each lock mode, with the indexes of the leaf, and the entries
+/// of the relations that are not such leaves. The leaves come from the rows of
+/// the run, not from the locks that the send took.
+async fn signal_send_relation_entries_bound(observer: &Client, run: Uuid) -> i64 {
+    let relations_of_leaves: i64 = observer
+        .query_one(
+            "WITH leaves AS ( \
+                 SELECT tableoid AS leaf FROM horsies.horsies_workflow_runs WHERE id = $1 \
+                 UNION SELECT tableoid FROM horsies.horsies_workflow_run_steps \
+                     WHERE workflow_run_id = $1 \
+                 UNION SELECT tableoid FROM horsies.horsies_workflow_run_signals \
+                     WHERE workflow_run_id = $1) \
+             SELECT coalesce(sum(1 + (SELECT count(*) FROM pg_index WHERE indrelid = leaf)), 0)::int8 \
+             FROM leaves",
+            &[&run],
+        )
+        .await
+        .expect("count the relations of the leaves of the run")
+        .get(0);
+    SIGNAL_SEND_MODES_PER_RELATION * relations_of_leaves
+        + SIGNAL_SEND_OTHER_RELATION_ENTRIES_MAXIMUM
 }
 
 #[tokio::test]
@@ -573,10 +621,13 @@ async fn a_signal_send_takes_the_lock_entries_of_its_own_leaves_on_a_database_wi
         .into_iter()
         .filter(|tx| tx.noted_at >= before_send)
         .collect();
-    let entries = signal_send_lock_entries(&sent);
+    let send = signal_send_transaction(&sent);
+    let entries = relation_entries_of(&observer, &send.xid).await;
+    let bound = signal_send_relation_entries_bound(&observer, run).await;
     assert!(
-        entries <= WORKFLOW_TRANSACTION_LOCK_ENTRIES_MAXIMUM,
-        "the signal send takes {entries} entries of the shared lock table on {leaves} leaves"
+        entries <= bound,
+        "the signal send takes {entries} entries of the relation locks, in the fast path and in the \
+         shared lock table together, on {leaves} leaves; the bound of its own leaves is {bound}"
     );
     h.teardown().await;
 }

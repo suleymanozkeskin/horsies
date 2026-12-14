@@ -245,6 +245,7 @@ pub(super) async fn install_lock_census(observer: &Client, tables: &[&str]) {
 /// One transaction of the lock census.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct NotedTransaction {
+    pub(super) xid: String,
     pub(super) noted_at: f64,
     pub(super) entries: Value,
 }
@@ -254,7 +255,7 @@ pub(super) async fn noted_transactions(observer: &Client) -> Vec<NotedTransactio
     observer
         .query(
             "SELECT noted_at, advisory, relation_fast_path, relation_shared, tuple, transaction_id, \
-                    other_shared, written \
+                    other_shared, written, xid \
              FROM bench_lock_census_by_transaction()",
             &[],
         )
@@ -268,6 +269,7 @@ pub(super) async fn noted_transactions(observer: &Client) -> Vec<NotedTransactio
                 + row.get::<_, i64>(5)
                 + row.get::<_, i64>(6);
             NotedTransaction {
+                xid: row.get(8),
                 noted_at: row.get(0),
                 entries: json!({
                     "advisory": row.get::<_, i64>(1),
