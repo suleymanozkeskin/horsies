@@ -90,7 +90,7 @@ fn every_unusable_shared_async_row_is_refused_on_a_seat_on_either_plan() {
     ] {
         for row in unusable_shared_async_rows() {
             match dispatch_route(
-                ExecutionClass::SharedAsync,
+                ExecutionMode::SharedAsync,
                 plan,
                 &read_stored_options(Some(row.options)),
             ) {
@@ -113,7 +113,7 @@ fn a_worker_with_only_isolated_children_refuses_an_unusable_shared_row_in_an_iso
     let plan = ClaimPlan::for_children(1, 0, 0);
     for row in unusable_shared_async_rows() {
         match dispatch_route(
-            ExecutionClass::SharedAsync,
+            ExecutionMode::SharedAsync,
             plan,
             &read_stored_options(Some(row.options)),
         ) {
@@ -140,8 +140,8 @@ fn a_worker_with_only_shared_children_has_their_seats_as_its_capacity() {
         draining: DrainingSeats::NoDrainingChild,
     };
     for (shared_async, shared_thread, budget) in [
-        (2, 0, ExecutionClass::SharedAsync),
-        (0, 2, ExecutionClass::SharedThread),
+        (2, 0, ExecutionMode::SharedAsync),
+        (0, 2, ExecutionMode::SharedThread),
     ] {
         let slots = vec![shared(SlotService::InService, 5); 2];
         let pool = PoolService {
@@ -165,7 +165,7 @@ fn a_worker_with_only_shared_children_has_their_seats_as_its_capacity() {
         );
         assert_eq!(pool.total_capacity(), 10);
         assert_eq!(
-            ClaimPlan::for_children(0, shared_async, shared_thread).route(ExecutionClass::Isolated),
+            ClaimPlan::for_children(0, shared_async, shared_thread).route(ExecutionMode::Isolated),
             ClaimRoute::NotServed
         );
     }
@@ -178,7 +178,7 @@ fn a_worker_with_only_shared_children_has_their_seats_as_its_capacity() {
 fn a_shared_async_row_runs_on_a_seat_with_its_stored_grace() {
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedAsync,
+            ExecutionMode::SharedAsync,
             ClaimPlan::for_children(1, 1, 0),
             &read_stored_options(Some(r#"{"timeout_ms": 2000, "cancel_grace_ms": 700}"#)),
         ),
@@ -197,14 +197,14 @@ fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
     let with_threads = ClaimPlan::for_children(1, 0, 1);
     let timed = read_stored_options(Some(r#"{"timeout_ms": 2000}"#));
     assert_eq!(
-        dispatch_route(ExecutionClass::SharedThread, with_threads, &timed),
+        dispatch_route(ExecutionMode::SharedThread, with_threads, &timed),
         Ok(DispatchRoute::SharedThread(SharedWork::ThreadTask {
             timeout_ms: timeout_ms(2_000),
         }))
     );
     for plan in [with_threads, ClaimPlan::for_children(0, 0, 1)] {
         match dispatch_route(
-            ExecutionClass::SharedThread,
+            ExecutionMode::SharedThread,
             plan,
             &read_stored_options(Some("{}")),
         ) {
@@ -219,7 +219,7 @@ fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
     }
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedThread,
+            ExecutionMode::SharedThread,
             ClaimPlan::for_children(1, 0, 0),
             &timed
         ),
@@ -231,12 +231,12 @@ fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
     );
     assert_eq!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             ClaimPlan::for_children(0, 0, 1),
             &timed
         ),
         Err(UnservedClass {
-            class: ExecutionClass::Isolated
+            class: ExecutionMode::Isolated
         })
     );
 }

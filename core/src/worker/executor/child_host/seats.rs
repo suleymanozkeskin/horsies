@@ -133,7 +133,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::wake_up_host::{
     BodyFuture, SeatJob, SeatThreads, TimedBodies, WakeUpControlSignal, WakeUpEnginePanic,
 };
-use crate::Execution;
+use crate::ExecutionMode;
 
 /// How often the poll watch reads the polls in progress.
 const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
@@ -530,7 +530,7 @@ pub(super) async fn run_isolated(
             Prepared::Body { task, input } => {
                 let body = context.host.body_scope.open(
                     &facts,
-                    Execution::Isolated,
+                    ExecutionMode::Isolated,
                     SpanSource {
                         trace: &trace,
                         workflow,
@@ -1316,7 +1316,7 @@ async fn async_body(
     let open = context
         .host
         .body_scope
-        .open(facts, Execution::SharedAsync, span);
+        .open(facts, ExecutionMode::SharedAsync, span);
     let calls = context.relay.attempt_of(AttemptOccupant::Shared {
         dispatch: run_ref.dispatch,
         task_id: run_ref.task_id,
@@ -2333,7 +2333,7 @@ fn thread_body(seat: &ThreadSeat, body: &ThreadBody<'_>) -> (SeatEnd, PostBodyCh
     let open = context
         .host
         .body_scope
-        .open(facts, Execution::SharedThread, span);
+        .open(facts, ExecutionMode::SharedThread, span);
     let ticker = Arc::new(ProgressTicker::new(
         runtime.clone(),
         context.writer.clone(),

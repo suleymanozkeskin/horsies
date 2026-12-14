@@ -81,7 +81,7 @@ async fn stop_pool(pool: IsolatedPool, spawner: Spawner) {
 /// result frame of the same child, which serves on, replaces it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rss_of_a_result_frame_is_the_last_reading_of_the_slot() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let rss = RssReading::Mb(crate::worker::executor::protocol::RssMb::new(42.5).unwrap());
     let result = ChildFrame::Result(ResultFrame {
         task_id: first.task_id,
@@ -104,7 +104,7 @@ async fn the_rss_of_a_result_frame_is_the_last_reading_of_the_slot() {
     let slot_reading = |rss: RssReading| {
         vec![ChildRss {
             slot: 0,
-            class: ExecutionClass::Isolated,
+            class: ExecutionMode::Isolated,
             pid: child,
             rss,
         }]
@@ -131,8 +131,8 @@ async fn the_rss_of_a_result_frame_is_the_last_reading_of_the_slot() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queued_task_waits_for_the_busy_child_and_runs_on_the_next() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {}{}sleep 0.5; exit 9;; *) {}{};; esac",
@@ -166,7 +166,7 @@ async fn a_queued_task_waits_for_the_busy_child_and_runs_on_the_next() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tasks_run_in_submit_order_on_one_slot() {
     let tasks: Vec<ClaimedTask> = (1..=20)
-        .map(|number| task(number, ExecutionClass::Isolated))
+        .map(|number| task(number, ExecutionMode::Isolated))
         .collect();
     let answers: Vec<(&ClaimedTask, Vec<ChildFrame>)> = tasks
         .iter()
@@ -221,7 +221,7 @@ fn write_result_file(path: &std::path::Path, task: &ClaimedTask, envelope: &Resu
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_input_and_a_large_result_cross_whole() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let envelope = large_envelope(8 << 20);
     let frame_file = dir.path().join("result.frame");
     write_result_file(&frame_file, &first, &envelope);
@@ -259,7 +259,7 @@ async fn a_large_input_and_a_large_result_cross_whole() {
 #[tokio::test]
 async fn the_runtime_stays_free_during_a_large_result() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let envelope = large_envelope(64 << 20);
     let frame_file = dir.path().join("result.frame");
     write_result_file(&frame_file, &first, &envelope);
@@ -312,8 +312,8 @@ async fn the_runtime_stays_free_during_a_large_result() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_with_no_left_work_keeps_the_child() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let empty_loop = ChildFrame::Result(ResultFrame {
         task_id: second.task_id,
         end: RunEnd::Result(ok_envelope(2)),
@@ -355,8 +355,8 @@ async fn a_result_with_no_left_work_keeps_the_child() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_ends_itself_gets_no_next_task() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     let ending = ChildFrame::Result(ResultFrame {
         task_id: first.task_id,
@@ -404,8 +404,8 @@ async fn a_child_that_ends_itself_gets_no_next_task() {
 async fn left_work_ends_the_task_with_what_the_body_returned_and_retires_the_child() {
     for end in [LeftWorkEnd::InGrace, LeftWorkEnd::Cancelled] {
         let dir = TestDir::new();
-        let first = task(1, ExecutionClass::Isolated);
-        let second = task(2, ExecutionClass::Isolated);
+        let first = task(1, ExecutionMode::Isolated);
+        let second = task(2, ExecutionMode::Isolated);
         let init = isolated_init();
         let script = format!(
             "{}case $n in 1) {}{}{}sleep 0.5; {}{}exit 3;; *) {}{};; esac",
@@ -446,8 +446,8 @@ async fn left_work_ends_the_task_with_what_the_body_returned_and_retires_the_chi
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stuck_left_work_kills_the_child_and_keeps_what_the_body_returned() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {}{}{}exec sleep 60;; *) {}{};; esac",
@@ -482,7 +482,7 @@ async fn stuck_left_work_kills_the_child_and_keeps_what_the_body_returned() {
 /// work is killed at the backstop; the task keeps what its body returned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_silent_after_the_return_is_killed_at_the_backstop() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}{}exec sleep 120",
         boot(&isolated_init()),
@@ -507,7 +507,7 @@ async fn a_child_silent_after_the_return_is_killed_at_the_backstop() {
 /// parent half).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_dies_after_the_return_keeps_what_the_body_returned() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}{}exit 3",
         boot(&isolated_init()),
@@ -530,7 +530,7 @@ async fn a_child_that_dies_after_the_return_keeps_what_the_body_returned() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_does_not_apply_after_the_body_returned() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         r#"{}{}{}sleep 1.5; {}{}touch "{}"; exit 0"#,
         boot(&isolated_init()),

@@ -143,7 +143,7 @@ pub use child_exit::{
 };
 pub use dispatch::TimeoutSeen;
 pub use dispatch::{
-    AttemptEnd, AttemptLog, Claimed, ClaimedTask, ExecutionClass, NotRunCause, RetryFacts,
+    AttemptEnd, AttemptLog, Claimed, ClaimedTask, ExecutionMode, NotRunCause, RetryFacts,
     Settlement, TaskOrigin,
 };
 #[cfg(test)]

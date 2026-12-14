@@ -36,7 +36,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::child_exit::{ChildExitReport, WakeUpSlotOccupant};
-use super::dispatch::{ExecutionClass, NotRunCause};
+use super::dispatch::{ExecutionMode, NotRunCause};
 use super::isolated_wake_up::{linger_frame, WAKE_UP_REPORT_MARGIN};
 use super::shared::QueuedSeatWakeUp;
 use super::wake_up_end::{WakeUpAnswer, WakeUpEnd};
@@ -103,7 +103,7 @@ impl SeatWakeUp {
 /// The seat that takes a wake-up: the budget of its pool, the control of
 /// its child, and the child's pid.
 pub(super) struct HeldSeat {
-    pub(super) budget: ExecutionClass,
+    pub(super) budget: ExecutionMode,
     pub(super) child: Arc<dyn HeldChildControl>,
     pub(super) pid: ProcessId,
 }
@@ -488,7 +488,7 @@ mod tests {
 
     fn seat() -> HeldSeat {
         HeldSeat {
-            budget: ExecutionClass::SharedAsync,
+            budget: ExecutionMode::SharedAsync,
             child: Arc::new(NoChild),
             pid: ProcessId::new(42).expect("a pid"),
         }

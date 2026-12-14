@@ -19,6 +19,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::core::task::ExecutionMode;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -32,7 +33,7 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::probation::{ChildOccupantFacts, WakeUpOccupantFacts};
 use crate::worker::worker::{ChildExitInput, ExitedOccupant, ExitedWakeUp, WorkerCoordinator};
-use crate::worker::worker_state::{ChildMode, ClassCounts};
+use crate::worker::worker_state::ClassCounts;
 
 /// One dispatched attempt: its begun attempt and the task that its pool
 /// took.
@@ -79,7 +80,7 @@ impl DispatchedAttempts {
         self.lock()
             .values()
             .fold(ClassCounts::default(), |counts, dispatched| {
-                counts.plus(child_mode_of_class(dispatched.task.execution), 1)
+                counts.plus(dispatched.task.execution, 1)
             })
     }
 
@@ -416,15 +417,5 @@ async fn settle_exit(
         ends,
         decisions: settlement.decisions.into_iter().collect(),
         wake_up_ends: settlement.wake_up_outcomes.into_iter().collect(),
-    }
-}
-
-/// The child mode of the execution class `class`. Pure.
-fn child_mode_of_class(class: crate::worker::executor::slots::ExecutionClass) -> ChildMode {
-    use crate::worker::executor::slots::ExecutionClass;
-    match class {
-        ExecutionClass::Isolated => ChildMode::Isolated,
-        ExecutionClass::SharedAsync => ChildMode::SharedAsync,
-        ExecutionClass::SharedThread => ChildMode::SharedThread,
     }
 }

@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::vector_file;
 use crate::core::history::enqueue::prepare_enqueue_facts;
 use crate::core::task::{
-    BackoffStrategy, BuiltInTaskCode, CustomCode, Execution, RetryPolicy, TaskErrorCode,
+    BackoffStrategy, BuiltInTaskCode, CustomCode, ExecutionMode, RetryPolicy, TaskErrorCode,
     TaskOptions,
 };
 use crate::worker::retry::{read_stored_options, stored_max_retries, RunPermit};
@@ -47,11 +47,11 @@ fn whole_number(name: &str, value: &Value) -> Option<u32> {
     }
 }
 
-fn execution(name: &str, options: &Value) -> Execution {
+fn execution(name: &str, options: &Value) -> ExecutionMode {
     match options["execution"].as_str() {
-        Some("ISOLATED") => Execution::Isolated,
-        Some("SHARED_ASYNC") => Execution::SharedAsync,
-        Some("SHARED_THREAD") => Execution::SharedThread,
+        Some("ISOLATED") => ExecutionMode::Isolated,
+        Some("SHARED_ASYNC") => ExecutionMode::SharedAsync,
+        Some("SHARED_THREAD") => ExecutionMode::SharedThread,
         other => panic!("{name}: execution {other:?}"),
     }
 }

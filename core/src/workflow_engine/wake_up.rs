@@ -1413,7 +1413,7 @@ mod tests {
             .query_one(
                 "SELECT route_id FROM horsies.horsies_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = $2",
-                &[&vid, &mode.as_i16()],
+                &[&vid, &mode.to_db_code()],
             )
             .await
             .unwrap();

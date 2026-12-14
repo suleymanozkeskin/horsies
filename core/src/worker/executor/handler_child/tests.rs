@@ -11,7 +11,7 @@ use chrono::{TimeZone, Utc};
 use serde_json::json;
 
 use super::*;
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::events::{decode_event, AnyEvent, EventTypeName};
 use crate::telemetry::declared::{DeclaredNames, ErrorCodeValues};
 use crate::telemetry::registry::{
@@ -266,7 +266,7 @@ fn span_frame() -> crate::worker::executor::protocol::WorkerEndedSpanFrame {
         queue_name: BoundedText::new("default".to_owned()).unwrap(),
         attempt: crate::events::AttemptNumber::try_from(1).unwrap(),
         worker_id: BoundedText::new("worker-1".to_owned()).unwrap(),
-        child_execution: Execution::Isolated,
+        child_execution: ExecutionMode::Isolated,
         seat_end: crate::catalog::SeatEndCode::TimeLimitAloneInOwnCode,
         error_code: crate::catalog::BuiltInCode::TaskTimeout,
         started_at: Utc::now(),

@@ -150,7 +150,7 @@ async fn a_lost_channel_with_no_exit_seen_ends_unknown() {
     let child = serving(&held.board, 0).await;
 
     let end = answer_within(held.submit(
-        &task(1, ExecutionClass::Isolated),
+        &task(1, ExecutionMode::Isolated),
         IsolatedDeadline::NoDeadline,
     ))
     .await;
@@ -171,7 +171,7 @@ async fn a_bad_frame_with_no_exit_seen_ends_unknown() {
     let child = serving(&held.board, 0).await;
 
     let end = answer_within(held.submit(
-        &task(1, ExecutionClass::Isolated),
+        &task(1, ExecutionMode::Isolated),
         IsolatedDeadline::NoDeadline,
     ))
     .await;
@@ -188,7 +188,7 @@ async fn a_slot_defect_with_no_exit_seen_ends_unknown() {
     let child = serving(&held.board, 0).await;
     let unsendable = ClaimedTask {
         task_name: "x".repeat(2 << 20),
-        ..task(1, ExecutionClass::Isolated)
+        ..task(1, ExecutionMode::Isolated)
     };
 
     let end = answer_within(held.submit(&unsendable, IsolatedDeadline::NoDeadline)).await;
@@ -210,7 +210,7 @@ async fn a_deadline_kill_with_no_exit_seen_ends_unknown() {
     let child = serving(&held.board, 0).await;
 
     let end = answer_within(held.submit(
-        &task(1, ExecutionClass::Isolated),
+        &task(1, ExecutionMode::Isolated),
         deadline(SHORT_DEADLINE_MS),
     ))
     .await;
@@ -229,7 +229,7 @@ async fn a_deadline_kill_gives_no_end_before_the_exit_is_seen() {
     let held = HeldPool::start_with_kill_wait(&after_one_run("exec sleep 60"), LONG_KILL_WAIT);
     let child = serving(&held.board, 0).await;
     let mut answer = held.submit(
-        &task(1, ExecutionClass::Isolated),
+        &task(1, ExecutionMode::Isolated),
         deadline(SHORT_DEADLINE_MS),
     );
 
@@ -265,7 +265,7 @@ const LATE_RESULT_AFTER_S: u64 = 3;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_that_reaches_the_socket_after_the_deadline_is_not_read() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let frame = encode_child_frame(&result_frame(&first, 1))
         .unwrap()
         .to_bytes();
@@ -316,7 +316,7 @@ async fn a_result_that_reaches_the_socket_after_the_deadline_is_not_read() {
 /// not known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loss_after_a_return_with_no_exit_seen_ends_unknown() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = after_one_run(&format!("{}exit 0", send(&[body_returned(&first, 4)])));
     let held = HeldPool::start(&script);
     let child = serving(&held.board, 0).await;
@@ -336,7 +336,7 @@ async fn a_loss_after_a_return_with_no_exit_seen_ends_unknown() {
 /// in the parent; only that slot goes down, the other keeps serving.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_parent_short_of_descriptors_takes_only_the_replacing_slot_down() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -409,17 +409,15 @@ struct HeldSharedPool {
 impl HeldSharedPool {
     fn start(
         config: SharedPoolConfig,
-        class: ExecutionClass,
+        class: ExecutionMode,
         release: ExitRelease,
         live: LiveDispatches,
     ) -> Self {
         let spawner = Spawner::start().unwrap();
         let source = HeldExits::new(spawner.handle(), release);
         let board = Arc::new(match class {
-            ExecutionClass::SharedThread => PoolBoard::new(layout(0, 0, 1)),
-            ExecutionClass::SharedAsync | ExecutionClass::Isolated => {
-                PoolBoard::new(layout(0, 1, 0))
-            }
+            ExecutionMode::SharedThread => PoolBoard::new(layout(0, 0, 1)),
+            ExecutionMode::SharedAsync | ExecutionMode::Isolated => PoolBoard::new(layout(0, 1, 0)),
         });
         let pool = start_shared_from(&spawner, &source, &board, config, live);
         Self {
@@ -441,7 +439,7 @@ impl HeldSharedPool {
 /// run has time left; its exit is not seen, so the end is not known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_child_killed_past_its_deadlines_with_no_exit_seen_ends_unknown() {
-    let late = task(1, ExecutionClass::SharedThread);
+    let late = task(1, ExecutionMode::SharedThread);
     let init = shared_thread_init(1);
     let script = format!(
         "{}{}{}exec sleep 60",
@@ -451,7 +449,7 @@ async fn a_thread_child_killed_past_its_deadlines_with_no_exit_seen_ends_unknown
     );
     let held = HeldSharedPool::start(
         shared(&script, init),
-        ExecutionClass::SharedThread,
+        ExecutionMode::SharedThread,
         ExitRelease::Held,
         LiveDispatches::default(),
     );
@@ -472,7 +470,7 @@ async fn a_thread_child_killed_past_its_deadlines_with_no_exit_seen_ends_unknown
 /// unknown: the work it left may still run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_returned_run_on_a_child_lost_with_no_exit_seen_ends_unknown() {
-    let returned = task(1, ExecutionClass::SharedAsync);
+    let returned = task(1, ExecutionMode::SharedAsync);
     let init = shared_async_init(1);
     let script = format!(
         "{}{}{}exit 0",
@@ -482,7 +480,7 @@ async fn a_returned_run_on_a_child_lost_with_no_exit_seen_ends_unknown() {
     );
     let held = HeldSharedPool::start(
         shared(&script, init),
-        ExecutionClass::SharedAsync,
+        ExecutionMode::SharedAsync,
         ExitRelease::Held,
         LiveDispatches::default(),
     );
@@ -506,12 +504,12 @@ async fn every_run_of_a_shared_child_is_held_while_it_runs() {
     for (init, class, work) in [
         (
             shared_async_init(2),
-            ExecutionClass::SharedAsync,
+            ExecutionMode::SharedAsync,
             async_work(60_000, 1_000),
         ),
         (
             shared_thread_init(2),
-            ExecutionClass::SharedThread,
+            ExecutionMode::SharedThread,
             thread_work(60_000),
         ),
     ] {

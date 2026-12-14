@@ -37,7 +37,7 @@ use crate::core::config::schedule::{
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{ParentCpu, ProfileRequest};
 #[cfg(test)]
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::events::EventTypeName;
 use crate::manifest::{
     DatabaseManifest, PoolRecycle, ProducerManifest, SendManifest, SessionDatabase,
@@ -1005,8 +1005,8 @@ mod tests {
             ValueType::List(ItemType::Str)
         );
         assert_eq!(
-            <BTreeMap<String, Execution> as ManifestValue>::VALUE_TYPE,
-            ValueType::Map(ItemType::Named("Execution"))
+            <BTreeMap<String, ExecutionMode> as ManifestValue>::VALUE_TYPE,
+            ValueType::Map(ItemType::Named("ExecutionMode"))
         );
         assert_eq!(ItemType::of(ValueType::Bool).value(), ValueType::Bool);
         assert_eq!(

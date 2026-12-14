@@ -36,7 +36,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use tokio_util::sync::CancellationToken;
 
 use super::boot::ClaimSetup;
-use super::claimed::execution_of;
 use crate::broker::process_listener::{
     default_payload_capacity, fixed_channel, ChannelSubscriptionRefused, ProcessListener,
 };
@@ -69,12 +68,16 @@ pub(super) struct WorkerNotices {
 /// the ring of each tells: each task route, with the budget that claims
 /// it, and each wake-up route that its children serve. Pure.
 pub(super) fn served_route_demands(setup: &ClaimSetup) -> BTreeMap<i32, RingDemand> {
-    let task_routes = setup.routes.iter().filter_map(|route| {
-        match setup.plan.route(execution_of(route.execution_mode)) {
-            ClaimRoute::ServedBy(budget) => Some((route.route_id, RingDemand::AttemptOf(budget))),
-            ClaimRoute::NotServed => None,
-        }
-    });
+    let task_routes =
+        setup
+            .routes
+            .iter()
+            .filter_map(|route| match setup.plan.route(route.execution_mode) {
+                ClaimRoute::ServedBy(budget) => {
+                    Some((route.route_id, RingDemand::AttemptOf(budget)))
+                }
+                ClaimRoute::NotServed => None,
+            });
     let wake_up_routes = served_wake_up_route_ids(setup)
         .into_iter()
         .map(|route_id| (route_id, RingDemand::NoAttempt));

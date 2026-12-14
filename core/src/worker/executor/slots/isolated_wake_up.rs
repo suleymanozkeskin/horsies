@@ -39,13 +39,12 @@ use uuid::Uuid;
 use super::booting::lost_after_kill;
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, WakeUpSlotOccupant};
 use super::defects::{CatchPanic, SlotDefect, TasksFinished};
-use super::dispatch::{ExecutionClass, NotRunCause};
+use super::dispatch::{ExecutionMode, NotRunCause};
 use super::isolated::AfterRun;
 use super::pool::{PoolShared, QueuedWakeUp, SlotHeldChild};
 use super::replacement::reason_of_loss;
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
 use super::wake_up_end::{ConfirmationBegin, WakeUpAnswer, WakeUpEnd, WakeUpWork};
-use crate::broker::registries::ExecutionMode;
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::cancel_router::{
     CancelBell, HeldWakeUp, RegistryClosed, WakeUpFenceKey, WakeUpSignal,
@@ -199,27 +198,26 @@ async fn run_wake_up(
     let key = WakeUpFenceKey::new(frame.workflow_run_id, frame.claim_generation);
     let control = SlotHeldChild::of(channel, &shared.spawner);
     let bell = CancelBell::default();
-    let held =
-        match shared
-            .wake_ups
-            .hold(ExecutionClass::Isolated, key, bell.clone(), Some(control))
-        {
-            Ok(held) => held,
-            Err(RegistryClosed) => {
-                tracing::error!(
-                    workflow_run_id = %key.workflow_run_id,
-                    pid = channel.pid().get(),
-                    "the runner heartbeats failed closed; the wake-up is not sent",
-                );
-                answer.send(WakeUpEnd::NotDispatched(
-                    NotRunCause::RunnerBeatsFailedClosed,
-                ));
-                return AfterRun::ChildGone {
-                    finished: TasksFinished::NoTask,
-                    reason: ReplaceReason::KilledByParent,
-                };
-            }
-        };
+    let held = match shared
+        .wake_ups
+        .hold(ExecutionMode::Isolated, key, bell.clone(), Some(control))
+    {
+        Ok(held) => held,
+        Err(RegistryClosed) => {
+            tracing::error!(
+                workflow_run_id = %key.workflow_run_id,
+                pid = channel.pid().get(),
+                "the runner heartbeats failed closed; the wake-up is not sent",
+            );
+            answer.send(WakeUpEnd::NotDispatched(
+                NotRunCause::RunnerBeatsFailedClosed,
+            ));
+            return AfterRun::ChildGone {
+                finished: TasksFinished::NoTask,
+                reason: ReplaceReason::KilledByParent,
+            };
+        }
+    };
     answer.child_took_it(channel.pid());
     let until = Instant::now() + report_bound(&frame);
     let sent = channel

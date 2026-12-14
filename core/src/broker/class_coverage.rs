@@ -12,18 +12,18 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 
 /// One execution-class seat budget reported by a live worker snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionClassBudget {
-    pub budget: Execution,
+    pub budget: ExecutionMode,
     pub capacity: u64,
-    pub serves: Vec<Execution>,
+    pub serves: Vec<ExecutionMode>,
 }
 
 impl ExecutionClassBudget {
-    pub fn serves(&self, execution: Execution) -> bool {
+    pub fn serves(&self, execution: ExecutionMode) -> bool {
         self.serves.contains(&execution)
     }
 }
@@ -73,25 +73,25 @@ impl ExecutionClassBudgets {
         if seats_isolated > 0 {
             let cap = take_cap(seats_isolated, &mut remaining_down);
             budgets.push(ExecutionClassBudget {
-                budget: Execution::Isolated,
+                budget: ExecutionMode::Isolated,
                 capacity: cap,
-                serves: vec![Execution::Isolated],
+                serves: vec![ExecutionMode::Isolated],
             });
         }
         if seats_shared_async > 0 {
             let cap = take_cap(seats_shared_async, &mut remaining_down);
             budgets.push(ExecutionClassBudget {
-                budget: Execution::SharedAsync,
+                budget: ExecutionMode::SharedAsync,
                 capacity: cap,
-                serves: vec![Execution::SharedAsync],
+                serves: vec![ExecutionMode::SharedAsync],
             });
         }
         if seats_shared_thread > 0 {
             let cap = take_cap(seats_shared_thread, &mut remaining_down);
             budgets.push(ExecutionClassBudget {
-                budget: Execution::SharedThread,
+                budget: ExecutionMode::SharedThread,
                 capacity: cap,
-                serves: vec![Execution::SharedThread],
+                serves: vec![ExecutionMode::SharedThread],
             });
         }
 
@@ -99,7 +99,7 @@ impl ExecutionClassBudgets {
     }
 
     /// Returns the budget serving `execution`, if any.
-    pub fn serving(&self, execution: Execution) -> Option<&ExecutionClassBudget> {
+    pub fn serving(&self, execution: ExecutionMode) -> Option<&ExecutionClassBudget> {
         self.budgets.iter().find(|b| b.serves(execution))
     }
 
@@ -124,7 +124,7 @@ pub enum StreamCoverageState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamCoverage {
     pub queue: String,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
     pub coverage: StreamCoverageState,
 }
 
@@ -184,7 +184,7 @@ pub(crate) fn live_worker_from_seats(
 /// Computes whether live `workers` serve `(queue_name, execution)`.
 pub(crate) fn stream_coverage(
     queue_name: &str,
-    execution: Execution,
+    execution: ExecutionMode,
     workers: &[LiveWorker],
 ) -> Result<StreamCoverageState, ClassReadRefused> {
     let serving: Vec<&ExecutionClassBudget> = workers
@@ -219,7 +219,7 @@ pub(crate) fn stream_coverage(
 pub(crate) fn class_coverage(
     checked_at: DateTime<Utc>,
     workers: &[LiveWorker],
-    mut streams: Vec<(String, Execution)>,
+    mut streams: Vec<(String, ExecutionMode)>,
 ) -> Result<ExecutionClassCoverage, ClassReadRefused> {
     streams.sort();
     streams.dedup();
@@ -253,14 +253,29 @@ mod tests {
     #[test]
     fn seat_budgets_reflect_declared_modes_and_down_seats() {
         let healthy = ExecutionClassBudgets::from_seat_counts(2, 4, 0, 0);
-        assert_eq!(healthy.serving(Execution::Isolated).unwrap().capacity, 2);
-        assert_eq!(healthy.serving(Execution::SharedAsync).unwrap().capacity, 4);
-        assert!(healthy.serving(Execution::SharedThread).is_none());
+        assert_eq!(
+            healthy.serving(ExecutionMode::Isolated).unwrap().capacity,
+            2
+        );
+        assert_eq!(
+            healthy
+                .serving(ExecutionMode::SharedAsync)
+                .unwrap()
+                .capacity,
+            4
+        );
+        assert!(healthy.serving(ExecutionMode::SharedThread).is_none());
 
         let all_down = ExecutionClassBudgets::from_seat_counts(2, 4, 0, 6);
-        assert_eq!(all_down.serving(Execution::Isolated).unwrap().capacity, 0);
         assert_eq!(
-            all_down.serving(Execution::SharedAsync).unwrap().capacity,
+            all_down.serving(ExecutionMode::Isolated).unwrap().capacity,
+            0
+        );
+        assert_eq!(
+            all_down
+                .serving(ExecutionMode::SharedAsync)
+                .unwrap()
+                .capacity,
             0
         );
     }
@@ -271,18 +286,18 @@ mod tests {
         let w2 = live_worker_from_seats("2".to_owned(), at(), vec!["q2".to_owned()], 0, 4, 0, 4);
 
         assert_eq!(
-            stream_coverage("q1", Execution::Isolated, &[w1.clone(), w2.clone()]).unwrap(),
+            stream_coverage("q1", ExecutionMode::Isolated, &[w1.clone(), w2.clone()]).unwrap(),
             StreamCoverageState::Served {
                 workers: 1,
                 capacity: 2,
             }
         );
         assert_eq!(
-            stream_coverage("q2", Execution::SharedAsync, &[w1.clone(), w2.clone()]).unwrap(),
+            stream_coverage("q2", ExecutionMode::SharedAsync, &[w1.clone(), w2.clone()]).unwrap(),
             StreamCoverageState::NoCapacity { workers: 1 }
         );
         assert_eq!(
-            stream_coverage("q1", Execution::SharedThread, &[w1, w2]).unwrap(),
+            stream_coverage("q1", ExecutionMode::SharedThread, &[w1, w2]).unwrap(),
             StreamCoverageState::Unserved
         );
     }
@@ -296,7 +311,7 @@ mod tests {
             live_worker_from_seats("3".to_owned(), at(), vec!["q2".to_owned()], 7, 0, 0, 0);
 
         assert_eq!(
-            stream_coverage("q1", Execution::Isolated, &[first, second, other_queue]).unwrap(),
+            stream_coverage("q1", ExecutionMode::Isolated, &[first, second, other_queue]).unwrap(),
             StreamCoverageState::Served {
                 workers: 2,
                 capacity: 4,
@@ -311,13 +326,13 @@ mod tests {
             snapshot_at: at(),
             queues: BTreeSet::from(["q1".to_owned()]),
             budgets: ExecutionClassBudgets::new(vec![ExecutionClassBudget {
-                budget: Execution::Isolated,
+                budget: ExecutionMode::Isolated,
                 capacity: seats,
-                serves: vec![Execution::Isolated],
+                serves: vec![ExecutionMode::Isolated],
             }]),
         });
 
-        let refusal = stream_coverage("q1", Execution::Isolated, &workers)
+        let refusal = stream_coverage("q1", ExecutionMode::Isolated, &workers)
             .expect_err("the sum does not fit in 64 bits");
 
         assert!(refusal.reason.contains("queue 'q1'"), "{}", refusal.reason);
@@ -336,16 +351,16 @@ mod tests {
             0,
         );
         let streams = vec![
-            ("b".to_owned(), Execution::Isolated),
-            ("a".to_owned(), Execution::SharedThread),
-            ("a".to_owned(), Execution::Isolated),
-            ("b".to_owned(), Execution::SharedAsync),
-            ("a".to_owned(), Execution::SharedThread),
+            ("b".to_owned(), ExecutionMode::Isolated),
+            ("a".to_owned(), ExecutionMode::SharedThread),
+            ("a".to_owned(), ExecutionMode::Isolated),
+            ("b".to_owned(), ExecutionMode::SharedAsync),
+            ("a".to_owned(), ExecutionMode::SharedThread),
         ];
 
         let coverage = class_coverage(at(), &[worker], streams).unwrap();
 
-        let order: Vec<(&str, Execution)> = coverage
+        let order: Vec<(&str, ExecutionMode)> = coverage
             .streams
             .iter()
             .map(|stream| (stream.queue.as_str(), stream.execution))
@@ -353,10 +368,10 @@ mod tests {
         assert_eq!(
             order,
             [
-                ("a", Execution::Isolated),
-                ("a", Execution::SharedThread),
-                ("b", Execution::Isolated),
-                ("b", Execution::SharedAsync),
+                ("a", ExecutionMode::Isolated),
+                ("a", ExecutionMode::SharedThread),
+                ("b", ExecutionMode::Isolated),
+                ("b", ExecutionMode::SharedAsync),
             ]
         );
     }
@@ -366,13 +381,13 @@ mod tests {
         let budgets = ExecutionClassBudgets::from_seat_counts(0, 0, 0, 0);
 
         assert!(budgets.as_slice().is_empty());
-        for execution in Execution::ALL {
+        for execution in ExecutionMode::ALL {
             assert!(budgets.serving(execution).is_none(), "{execution:?}");
         }
         let worker =
             live_worker_from_seats("1".to_owned(), at(), vec!["q1".to_owned()], 0, 0, 0, 0);
         assert_eq!(
-            stream_coverage("q1", Execution::Isolated, &[worker]).unwrap(),
+            stream_coverage("q1", ExecutionMode::Isolated, &[worker]).unwrap(),
             StreamCoverageState::Unserved
         );
     }

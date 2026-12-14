@@ -45,7 +45,7 @@ fn long_work() -> SharedWork {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replacement_isolated_child_wakes_the_claim_loop_when_it_waits() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}{}{}",
@@ -89,7 +89,7 @@ async fn a_replacement_isolated_child_wakes_the_claim_loop_when_it_waits() {
 async fn a_replacement_shared_child_wakes_the_claim_loop_when_it_opens() {
     let dir = TestDir::new();
     let tasks: Vec<ClaimedTask> = (1..=2)
-        .map(|number| task(number, ExecutionClass::SharedAsync))
+        .map(|number| task(number, ExecutionMode::SharedAsync))
         .collect();
     let actions: Vec<(&ClaimedTask, String)> = tasks
         .iter()

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::error::TaskErrorCode;
-use super::execution::{Execution, MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
+use super::execution::{ExecutionMode, MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
 use crate::core::python_text::python_isoformat_utc;
 
 /// The cancel grace of a `SHARED_ASYNC` task that names none, in
@@ -203,8 +203,8 @@ fn validate_retry_code_list(codes: &[String]) -> Result<(), RetryConfigError> {
 }
 
 /// The class of a task whose options name none.
-fn isolated() -> Execution {
-    Execution::Isolated
+fn isolated() -> ExecutionMode {
+    ExecutionMode::Isolated
 }
 
 /// Backoff strategy for retry intervals.
@@ -403,7 +403,7 @@ pub struct TaskOptions {
     /// How a worker runs the task: in an isolated child (the default), on a
     /// seat of a shared async child, or on a seat of a shared thread child.
     #[serde(default = "isolated")]
-    pub execution: Execution,
+    pub execution: ExecutionMode,
 
     /// The cancel grace of the task in milliseconds, from
     /// [`MIN_CANCEL_GRACE_MS`] to [`MAX_CANCEL_GRACE_MS`] (Python
@@ -595,7 +595,7 @@ mod tests {
             )]),
             retry_policy: Some(RetryPolicy::fixed(vec![60, 300, 900], true).unwrap()),
             timeout_ms: None,
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
         };
 
@@ -636,7 +636,7 @@ mod tests {
             ))]),
             retry_policy: Some(RetryPolicy::exponential(30, 2, false).unwrap()),
             timeout_ms: Some(5_000),
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
         };
         let json = opts.stored_options_text();
@@ -671,7 +671,7 @@ mod tests {
                     .with_max_delay_seconds(600),
             ),
             timeout_ms: Some(2_000),
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
         };
         let json = opts.stored_options_text();
@@ -687,7 +687,7 @@ mod tests {
     }
 
     fn options_of(
-        execution: Execution,
+        execution: ExecutionMode,
         cancel_grace_ms: Option<u32>,
         timeout_ms: Option<u32>,
     ) -> TaskOptions {
@@ -719,12 +719,15 @@ mod tests {
         use crate::core::task::execution::stored_execution;
         use crate::worker::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
 
-        let options = options_of(Execution::SharedAsync, Some(500), Some(3_000));
+        let options = options_of(ExecutionMode::SharedAsync, Some(500), Some(3_000));
         let stored = stored_object(&options);
         assert_eq!(stored["execution"], "SHARED_ASYNC");
         assert_eq!(stored["cancel_grace_ms"], 500);
         assert_eq!(stored["timeout_ms"], 3_000);
-        assert_eq!(stored_execution(Some(&stored)), Ok(Execution::SharedAsync));
+        assert_eq!(
+            stored_execution(Some(&stored)),
+            Ok(ExecutionMode::SharedAsync)
+        );
 
         let text = options.stored_options_text();
         match read_stored_options(Some(&text)) {
@@ -742,10 +745,13 @@ mod tests {
     fn a_shared_class_stores_its_options_with_no_policy() {
         use crate::core::task::execution::stored_execution;
 
-        let thread = stored_object(&options_of(Execution::SharedThread, None, None));
+        let thread = stored_object(&options_of(ExecutionMode::SharedThread, None, None));
         assert_eq!(thread["execution"], "SHARED_THREAD");
         assert_eq!(thread["cancel_grace_ms"], serde_json::Value::Null);
-        assert_eq!(stored_execution(Some(&thread)), Ok(Execution::SharedThread));
+        assert_eq!(
+            stored_execution(Some(&thread)),
+            Ok(ExecutionMode::SharedThread)
+        );
     }
 
     /// The text holds what the options say; enqueue refuses a grace on
@@ -755,9 +761,9 @@ mod tests {
         use crate::core::task::execution::stored_execution;
 
         let grace = DEFAULT_CANCEL_GRACE_MS;
-        let on_thread = stored_object(&options_of(Execution::SharedThread, Some(grace), None));
+        let on_thread = stored_object(&options_of(ExecutionMode::SharedThread, Some(grace), None));
         assert!(stored_execution(Some(&on_thread)).is_err());
-        let without = stored_object(&options_of(Execution::SharedAsync, None, Some(1_000)));
+        let without = stored_object(&options_of(ExecutionMode::SharedAsync, None, Some(1_000)));
         assert!(stored_execution(Some(&without)).is_err());
     }
 
@@ -768,11 +774,11 @@ mod tests {
         use crate::core::task::execution::stored_execution;
         use crate::worker::retry::{read_stored_options, StoredCancelGrace, StoredOptions};
 
-        let options = options_of(Execution::Isolated, Some(2_000), Some(30_000));
+        let options = options_of(ExecutionMode::Isolated, Some(2_000), Some(30_000));
         let stored = stored_object(&options);
         assert_eq!(stored["execution"], "ISOLATED");
         assert_eq!(stored["cancel_grace_ms"], 2_000);
-        assert_eq!(stored_execution(Some(&stored)), Ok(Execution::Isolated));
+        assert_eq!(stored_execution(Some(&stored)), Ok(ExecutionMode::Isolated));
 
         let text = options.stored_options_text();
         match read_stored_options(Some(&text)) {
@@ -806,14 +812,14 @@ mod tests {
     fn serde_reads_the_class_and_the_grace_as_plain_values() {
         let isolated: TaskOptions =
             serde_json::from_str(r#"{"task_name": "t"}"#).expect("the class is optional");
-        assert_eq!(isolated.execution, Execution::Isolated);
+        assert_eq!(isolated.execution, ExecutionMode::Isolated);
         assert_eq!(isolated.cancel_grace_ms, None);
 
         let shared: TaskOptions = serde_json::from_str(
             r#"{"task_name": "t", "execution": "SHARED_ASYNC", "cancel_grace_ms": 250}"#,
         )
         .expect("a grace inside its bounds");
-        assert_eq!(shared.execution, Execution::SharedAsync);
+        assert_eq!(shared.execution, ExecutionMode::SharedAsync);
         assert_eq!(shared.cancel_grace_ms, Some(250));
 
         let below: TaskOptions = serde_json::from_str(
@@ -834,7 +840,7 @@ mod tests {
             retry_for: None,
             retry_policy: None,
             timeout_ms: None,
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
         };
         assert_eq!(
@@ -854,7 +860,7 @@ mod tests {
             retry_for: None,
             retry_policy: None,
             timeout_ms: Some(2000),
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
         };
         let json = opts.stored_options_text();
@@ -908,7 +914,7 @@ mod tests {
             retry_for: None,
             retry_policy: Some(policy),
             timeout_ms: None,
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
         };
         let json = opts.stored_options_text();

@@ -28,7 +28,7 @@ use crate::db::{CorePool, PayloadEvent, PayloadSubscription};
 use crate::worker::executor::protocol::{
     BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMs,
 };
-use crate::worker::executor::slots::ExecutionClass;
+use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::executor::supervisor::Admission;
 use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, LeaseSink, SelfStopReason};
 
@@ -904,7 +904,7 @@ pub enum WakeUpSignalRouting {
 
 struct WakeUpEntry {
     /// The budget of the seat that holds the wake-up.
-    budget: ExecutionClass,
+    budget: ExecutionMode,
     bell: CancelBell,
     pending_signal: Option<WakeUpSignal>,
     child: Option<Arc<dyn HeldChildControl>>,
@@ -946,7 +946,7 @@ impl LiveWakeUps {
     /// drop.
     pub fn hold(
         &self,
-        budget: ExecutionClass,
+        budget: ExecutionMode,
         key: WakeUpFenceKey,
         bell: CancelBell,
         child: Option<Arc<dyn HeldChildControl>>,
@@ -1003,7 +1003,7 @@ impl LiveWakeUps {
     /// so a lingering wake-up suspends at once and frees its seat, and a
     /// running one does not linger at its next suspend. Returns how many it
     /// signalled.
-    pub fn preempt_lingering_of(&self, budget: ExecutionClass) -> usize {
+    pub fn preempt_lingering_of(&self, budget: ExecutionMode) -> usize {
         self.signal_all(|held| held == budget, WakeUpSignal::SuspendLingerNow)
     }
 
@@ -1011,7 +1011,7 @@ impl LiveWakeUps {
     /// returns whether any was held.
     fn signal_where(
         &self,
-        matches: impl Fn(ExecutionClass, WakeUpFenceKey) -> bool,
+        matches: impl Fn(ExecutionMode, WakeUpFenceKey) -> bool,
         signal: WakeUpSignal,
     ) -> WakeUpSignalRouting {
         let bells = self.pend(matches, signal);
@@ -1028,7 +1028,7 @@ impl LiveWakeUps {
 
     /// Routes `signal` to every held wake-up whose budget `matches`;
     /// returns how many.
-    fn signal_all(&self, matches: impl Fn(ExecutionClass) -> bool, signal: WakeUpSignal) -> usize {
+    fn signal_all(&self, matches: impl Fn(ExecutionMode) -> bool, signal: WakeUpSignal) -> usize {
         let bells = self.pend(|budget, _| matches(budget), signal);
         let count = bells.len();
         for bell in bells {
@@ -1041,7 +1041,7 @@ impl LiveWakeUps {
     /// budget and key `matches`, and gives their bells.
     fn pend(
         &self,
-        matches: impl Fn(ExecutionClass, WakeUpFenceKey) -> bool,
+        matches: impl Fn(ExecutionMode, WakeUpFenceKey) -> bool,
         signal: WakeUpSignal,
     ) -> Vec<CancelBell> {
         let mut guard = self

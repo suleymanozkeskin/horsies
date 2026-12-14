@@ -191,7 +191,7 @@ async fn an_end_that_writes_nothing_is_not_held() {
         crate::broker::pools::open_pools_for_test_url("postgresql://horsies@127.0.0.1:1/horsies"),
         ends.clone(),
     );
-    let claimed = task(1, ExecutionClass::Isolated);
+    let claimed = task(1, ExecutionMode::Isolated);
     for (end, settled) in [
         (
             AttemptEnd::EndUnknown {
@@ -225,7 +225,7 @@ async fn an_attempt_counts_in_flight_from_its_dispatch_to_the_end_of_its_write()
     write.watch(&ends);
     let (watch, receipt) = watched_placement(&ends);
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let mut answer = Answer::watched(sender, watch, ExecutionClass::Isolated);
+    let mut answer = Answer::watched(sender, watch, ExecutionMode::Isolated);
     assert_eq!(ends.ends_in_flight(), 0);
 
     answer.child_took_it(ProcessId::new(77).expect("a pid above zero"));

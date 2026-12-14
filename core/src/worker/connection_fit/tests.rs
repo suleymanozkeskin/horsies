@@ -217,16 +217,16 @@ fn a_shared_slot_counts_the_connections_of_its_draining_child() {
     };
     let thread_pool = u64::from(shared_thread_pool_of(&profile));
     let need = worker_connection_need(&profile, &direct());
-    let by_mode = |mode: ChildMode| {
+    let by_mode = |mode: ExecutionMode| {
         *need
             .child_pools
             .iter()
             .find(|pools| pools.mode == mode)
             .expect("the mode has children")
     };
-    let isolated_pools = by_mode(ChildMode::Isolated);
-    let async_pools = by_mode(ChildMode::SharedAsync);
-    let thread_pools = by_mode(ChildMode::SharedThread);
+    let isolated_pools = by_mode(ExecutionMode::Isolated);
+    let async_pools = by_mode(ExecutionMode::SharedAsync);
+    let thread_pools = by_mode(ExecutionMode::SharedThread);
     assert_eq!(
         (isolated_pools.peak_children(), isolated_pools.connections()),
         (2, 2)

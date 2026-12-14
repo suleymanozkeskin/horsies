@@ -19,7 +19,7 @@ use uuid::Uuid;
 use super::task_origin::TaskOrigin;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::defaults::FEED_GROUP_EVENTS_MAXIMUM;
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::events::{AttemptNumber, QueueName, RunTrace, TaskName, WorkerIdText};
 
 /// Whether a child that commits feed events sends them to the parent. The
@@ -116,7 +116,7 @@ pub struct WorkerEndedSpanFrame {
     /// The worker that claimed the task and ended the attempt.
     pub worker_id: WorkerIdText,
     /// The execution class of the child that ran the attempt.
-    pub child_execution: Execution,
+    pub child_execution: ExecutionMode,
     /// How the attempt ended on its seat.
     pub seat_end: SeatEndCode,
     /// The code that the attempt row records: the `error.type` of the span.

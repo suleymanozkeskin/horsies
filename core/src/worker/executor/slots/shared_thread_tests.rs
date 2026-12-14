@@ -39,7 +39,7 @@ fn short_work() -> SharedWork {
 }
 
 fn thread_task(number: u128) -> ClaimedTask {
-    task(number, ExecutionClass::SharedThread)
+    task(number, ExecutionMode::SharedThread)
 }
 
 fn thread_pool(
@@ -243,7 +243,7 @@ async fn thread_tasks_spread_over_the_open_children_by_their_runs() {
 /// their kind, each with its own seats.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_kind_of_shared_child_takes_only_its_own_tasks() {
-    let async_task = task(1, ExecutionClass::SharedAsync);
+    let async_task = task(1, ExecutionMode::SharedAsync);
     let thread = thread_task(2);
     let spawner = Spawner::start().unwrap();
     let board = Arc::new(PoolBoard::new(layout(0, 1, 1)));

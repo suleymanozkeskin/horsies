@@ -21,8 +21,8 @@ use crate::worker::executor::supervisor::Spawner;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slot_that_goes_down_holds_no_task() {
     let dir = TestDir::new();
-    let lost = task(1, ExecutionClass::Isolated);
-    let running = task(2, ExecutionClass::Isolated);
+    let lost = task(1, ExecutionMode::Isolated);
+    let running = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     // The first two children serve: the lost task ends its child, the
     // running task holds its child. Every later child is short of

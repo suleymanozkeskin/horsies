@@ -1927,7 +1927,7 @@ pub(crate) async fn claim_attempts(
     for row in &rows {
         let mode_code: i16 = column(row, claim_stmt_def, "execution_mode")?;
         let execution_mode =
-            ExecutionMode::from_i16(mode_code).map_err(|_| RowDecodeError::Shape {
+            ExecutionMode::from_db_code(mode_code).ok_or_else(|| RowDecodeError::Shape {
                 statement: claim_stmt_def.name(),
                 reason: format!("unknown execution_mode code {mode_code}"),
             })?;
@@ -2259,7 +2259,7 @@ pub async fn claim_wake_ups(
     for row in &rows {
         let mode_code: i16 = column(row, claim_stmt_def, "execution_mode")?;
         let execution_mode =
-            ExecutionMode::from_i16(mode_code).map_err(|_| RowDecodeError::Shape {
+            ExecutionMode::from_db_code(mode_code).ok_or_else(|| RowDecodeError::Shape {
                 statement: claim_stmt_def.name(),
                 reason: format!("unknown execution_mode code {mode_code}"),
             })?;

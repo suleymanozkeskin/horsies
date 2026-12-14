@@ -152,7 +152,7 @@ fn unreachable_writer() -> OutcomeWriter {
 #[tokio::test]
 async fn an_end_whose_exit_was_not_seen_is_left_to_recovery_with_no_write() {
     let writer = unreachable_writer();
-    let claimed = task(1, ExecutionClass::Isolated);
+    let claimed = task(1, ExecutionMode::Isolated);
 
     let settled = tokio::time::timeout(
         Duration::from_millis(500),
@@ -181,7 +181,7 @@ async fn an_end_whose_exit_was_not_seen_is_left_to_recovery_with_no_write() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_start_hook_of_a_replacement_fails_the_pool_with_no_restart_loop() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         r#"echo boot >> "{boots}"; if mkdir "{marker}" 2>/dev/null; then {boot}{take_run}{result}{stop}; else {take_init}exit 173; fi"#,
@@ -213,7 +213,7 @@ async fn a_failed_start_hook_of_a_replacement_fails_the_pool_with_no_restart_loo
     // A restart loop would boot more children while the test waits.
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(dir.lines("boots").len(), 2);
-    let next = task(2, ExecutionClass::Isolated);
+    let next = task(2, ExecutionMode::Isolated);
     assert!(matches!(
         pool.submit(
             &next,
@@ -236,7 +236,7 @@ async fn a_failed_start_hook_of_a_replacement_fails_the_pool_with_no_restart_loo
 /// the stop reports a drained pool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_that_ends_during_the_drain_keeps_its_result() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}sleep 1; {}{}",
         boot(&isolated_init()),
@@ -264,7 +264,7 @@ async fn a_task_that_ends_during_the_drain_keeps_its_result() {
 /// is an occupant of it with the drain-bound seat end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_drain_deadline_kills_a_busy_child_and_its_task_ends_with_the_exit_of_its_child() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}exec sleep 60",
         boot(&isolated_init()),

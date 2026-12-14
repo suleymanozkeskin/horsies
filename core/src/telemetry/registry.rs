@@ -23,8 +23,8 @@
 //! use horsies_core::telemetry::registry::{Counter, Recorded};
 //! use horsies_core::Execution;
 //!
-//! fn count_start(started: &Counter<(Execution,)>) -> Recorded {
-//!     started.add((Execution::Isolated,), 1)
+//! fn count_start(started: &Counter<(ExecutionMode,)>) -> Recorded {
+//!     started.add((ExecutionMode::Isolated,), 1)
 //! }
 //! ```
 //!
@@ -32,7 +32,7 @@
 //! use horsies_core::telemetry::registry::{Counter, Recorded};
 //! use horsies_core::Execution;
 //!
-//! fn count_start(started: &Counter<(Execution,)>) -> Recorded {
+//! fn count_start(started: &Counter<(ExecutionMode,)>) -> Recorded {
 //!     started.add(("ISOLATED",), 1)
 //! }
 //! ```

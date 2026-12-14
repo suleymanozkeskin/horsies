@@ -136,7 +136,7 @@ async fn a_boot_that_fails_three_times_fails_the_pool_with_its_cause() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_boot_that_fails_twice_then_boots_serves() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}case $n in 1|2) {}exit 1;; *) {}{};; esac",
         ticket(&dir),
@@ -167,7 +167,7 @@ async fn a_shortage_on_the_only_slot_counts_every_attempt_and_fails_waiting_task
     let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let waiting = submit_isolated(
         &pool,
-        &task(1, ExecutionClass::Isolated),
+        &task(1, ExecutionMode::Isolated),
         IsolatedDeadline::NoDeadline,
     );
 
@@ -196,7 +196,7 @@ async fn a_shortage_on_the_only_slot_counts_every_attempt_and_fails_waiting_task
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shortage_that_clears_boots_the_slot_and_it_serves() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {};; *) {}{};; esac",
@@ -228,8 +228,8 @@ async fn a_shortage_that_clears_boots_the_slot_and_it_serves() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replacement_short_of_resources_on_the_only_slot_fails_the_pool() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {}{};; *) {};; esac",
@@ -356,7 +356,7 @@ async fn a_repeating_boot_cause_counts_while_another_slot_serves() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_slot_short_of_resources_is_down_while_the_other_serves() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {}{};; *) {};; esac",
@@ -373,7 +373,7 @@ async fn one_slot_short_of_resources_is_down_while_the_other_serves() {
         STATE_WAIT,
         &[Shown::Board(&board), Shown::Tickets(&dir)],
         || {
-            let phases = board.phases_of(ExecutionClass::Isolated);
+            let phases = board.phases_of(ExecutionMode::Isolated);
             phases
                 .iter()
                 .any(|phase| matches!(phase, SlotPhase::Down(_)))
@@ -406,7 +406,7 @@ async fn one_slot_short_of_resources_is_down_while_the_other_serves() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let no_pool = boot_failed(
         ReportedBootCause::ChildPoolSetupFailed,
@@ -448,7 +448,7 @@ async fn a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down
         || {
             tickets(&dir) == 6
                 && board
-                    .phases_of(ExecutionClass::Isolated)
+                    .phases_of(ExecutionMode::Isolated)
                     .iter()
                     .all(|phase| matches!(phase, SlotPhase::Serving { .. }))
         },
@@ -484,7 +484,7 @@ async fn a_pool_whose_every_slot_is_short_at_the_start_fails() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_down_slot_returns_to_service_and_its_failed_boots_do_not_count() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 3|4) {};; *) {}{};; esac",
@@ -510,7 +510,7 @@ async fn a_down_slot_returns_to_service_and_its_failed_boots_do_not_count() {
         || {
             tickets(&dir) == 5
                 && board
-                    .phases_of(ExecutionClass::Isolated)
+                    .phases_of(ExecutionMode::Isolated)
                     .iter()
                     .all(|phase| matches!(phase, SlotPhase::Serving { .. }))
         },
@@ -529,8 +529,8 @@ async fn a_down_slot_returns_to_service_and_its_failed_boots_do_not_count() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pool_whose_every_replacement_is_short_fails() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1|2) {}{};; *) {};; esac",

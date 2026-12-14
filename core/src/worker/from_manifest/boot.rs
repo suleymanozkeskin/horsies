@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::claimed::{execution_of, QueueNames};
+use super::claimed::QueueNames;
 use super::handler_child_boot::{
     HandlerChildParts, HandlerChildStart, NoticePipeline, NoticeStart,
 };
@@ -364,7 +364,7 @@ pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
     ]
     .into_iter()
     .filter(|(children, _)| *children > 0)
-    .map(|(_, mode)| u8::try_from(mode.as_i16()).unwrap_or(u8::MAX))
+    .map(|(_, mode)| u8::try_from(mode.to_db_code()).unwrap_or(u8::MAX))
     .collect()
 }
 
@@ -453,10 +453,9 @@ pub(super) fn claim_setup_of(
                 .isolated_routes_by_name
                 .insert(name.to_owned(), route_id);
         }
-        if let (true, Some(&queue_priority)) = (
-            served_classes.contains(&execution_of(mode)),
-            priorities.get(name),
-        ) {
+        if let (true, Some(&queue_priority)) =
+            (served_classes.contains(&mode), priorities.get(name))
+        {
             setup.routes.push(ClaimRouteInput {
                 route_id,
                 queue_id,

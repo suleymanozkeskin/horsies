@@ -11,6 +11,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::core::task::ExecutionMode;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
@@ -41,8 +42,8 @@ use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::worker::worker_state::{
-    ChildMode, ChildState, HandlerChildSnapshotState, TelemetryState, MAX_CHILD_OCCUPANTS,
-    MAX_HOSTNAME_BYTES, MAX_PROFILE_NAME_BYTES,
+    ChildState, HandlerChildSnapshotState, TelemetryState, MAX_CHILD_OCCUPANTS, MAX_HOSTNAME_BYTES,
+    MAX_PROFILE_NAME_BYTES,
 };
 use crate::{wire_answer, wire_union};
 
@@ -112,10 +113,10 @@ closed_choice!(
 
 closed_choice!(
     /// The execution mode of a child process.
-    ChildModeWire(ChildMode) {
-        ChildMode::Isolated => "ISOLATED",
-        ChildMode::SharedAsync => "SHARED_ASYNC",
-        ChildMode::SharedThread => "SHARED_THREAD",
+    ChildModeWire(ExecutionMode) {
+        ExecutionMode::Isolated => "ISOLATED",
+        ExecutionMode::SharedAsync => "SHARED_ASYNC",
+        ExecutionMode::SharedThread => "SHARED_THREAD",
     }
 );
 

@@ -13,9 +13,7 @@ pub mod seat_relay;
 pub mod send_types;
 
 pub use crash_rule::ProcessLossRetryCoverage;
-pub use declared_options::{
-    check_explicit_execution_mode, check_max_attempts, MissingExecutionMode,
-};
+pub use declared_options::check_max_attempts;
 pub use error::{
     error_code_label, BuiltInTaskCode, ContractCode, CustomCode, CustomCodeRefused,
     DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
@@ -24,9 +22,7 @@ pub use error::{
     UNDECLARED_LABEL,
 };
 pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
-pub use execution::{
-    Execution, ExecutionClass, ExplicitExecutionMode, GraceUse, InvalidExecution, TimeoutUse,
-};
+pub use execution::{ExecutionMode, GraceUse, InvalidExecution, ReportedExecution, TimeoutUse};
 pub use fencing::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 pub use info::{
@@ -56,32 +52,24 @@ mod model_tests {
     use super::*;
     use crate::catalog::{BuiltInCode, PROCESS_LOSS_CODES};
 
+    /// The one execution mode type maps each stored code and each stored
+    /// text to its mode and back, and refuses every other code and text.
     #[test]
-    fn explicit_execution_mode_maps_bijectively_to_db_and_registry() {
-        assert_eq!(ExplicitExecutionMode::ALL.len(), 3);
-        for (code, mode) in [
-            (1_i16, ExplicitExecutionMode::Isolated),
-            (2_i16, ExplicitExecutionMode::SharedAsync),
-            (3_i16, ExplicitExecutionMode::SharedThread),
+    fn each_execution_mode_has_one_stored_code_and_one_stored_text() {
+        for (code, text, mode) in [
+            (1_i16, "ISOLATED", ExecutionMode::Isolated),
+            (2_i16, "SHARED_ASYNC", ExecutionMode::SharedAsync),
+            (3_i16, "SHARED_THREAD", ExecutionMode::SharedThread),
         ] {
             assert_eq!(mode.to_db_code(), code);
-            assert_eq!(ExplicitExecutionMode::from_db_code(code), Some(mode));
-            assert_eq!(
-                ExplicitExecutionMode::from_registry_mode(mode.to_registry_mode()),
-                mode
-            );
-            assert_eq!(
-                ExplicitExecutionMode::from_execution(mode.into_execution()),
-                mode
-            );
+            assert_eq!(ExecutionMode::from_db_code(code), Some(mode));
+            assert_eq!(mode.as_str(), text);
+            assert_eq!(ExecutionMode::from_stored(text), Some(mode));
         }
-        assert_eq!(ExplicitExecutionMode::from_db_code(0), None);
-        assert_eq!(ExplicitExecutionMode::from_db_code(4), None);
-        assert!(check_explicit_execution_mode(None).is_err());
-        assert_eq!(
-            check_explicit_execution_mode(Some(ExplicitExecutionMode::SharedAsync)),
-            Ok(ExplicitExecutionMode::SharedAsync)
-        );
+        assert_eq!(ExecutionMode::ALL.len(), 3);
+        assert_eq!(ExecutionMode::from_db_code(0), None);
+        assert_eq!(ExecutionMode::from_db_code(4), None);
+        assert_eq!(ExecutionMode::from_stored("isolated"), None);
     }
 
     #[test]

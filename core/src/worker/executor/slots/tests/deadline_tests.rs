@@ -109,7 +109,7 @@ async fn end_of(
 /// for its slot, then runs inside its deadline and reports its result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_starts_when_the_child_takes_the_task() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let after_ready = format!(
         r#"{run}{answer}"#,
         run = drop_bytes(ScriptCount::Known(run_frame_bytes(&claimed).len())),
@@ -125,7 +125,7 @@ async fn the_deadline_starts_when_the_child_takes_the_task() {
 /// Python `TestAwaitSlotOutcome::test_a_result_inside_the_limit_needs_no_timeout_handler`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_inside_the_deadline_is_the_end_of_the_task() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let deadline = IsolatedDeadline::After(TaskTimeoutMs::new(10_000).unwrap());
     assert_eq!(
         end_of(
@@ -157,7 +157,7 @@ fn compare_run_frame(claimed: &ClaimedTask, expected: &[u8]) -> String {
 async fn the_run_frame_carries_the_claim_fields() {
     let claimed = ClaimedTask {
         task_origin: TaskOrigin::GraphNode,
-        ..task(ExecutionClass::Isolated, "{}")
+        ..task(ExecutionMode::Isolated, "{}")
     };
     let expected = run_frame_bytes(&claimed);
     assert_eq!(
@@ -198,7 +198,7 @@ async fn the_run_frame_carries_the_claim_fields() {
 /// `a_task_whose_fresh_child_dies_ends_crashed_with_the_loss_of_its_child`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_child_names_its_exit_in_the_crash_reason() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let reason = match end_of(
         &claimed,
         scripted_child(&claimed, "kill -9 $$"),

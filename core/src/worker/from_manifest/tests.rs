@@ -41,7 +41,7 @@ use crate::worker::claim_pass::PreparedBegunAttempt;
 use crate::worker::executor::slots::scripted::{
     child_answering_every_run, idle_child_recording_pid, process_ended, TestDir,
 };
-use crate::worker::executor::slots::{ExecutionClass, PoolStopReport, TaskOrigin};
+use crate::worker::executor::slots::{PoolStopReport, TaskOrigin};
 use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
 use crate::worker::retry::StoredOptions;
 use crate::worker::runner_beats::FnSelfStopHook;
@@ -451,7 +451,7 @@ fn a_begun_attempt_becomes_the_claimed_task_of_its_queue_and_class() {
     assert_eq!(claimed.input.as_str(), r#"{"n":1}"#);
     assert_eq!(claimed.task.task_id, attempt.task_run_id);
     assert_eq!(claimed.task.queue_name, "default");
-    assert_eq!(claimed.task.execution, ExecutionClass::SharedAsync);
+    assert_eq!(claimed.task.execution, ExecutionMode::SharedAsync);
     assert_eq!(claimed.task.task_origin, TaskOrigin::Plain);
     assert_eq!(claimed.task.retry.retry_count, 1);
     assert_eq!(claimed.task.retry.max_retries, 2);

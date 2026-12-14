@@ -10,7 +10,7 @@ use chrono::Utc;
 use super::outcome::ReadEnd;
 use super::*;
 use crate::catalog::SeatEndCode;
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
 use crate::telemetry::worker::WorkerTelemetry;
@@ -29,7 +29,7 @@ fn task() -> ClaimedTask {
         begun_at: Utc::now(),
         retention_class_id: 1,
         origin: 1,
-        execution: Execution::Isolated,
+        execution: ExecutionMode::Isolated,
         task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
@@ -44,7 +44,7 @@ fn task() -> ClaimedTask {
 fn placement_after(read: ClaimRead) -> ChildPlacement {
     ChildPlacement::Placed(Placed {
         child_pid: ProcessId::new(77).expect("a process id"),
-        child_execution: Execution::Isolated,
+        child_execution: ExecutionMode::Isolated,
         at: read.at + Duration::from_millis(40),
         wall: read.wall + chrono::Duration::milliseconds(40),
     })

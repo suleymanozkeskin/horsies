@@ -483,7 +483,7 @@ async fn route_for_queue_mode(
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
     )
     .bind(queue_id)
-    .bind(mode.as_i16())
+    .bind(mode.to_db_code())
     .fetch_one(&fx.pool)
     .await
     .expect("resolve claim route");

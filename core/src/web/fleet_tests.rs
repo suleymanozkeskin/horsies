@@ -113,7 +113,7 @@ async fn send_due_in(fx: &TaskSendFixture, task_name: &str, priority: i16, due_i
 /// priority of its route. An entry that is not due yet gives no wait.
 #[tokio::test]
 async fn the_oldest_due_entry_across_priorities_is_the_wait_of_its_class() {
-    use crate::core::task::Execution;
+    use crate::core::task::ExecutionMode;
     use crate::telemetry::fleet::ClassKey;
     let fx = TaskSendFixture::new().await;
     for (priority, due_in_seconds) in [(1, -30), (50, -300), (50, -100), (90, 600)] {
@@ -136,7 +136,7 @@ async fn the_oldest_due_entry_across_priorities_is_the_wait_of_its_class() {
         isolated.class,
         ClassKey {
             queue: "default".to_owned(),
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
         }
     );
     let seconds = isolated.age.as_secs_f64();

@@ -26,9 +26,9 @@ use horsies_core::client::{
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterSettingsDeclaration, DeclaredMilliseconds, DeclaredOptionRefusal,
-    DeclaredRetry, DeclaredTaskOptions, Execution, ExecutionMode, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RetryCodeScope, SegmentStepLimit, SegmentStepLimitOutOfRange,
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    DeclaredRetry, DeclaredTaskOptions, ExecutionMode, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RetryCodeScope, SegmentStepLimit, SegmentStepLimitOutOfRange, TaskDeclaration,
+    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
     WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 use horsies_core::host::{
@@ -180,7 +180,7 @@ fn echo_options() -> Result<TaskOptionsSpec, OutsideAppRefused> {
     TaskOptionsSpec::of_declared(DeclaredTaskOptions {
         task_name: ECHO_TASK.to_owned(),
         queue: QUEUE.to_owned(),
-        execution: Execution::Isolated,
+        execution: ExecutionMode::Isolated,
         timeout_ms: DeclaredMilliseconds::NotSet,
         cancel_grace_ms: DeclaredMilliseconds::NotSet,
         retry: DeclaredRetry::NoRetry,

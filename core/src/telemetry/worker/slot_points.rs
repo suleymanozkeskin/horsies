@@ -10,13 +10,13 @@
 use std::time::Duration;
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::telemetry::labels::ReplaceReason;
 
 impl WorkerTelemetry {
     /// A child of kind `kind` sent its ready frame `boot_duration` after its
     /// boot began.
-    pub(crate) fn child_started(&self, kind: Execution, boot_duration: Duration) {
+    pub(crate) fn child_started(&self, kind: ExecutionMode, boot_duration: Duration) {
         match self {
             Self::Off => {}
             Self::On(on) => on.child_started(kind, boot_duration),
@@ -25,7 +25,7 @@ impl WorkerTelemetry {
 
     /// A child of kind `kind` left its slot for `reason`, and the slot boots
     /// a new child.
-    pub(crate) fn child_replaced(&self, kind: Execution, reason: ReplaceReason) {
+    pub(crate) fn child_replaced(&self, kind: ExecutionMode, reason: ReplaceReason) {
         match self {
             Self::Off => {}
             Self::On(on) => on.child_replaced(kind, reason),
@@ -34,12 +34,12 @@ impl WorkerTelemetry {
 }
 
 impl TelemetryOn {
-    fn child_started(&self, kind: Execution, boot_duration: Duration) {
+    fn child_started(&self, kind: ExecutionMode, boot_duration: Duration) {
         let _counted = self.metrics.children_started.add((kind,), 1);
         let _observed = self.metrics.child_boot.observe((kind,), boot_duration);
     }
 
-    fn child_replaced(&self, kind: Execution, reason: ReplaceReason) {
+    fn child_replaced(&self, kind: ExecutionMode, reason: ReplaceReason) {
         let _counted = self.metrics.children_replaced.add((kind, reason), 1);
     }
 }

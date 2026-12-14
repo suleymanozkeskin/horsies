@@ -48,7 +48,7 @@ async fn stop_isolated(pool: IsolatedPool, spawner: Spawner) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_isolated_run_frame_carries_the_lease_of_its_registry() {
     for (enforced, kind) in [(true, "until"), (false, "not_enforced")] {
-        let job = task(1, ExecutionClass::Isolated);
+        let job = task(1, ExecutionMode::Isolated);
         let script = format!(
             "{}{}",
             boot(&isolated_init()),
@@ -73,7 +73,7 @@ async fn the_isolated_run_frame_carries_the_lease_of_its_registry() {
 /// With the lease enforced, the shared run frame carries `until`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_shared_run_frame_carries_the_lease_of_its_registry() {
-    let job = task(1, ExecutionClass::SharedAsync);
+    let job = task(1, ExecutionMode::SharedAsync);
     let run = super::scripted::run_ref(&job, 1);
     let script = format!(
         "{}{}",
@@ -103,7 +103,7 @@ async fn the_shared_run_frame_carries_the_lease_of_its_registry() {
 /// takes the crash path, and the crash reason names the lease.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_whose_lease_ended_gives_the_crash_end_that_names_the_lease() {
-    let job = task(1, ExecutionClass::Isolated);
+    let job = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}{}exit {RUN_LEASE_ENDED_EXIT_CODE}",
         boot(&isolated_init()),

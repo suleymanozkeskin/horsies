@@ -6,8 +6,8 @@
 //!   run time. Each refusal has one catalog code
 //!   ([`DeclaredOptionRefusal::error_code`]). The client writes the text of
 //!   a refusal with the names and the syntax of its own declaration.
-//! - The class rules are the facts [`Execution::timeout_use`] and
-//!   [`Execution::grace_use`], which the checks of stored options at a send
+//! - The class rules are the facts [`ExecutionMode::timeout_use`] and
+//!   [`ExecutionMode::grace_use`], which the checks of stored options at a send
 //!   (`check_shared_timeout`, `stored_execution`) read too. The bounds are
 //!   [`MIN_TASK_TIMEOUT_MS`], [`check_cancel_grace_ms`] and the constructors of
 //!   [`RetryPolicy`]. A `u32` holds each timeout up to
@@ -21,26 +21,11 @@ use super::error::{
     check_error_code_text, BuiltInTaskCode, CodeTextRefusal, CustomCode, CustomCodeRefused,
     TaskErrorCode,
 };
-use super::execution::{Execution, ExplicitExecutionMode, GraceUse, TimeoutUse};
+use super::execution::{ExecutionMode, GraceUse, TimeoutUse};
 use super::options::{
     check_cancel_grace_ms, RetryPolicy, RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MS,
     MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
 };
-
-/// Refusal when a task declaration omits its explicit execution mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("task declaration must specify an explicit execution mode (ISOLATED, SHARED_ASYNC, or SHARED_THREAD)")]
-pub struct MissingExecutionMode;
-
-/// Validate that a queued task explicitly declared its execution mode (no default).
-pub const fn check_explicit_execution_mode(
-    mode: Option<ExplicitExecutionMode>,
-) -> Result<ExplicitExecutionMode, MissingExecutionMode> {
-    match mode {
-        Some(m) => Ok(m),
-        None => Err(MissingExecutionMode),
-    }
-}
 
 /// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=32,767`).
 ///
@@ -111,7 +96,7 @@ pub enum RetryCodeScope {
 pub struct DeclaredTaskOptions {
     pub task_name: String,
     pub queue: String,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
     pub timeout_ms: DeclaredMilliseconds,
     pub cancel_grace_ms: DeclaredMilliseconds,
     pub retry: DeclaredRetry,
@@ -139,11 +124,11 @@ pub enum DeclaredOptionRefusal {
     /// A timeout below [`MIN_TASK_TIMEOUT_MS`] (`HRS-102`).
     TimeoutBelowMinimum,
     /// A class that needs a timeout, with none (`HRS-109`).
-    SharedClassWithoutTimeout { execution: Execution },
+    SharedClassWithoutTimeout { execution: ExecutionMode },
     /// A grace on a class that takes none, `SHARED_THREAD` (`HRS-110`).
-    GraceNotTaken { execution: Execution },
+    GraceNotTaken { execution: ExecutionMode },
     /// A grace outside the bounds of [`check_cancel_grace_ms`] (`HRS-111`).
-    GraceOutOfRange { execution: Execution },
+    GraceOutOfRange { execution: ExecutionMode },
 }
 
 impl DeclaredOptionRefusal {
@@ -315,7 +300,7 @@ fn retry_code(code: &str, scope: &RetryCodeScope) -> Result<TaskErrorCode, Decla
 /// The timeout of a task, or its refusal: a value below the minimum, or
 /// none for a class that needs one. Pure.
 fn checked_timeout(
-    execution: Execution,
+    execution: ExecutionMode,
     timeout: DeclaredMilliseconds,
 ) -> Result<Option<u32>, DeclaredOptionRefusal> {
     match (execution.timeout_use(), timeout) {
@@ -336,7 +321,7 @@ fn checked_timeout(
 /// none, or a grace outside its bounds. A class that needs a grace and
 /// declares none takes the default. Pure.
 fn checked_grace(
-    execution: Execution,
+    execution: ExecutionMode,
     grace: DeclaredMilliseconds,
 ) -> Result<Option<u32>, DeclaredOptionRefusal> {
     match (execution.grace_use(), grace) {
@@ -363,7 +348,7 @@ mod tests {
         DeclaredTaskOptions {
             task_name: "charge_payment".to_owned(),
             queue: "default".to_owned(),
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             timeout_ms: DeclaredMilliseconds::NotSet,
             cancel_grace_ms: DeclaredMilliseconds::NotSet,
             retry: DeclaredRetry::NoRetry,
@@ -450,7 +435,7 @@ mod tests {
     #[test]
     fn a_shared_async_task_with_no_grace_takes_the_default_grace() {
         let options = accepted(DeclaredTaskOptions {
-            execution: Execution::SharedAsync,
+            execution: ExecutionMode::SharedAsync,
             timeout_ms: DeclaredMilliseconds::Set(10_000),
             ..declared()
         });
@@ -610,7 +595,7 @@ mod tests {
 
     #[test]
     fn a_shared_class_with_no_timeout_is_hrs_109() {
-        for execution in [Execution::SharedAsync, Execution::SharedThread] {
+        for execution in [ExecutionMode::SharedAsync, ExecutionMode::SharedThread] {
             assert_eq!(
                 codes_of(DeclaredTaskOptions {
                     execution,
@@ -626,7 +611,7 @@ mod tests {
     fn a_grace_with_shared_thread_is_hrs_110() {
         assert_eq!(
             codes_of(DeclaredTaskOptions {
-                execution: Execution::SharedThread,
+                execution: ExecutionMode::SharedThread,
                 timeout_ms: DeclaredMilliseconds::Set(10_000),
                 cancel_grace_ms: DeclaredMilliseconds::Set(1_000),
                 ..declared()
@@ -638,9 +623,9 @@ mod tests {
     #[test]
     fn a_grace_outside_its_bounds_is_hrs_111() {
         for (execution, milliseconds) in [
-            (Execution::Isolated, 99),
-            (Execution::Isolated, 10_001),
-            (Execution::SharedAsync, 99),
+            (ExecutionMode::Isolated, 99),
+            (ExecutionMode::Isolated, 10_001),
+            (ExecutionMode::SharedAsync, 99),
         ] {
             assert_eq!(
                 codes_of(DeclaredTaskOptions {
@@ -659,7 +644,7 @@ mod tests {
     fn every_refusal_comes_in_one_list_in_the_stated_order() {
         assert_eq!(
             codes_of(DeclaredTaskOptions {
-                execution: Execution::SharedThread,
+                execution: ExecutionMode::SharedThread,
                 cancel_grace_ms: DeclaredMilliseconds::Set(1_000),
                 retry: DeclaredRetry::Fixed {
                     intervals_seconds: vec![0],
