@@ -129,9 +129,9 @@ pub use crate::workflow_engine::durable::{
 
 // The nodes of a graph that a builder gives.
 pub use crate::workflow_engine::graph_runtime::{
-    ChildAtParentEnd, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule, GraphNodeKind,
-    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
-    GraphTimerTarget,
+    ChildAtParentEnd, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinMember, GraphJoinRule,
+    GraphJoinTree, GraphNodeKind, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec,
+    GraphTaskNodeSpec, GraphTimerTarget, GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES,
 };
 
 // The requests and answers of the calls of a durable context that send,

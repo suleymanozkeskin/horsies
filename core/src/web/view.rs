@@ -694,13 +694,18 @@ pub(crate) fn graph_nodes(shape: &DecodedGraphShape) -> Vec<GraphNodeView> {
             node_id: node.node_id.clone(),
             kind: graph_kind_text(&node.kind),
             depends_on: node
-                .dependencies
-                .iter()
-                .map(|edge| GraphEdgeView {
-                    from_step_seq: edge.from_step_seq,
-                    allow_failure: edge.allow_failure,
+                .waits_for
+                .as_ref()
+                .map(|tree| {
+                    tree.distinct_edges()
+                        .into_iter()
+                        .map(|(from_step_seq, allow_failure)| GraphEdgeView {
+                            from_step_seq,
+                            allow_failure,
+                        })
+                        .collect()
                 })
-                .collect(),
+                .unwrap_or_default(),
         })
         .collect()
 }
