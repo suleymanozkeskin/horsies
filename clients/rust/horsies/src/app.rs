@@ -2593,19 +2593,19 @@ impl Client {
         let shared = std::sync::Arc::new(ClientShared { link, registry });
         Client {
             schedules: Schedules {
-                shared: shared.clone(),
+                shared: std::sync::Arc::clone(&shared),
             },
             queues: Queues {
-                shared: shared.clone(),
+                shared: std::sync::Arc::clone(&shared),
             },
             limits: Limits {
-                shared: shared.clone(),
+                shared: std::sync::Arc::clone(&shared),
             },
             feed: Feed {
-                shared: shared.clone(),
+                shared: std::sync::Arc::clone(&shared),
             },
             ops: Ops {
-                shared: shared.clone(),
+                shared: std::sync::Arc::clone(&shared),
             },
             shared,
         }

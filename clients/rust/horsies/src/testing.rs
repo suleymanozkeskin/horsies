@@ -240,12 +240,14 @@ async fn create_runtime(request: CreateTestRuntime) -> Result<TestRuntime, TestR
         .wake_up_crash_limit(wake_up_crash_limit)
         .await;
     let runtime = std::sync::Arc::new(created.map_err(creation_failure)?);
-    let link =
-        crate::link::Link::of_runtime(runtime.clone(), horsies_core::client::CallForm::Async);
+    let link = crate::link::Link::of_runtime(
+        std::sync::Arc::clone(&runtime),
+        horsies_core::client::CallForm::Async,
+    );
     let app = Client::over(link, std::sync::Arc::new(definitions.into_registry()));
     Ok(TestRuntime {
         clock: TestClock {
-            runtime: runtime.clone(),
+            runtime: std::sync::Arc::clone(&runtime),
         },
         app,
         runtime,
@@ -330,7 +332,7 @@ impl TestRuntime {
         let stand_in = std::sync::Arc::new(stand_in);
         let body: horsies_core::testing::AsyncStandIn =
             std::sync::Arc::new(move |handle, view: horsies_core::testing::AttemptView| {
-                let stand_in = stand_in.clone();
+                let stand_in = std::sync::Arc::clone(&stand_in);
                 Box::pin(async move {
                     let input = match serde_json::from_slice::<D::Input>(&view.input) {
                         Ok(input) => input,

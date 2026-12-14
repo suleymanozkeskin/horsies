@@ -8,8 +8,6 @@
 //!   per value: its `code` field). The table at the end of this file gives both for every struct.
 //! - A refusal is built only by horsies (`#[non_exhaustive]`); a program reads its public fields.
 
-use std::marker::PhantomData;
-
 use chrono::{DateTime, Utc};
 
 use crate::runs::{

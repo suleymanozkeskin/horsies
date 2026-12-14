@@ -13,7 +13,7 @@ use crate::runs::BuiltInCode;
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Bound {
+pub enum Bound {
     After(Duration),
     At(DateTime<Utc>),
 }
@@ -35,7 +35,7 @@ pub(crate) enum ScopeData {
 
 /// A run limit of a definition.
 #[derive(Clone, Copy)]
-pub(crate) struct RunLimitData {
+pub struct RunLimitData {
     pub(crate) name: &'static str,
     pub(crate) initial_max_open: u32,
     pub(crate) when_full: WhenFull,
@@ -203,7 +203,7 @@ pub(crate) struct WorkflowCallOptions {
 }
 
 /// What a schedule fires, as a schedule target call gives it.
-pub(crate) struct ScheduleTargetData {
+pub struct ScheduleTargetData {
     pub(crate) kind: ScheduleTargetKind,
     pub(crate) name: &'static str,
     /// The input as the JSON the core stores, or the reason it does not encode.

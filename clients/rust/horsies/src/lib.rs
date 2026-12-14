@@ -15,6 +15,11 @@
 //! - A programmer defect is a panic whose payload is [`HorsiesDefect`]; it is never a refusal.
 
 #![allow(unused_variables, dead_code)]
+#![allow(
+    clippy::result_large_err,
+    clippy::type_complexity,
+    reason = "the refusal enums and the signatures of the frozen v9 surface are large and nested; the client does not change them"
+)]
 
 mod app;
 pub mod blocking;

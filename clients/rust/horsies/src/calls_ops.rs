@@ -223,10 +223,9 @@ pub(crate) async fn list_runs(
                 .iter()
                 .map(crate::convert::run_summary_of)
                 .collect(),
-            next_page: match answer.next_after {
-                None => None,
-                Some(cursor) => Some(PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
-            },
+            next_page: answer
+                .next_after
+                .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
             position: FeedPosition::of_core(answer.position),
             scan_limit_reached: matches!(answer.scan, RunPageScan::ScanLimitReached),
         }),
