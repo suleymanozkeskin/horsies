@@ -12,11 +12,12 @@
 //! included, has the span of the child: the worker sends no frame for it, so
 //! one attempt has one span.
 //!
-//! The core has no OpenTelemetry dependency. A client that traces gives the
-//! handler child an [`EndedSpanMaker`] in [`EndedSpanScope::MakeSpans`]. For
-//! each frame the handler child calls [`EndedSpanMaker::make`] with the facts
-//! of the span ([`EndedAttempt`]). With [`EndedSpanScope::NoSpans`] the child
-//! calls nothing.
+//! A client that traces gives the handler child an [`EndedSpanMaker`] in
+//! [`EndedSpanScope::MakeSpans`] (for example [`OtlpEndedSpanMaker`] built via
+//! [`EndedSpanScope::otlp`] or [`EndedSpanScope::from_manifest`]). For each
+//! frame the handler child calls [`EndedSpanMaker::make`] with the facts of the
+//! span ([`EndedAttempt`]). With [`EndedSpanScope::NoSpans`] the child calls
+//! nothing.
 //!
 //! The frame carries the origin of the task. The worker knows no more of a
 //! graph node than that it is one (the start write of the child read the
@@ -37,9 +38,12 @@ use uuid::Uuid;
 use super::body_scope::{BodyCarrier, RunWorkflow};
 use super::panic::catch_body_panic;
 use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::client::config::OtlpEndpointText;
 use crate::core::task::ExecutionMode;
 use crate::events::AttemptNumber;
+use crate::telemetry::otlp::{OtlpEndedSpanMaker, OtlpTraceError};
 use crate::worker::executor::protocol::{TaskOrigin, WorkerEndedSpanFrame};
+use crate::worker_manifest::WorkerEndedSpans;
 
 /// What the handler child does for an attempt that the worker ended.
 #[derive(Clone)]
@@ -48,6 +52,22 @@ pub enum EndedSpanScope {
     NoSpans,
     /// The client makes the span of each such attempt.
     MakeSpans(Arc<dyn EndedSpanMaker>),
+}
+
+impl EndedSpanScope {
+    /// Exports each worker-ended attempt over OTLP/HTTP to `endpoint`.
+    pub fn otlp(endpoint: &OtlpEndpointText) -> Result<Self, OtlpTraceError> {
+        let maker = OtlpEndedSpanMaker::from_endpoint(endpoint)?;
+        Ok(Self::MakeSpans(Arc::new(maker)))
+    }
+
+    /// Builds the handler child span scope from the worker manifest setting.
+    pub fn from_manifest(spans: &WorkerEndedSpans) -> Result<Self, OtlpTraceError> {
+        match spans {
+            WorkerEndedSpans::NoSpans => Ok(Self::NoSpans),
+            WorkerEndedSpans::MakeSpans { endpoint } => Self::otlp(endpoint),
+        }
+    }
 }
 
 /// The spans of the attempts that the worker ended, made by the client.

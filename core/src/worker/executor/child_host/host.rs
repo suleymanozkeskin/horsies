@@ -566,7 +566,9 @@ pub(super) fn child_broker_config(
     PostgresConfig {
         session_database,
         pool_pre_ping: pool.check,
-        pool_timeout_seconds: CHILD_POOL_CHECKOUT_WAIT_SECONDS,
+        pool_timeout: crate::manifest::WholeMilliseconds::from_secs(
+            CHILD_POOL_CHECKOUT_WAIT_SECONDS,
+        ),
         pool_recycle: CHILD_POOL_MAX_AGE,
         tcp_keepalives: connection.tcp_keepalives.into(),
         tcp_user_timeout: connection.tcp_user_timeout.into(),
@@ -1361,7 +1363,7 @@ mod tests {
                     .expect("0 is a database step pool size"),
         });
         let four = ThreadSeats::new(4).expect("4 thread seats");
-        let limit_mb = std::num::NonZeroU64::new(1536).expect("1536 is above 0");
+        let limit_bytes = std::num::NonZeroU64::new(1_610_612_736).expect("1.5 GiB is above 0");
         let shared_thread = |recycle_above: MemoryLimit| {
             TaskChild::SharedThread(SharedThreadChild {
                 seats: four,
@@ -1381,10 +1383,10 @@ mod tests {
         );
         assert_eq!(fifty.get(), 50);
         assert_eq!(
-            task_start_facts(shared_thread(MemoryLimit::AtMb(limit_mb))),
+            task_start_facts(shared_thread(MemoryLimit::AtBytes(limit_bytes))),
             ChildStartFacts::SharedThread {
                 seats: four,
-                recycle_above: MemoryLimit::AtMb(limit_mb),
+                recycle_above: MemoryLimit::AtBytes(limit_bytes),
             }
         );
         assert_eq!(
@@ -1612,7 +1614,10 @@ mod tests {
         assert_eq!(config.pool_size, 7);
         assert_eq!(config.max_overflow, 0);
         assert!(!config.pool_pre_ping);
-        assert_eq!(config.pool_timeout_seconds, 30);
+        assert_eq!(
+            config.pool_timeout,
+            crate::manifest::WholeMilliseconds::from_secs(30)
+        );
         assert_eq!(config.pool_recycle, PoolRecycle::after_seconds(300));
         assert!(config.validate().is_ok());
     }

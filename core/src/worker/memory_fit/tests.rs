@@ -24,7 +24,10 @@ fn bounded<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
 }
 
 fn memory_limit(mb: u32) -> MemoryLimitSetting {
-    MemoryLimitSetting::MemoryLimit { mb: bounded(mb) }
+    MemoryLimitSetting::MemoryLimit {
+        bytes: crate::core::config::worker_profile::MemoryBytes::try_from(u64::from(mb) * MIB)
+            .expect("a test value inside its bounds"),
+    }
 }
 
 fn isolated_limited(count: u32, mb: u32) -> IsolatedSetting {
@@ -79,7 +82,7 @@ fn limited(count: u32, mb: u32) -> WorkerProfile {
 
 fn host_ram(mb: u64) -> UsableMemory {
     UsableMemory {
-        mb,
+        bytes: mb * MIB,
         source: MemorySource::HostRam,
     }
 }
@@ -93,8 +96,8 @@ fn sum_above_the_usable_memory_exceeds() {
     assert_eq!(
         compare_memory_limits(&limited(4, 512), &host_ram(2047)),
         MemoryLimitsFit::ExceedMachine {
-            total_mb: 2048,
-            machine_mb: 2047
+            total_bytes: 2048 * MIB,
+            machine_bytes: 2047 * MIB
         }
     );
 }
@@ -104,8 +107,34 @@ fn sum_equal_to_the_usable_memory_fits() {
     assert_eq!(
         compare_memory_limits(&limited(4, 512), &host_ram(2048)),
         MemoryLimitsFit::Fit {
-            total_mb: 2048,
-            machine_mb: 2048
+            total_bytes: 2048 * MIB,
+            machine_bytes: 2048 * MIB
+        }
+    );
+}
+
+#[test]
+fn exact_byte_limit_is_not_rounded_to_mib() {
+    let one_byte_over = WorkerProfile {
+        isolated: IsolatedSetting::IsolatedChildren(IsolatedChildren {
+            recycle: IsolatedRecycle {
+                above: MemoryLimitSetting::MemoryLimit {
+                    bytes: crate::core::config::worker_profile::MemoryBytes::try_from(
+                        512 * MIB + 1,
+                    )
+                    .unwrap(),
+                },
+                ..IsolatedRecycle::default()
+            },
+            ..IsolatedChildren::new(bounded(1))
+        }),
+        ..WorkerProfile::default()
+    };
+    assert_eq!(
+        compare_memory_limits(&one_byte_over, &host_ram(512)),
+        MemoryLimitsFit::ExceedMachine {
+            total_bytes: 512 * MIB + 1,
+            machine_bytes: 512 * MIB,
         }
     );
 }
@@ -132,8 +161,8 @@ fn the_sum_covers_shared_async_children() {
     assert_eq!(
         compare_memory_limits(&profile, &host_ram(6511)),
         MemoryLimitsFit::ExceedMachine {
-            total_mb: 6512,
-            machine_mb: 6511
+            total_bytes: 6512 * MIB,
+            machine_bytes: 6511 * MIB
         }
     );
 }
@@ -161,8 +190,8 @@ fn the_sum_covers_shared_thread_children() {
     assert_eq!(
         compare_memory_limits(&profile, &host_ram(3055)),
         MemoryLimitsFit::ExceedMachine {
-            total_mb: 3056,
-            machine_mb: 3055
+            total_bytes: 3056 * MIB,
+            machine_bytes: 3055 * MIB
         }
     );
 }
@@ -189,8 +218,8 @@ fn only_shared_children_are_summed() {
     assert_eq!(
         compare_memory_limits(&profile, &host_ram(4000)),
         MemoryLimitsFit::Fit {
-            total_mb: 4000,
-            machine_mb: 4000
+            total_bytes: 4000 * MIB,
+            machine_bytes: 4000 * MIB
         }
     );
 }
@@ -212,15 +241,15 @@ fn a_shared_slot_counts_its_draining_child_in_the_sum() {
         assert_eq!(
             compare_memory_limits(&profile, &host_ram(600)),
             MemoryLimitsFit::Fit {
-                total_mb: 600,
-                machine_mb: 600
+                total_bytes: 600 * MIB,
+                machine_bytes: 600 * MIB
             }
         );
         assert_eq!(
             compare_memory_limits(&profile, &host_ram(599)),
             MemoryLimitsFit::ExceedMachine {
-                total_mb: 600,
-                machine_mb: 599
+                total_bytes: 600 * MIB,
+                machine_bytes: 599 * MIB
             }
         );
     }
@@ -232,8 +261,8 @@ fn an_isolated_child_adds_no_draining_child_to_the_sum() {
     assert_eq!(
         compare_memory_limits(&limited(3, 100), &host_ram(300)),
         MemoryLimitsFit::Fit {
-            total_mb: 300,
-            machine_mb: 300
+            total_bytes: 300 * MIB,
+            machine_bytes: 300 * MIB
         }
     );
 }
@@ -249,8 +278,8 @@ fn no_isolated_children_has_no_memory_sum_to_exceed() {
     assert_eq!(
         compare_memory_limits(&profile, &host_ram(1)),
         MemoryLimitsFit::Fit {
-            total_mb: 0,
-            machine_mb: 1
+            total_bytes: 0,
+            machine_bytes: MIB
         }
     );
 }
@@ -604,7 +633,7 @@ fn a_group_with_no_limit_file_on_its_path_has_no_limit() {
 // ---------------------------------------------------------------------------
 
 fn host(mb: u64) -> Result<MachineMemory, MachineMemoryUnreadable> {
-    Ok(MachineMemory { mb })
+    Ok(MachineMemory { bytes: mb * MIB })
 }
 
 fn host_unreadable() -> Result<MachineMemory, MachineMemoryUnreadable> {
@@ -618,7 +647,7 @@ fn a_container_limit_below_the_host_ram_wins() {
     assert_eq!(
         usable_memory(&host(16_384), &limit(2048 * MIB)),
         Ok(UsableMemory {
-            mb: 2048,
+            bytes: 2048 * MIB,
             source: MemorySource::ContainerLimit
         })
     );
@@ -664,7 +693,7 @@ fn a_container_limit_stands_when_the_host_ram_is_unreadable() {
     assert_eq!(
         usable_memory(&host_unreadable(), &limit(512 * MIB)),
         Ok(UsableMemory {
-            mb: 512,
+            bytes: 512 * MIB,
             source: MemorySource::ContainerLimit
         })
     );
@@ -694,10 +723,10 @@ fn nothing_readable_is_unreadable() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn total_bytes_become_mb() {
+fn total_bytes_are_kept_exact() {
     assert_eq!(
         machine_memory_of(3 * GIB + 5),
-        Ok(MachineMemory { mb: 3072 })
+        Ok(MachineMemory { bytes: 3 * GIB + 5 })
     );
 }
 
@@ -730,11 +759,13 @@ fn limits_above_the_host_ram_warn_and_the_worker_starts() {
 
     assert_eq!(
         warnings(&boot_memory_log("default", &fit)),
-        vec![
-            "Worker profile 'default': the per-child memory limits add up to 2048 MB, above \
-             the 1000 MB host RAM. Children can use more memory than the worker has before \
-             they are recycled."
-        ]
+        vec![format!(
+            "Worker profile 'default': the per-child memory limits add up to {} bytes (2048 MB), \
+             above the {} bytes (1000 MB) host RAM. Children can use more memory than the worker \
+             has before they are recycled.",
+            2048 * MIB,
+            1000 * MIB
+        )]
     );
 }
 
@@ -745,11 +776,13 @@ fn limits_above_the_container_limit_warn_and_name_it() {
 
     assert_eq!(
         warnings(&boot_memory_log("default", &fit)),
-        vec![
-            "Worker profile 'default': the per-child memory limits add up to 2048 MB, above \
-             the 1024 MB container limit. Children can use more memory than the worker has \
-             before they are recycled."
-        ]
+        vec![format!(
+            "Worker profile 'default': the per-child memory limits add up to {} bytes (2048 MB), \
+             above the {} bytes (1024 MB) container limit. Children can use more memory than the \
+             worker has before they are recycled.",
+            2048 * MIB,
+            1024 * MIB
+        )]
     );
 }
 
@@ -772,9 +805,13 @@ fn an_unreadable_container_limit_warns_and_uses_the_host_ram() {
              limits are compared with the host RAM"
         ]
     );
-    assert!(records.iter().any(|record| record
-        .message
-        .contains("add up to 1024 MB of the 4096 MB host RAM")));
+    assert!(records
+        .iter()
+        .any(|record| record.message.contains(&format!(
+            "add up to {} bytes (1024 MB) of the {} bytes (4096 MB) host RAM",
+            1024 * MIB,
+            4096 * MIB
+        ))));
 }
 
 #[test]
@@ -783,9 +820,13 @@ fn limits_within_the_ram_do_not_warn() {
     let records = boot_memory_log("default", &fit);
 
     assert!(warnings(&records).is_empty(), "{records:?}");
-    assert!(records.iter().any(|record| record
-        .message
-        .contains("add up to 1024 MB of the 1024 MB host RAM")));
+    assert!(records
+        .iter()
+        .any(|record| record.message.contains(&format!(
+            "add up to {} bytes (1024 MB) of the {} bytes (1024 MB) host RAM",
+            1024 * MIB,
+            1024 * MIB
+        ))));
 }
 
 #[test]

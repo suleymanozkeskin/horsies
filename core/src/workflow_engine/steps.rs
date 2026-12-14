@@ -2551,15 +2551,14 @@ fn child_run_deadline(row: &crate::db::Row) -> Result<WorkflowRunDeadline, Broke
         .unwrap_or_else(|cause| panic!("child workflow version row: {cause}, outside its CHECK")))
 }
 
-/// The deadline of a new child's first wake-up entry: the run deadline in
-/// state 6 (it waits for a limit place), none in state 1.
+/// The deadline of a new child's first wake-up entry: the resolved run deadline
+/// in state 6 (it waits for a limit place), none in state 1.
 pub(crate) fn child_entry_deadline(
     entry_state: i16,
-    run_deadline: WorkflowRunDeadline,
-    due_at: DateTime<Utc>,
+    run_deadline: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
     match entry_state {
-        6 => run_deadline.instant_after(due_at),
+        6 => run_deadline,
         _ => None,
     }
 }

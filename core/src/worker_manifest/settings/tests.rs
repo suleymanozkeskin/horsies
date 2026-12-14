@@ -45,7 +45,7 @@ fn settings() -> WorkerSettings {
             count: 2,
             recycle: RecycleSettings {
                 after_count: RecycleAfterCount::Attempts(50),
-                above_memory: RecycleAboveMemory::Bytes(512 * MIB + 1),
+                above_memory: RecycleAboveMemory::Bytes(512 * 1_048_576 + 1),
             },
         },
         shared_async: SharedProcessesSettings::Processes(SharedProcessSettings {
@@ -133,11 +133,11 @@ fn the_worker_settings_give_the_profile_of_their_values() {
             tasks: LimitTasks(bounded_count(50))
         }
     );
-    // 512 MiB and one byte count as the next whole MiB.
+    // 512 MiB and one byte stay exact bytes (no rounding up to MiB).
     assert_eq!(
         recycle.above,
-        MemoryLimit::Megabytes {
-            mb: LimitMb(bounded_count(513))
+        MemoryLimit::Bytes {
+            bytes: LimitBytes(bounded_u64(512 * 1_048_576 + 1))
         }
     );
     let SharedAsync::Children {
@@ -150,11 +150,11 @@ fn the_worker_settings_give_the_profile_of_their_values() {
         panic!("the profile has shared async child processes");
     };
     assert_eq!(seats.0.get(), 20);
-    // 30 attempts of a child of 20 seats: 2 for each seat, rounded up.
+    // 30 attempts per child process (not divided by 20 seats).
     assert_eq!(
-        recycle.after_per_seat,
+        recycle.after,
         TaskLimit::Tasks {
-            tasks: LimitTasks(bounded_count(2))
+            tasks: LimitTasks(bounded_count(30))
         }
     );
     assert_eq!(max_drain_time_ms.get(), 15_000);
@@ -190,7 +190,13 @@ fn the_worker_settings_give_the_sections_of_their_values() {
     };
     let names: Vec<&str> = queues.iter().map(|queue| queue.name.as_str()).collect();
     assert_eq!(names, ["high", "low"]);
-    assert_eq!(manifest.worker_ended_spans, WorkerEndedSpans::MakeSpans);
+    assert_eq!(
+        manifest.worker_ended_spans,
+        WorkerEndedSpans::MakeSpans {
+            endpoint: OtlpEndpointText::new("http://collector:4317".to_owned())
+                .expect("an endpoint"),
+        }
+    );
     assert!(matches!(
         manifest.metrics_endpoint,
         MetricsEndpoint::ListenAddress { .. }
@@ -207,6 +213,11 @@ fn the_worker_settings_give_the_sections_of_their_values() {
 /// A count inside the bound of its field.
 fn bounded_count<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
     BoundedU32::try_from(value).expect("the test count is inside its bound")
+}
+
+/// A 64-bit count inside the bound of its field.
+fn bounded_u64<const MIN: u64, const MAX: u64>(value: u64) -> BoundedU64<MIN, MAX> {
+    BoundedU64::try_from(value).expect("the test count is inside its bound")
 }
 
 #[test]
@@ -262,7 +273,7 @@ fn a_memory_limit_of_zero_bytes_is_refused_with_its_bound_in_bytes() {
             field: WorkerSettingField::Isolated(ProcessSettingField::RecycleAboveMemoryBytes),
             cause: WorkerSettingCause::OutsideBound {
                 minimum: 1,
-                maximum: u64::from(MAX_MEMORY_LIMIT_MB) * MIB,
+                maximum: MAX_MEMORY_LIMIT_BYTES,
             },
         }
     );
@@ -341,4 +352,44 @@ fn the_shutdown_wait_limit_is_the_drain_time_that_a_stop_waits() {
     let manifest = built(&worker).expect("the settings have a manifest");
     assert_eq!(manifest.profiles["batch"].drain_timeout_ms.get(), 45_000);
     assert_eq!(manifest.recovery.shutdown_wait_limit_ms.0.get(), 45_000);
+}
+
+#[test]
+fn the_worker_manifest_keeps_subsecond_database_durations() {
+    let worker = settings();
+    let database = DatabaseSettings {
+        acquire_timeout: Duration::from_millis(500),
+        recycle_after: Duration::from_millis(1_500),
+        ..DatabaseSettings::with_defaults(core_database_url("postgresql://u@h/d"))
+    };
+    let connect = ConnectInputs::parse(&database, PoolProfile::Worker).expect("valid database");
+    let manifest = WorkerManifest::of_settings(&WorkerManifestParts {
+        worker: &worker,
+        database: &database,
+        connect: connect.config(),
+        app_databases: &AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
+        scheduler: &SchedulerSettings::NoScheduler,
+        telemetry: &TelemetrySettings {
+            logs: LogFormat::Text,
+            metrics: MetricsPort::Off,
+            otlp_trace: OtlpEndpoint::Off,
+        },
+        cluster: &cluster(),
+    })
+    .expect("sub-second database durations build a worker manifest");
+    assert_eq!(manifest.database.pool_timeout_ms.get(), 500);
+    assert_eq!(
+        manifest.database.pool_recycle,
+        crate::manifest::PoolRecycle::after_millis(1_500)
+    );
+    let selected = manifest.selected_profile().expect("profile selects");
+    let broker_config = manifest.app_broker_config(&selected);
+    assert_eq!(
+        broker_config.pool_timeout.as_duration(),
+        Duration::from_millis(500)
+    );
+    assert_eq!(
+        broker_config.pool_recycle,
+        crate::manifest::PoolRecycle::after_millis(1_500)
+    );
 }

@@ -75,7 +75,7 @@ use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWa
 
 /// The stored options of a shared async task that times out after one
 /// second and retries a timeout once, one second later.
-const RETRIES_A_TIMEOUT_ON_A_SHARED_SEAT: &str = r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["TASK_TIMEOUT"]},"good_until":null,"timeout_ms":1000,"execution":"SHARED_ASYNC","cancel_grace_ms":1000}"#;
+const RETRIES_A_TIMEOUT_ON_A_SHARED_SEAT: &str = r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TASK_TIMEOUT"]},"good_until":null,"timeout_ms":1000,"execution":"SHARED_ASYNC","cancel_grace_ms":1000}"#;
 
 /// The pause of a task that outlives its one-second timeout.
 const PAUSE_PAST_THE_TIMEOUT_MS: u64 = 5_000;
@@ -805,7 +805,7 @@ async fn a_second_task_on_a_busy_shared_child_is_claimed_at_its_doorbell_well_un
 /// The stored options of an isolated task whose retry policy retries the
 /// loss in a reused child twice, 600 s apart: no retry comes due while the
 /// test waits, so the test moves the due time of the retry itself.
-const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[600,600],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
+const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
 
 /// The boot wait of a child that is not ready while the confirmation test
 /// watches it: past every wait of the test.
@@ -974,11 +974,11 @@ async fn run_the_retry_on_a_later_worker(database: &TestDatabase, pool: &CorePoo
 
 /// The stored options of an isolated task that times out after one second
 /// and retries a timeout once, one second later.
-const RETRIES_A_TIMEOUT_ON_AN_ISOLATED_CHILD: &str = r#"{"timeout_ms":1000,"retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["TASK_TIMEOUT"]}}"#;
+const RETRIES_A_TIMEOUT_ON_AN_ISOLATED_CHILD: &str = r#"{"timeout_ms":1000,"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TASK_TIMEOUT"]}}"#;
 
 /// The stored options of an isolated task that retries a crash of its fresh
 /// child once, one second later.
-const RETRIES_A_CRASH_OF_ITS_CHILD: &str = r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
+const RETRIES_A_CRASH_OF_ITS_CHILD: &str = r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
 
 /// The definitions of a durable function `flow` (wake-ups of `flow_mode`)
 /// whose one step task `task` is isolated with the stored options
@@ -1147,7 +1147,7 @@ async fn a_durable_step_whose_child_dies_ends_with_its_loss_code_and_is_retried_
 
 /// The stored options of the inline task: a shared async task whose retry
 /// policy names the crash of a fresh child, once.
-const INLINE_RETRIES_A_CRASH: &str = r#"{"timeout_ms": 30000, "cancel_grace_ms": 1000, "retry_policy":{"max_retries":1,"intervals_seconds":[1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
+const INLINE_RETRIES_A_CRASH: &str = r#"{"timeout_ms": 30000, "cancel_grace_ms": 1000, "retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
 
 /// The stored options of the inline task with no retry policy.
 const INLINE_WITHOUT_RETRY: &str = r#"{"timeout_ms": 30000, "cancel_grace_ms": 1000}"#;
@@ -1749,7 +1749,7 @@ async fn assert_replaced_at_the_drain_time(
 /// The stored options of an isolated task whose retry policy retries a loss
 /// in a reused child and a worker loss, 600 s apart: no retry comes due while
 /// the test waits, so the test moves the due time of each retry itself.
-const RETRIES_A_REUSED_CHILD_OR_A_WORKER_LOSS: &str = r#"{"retry_policy":{"max_retries":3,"intervals_seconds":[600,600,600],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED","ATTEMPT_LOST_WITH_WORKER"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
+const RETRIES_A_REUSED_CHILD_OR_A_WORKER_LOSS: &str = r#"{"retry_policy":{"max_retries":3,"intervals_micros":[600000000,600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED","ATTEMPT_LOST_WITH_WORKER"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
 
 /// The attempts of a run of the walk tests: more than every attempt that a
 /// walk test claims, so the fresh child of a last try plays no part.

@@ -575,7 +575,11 @@ pub(super) fn answer_runs(answers: &[(&ClaimedTask, Vec<ChildFrame>)], runs: usi
 /// As [`answer_runs`], with a shell action for each task in place of its
 /// frames.
 pub(super) fn act_on_runs(actions: &[(&ClaimedTask, String)], runs: usize) -> String {
-    act_on_runs_then(actions, runs, &format!("{}exit 3", read_frame()))
+    let wait_stop = format!(
+        "while true; do {}case $meta in *worker_draining*) ;; *) break;; esac; done; exit 3",
+        read_frame()
+    );
+    act_on_runs_then(actions, runs, &wait_stop)
 }
 
 /// As [`act_on_runs`], then `tail` in place of the wait for the stop frame.
@@ -650,7 +654,9 @@ pub(crate) fn child_holding_its_first_run(pid_file: &Path) -> ChildCommand {
     shell(&format!(
         "{boot}{run}echo $$ > '{partial}'; mv '{partial}' '{pid}'; \
          for n in {{1..{HELD_RUN_LEASE_FRAMES}}}; do {next}case $meta in \
-         *'\"kind\":\"run_lease\"'*) echo \"$n\" >> '{lease_log}';; *) exit 3;; esac; \
+         *'\"kind\":\"run_lease\"'*) echo \"$n\" >> '{lease_log}';; \
+         *'\"cause\":\"worker_draining\"'*) ;; \
+         *) exit 3;; esac; \
          done; exit 3",
         boot = boot_any_kind(),
         run = read_frame(),
@@ -1064,7 +1070,7 @@ pub(super) fn shared_config(command: ChildCommand, init: InitFrame) -> SharedPoo
         init,
         worker_id: WORKER_ID,
         pending_limit: NonZeroUsize::new(16).unwrap(),
-        tasks_per_seat: TaskLimit::Off,
+        tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
         child_cpus: ChildCpus::Inherited,
         kill_wait: CHILD_KILL_WAIT,

@@ -47,6 +47,8 @@ use serde::{Deserialize, Deserializer};
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::catalog::InvalidCallCode;
 use crate::core::config::bounded::BoundedU32;
+use crate::core::history::enqueue::TaskSendDeadline;
+use crate::core::task::DeadlineScope;
 use crate::operations::CallSite;
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf};
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
@@ -57,6 +59,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphTimerTarget,
 };
 use crate::workflow_engine::signals::signal_match_key_digest;
+use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// The one graph blueprint data version this core reads.
 pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 1;
@@ -201,6 +204,8 @@ struct TaskData {
     run_limit_key_field: Option<String>,
     #[serde(deserialize_with = "present")]
     static_limit_key_text: Option<String>,
+    #[serde(deserialize_with = "present")]
+    deadline: Option<TaskDeadlineData>,
 }
 
 /// The fields of a child workflow node.
@@ -223,6 +228,38 @@ struct ChildData {
     run_limit_key_field: Option<String>,
     #[serde(deserialize_with = "present")]
     static_limit_key_text: Option<String>,
+    deadline: ChildDeadlineData,
+}
+
+/// When a task node's deadline applies.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum DeadlineScopeData {
+    BeforeFirstAttempt,
+    BeforeEveryAttempt,
+}
+
+/// The deadline of a task node.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+enum TaskDeadlineData {
+    At {
+        instant: DateTime<Utc>,
+        scope: DeadlineScopeData,
+    },
+    AfterDue {
+        micros: u64,
+        scope: DeadlineScopeData,
+    },
+}
+
+/// The run deadline of a child workflow node.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+enum ChildDeadlineData {
+    OfVersion,
+    At { instant: DateTime<Utc> },
+    AfterDue { micros: u64 },
 }
 
 /// What an open child does when its parent ends.
@@ -516,6 +553,7 @@ impl TaskData {
             end_hooks: hooks_of(self.end_hooks),
             run_limit_key_field: self.run_limit_key_field,
             static_limit_key_text: self.static_limit_key_text,
+            deadline: self.deadline.map(TaskDeadlineData::into_deadline),
         }
     }
 }
@@ -539,6 +577,43 @@ impl ChildData {
             },
             run_limit_key_field: self.run_limit_key_field,
             static_limit_key_text: self.static_limit_key_text,
+            deadline: self.deadline.into_deadline(),
+        }
+    }
+}
+
+impl DeadlineScopeData {
+    fn into_scope(self) -> DeadlineScope {
+        match self {
+            Self::BeforeFirstAttempt => DeadlineScope::BeforeFirstAttempt,
+            Self::BeforeEveryAttempt => DeadlineScope::BeforeEveryAttempt,
+        }
+    }
+}
+
+impl TaskDeadlineData {
+    fn into_deadline(self) -> TaskSendDeadline {
+        match self {
+            Self::At { instant, scope } => TaskSendDeadline::At {
+                instant,
+                scope: scope.into_scope(),
+            },
+            Self::AfterDue { micros, scope } => TaskSendDeadline::AfterDue {
+                duration: Duration::from_micros(micros),
+                scope: scope.into_scope(),
+            },
+        }
+    }
+}
+
+impl ChildDeadlineData {
+    fn into_deadline(self) -> WorkflowStartDeadline {
+        match self {
+            Self::OfVersion => WorkflowStartDeadline::OfVersion,
+            Self::At { instant } => WorkflowStartDeadline::At(instant),
+            Self::AfterDue { micros } => {
+                WorkflowStartDeadline::AfterDue(Duration::from_micros(micros))
+            }
         }
     }
 }

@@ -1175,13 +1175,12 @@ fn code_schedule(name: &str, retention: RetentionClassDeclaration) -> CodeSchedu
             deadline_after: None,
             retention: retention.kind,
         },
-        pattern: "every 60s".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: std::time::Duration::from_secs(60),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input: vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'{', b'}'],
-        request_digest: uuid::Uuid::from_u128(7),
-        next_fire_at: chrono::Utc::now() + chrono::Duration::hours(1),
-        config_hash: [3; 32],
+        input: b"{}".to_vec(),
     }
 }
 

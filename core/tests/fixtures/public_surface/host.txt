@@ -162,6 +162,8 @@ use NoAttemptInScope
 use NodeInputBinding
 use ObservedFact
 use OperationalCode
+use OtlpEndedSpanMaker
+use OtlpTraceError
 use OutcomeCode
 use QuarantineDetail
 use QuarantineDetailUnreadable

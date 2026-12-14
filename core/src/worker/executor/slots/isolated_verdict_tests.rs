@@ -613,7 +613,7 @@ async fn a_memory_limit_replaces_the_child() {
     let children = child_of_each_task(
         &tasks(2),
         TaskLimit::Off,
-        MemoryLimit::AtMb(NonZeroU64::MIN),
+        MemoryLimit::AtBytes(NonZeroU64::new(1_048_576).unwrap()),
         RssReading::Mb(RssMb::new(5.0).unwrap()),
     )
     .await;

@@ -253,10 +253,10 @@ fn the_pool_config_carries_what_a_child_needs() {
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 2,
                      "recycle": {"after": {"kind": "task_limit", "tasks": 50},
-                                 "above": {"kind": "memory_limit", "mb": 512}}},
+                                 "above": {"kind": "memory_limit", "bytes": 536870912}}},
         "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 10,
-                         "recycle": {"after_per_seat": {"kind": "no_task_limit"},
-                                     "above": {"kind": "memory_limit", "mb": 900}}},
+                         "recycle": {"after": {"kind": "no_task_limit"},
+                                     "above": {"kind": "memory_limit", "bytes": 943718400}}},
         "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4}
     }));
     let facts = facts(32);
@@ -275,21 +275,21 @@ fn the_pool_config_carries_what_a_child_needs() {
     );
     assert_eq!(
         isolated.memory_per_child,
-        MemoryLimit::AtMb(NonZeroU64::new(512).expect("512"))
+        MemoryLimit::AtBytes(NonZeroU64::new(536_870_912).expect("512 MiB"))
     );
     assert_eq!(isolated.child_cpus, ChildCpus::Inherited);
     assert_eq!(isolated.kill_wait, CHILD_KILL_WAIT);
 
     let shared_async = shared_async_pool_config(&profile, &launch, &facts).expect("async");
     assert_eq!(shared_async.worker_id, WORKER_ID);
-    assert_eq!(shared_async.tasks_per_seat, TaskLimit::Off);
+    assert_eq!(shared_async.tasks_per_child, TaskLimit::Off);
     assert_eq!(
         shared_async.memory_per_child,
-        MemoryLimit::AtMb(NonZeroU64::new(900).expect("900"))
+        MemoryLimit::AtBytes(NonZeroU64::new(943_718_400).expect("900 MiB"))
     );
     let shared_thread = shared_thread_pool_config(&profile, &launch, &facts).expect("thread");
     assert_eq!(
-        shared_thread.tasks_per_seat,
+        shared_thread.tasks_per_child,
         TaskLimit::After(NonZeroU64::new(100).expect("the default recycle"))
     );
     assert_eq!(shared_thread.memory_per_child, MemoryLimit::Off);
@@ -297,8 +297,8 @@ fn the_pool_config_carries_what_a_child_needs() {
     assert_eq!(
         baseline_limits(&profile),
         BaselineLimits {
-            isolated: MemoryLimit::AtMb(NonZeroU64::new(512).expect("512")),
-            shared_async: MemoryLimit::AtMb(NonZeroU64::new(900).expect("900")),
+            isolated: MemoryLimit::AtBytes(NonZeroU64::new(536_870_912).expect("512 MiB")),
+            shared_async: MemoryLimit::AtBytes(NonZeroU64::new(943_718_400).expect("900 MiB")),
             shared_thread: MemoryLimit::Off,
         }
     );
@@ -472,7 +472,7 @@ fn every_child_starts_with_exec_for_a_profile_or_a_program_without_a_preload() {
 fn the_shared_thread_init_frame_carries_the_memory_limit_of_the_profile() {
     let limited = profile(serde_json::json!({
         "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
-                          "recycle": {"above": {"kind": "memory_limit", "mb": 700}}}
+                          "recycle": {"above": {"kind": "memory_limit", "bytes": 734003200}}}
     }));
     let unlimited = profile(serde_json::json!({
         "shared_thread": {"kind": "shared_thread_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
@@ -492,7 +492,7 @@ fn the_shared_thread_init_frame_carries_the_memory_limit_of_the_profile() {
 
     assert_eq!(
         recycle_above_of(&limited),
-        MemoryLimit::AtMb(NonZeroU64::new(700).expect("700"))
+        MemoryLimit::AtBytes(NonZeroU64::new(734_003_200).expect("700 MiB"))
     );
     assert_eq!(recycle_above_of(&unlimited), MemoryLimit::Off);
 }
