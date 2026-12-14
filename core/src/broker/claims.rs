@@ -53,6 +53,7 @@ use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::periods::aligned_range_for_date;
+use crate::core::task::AttemptLineage;
 use crate::core::value_codec::value_tree_root;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
@@ -60,6 +61,7 @@ use crate::db::{
 };
 
 mod fresh_rule_walk;
+mod lineage;
 mod replaced_wake_ups;
 mod take;
 mod take_sql;
@@ -644,6 +646,8 @@ pub struct TaskRunInputRow {
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub lineage: AttemptLineage,
     pub step_seq: Option<i32>,
     pub invocation: i16,
     pub workflow_run_id: Option<Uuid>,
@@ -1065,9 +1069,28 @@ pub(crate) async fn read_task_run_inputs(
         .collect();
     let class_meta = load_retention_classes_on(&mut conn, log, &distinct_classes, deadline).await?;
     let mut outcome = TaskRunInputReadOutcome::default();
+    let mut open_roots = HashMap::new();
     for (leaf, group) in input_keys_by_leaf(keys, &class_meta)? {
-        read_task_run_inputs_of_leaf(&mut conn, log, &leaf, &group, deadline, &mut outcome).await?;
+        read_task_run_inputs_of_leaf(
+            &mut conn,
+            log,
+            &leaf,
+            &group,
+            deadline,
+            &mut outcome,
+            &mut open_roots,
+        )
+        .await?;
     }
+    lineage::resolve_roots(
+        &mut conn,
+        log,
+        &class_meta,
+        open_roots,
+        &mut outcome,
+        deadline,
+    )
+    .await?;
     Ok(outcome)
 }
 
@@ -1149,6 +1172,8 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
              t.step_seq, \
              t.invocation, \
              t.workflow_run_id, \
+             {origin_columns}, \
+             {owner_origin_columns}, \
              {owner_column}, \
              (SELECT sn.name FROM horsies.horsies_schedule_names sn \
               WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name, \
@@ -1170,6 +1195,8 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
            AND t.retention_class_id = $2",
         task_runs = leaf.task_runs,
         superseded = leaf.superseded_attempts,
+        origin_columns = lineage::TASK_ORIGIN_COLUMNS,
+        owner_origin_columns = lineage::owner_origin_columns(owned),
     )
 }
 
@@ -1220,6 +1247,7 @@ async fn read_task_run_inputs_of_leaf(
     group: &[TaskRunInputKey],
     deadline: WorkDeadline,
     outcome: &mut TaskRunInputReadOutcome,
+    open_roots: &mut HashMap<Uuid, lineage::PendingRoot>,
 ) -> Result<(), BrokerError> {
     let ids: Vec<Uuid> = group.iter().map(|key| key.task_run_id).collect();
     let attempts: Vec<i16> = group.iter().map(|key| key.attempt).collect();
@@ -1243,8 +1271,9 @@ async fn read_task_run_inputs_of_leaf(
     };
     let mut seen = BTreeSet::new();
     for row in &rows {
-        let parsed = decode_task_run_input_row(row)?;
+        let (parsed, open_root) = decode_task_run_input_row(row)?;
         let _first_read = seen.insert(parsed.task_run_id);
+        let _open = open_roots.insert(parsed.task_run_id, open_root);
         let _replaced = outcome.found.insert(parsed.task_run_id, parsed);
     }
     outcome
@@ -1290,7 +1319,9 @@ fn outcome_missing_leaf(outcome: &mut TaskRunInputReadOutcome, ids: &[Uuid], lea
 ///
 /// As [`ReplacedAttempt`] when the probed superseded attempt rows break
 /// their invariants (a defect).
-fn decode_task_run_input_row(row: &crate::db::Row) -> Result<TaskRunInputRow, BrokerError> {
+fn decode_task_run_input_row(
+    row: &crate::db::Row,
+) -> Result<(TaskRunInputRow, lineage::PendingRoot), BrokerError> {
     let task_run_id: Uuid = decode_unnamed_col(row, "id")?;
     let workflow_run_id: Option<Uuid> = decode_unnamed_col(row, "workflow_run_id")?;
     let rerun_root_task_run_id: Option<Uuid> = decode_unnamed_col(row, "rerun_root_task_run_id")?;
@@ -1307,7 +1338,17 @@ fn decode_task_run_input_row(row: &crate::db::Row) -> Result<TaskRunInputRow, Br
     let attempt: i16 = decode_unnamed_col(row, "attempt")?;
     let replaced_attempts: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_attempts")?;
     let replaced_seat_ends: Option<Vec<i16>> = decode_unnamed_col(row, "replaced_seat_ends")?;
-    Ok(TaskRunInputRow {
+    let step_seq: Option<i32> = decode_unnamed_col(row, "step_seq")?;
+    let schedule_name: Option<String> = decode_unnamed_col(row, "schedule_name")?;
+    let read = lineage::read_lineage(
+        row,
+        task_run_id,
+        workflow_run_id,
+        step_seq,
+        schedule_name.as_deref(),
+        owner_root,
+    )?;
+    let decoded = TaskRunInputRow {
         task_run_id,
         replaced_attempt: ReplacedAttempt::of_probe(
             task_run_id,
@@ -1324,12 +1365,14 @@ fn decode_task_run_input_row(row: &crate::db::Row) -> Result<TaskRunInputRow, Br
         trace_id: decode_unnamed_col(row, "trace_id")?,
         trace_carrier: decode_unnamed_col(row, "trace_carrier")?,
         rerun_root_task_run_id,
-        step_seq: decode_unnamed_col(row, "step_seq")?,
+        lineage: read.lineage,
+        step_seq,
         invocation: decode_unnamed_col(row, "invocation")?,
         workflow_run_id,
         tree_root: value_tree_root(owner_root, rerun_root_task_run_id, task_run_id),
-        schedule_name: decode_unnamed_col(row, "schedule_name")?,
-    })
+        schedule_name,
+    };
+    Ok((decoded, read.pending))
 }
 
 fn decode_unnamed_col<'a, T>(row: &'a crate::db::Row, col: &'static str) -> Result<T, BrokerError>

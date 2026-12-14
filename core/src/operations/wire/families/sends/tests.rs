@@ -527,3 +527,85 @@ async fn a_rerun_of_a_source_that_is_not_there_is_refused_as_a_run_that_may_stil
     // The id is new, so its id window is still open.
     assert_eq!(record["class"], "RunNotFoundMayStillCommit", "{record}");
 }
+
+async fn rerun_epoch_of(fixture: &TaskSendFixture, run: Uuid) -> Option<i32> {
+    sql::query_scalar::<Option<i32>>(
+        "SELECT rerun_epoch FROM horsies.horsies_task_runs WHERE id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the rerun epoch of a run")
+}
+
+#[tokio::test]
+async fn a_rerun_takes_its_epoch_from_the_sequence_in_its_own_insert_and_a_send_takes_none() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    assert_eq!(rerun_epoch_of(&fixture, source).await, None);
+
+    let (first, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    let (second, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+
+    let first = rerun_epoch_of(&fixture, run_of(&first)).await;
+    let second = rerun_epoch_of(&fixture, run_of(&second)).await;
+    match (first, second) {
+        (Some(first), Some(second)) => {
+            assert!(first >= 1, "the first epoch of the sequence is 1 or more");
+            assert!(second > first, "a later rerun has a greater epoch");
+        }
+        other => panic!("each rerun holds an epoch: {other:?}"),
+    }
+    assert_eq!(rerun_epoch_of(&fixture, source).await, None);
+}
+
+#[tokio::test]
+async fn the_claim_read_gives_a_rerun_its_epoch_its_origin_and_the_origin_of_its_chain_root() {
+    use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
+    use crate::broker::core_rows::StatementLog;
+    use crate::core::task::{AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::refusal::{RunId, TaskRunId};
+
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let (rerun, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    let rerun = run_of(&rerun);
+    let key = |task_run_id| TaskRunInputKey {
+        task_run_id,
+        retention_class_id: fixture.period_14d_class,
+        attempt: 1,
+        workflow_run_id: None,
+    };
+
+    let read = read_task_run_inputs(&fixture.core, StatementLog::Off, &[key(source), key(rerun)])
+        .await
+        .expect("the inputs read");
+
+    let of_source = &read.found[&source].lineage;
+    assert_eq!(of_source.rerun_epoch(), RerunEpoch::NotARerun);
+    assert_eq!(of_source.origin(), &AttemptOrigin::SentByCaller);
+    assert_eq!(
+        of_source.root_origin(),
+        &RootOrigin::Known(AttemptOrigin::SentByCaller)
+    );
+    let of_rerun = &read.found[&rerun].lineage;
+    let stored = rerun_epoch_of(&fixture, rerun).await;
+    assert_eq!(
+        of_rerun.rerun_epoch(),
+        RerunEpoch::of_stored(stored).expect("an epoch")
+    );
+    assert_ne!(of_rerun.rerun_epoch(), RerunEpoch::NotARerun);
+    assert_eq!(
+        of_rerun.origin(),
+        &AttemptOrigin::RerunOf {
+            source: RunId::Task(TaskRunId::new(source))
+        }
+    );
+    assert_eq!(
+        of_rerun.root_origin(),
+        &RootOrigin::Known(AttemptOrigin::SentByCaller),
+        "the chain root is the source: a send of a caller"
+    );
+}

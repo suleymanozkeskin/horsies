@@ -6,6 +6,7 @@ pub mod execution;
 pub mod fencing;
 pub mod fn_trait;
 pub mod info;
+pub mod lineage;
 pub mod options;
 pub mod result;
 pub(crate) mod result_blocks;
@@ -31,6 +32,7 @@ pub use info::{
     AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,
     TaskEndFacts, TaskInfo, TaskRunOrigin,
 };
+pub use lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RerunEpochOutsideCheck, RootOrigin};
 pub use options::{
     check_cancel_grace_ms, BackoffStrategy, CancelGraceOutOfRange, RetryConfig, RetryConfigError,
     RetryPolicy, RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MS,

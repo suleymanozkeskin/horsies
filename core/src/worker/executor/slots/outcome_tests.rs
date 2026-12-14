@@ -102,6 +102,7 @@ pub(super) async fn make_claimed_task(
         task_id,
         tree_root: task_id,
         operation_chain_root: task_id,
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "plain_task".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: now,

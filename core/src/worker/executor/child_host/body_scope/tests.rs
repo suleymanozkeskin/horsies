@@ -313,6 +313,7 @@ fn facts(task_id: Uuid) -> RunFacts {
     RunFacts {
         task_id,
         operation_chain_root: task_id,
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.scoped".to_owned(),
         queue_name: QueueName::cut(SCOPE_QUEUE),
         attempt: third_attempt(),
@@ -741,6 +742,7 @@ async fn an_isolated_run_opens_its_scope_with_its_facts_and_its_stored_carrier()
         retention_class_id: 1,
         tree_root: uuid::Uuid::from_u128(0x7007),
         operation_chain_root: uuid::Uuid::from_u128(0x7007),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         origin: 1,
         work: IsolatedWork::Run,
         trace: carrier_trace(),

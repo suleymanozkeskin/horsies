@@ -480,6 +480,7 @@ pub(super) async fn run_isolated(
         tree_root: _,
         operation_chain_root,
         origin,
+        lineage,
         work,
         trace,
         input,
@@ -494,6 +495,7 @@ pub(super) async fn run_isolated(
         worker_id,
         retention_class_id,
         origin_code: origin,
+        lineage,
         begun_at,
     };
     let started_at = facts.begun_at;
@@ -761,6 +763,7 @@ fn facts_of(run: &SharedRunFrame) -> RunFacts {
     RunFacts {
         task_id: run.task_id,
         operation_chain_root: run.operation_chain_root,
+        lineage: run.lineage.clone(),
         task_name: run.task_name.clone(),
         queue_name: run.queue_name.clone(),
         attempt: run.attempt,

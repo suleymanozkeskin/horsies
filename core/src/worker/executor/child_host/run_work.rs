@@ -62,11 +62,12 @@ use std::fmt;
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
@@ -174,7 +175,7 @@ pub fn run_fencing_token() -> Result<FencingToken, FencingTokenRefused> {
 /// Errors: [`TaskAttemptRefused::NotInARun`].
 pub fn run_task_attempt() -> Result<TaskAttempt, TaskAttemptRefused> {
     RUN_SCOPE
-        .try_with(|scope| scope.attempt)
+        .try_with(|scope| scope.attempt.clone())
         .or_else(|_outside_async_run| blocking_run_attempt())
 }
 
@@ -439,17 +440,56 @@ pub fn run_cancel_state() -> RunCancelState {
     }
 }
 
+/// A stop request that reached the current run, as task code reads it
+/// (v9 `attempt.stop_request()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunStopRequest {
+    /// The run runs, and no stop reached it.
+    NotRequested,
+    /// A stop reached the run: `cause` is the first one, and `requested_at`
+    /// is the time at which it reached the run.
+    Requested {
+        cause: CancelCause,
+        requested_at: DateTime<Utc>,
+    },
+    /// The caller is not in a run, as [`RunCancelState::NotInARun`].
+    NotInARun,
+}
+
+/// The stop request of the current run, read by its async body, by work that
+/// the body started with [`spawn_in_run`], or on the thread of its blocking
+/// body. Pure read.
+pub fn run_stop_request() -> RunStopRequest {
+    match run_cancel_signal() {
+        Ok(signal) => match (signal.state(), signal.requested_at()) {
+            (SignalState::Fired { cause }, Some(requested_at)) => RunStopRequest::Requested {
+                cause,
+                requested_at,
+            },
+            (SignalState::Fired { cause: _ }, None) => {
+                unreachable!("a signal that fired holds the time of its stop")
+            }
+            (SignalState::NotFired | SignalState::EndPath, _) => RunStopRequest::NotRequested,
+        },
+        Err(RunSignalRefused::NotInARun) => RunStopRequest::NotInARun,
+    }
+}
+
 /// The stored state of a signal that has not fired.
-const SIGNAL_NOT_FIRED: u8 = 0;
+const SIGNAL_NOT_FIRED: u64 = 0;
+/// The bits of the state word that hold the state.
+const STATE_BITS: u32 = 8;
+/// The mask of the state in the state word.
+const STATE_MASK: u64 = 0xFF;
 /// The stored state of a signal fired at the deadline.
-const SIGNAL_DEADLINE: u8 = 1;
+const SIGNAL_DEADLINE: u64 = 1;
 /// The stored state of a signal fired at an operator cancel.
-const SIGNAL_OPERATOR: u8 = 2;
+const SIGNAL_OPERATOR: u64 = 2;
 /// The stored state of a signal fired at the loss of the claim.
-const SIGNAL_CLAIM_LOST: u8 = 3;
+const SIGNAL_CLAIM_LOST: u64 = 3;
 /// The stored state of a signal of a run whose body returned before any
 /// stop: its end path runs. The signal has not fired.
-const SIGNAL_END_PATH: u8 = 4;
+const SIGNAL_END_PATH: u64 = 4;
 
 /// Whether a cancel signal fired, and for which cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -478,9 +518,13 @@ pub(super) enum Fire {
 
 /// The state that every copy of one run's cancel signal shares.
 struct CancelShared {
-    /// [`SIGNAL_NOT_FIRED`], [`SIGNAL_END_PATH`], [`SIGNAL_DEADLINE`],
-    /// [`SIGNAL_OPERATOR`] or [`SIGNAL_CLAIM_LOST`].
-    state: AtomicU8,
+    /// One word that holds the state and, once a stop fired the signal, the
+    /// time of that stop: the low [`STATE_BITS`] bits are [`SIGNAL_NOT_FIRED`],
+    /// [`SIGNAL_END_PATH`], [`SIGNAL_DEADLINE`], [`SIGNAL_OPERATOR`] or
+    /// [`SIGNAL_CLAIM_LOST`]; the bits above are the whole microseconds since
+    /// the Unix epoch at which the stop reached the run (0 while no stop
+    /// fired). One word, so the state and its time change in one step.
+    state: AtomicU64,
     /// Woken once, when the signal fires.
     woken: Notify,
     /// Woken once, when the run enters its end path.
@@ -518,8 +562,8 @@ pub struct RunCancelSignal {
 }
 
 /// The state that a stored signal value stands for.
-fn signal_state_of(stored: u8) -> SignalState {
-    match stored {
+fn signal_state_of(word: u64) -> SignalState {
+    match word & STATE_MASK {
         SIGNAL_NOT_FIRED => SignalState::NotFired,
         SIGNAL_END_PATH => SignalState::EndPath,
         SIGNAL_DEADLINE => SignalState::Fired {
@@ -551,7 +595,7 @@ impl RunCancelSignal {
     fn with_latch_report(latch_report: LatchReport) -> Self {
         Self {
             shared: Arc::new(CancelShared {
-                state: AtomicU8::new(SIGNAL_NOT_FIRED),
+                state: AtomicU64::new(SIGNAL_NOT_FIRED),
                 woken: Notify::new(),
                 end_path_entered: Notify::new(),
                 end_work: AtomicU64::new(0),
@@ -578,7 +622,7 @@ impl RunCancelSignal {
     /// not fired it.
     pub fn is_cancelled(&self) -> bool {
         !matches!(
-            self.shared.state.load(Ordering::Acquire),
+            self.shared.state.load(Ordering::Acquire) & STATE_MASK,
             SIGNAL_NOT_FIRED | SIGNAL_END_PATH
         )
     }
@@ -586,6 +630,25 @@ impl RunCancelSignal {
     /// Whether the signal fired, and its cause. Pure read.
     pub(super) fn state(&self) -> SignalState {
         signal_state_of(self.shared.state.load(Ordering::Acquire))
+    }
+
+    /// The time at which the stop that fired the signal reached the run, or
+    /// none while the signal has not fired. Pure read.
+    pub fn requested_at(&self) -> Option<DateTime<Utc>> {
+        let word = self.shared.state.load(Ordering::Acquire);
+        match signal_state_of(word) {
+            SignalState::NotFired | SignalState::EndPath => None,
+            SignalState::Fired { cause: _ } => {
+                let micros = i64::try_from(word >> STATE_BITS).unwrap_or_else(|outside| {
+                    unreachable!("the stop time of a fired signal fits an i64: {outside}")
+                });
+                Some(
+                    DateTime::<Utc>::from_timestamp_micros(micros).unwrap_or_else(|| {
+                        unreachable!("the stop time {micros} of a fired signal is a time")
+                    }),
+                )
+            }
+        }
     }
 
     /// The first cause of the signal, once it fires; at once when it fired
@@ -623,11 +686,25 @@ impl RunCancelSignal {
     /// changes nothing: the first cause stays. A deadline does not fire the
     /// signal of a run in its end path ([`Fire::EndPath`]); a stop does.
     pub(super) fn fire(&self, cause: CancelCause) -> Fire {
-        let stored = match cause {
-            CancelCause::Deadline => SIGNAL_DEADLINE,
-            CancelCause::Operator => SIGNAL_OPERATOR,
-            CancelCause::ClaimLost => SIGNAL_CLAIM_LOST,
-        };
+        self.fire_at(cause, Utc::now())
+    }
+
+    /// As [`RunCancelSignal::fire`], for a stop that reached the run at `at`.
+    /// A fire that wins keeps `at` as [`RunCancelSignal::requested_at`].
+    pub(super) fn fire_at(&self, cause: CancelCause, at: DateTime<Utc>) -> Fire {
+        let micros = u64::try_from(at.timestamp_micros()).unwrap_or_else(|outside| {
+            unreachable!("a stop does not reach a run before the Unix epoch: {outside}")
+        });
+        assert!(
+            micros >> (u64::BITS - STATE_BITS) == 0,
+            "the time of a stop fits the bits above the state"
+        );
+        let stored = (micros << STATE_BITS)
+            | match cause {
+                CancelCause::Deadline => SIGNAL_DEADLINE,
+                CancelCause::Operator => SIGNAL_OPERATOR,
+                CancelCause::ClaimLost => SIGNAL_CLAIM_LOST,
+            };
         let changed =
             self.shared
                 .state
@@ -1178,7 +1255,7 @@ impl RunScope {
 
     /// The attempt facts of the run.
     pub(super) fn task_attempt(&self) -> TaskAttempt {
-        self.attempt
+        self.attempt.clone()
     }
 
     /// The cancel signal of the run, for the thread of a blocking body.
@@ -2030,7 +2107,7 @@ mod tests {
             AttemptNumber::try_from(2).expect("2 is an attempt"),
             MaxRetries::try_from(3).expect("3 is a retry budget"),
         );
-        let scope = RunScope::new(attempt);
+        let scope = RunScope::new(attempt.clone());
         let body = scope.spawn_body("app.tasks.body", async {
             let from_body = run_task_attempt();
             let work = spawn_in_run("reader", async { run_task_attempt() })
@@ -2038,8 +2115,8 @@ mod tests {
             (from_body, work.await.expect("the work ends"))
         });
         let (from_body, from_work) = body.await.expect("the body ends");
-        assert_eq!(from_body, Ok(attempt));
-        assert_eq!(from_work, Ok(attempt));
+        assert_eq!(from_body, Ok(attempt.clone()));
+        assert_eq!(from_work, Ok(attempt.clone()));
         assert_eq!(attempt.attempt().get(), 2);
         assert_eq!(attempt.retries_left().get(), 2);
     }
@@ -2095,16 +2172,24 @@ mod tests {
         let token = attempt.fencing_token();
         let signal = RunCancelSignal::new();
         assert_eq!(run_fencing_token(), Err(FencingTokenRefused::NotInARun));
-        let inside = in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
-            (run_fencing_token(), run_fencing_token())
-        });
+        let inside = in_blocking_run(
+            attempt.clone(),
+            signal.clone(),
+            BlockingLatch::Signal,
+            || (run_fencing_token(), run_fencing_token()),
+        );
         assert_eq!(inside, (Ok(token), Ok(token)));
         assert_eq!(run_fencing_token(), Err(FencingTokenRefused::NotInARun));
-        let other_thread = in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
-            std::thread::spawn(run_fencing_token)
-                .join()
-                .expect("the thread ends")
-        });
+        let other_thread = in_blocking_run(
+            attempt.clone(),
+            signal.clone(),
+            BlockingLatch::Signal,
+            || {
+                std::thread::spawn(run_fencing_token)
+                    .join()
+                    .expect("the thread ends")
+            },
+        );
         assert_eq!(other_thread, Err(FencingTokenRefused::NotInARun));
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
@@ -2430,5 +2515,93 @@ mod tests {
             RunSignalRefused::NotInARun.to_string(),
             "run_cancel_signal was called outside the body of a task run in a child"
         );
+    }
+}
+
+#[cfg(test)]
+mod stop_request_tests {
+    use chrono::{Duration as TimeSpan, TimeZone};
+
+    use super::*;
+
+    fn test_facts() -> TestRunFacts {
+        TestRunFacts::new(
+            uuid::Uuid::from_u128(11),
+            AttemptNumber::try_from(1).expect("an attempt number"),
+            MaxRetries::try_from(0).expect("a retry budget"),
+        )
+    }
+
+    fn at() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0)
+            .single()
+            .expect("a time")
+    }
+
+    #[tokio::test]
+    async fn a_run_that_no_stop_reached_has_no_stop_request() {
+        with_test_run_scope(test_facts(), async {
+            assert_eq!(run_stop_request(), RunStopRequest::NotRequested);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_first_stop_keeps_its_cause_and_the_time_at_which_it_reached_the_run() {
+        with_test_run_scope(test_facts(), async {
+            let signal = run_cancel_signal().expect("a run");
+            assert_eq!(signal.fire_at(CancelCause::Operator, at()), Fire::Won);
+            let later = at() + TimeSpan::hours(1);
+            assert_eq!(
+                signal.fire_at(CancelCause::ClaimLost, later),
+                Fire::AlreadyFired
+            );
+            assert_eq!(
+                run_stop_request(),
+                RunStopRequest::Requested {
+                    cause: CancelCause::Operator,
+                    requested_at: at(),
+                }
+            );
+            assert_eq!(signal.requested_at(), Some(at()));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_test_run_with_a_requested_cancel_gives_the_time_of_its_install() {
+        let facts = test_facts().with_cancel(TestRunCancel::Requested {
+            cause: CancelCause::Deadline,
+        });
+        let before = Utc::now();
+        with_test_run_scope(facts, async move {
+            let RunStopRequest::Requested {
+                cause,
+                requested_at,
+            } = run_stop_request()
+            else {
+                panic!("the stop of the facts reached the run");
+            };
+            assert_eq!(cause, CancelCause::Deadline);
+            assert!(requested_at >= before && requested_at <= Utc::now());
+        })
+        .await;
+    }
+
+    #[test]
+    fn outside_a_run_there_is_no_stop_request_to_read() {
+        assert_eq!(run_stop_request(), RunStopRequest::NotInARun);
+    }
+
+    #[tokio::test]
+    async fn a_deadline_in_the_end_path_fires_no_stop_and_keeps_no_time() {
+        with_test_run_scope(test_facts(), async {
+            let signal = run_cancel_signal().expect("a run");
+            assert_eq!(enter_end_path(), Ok(EndPathEntry::Latched));
+            assert_eq!(signal.fire_at(CancelCause::Deadline, at()), Fire::EndPath);
+            assert_eq!(signal.requested_at(), None);
+            assert_eq!(run_stop_request(), RunStopRequest::NotRequested);
+        })
+        .await;
     }
 }

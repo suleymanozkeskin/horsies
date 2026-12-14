@@ -118,6 +118,9 @@ CREATE SEQUENCE horsies_workflow_run_signal_seq AS bigint NO CYCLE CACHE 1;
 CREATE SEQUENCE horsies_workflow_run_event_seq AS bigint NO CYCLE CACHE 1;
 -- A new worker id at each process start.
 CREATE SEQUENCE horsies_worker_id AS integer NO CYCLE CACHE 1;
+-- The fencing epoch of a task rerun. Only the insert of a rerun takes a value, so a run that is not a rerun pays no
+-- call. CACHE 1: a later rerun always holds a greater epoch than an earlier one, from any session.
+CREATE SEQUENCE horsies_rerun_epoch AS integer NO CYCLE CACHE 1;
 -- One value per unexplained death of a shared child process.
 CREATE SEQUENCE horsies_child_process_incident_id AS bigint NO CYCLE CACHE 1;
 -- the arrival order of the members of a limit key. CACHE 1, taken under the limit key lock, so the numbers of one key
@@ -1235,6 +1238,9 @@ CREATE TABLE horsies_task_runs (
     schedule_name_id integer NULL,        -- origin 2: the schedule of the fire (horsies_schedule_names)
     skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
                                           -- fire (the catch-up bound, a pause, a fire time before the last resume)
+    rerun_epoch integer NULL,             -- origin 3: the value of horsies_rerun_epoch taken by the insert of the rerun; the
+                                          -- fencing token of an attempt is (rerun_epoch << 16) | attempt, and
+                                          -- NULL (no rerun) gives the attempt number
     priority smallint NOT NULL,
     max_attempts smallint NOT NULL,
     retention_class_id smallint NOT NULL,
@@ -1286,6 +1292,8 @@ CREATE TABLE horsies_task_runs (
     CONSTRAINT horsies_task_runs_rerun_pair CHECK (
         (origin = 3) = (rerun_of_task_run_id IS NOT NULL)
         AND (rerun_of_task_run_id IS NULL) = (rerun_root_task_run_id IS NULL)
+        AND (origin = 3) = (rerun_epoch IS NOT NULL)
+        AND (rerun_epoch IS NULL OR rerun_epoch >= 1)
     ),
     CONSTRAINT horsies_task_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
     -- TRACE_CARRIER_MAXIMUM; a larger carrier is not stored (the run gets NoTraceRecorded)

@@ -22,6 +22,7 @@ fn task() -> ClaimedTask {
         task_id: uuid::Uuid::from_u128(1),
         tree_root: uuid::Uuid::from_u128(1),
         operation_chain_root: uuid::Uuid::from_u128(1),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "demo.task".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),

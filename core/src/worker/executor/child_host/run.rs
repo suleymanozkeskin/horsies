@@ -34,6 +34,7 @@ use crate::core::task::result::TaskResult;
 use crate::core::task::result_blocks::{
     result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
 };
+use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::worker::executor::protocol::{
@@ -77,6 +78,8 @@ pub(super) struct RunFacts {
     pub(super) retention_class_id: i16,
     /// The stored origin code of the task run.
     pub(super) origin_code: i16,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub(super) lineage: AttemptLineage,
     pub(super) begun_at: DateTime<Utc>,
 }
 
@@ -95,6 +98,7 @@ impl RunFacts {
             retention_class_id: self.retention_class_id,
             origin_code: self.origin_code,
         }))
+        .with_lineage(self.lineage.clone())
     }
 }
 

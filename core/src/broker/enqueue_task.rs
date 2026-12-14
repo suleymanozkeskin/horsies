@@ -261,7 +261,7 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
              skipped_before, priority, max_attempts, retention_class_id, origin, \
              hook_index, fired_by, deadline_scope, invocation, input, \
-             trace_carrier, key_text \
+             trace_carrier, key_text, rerun_epoch \
          ) \
          SELECT \
              u.id, NULL, u.sent_by_workflow_run_id, u.limit_key_digest, u.request_digest, \
@@ -270,7 +270,8 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              u.options_id, NULL, u.sent_by_step_seq, u.run_limit_id, u.schedule_name_id, \
              u.skipped_before, u.priority, u.max_attempts, u.retention_class_id, u.origin, \
              NULL, u.fired_by, u.deadline_scope, 1::smallint, u.input, \
-             u.trace_carrier, u.key_text \
+             u.trace_carrier, u.key_text, \
+             CASE WHEN u.origin = 3 THEN nextval('horsies.horsies_rerun_epoch')::integer END \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], $9::integer[], $10::integer[], \

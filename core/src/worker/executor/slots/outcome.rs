@@ -617,6 +617,7 @@ mod unit_tests {
             task_id: Uuid::new_v4(),
             tree_root: Uuid::new_v4(),
             operation_chain_root: Uuid::new_v4(),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_name: "demo.task".to_owned(),
             queue_name: "default".to_owned(),
             claimed_at: Utc::now(),

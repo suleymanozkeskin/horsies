@@ -11,6 +11,8 @@ use AppCode
 use AppCodeParts
 use AppCodec
 use AsyncTaskFn
+use AttemptLineage
+use AttemptOrigin
 use AttemptPlace
 use BlockingTaskFn
 use BodyCarrier
@@ -186,15 +188,18 @@ use RecordedTaskRunCancel
 use RecordedWorkflowCommand
 use RegisteredTask
 use ReplayedRunState
+use RerunEpoch
 use ResultBlocks
 use ResultOverBound
 use RetrievalCode
+use RootOrigin
 use RunCancelSignal
 use RunCancelState
 use RunHandle
 use RunHandleRefused
 use RunSignalRefused
 use RunSpawnRefused
+use RunStopRequest
 use RunWorkflow
 use STEP_STATEMENT_ROWS_MAXIMUM
 use SeenToken
@@ -275,6 +280,7 @@ use run_cancel_signal
 use run_cancel_state
 use run_child_host
 use run_fencing_token
+use run_stop_request
 use run_task_attempt
 use settle_by_seal
 use spawn_in_run

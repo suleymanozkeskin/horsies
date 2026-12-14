@@ -3,48 +3,61 @@
 //! attempt of the same task (Python: `TaskRuntime.fencing_token`,
 //! `clients/python/horsies/core/task_runtime.py`).
 //!
-//! The value is the attempt number of the claim that runs the body. Each
-//! retry of a RUNNING row adds 1 to its retry count before the row can be
-//! claimed again, and a claim that never started runs no task code. So for
-//! one task id, an attempt whose body runs after another attempt has a
-//! greater value. The value depends on no clock.
+//! The value is `(rerun_epoch << 16) | attempt`: the attempt number of the
+//! claim that runs the body, with the rerun epoch of its task run above it
+//! (nothing above it for a run that is not a rerun). Each retry of a RUNNING
+//! row adds 1 to its retry count before the row can be claimed again, and a
+//! claim that never started runs no task code. A rerun takes its epoch from
+//! a sequence in its own insert, so every rerun of a chain has a greater epoch
+//! than every run that was inserted before it. For one operation chain, an
+//! attempt whose body runs after another attempt of the chain has a greater
+//! value. The value depends on no clock.
 
 use uuid::Uuid;
 
+use crate::core::task::lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
 use crate::events::{AttemptNumber, MaxRetries, RetriesLeft};
 
-/// The fencing token of one run: the task id and a value.
+/// The fencing token of one run: the first task run of its operation chain
+/// and a value.
 ///
 /// - Two reads in one attempt give the same token.
-/// - An attempt that runs after another attempt of the same task gives a
-///   greater value.
+/// - An attempt that runs after another attempt of the same chain gives a
+///   greater value, across retries and across reruns.
 /// - The value depends on no clock.
-/// - Today the value is the attempt number, from 1. Compare the values of
-///   one task id only; do not depend on the number itself.
+/// - The value is `(rerun_epoch << 16) | attempt`. Compare the values of one
+///   chain only; do not depend on the number itself.
 ///
-/// The token has no order: the tokens of two task ids are not comparable.
-/// A rerun, and a workflow node that a resume starts again, get a new task
-/// id, and their value starts again at 1.
+/// The token has no order across chains: the tokens of two chains are not
+/// comparable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FencingToken {
-    task_id: Uuid,
-    value: AttemptNumber,
+    operation_chain_root: Uuid,
+    value: u64,
 }
 
 impl FencingToken {
-    /// The token of the run of attempt `value` of task `task_id`.
-    pub(crate) fn new(task_id: Uuid, value: AttemptNumber) -> Self {
-        Self { task_id, value }
+    /// The token of attempt `attempt` of a task run with the rerun epoch
+    /// `epoch`, in the chain that starts at `operation_chain_root`.
+    pub(crate) fn new(
+        operation_chain_root: Uuid,
+        epoch: RerunEpoch,
+        attempt: AttemptNumber,
+    ) -> Self {
+        Self {
+            operation_chain_root,
+            value: epoch.token_part() | u64::from(attempt.get()),
+        }
     }
 
-    /// The id of the task. The token orders the attempts of this task only.
-    pub fn task_id(&self) -> Uuid {
-        self.task_id
+    /// The first task run of the chain. The token orders the attempts of this
+    /// chain only.
+    pub fn operation_chain_root(&self) -> Uuid {
+        self.operation_chain_root
     }
 
-    /// The value. `value().get()` gives the number as a `u32`, which fits a
-    /// PostgreSQL `bigint` and a JSON number.
-    pub fn value(&self) -> AttemptNumber {
+    /// The value, which fits a PostgreSQL `bigint` and a JSON number.
+    pub fn value(&self) -> u64 {
         self.value
     }
 }
@@ -90,13 +103,14 @@ pub struct ClaimedPlace {
 /// - `retries_left` is `max_retries - (attempt - 1)`, and 0 when the attempt
 ///   is past the budget. A non-retryable error code or `good_until` can end
 ///   the retries before it reaches 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TaskAttempt {
     task_id: Uuid,
     operation_chain_root: Uuid,
     attempt: AttemptNumber,
     max_retries: MaxRetries,
     place: AttemptPlace,
+    lineage: AttemptLineage,
 }
 
 impl TaskAttempt {
@@ -115,7 +129,13 @@ impl TaskAttempt {
             attempt,
             max_retries,
             place: AttemptPlace::TestRun,
+            lineage: AttemptLineage::of_plain_send(),
         }
+    }
+
+    /// These facts for an attempt whose task run has the lineage `lineage`.
+    pub(crate) fn with_lineage(self, lineage: AttemptLineage) -> Self {
+        Self { lineage, ..self }
     }
 
     /// These facts for an attempt that holds the claim `place`.
@@ -159,7 +179,27 @@ impl TaskAttempt {
 
     /// The fencing token of this attempt.
     pub fn fencing_token(&self) -> FencingToken {
-        FencingToken::new(self.task_id, self.attempt)
+        FencingToken::new(
+            self.operation_chain_root,
+            self.lineage.rerun_epoch(),
+            self.attempt,
+        )
+    }
+
+    /// The rerun epoch of the task run of this attempt.
+    pub fn rerun_epoch(&self) -> RerunEpoch {
+        self.lineage.rerun_epoch()
+    }
+
+    /// What made the task run of this attempt.
+    pub fn origin(&self) -> &AttemptOrigin {
+        self.lineage.origin()
+    }
+
+    /// What made the top of the lineage of the task run of this attempt
+    /// (through steps, child runs, reruns and end hooks).
+    pub fn root_origin(&self) -> &RootOrigin {
+        self.lineage.root_origin()
     }
 
     /// Stable equality idempotency key for the operation of this task run: the
@@ -210,20 +250,45 @@ mod tests {
     }
 
     #[test]
-    fn a_token_gives_its_task_id_and_value() {
-        let task_id = Uuid::new_v4();
-        let token = FencingToken::new(task_id, attempt(2));
-        assert_eq!(token.task_id(), task_id);
-        assert_eq!(token.value().get(), 2);
+    fn a_token_gives_its_chain_root_and_value() {
+        let chain_root = Uuid::new_v4();
+        let token = FencingToken::new(chain_root, RerunEpoch::NotARerun, attempt(2));
+        assert_eq!(token.operation_chain_root(), chain_root);
+        assert_eq!(token.value(), 2);
     }
 
     #[test]
     fn a_later_attempt_of_one_task_has_a_greater_value() {
-        let task_id = Uuid::new_v4();
-        let first = FencingToken::new(task_id, attempt(1));
-        let second = FencingToken::new(task_id, attempt(2));
+        let chain_root = Uuid::new_v4();
+        let first = FencingToken::new(chain_root, RerunEpoch::NotARerun, attempt(1));
+        let second = FencingToken::new(chain_root, RerunEpoch::NotARerun, attempt(2));
         assert_ne!(first, second);
         assert!(second.value() > first.value());
+    }
+
+    fn epoch(stored: i32) -> RerunEpoch {
+        RerunEpoch::of_stored(Some(stored)).expect("an epoch")
+    }
+
+    #[test]
+    fn a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run() {
+        let chain_root = Uuid::new_v4();
+        let last_of_source = FencingToken::new(chain_root, RerunEpoch::NotARerun, attempt(32_767));
+        let first_of_rerun = FencingToken::new(chain_root, epoch(1), attempt(1));
+        assert!(first_of_rerun.value() > last_of_source.value());
+        assert_eq!(first_of_rerun.value(), (1 << 16) | 1);
+        let last_of_rerun = FencingToken::new(chain_root, epoch(1), attempt(32_767));
+        let first_of_later_rerun = FencingToken::new(chain_root, epoch(2), attempt(1));
+        assert!(first_of_later_rerun.value() > last_of_rerun.value());
+    }
+
+    #[test]
+    fn the_token_of_the_greatest_epoch_and_attempt_fits_a_u64() {
+        let token = FencingToken::new(Uuid::new_v4(), epoch(i32::MAX), attempt(32_767));
+        assert_eq!(
+            token.value(),
+            (u64::from(i32::MAX.unsigned_abs()) << 16) | u64::from(i16::MAX.unsigned_abs())
+        );
     }
 
     fn facts(attempt_number: u32, max_retries: u32) -> TaskAttempt {
@@ -263,9 +328,11 @@ mod tests {
     #[test]
     fn the_facts_give_the_fencing_token_of_their_attempt() {
         let retry = facts(2, 3);
+        let token = retry.fencing_token();
+        assert_eq!(token.value(), 2);
         assert_eq!(
-            retry.fencing_token(),
-            FencingToken::new(retry.task_id(), retry.attempt())
+            token.operation_chain_root().to_string(),
+            retry.operation_key()
         );
     }
 
@@ -303,6 +370,33 @@ mod tests {
         assert_eq!(attempt_1.operation_key(), rerun.operation_key());
         assert!(attempt_2.fencing_token().value() > attempt_1.fencing_token().value());
         assert_ne!(attempt_1.operation_key(), other.operation_key());
+    }
+
+    #[test]
+    fn the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain() {
+        let source = Uuid::new_v4();
+        let budget = MaxRetries::try_from(3).expect("a retry budget");
+        let last_of_source = TaskAttempt::new(source, source, attempt(4), budget);
+        let rerun = TaskAttempt::new(Uuid::new_v4(), source, attempt(1), budget).with_lineage(
+            AttemptLineage::new(
+                epoch(3),
+                AttemptOrigin::RerunOf {
+                    source: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(source)),
+                },
+                RootOrigin::Known(AttemptOrigin::SentByCaller),
+            ),
+        );
+        assert_eq!(rerun.fencing_token().value(), (3 << 16) | 1);
+        assert!(rerun.fencing_token().value() > last_of_source.fencing_token().value());
+        assert_eq!(
+            rerun.fencing_token().operation_chain_root(),
+            last_of_source.fencing_token().operation_chain_root()
+        );
+        assert_eq!(rerun.rerun_epoch(), epoch(3));
+        assert_eq!(
+            rerun.root_origin(),
+            &RootOrigin::Known(AttemptOrigin::SentByCaller)
+        );
     }
 
     #[test]

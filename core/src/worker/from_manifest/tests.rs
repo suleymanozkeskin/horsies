@@ -484,6 +484,25 @@ fn a_claimed_task_carries_the_chain_root_of_its_row_as_its_operation_key() {
     assert_eq!(claimed_task_of(&rerun, &queues).operation_chain_root, root);
 }
 
+/// The lineage of the begun attempt (its rerun epoch, its origin and its root
+/// origin) reaches the claimed task and, with it, the run frame.
+#[test]
+fn a_claimed_task_carries_the_lineage_of_its_row() {
+    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+
+    let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
+    let lineage = AttemptLineage::new(
+        RerunEpoch::of_stored(Some(9)).expect("an epoch"),
+        AttemptOrigin::SentByCaller,
+        RootOrigin::NoLongerStored,
+    );
+    let attempt = PreparedBegunAttempt {
+        lineage: lineage.clone(),
+        ..begun_attempt()
+    };
+    assert_eq!(claimed_task_of(&attempt, &queues).lineage, lineage);
+}
+
 /// Options that are not UTF-8 read as unreadable, so the child refuses the
 /// task with no task code run.
 #[test]
@@ -577,6 +596,7 @@ fn begun_attempt() -> PreparedBegunAttempt {
         trace_id: None,
         trace_carrier: None,
         rerun_root_task_run_id: None,
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         tree_root: Uuid::from_u128(42),
         decoded_input: Some(b"{}".to_vec()),
         options_encoded: br#"{"timeout_ms": 5000, "cancel_grace_ms": 500}"#.to_vec(),

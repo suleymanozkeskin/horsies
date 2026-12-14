@@ -80,15 +80,15 @@ pub use crate::worker::from_manifest::AppCodec;
 // and serves the worker with the app's code.
 pub use crate::worker::executor::child_host::{
     child_command, child_mode, current_run, run_cancel_signal, run_cancel_state, run_child_host,
-    run_fencing_token, run_task_attempt, spawn_in_run, BodyCarrier, BodyOutcome, BodyRun,
-    BodyRunKey, BodyScope, BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError,
+    run_fencing_token, run_stop_request, run_task_attempt, spawn_in_run, BodyCarrier, BodyOutcome,
+    BodyRun, BodyRunKey, BodyScope, BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError,
     ChildHookFailure, ChildHostExit, ChildHostFacts, ChildLogSetup, ChildMode, ChildStartFacts,
     ChildStartFuture, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow,
     EventHandlerRefused, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError,
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostStopState, HostWork,
     HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState, RunHandle,
-    RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunWorkflow, WorkStopCause,
-    WorkflowNodeIndex, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
+    RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
+    WorkStopCause, WorkflowNodeIndex, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
 };
 pub use crate::worker::executor::child_host::{
     EndPathEntry, EndPathStep, LoopSpanDefect, NegativeWorkflowNodeIndex,
@@ -97,8 +97,8 @@ pub use crate::worker::executor::supervisor::ChildCommand;
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.
 pub use crate::core::task::{
-    AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, SubWorkflowFailure, TaskAttempt,
-    TaskAttemptRefused,
+    AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused,
+    RerunEpoch, RootOrigin, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused,
 };
 
 // The version of a workflow in the code registry.
