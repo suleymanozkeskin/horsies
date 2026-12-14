@@ -281,7 +281,7 @@ pub(crate) use crate::core::workflow::{
 };
 pub(crate) use crate::failure_cause::{FailureCause, ServerErrorFacts};
 // The worker entry: one worker process from its manifest and the app's
-// definitions. The client bridges and the CLI call it.
+// definitions. `ClientCore::serve` builds it.
 pub(crate) use crate::worker::from_manifest::{
     AppCodec, AppDefinitions, BootStep, RegistrationRefused, ServiceLoop, ServiceLoopCause,
     ServiceLoopDeath, StoppedDuringBoot, WakeUpPolicyRefused, WorkerRunEnd, WorkerStart,
@@ -336,7 +336,8 @@ pub(crate) use crate::workflow_engine::durable::{
 pub(crate) use crate::workflow_engine::error::WorkflowError;
 pub(crate) use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 
-// The one function of the root: the worker entry of the CLI.
-pub use crate::worker::from_manifest::run_worker;
+// The worker entry of a process. A client starts its worker with
+// `ClientCore::serve`, which builds the `WorkerStart`.
+pub(crate) use crate::worker::from_manifest::run_worker;
 // The baseline SQL texts, for the schema guard suites of `tests/`.
 pub use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
