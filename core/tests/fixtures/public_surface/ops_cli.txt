@@ -1,2 +1,5 @@
 enum ResetInstallationError
 fn reset_installation
+use InstallationId
+use InstallationReset
+use ResetAfterFailure
