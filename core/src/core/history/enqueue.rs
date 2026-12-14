@@ -313,8 +313,8 @@ pub enum SendValidationError {
          1..={KEY_TEXT_STORED_MAXIMUM} stored bytes"
     )]
     InvalidKey { actual_bytes: usize },
-    #[error("idempotency keep window of {keep_secs}s overflows representable interval")]
-    KeyWindowOutOfRange { keep_secs: u64 },
+    #[error("idempotency keep window of {keep_micros}us overflows representable interval")]
+    KeyWindowOutOfRange { keep_micros: u64 },
     #[error("delay of {delay_secs}s overflows representable timestamp duration")]
     DueTimeOverMaximum { delay_secs: u64 },
     #[error("deadline must be strictly after due time")]
@@ -506,7 +506,7 @@ fn prepare_single_item(
                 KeyKeepWindowError::MicrosOverflow
                 | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
                     SendValidationError::KeyWindowOutOfRange {
-                        keep_secs: once.keep_secs.unwrap_or(u64::MAX),
+                        keep_micros: once.keep_micros.unwrap_or(u64::MAX),
                     }
                 }
             })?;
@@ -1337,7 +1337,7 @@ mod tests {
         let mut empty_key = base.clone();
         empty_key.once = Some(SendOnce {
             key: String::new(),
-            keep_secs: Some(0),
+            keep_micros: Some(0),
         });
         assert!(matches!(
             prepare_task_send(&empty_key, &cfg),
@@ -1347,7 +1347,7 @@ mod tests {
         let mut bad_window = base.clone();
         bad_window.once = Some(SendOnce {
             key: "ok".to_owned(),
-            keep_secs: Some(u64::MAX),
+            keep_micros: Some(u64::MAX),
         });
         assert!(matches!(
             prepare_task_send(&bad_window, &cfg),

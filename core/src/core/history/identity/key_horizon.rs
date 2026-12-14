@@ -454,9 +454,12 @@ impl KeyKeepWindow {
     pub const fn from_send_once(
         once: &crate::core::task::SendOnce,
     ) -> Result<Self, KeyKeepWindowError> {
-        match once.keep_secs {
+        match once.keep_micros {
             None => Ok(Self::Forever),
-            Some(secs) => Self::from_seconds(secs),
+            Some(micros) => match micros > i64::MAX as u64 {
+                true => Err(KeyKeepWindowError::MicrosOverflow),
+                false => Ok(Self::For(micros)),
+            },
         }
     }
 

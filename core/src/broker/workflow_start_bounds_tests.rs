@@ -126,7 +126,7 @@ async fn a_start_key_of_zero_or_256_bytes_is_refused_by_the_start_path() {
             WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
         item.once = Some(SendOnce {
             key: "k".repeat(bytes),
-            keep_secs: Some(3600),
+            keep_micros: Some(3_600_000_000),
         });
         assert!(
             matches!(

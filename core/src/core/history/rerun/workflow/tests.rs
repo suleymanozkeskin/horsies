@@ -312,7 +312,7 @@ async fn a_keyed_rerun_answers_its_first_run_and_a_copy_of_a_command_answers_alr
     let key = || {
         RerunKey::Keyed(SendOnce {
             key: "rerun-once".to_owned(),
-            keep_secs: Some(3600),
+            keep_micros: Some(3_600_000_000),
         })
     };
     let first_request = request(&h, source, key());

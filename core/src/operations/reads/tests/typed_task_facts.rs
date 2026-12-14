@@ -52,7 +52,7 @@ async fn send_keyed(fx: &TaskSendFixture, key: &str, codec: Option<&dyn ValueCod
     let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
     item.once = Some(SendOnce {
         key: key.to_owned(),
-        keep_secs: None,
+        keep_micros: None,
     });
     let config = PrepareSendConfig {
         codec,

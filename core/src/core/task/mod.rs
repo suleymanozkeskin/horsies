@@ -148,16 +148,20 @@ mod model_tests {
         assert!(!InvocationKind::DatabaseStep.uses_attempt_queue());
 
         let zero = SendOnce::new("order-123", 0).unwrap();
-        assert_eq!(zero.keep_secs, Some(0));
+        assert_eq!(zero.keep_micros, Some(0));
         assert!(!zero.is_forever());
+
+        let subsecond = SendOnce::from_micros("order-subsec", 1_500_000).unwrap();
+        assert_eq!(subsecond.keep_micros, Some(1_500_000));
+        assert!(!subsecond.is_forever());
 
         let ninety_days = 90 * 86_400;
         let long = SendOnce::new("k".repeat(255), ninety_days).unwrap();
-        assert_eq!(long.keep_secs, Some(ninety_days));
+        assert_eq!(long.keep_micros, Some(ninety_days * 1_000_000));
         assert!(!long.is_forever());
 
         let forever = SendOnce::forever("order-forever").unwrap();
-        assert_eq!(forever.keep_secs, None);
+        assert_eq!(forever.keep_micros, None);
         assert!(forever.is_forever());
 
         assert!(SendOnce::new("", 0).is_err());

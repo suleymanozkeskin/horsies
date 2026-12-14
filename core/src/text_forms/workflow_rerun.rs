@@ -107,11 +107,11 @@ fn write_key(buf: &mut Vec<u8>, key: &RerunKey) -> Result<(), TextFormError> {
         RerunKey::Keyed(once) => {
             buf.push(1);
             write_len_prefixed(buf, once.key.as_bytes())?;
-            match once.keep_secs {
+            match once.keep_micros {
                 None => buf.push(0),
-                Some(secs) => {
+                Some(micros) => {
                     buf.push(1);
-                    buf.extend_from_slice(&secs.to_be_bytes());
+                    buf.extend_from_slice(&micros.to_be_bytes());
                 }
             }
         }
@@ -126,7 +126,7 @@ fn read_key(reader: &mut BinaryReader<'_>) -> Result<RerunKey, TextFormError> {
             let key = reader.read_string()?;
             let once = match reader.read_u8()? {
                 0 => SendOnce::forever(key),
-                1 => SendOnce::new(key, reader.read_u64()?),
+                1 => SendOnce::from_micros(key, reader.read_u64()?),
                 _ => return Err(malformed("invalid keep tag")),
             };
             once.map(RerunKey::Keyed)

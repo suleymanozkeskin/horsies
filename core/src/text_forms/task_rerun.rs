@@ -75,11 +75,11 @@ fn write_once(buf: &mut Vec<u8>, once: Option<&SendOnce>) -> Result<(), TextForm
         Some(once) => {
             buf.push(1);
             write_len_prefixed(buf, once.key.as_bytes())?;
-            match once.keep_secs {
+            match once.keep_micros {
                 None => buf.push(0),
-                Some(secs) => {
+                Some(micros) => {
                     buf.push(1);
-                    buf.extend_from_slice(&secs.to_be_bytes());
+                    buf.extend_from_slice(&micros.to_be_bytes());
                 }
             }
         }
@@ -124,12 +124,13 @@ fn read_once(reader: &mut BinaryReader<'_>) -> Result<Option<SendOnce>, TextForm
         0 => Ok(None),
         1 => {
             let key = reader.read_string()?;
-            let keep_secs = match reader.read_u8()? {
-                0 => None,
-                1 => Some(reader.read_u64()?),
+            let once = match reader.read_u8()? {
+                0 => SendOnce::forever(key),
+                1 => SendOnce::from_micros(key, reader.read_u64()?),
                 _ => return Err(malformed("invalid once keep tag")),
             };
-            Ok(Some(SendOnce { key, keep_secs }))
+            once.map(Some)
+                .map_err(|_| malformed("invalid once key in rerun payload"))
         }
         _ => Err(malformed("invalid once key tag")),
     }
@@ -232,5 +233,65 @@ impl OutcomeUnknownTaskRerun {
                 sent_at,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::workflow_reads::WorkflowRunLocation;
+    use crate::core::history::enqueue::TaskSendDue;
+    use crate::core::history::rerun::{RerunKey, WorkflowRerunRequest};
+    use crate::text_forms::workflow_rerun::LostWorkflowRerun;
+
+    #[test]
+    fn lost_rerun_text_forms_preserve_subsecond_once_keep_micros() {
+        let once = SendOnce::from_micros("subsec-key", 1_500_000).expect("1.5 s is valid");
+        let task_rerun = OutcomeUnknownTaskRerun {
+            request: TaskRerunRequest {
+                command_id: Some(Uuid::from_u128(1)),
+                new_task_run_id: Some(Uuid::from_u128(2)),
+                source_task_run_id: Uuid::from_u128(3),
+                source_retention_class_id: Some(1),
+                source_codec_root_override: None,
+                retention_class_id: 1,
+                operator_reason: "retry".to_owned(),
+                input_override: None,
+                queue_override: None,
+                priority: None,
+                max_attempts: None,
+                due: TaskSendDue::Immediate,
+                deadline: None,
+                once: Some(once.clone()),
+                declared_run_limit: None,
+                trace: None,
+                sent_at: None,
+            },
+        };
+        let encoded_task = task_rerun.to_text().expect("encode task rerun");
+        let decoded_task = OutcomeUnknownTaskRerun::parse(&encoded_task).expect("decode task rerun");
+        assert_eq!(
+            decoded_task.request.once.as_ref().and_then(|o| o.keep_micros),
+            Some(1_500_000)
+        );
+
+        let wf_rerun = LostWorkflowRerun {
+            request: WorkflowRerunRequest {
+                command_id: Uuid::from_u128(4),
+                source: WorkflowRunLocation {
+                    workflow_run_id: Uuid::from_u128(5),
+                    retention_class_id: 2,
+                },
+                operator_reason: "retry".to_owned(),
+                key: RerunKey::Keyed(once),
+                trace: None,
+            },
+        };
+        let encoded_wf = wf_rerun.to_text().expect("encode workflow rerun");
+        let decoded_wf = LostWorkflowRerun::parse(&encoded_wf).expect("decode workflow rerun");
+        assert_eq!(
+            decoded_wf.request.key,
+            RerunKey::Keyed(SendOnce::from_micros("subsec-key", 1_500_000).unwrap())
+        );
     }
 }

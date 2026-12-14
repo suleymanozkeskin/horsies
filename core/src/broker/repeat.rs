@@ -54,8 +54,14 @@ use crate::db::{
 };
 use crate::text_forms::LostCallSubtag;
 
-/// Current binary envelope version for all 9 opaque text forms.
+/// Current binary envelope version for opaque text forms other than lost-call
+/// (`ou_`) tokens.
 pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
+
+/// Current binary envelope version for lost-call (`ou_`, `OutcomeUnknown`)
+/// text forms. Older versions (e.g. version 1, which stored `Once` keep in
+/// whole seconds) are refused as malformed.
+pub const OUTCOME_UNKNOWN_FORMAT_VERSION: u8 = 2;
 
 const CHECKSUM_DOMAIN: &[u8] = b"horsies.text_form.v1\0";
 const CHECKSUM_LEN: usize = 4;
@@ -273,6 +279,21 @@ impl TextFormKind {
         }
     }
 
+    /// Current binary envelope format version for this text form kind.
+    pub const fn format_version(self) -> u8 {
+        match self {
+            Self::OutcomeUnknown => OUTCOME_UNKNOWN_FORMAT_VERSION,
+            Self::TaskRunId
+            | Self::WorkflowRunId
+            | Self::QuarantineId
+            | Self::WorkerId
+            | Self::FeedPosition
+            | Self::ChangeToken
+            | Self::PageCursor
+            | Self::DeferredCall => TEXT_FORM_FORMAT_VERSION,
+        }
+    }
+
     /// Lookup a [`TextFormKind`] by its envelope discriminant byte.
     pub const fn from_kind_byte(byte: u8) -> Option<Self> {
         match byte {
@@ -308,7 +329,8 @@ pub enum TextFormError {
     },
     #[error(
         "{expected:?} text form uses newer format version {version} (max supported \
-         {TEXT_FORM_FORMAT_VERSION})"
+         {})",
+        expected.format_version()
     )]
     NewerFormat { expected: TextFormKind, version: u8 },
     #[error("malformed {expected:?} text form: {reason}")]
@@ -355,7 +377,7 @@ pub fn encode_text_form(kind: TextFormKind, payload: &[u8]) -> Result<String, Te
     }
 
     let mut raw = Vec::with_capacity(raw_len);
-    raw.push(TEXT_FORM_FORMAT_VERSION);
+    raw.push(kind.format_version());
     raw.push(kind.kind_byte());
     raw.extend_from_slice(payload);
     let checksum = compute_text_form_checksum(&raw);
@@ -411,8 +433,15 @@ pub fn decode_text_form(expected: TextFormKind, text: &str) -> Result<Vec<u8>, T
             reason: "format version must be >= 1",
         });
     }
-    if version > TEXT_FORM_FORMAT_VERSION {
+    let expected_version = expected.format_version();
+    if version > expected_version {
         return Err(TextFormError::NewerFormat { expected, version });
+    }
+    if version < expected_version {
+        return Err(TextFormError::Malformed {
+            expected,
+            reason: "unsupported older format version",
+        });
     }
 
     // 5. Inner kind discriminant check.
@@ -3246,6 +3275,46 @@ mod tests {
         assert_eq!(
             chk_err.invalid_call_code(),
             InvalidCallCode::TextFormMalformed
+        );
+
+        // Older OutcomeUnknown format version (v1) -> Malformed (TextFormMalformed).
+        let mut old_ou_raw = vec![1_u8, TextFormKind::OutcomeUnknown.kind_byte(), 1, 2, 3];
+        let old_ou_chk = compute_text_form_checksum(&old_ou_raw);
+        old_ou_raw.extend_from_slice(&old_ou_chk);
+        let old_ou_text = format!("ou_{}", encode_base64url_nopad(&old_ou_raw));
+        let old_ou_err = decode_text_form(TextFormKind::OutcomeUnknown, &old_ou_text).unwrap_err();
+        assert!(
+            matches!(
+                old_ou_err,
+                TextFormError::Malformed {
+                    expected: TextFormKind::OutcomeUnknown,
+                    reason: "unsupported older format version",
+                }
+            ),
+            "expected Malformed for v1 ou_ text, got {old_ou_err:?}"
+        );
+        assert_eq!(
+            old_ou_err.invalid_call_code(),
+            InvalidCallCode::TextFormMalformed
+        );
+
+        // Newer OutcomeUnknown format version (v3) -> NewerFormat (TextFromNewerFormat).
+        let mut newer_ou_raw = vec![
+            OUTCOME_UNKNOWN_FORMAT_VERSION + 1,
+            TextFormKind::OutcomeUnknown.kind_byte(),
+            1,
+        ];
+        let newer_ou_chk = compute_text_form_checksum(&newer_ou_raw);
+        newer_ou_raw.extend_from_slice(&newer_ou_chk);
+        let newer_ou_text = format!("ou_{}", encode_base64url_nopad(&newer_ou_raw));
+        let newer_ou_err =
+            decode_text_form(TextFormKind::OutcomeUnknown, &newer_ou_text).unwrap_err();
+        assert_eq!(
+            newer_ou_err,
+            TextFormError::NewerFormat {
+                expected: TextFormKind::OutcomeUnknown,
+                version: OUTCOME_UNKNOWN_FORMAT_VERSION + 1,
+            }
         );
 
         // 2) Padding '=' rejected.

@@ -157,14 +157,23 @@ async fn a_keyed_wire_send_made_twice_answers_replayed_with_the_first_run() {
 }
 
 #[tokio::test]
-async fn a_key_window_that_is_not_whole_seconds_is_refused_on_the_key_window() {
+async fn a_subsecond_key_window_in_microseconds_is_accepted_and_stored() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let input = b"{}";
     let mut item = task_item(whole(input));
-    item["key"] = json!({ "key": "k", "keep": { "kind": "window", "keep": 1_500_000 } });
-    let record = refused(call(&client, "send_task", send_args(item), input).await);
-    assert_refused(&record, "InvalidCall", "DURATION_OUT_OF_RANGE", "key.keep");
+    item["key"] = json!({ "key": "k-subsec", "keep": { "kind": "window", "keep": 1_500_000 } });
+    let (answer, _) = answered(call(&client, "send_task", send_args(item), input).await);
+    let run_id = run_of(&answer["item"]);
+    let stored_micros: i64 = sql::query_scalar(
+        "SELECT (EXTRACT(EPOCH FROM keep) * 1000000)::bigint \
+         FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the stored keep interval");
+    assert_eq!(stored_micros, 1_500_000);
 }
 
 #[tokio::test]
