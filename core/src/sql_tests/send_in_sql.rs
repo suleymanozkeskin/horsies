@@ -102,8 +102,8 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
         .expect_err("kind = 9 must violate CHECK");
     assert_eq!(err.code(), Some(&SqlState::CHECK_VIOLATION));
 
-    // answer_detail > 1024 bytes must fail CHECK.
-    let oversized_detail = vec![0xab_u8; 1_025];
+    // answer_detail > 32,768 bytes must fail CHECK; 32,768 bytes pass it.
+    let oversized_detail = vec![0xab_u8; 32_769];
     let err = client
         .execute(
             "INSERT INTO horsies.horsies_caller_commands \
@@ -112,7 +112,7 @@ async fn horsies_caller_commands_check_constraints_and_absent_app_outbox() {
             &[&cmd1, &oversized_detail],
         )
         .await
-        .expect_err("answer_detail > 1024 bytes must violate CHECK");
+        .expect_err("answer_detail > 32,768 bytes must violate CHECK");
     assert_eq!(err.code(), Some(&SqlState::CHECK_VIOLATION));
 
     // Valid state = 1 -> state = 2 transition succeeds.

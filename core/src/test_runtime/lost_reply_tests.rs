@@ -536,7 +536,7 @@ async fn args_of_waits(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         }
         "wait_output" => {
             let mut args = wait_args(fx.done_task().await);
-            args["after"] = json!(0);
+            args["after"] = json!(null);
             with(args)
         }
         "wait_reply" => {
