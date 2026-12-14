@@ -725,13 +725,14 @@ impl RunCancelSignal {
     /// that fired with a cancelling cause answers with its cause: the end path
     /// does not run. A second call answers [`EndPathEntry::Latched`] again.
     pub(super) fn enter_end_path(&self) -> EndPathEntry {
-        let changed =
-            self.shared
-                .state
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
-                    SIGNAL_NOT_FIRED | SIGNAL_WORKER_DRAINING => Some(SIGNAL_END_PATH),
-                    _ => None,
-                });
+        let changed = self.shared.state.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |state| match state {
+                SIGNAL_NOT_FIRED | SIGNAL_WORKER_DRAINING => Some(SIGNAL_END_PATH),
+                _ => None,
+            },
+        );
         match changed {
             Ok(_) => {
                 self.report_latch();

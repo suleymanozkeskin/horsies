@@ -2602,7 +2602,11 @@ async fn a_child_workflow_step_deadline_overrides_the_version_deadline_and_refus
         )
         .await
         .unwrap();
-    assert_eq!(row.get::<_, f64>(0), 45.0, "child deadline is 45 s after due_at");
+    assert_eq!(
+        row.get::<_, f64>(0),
+        45.0,
+        "child deadline is 45 s after due_at"
+    );
     assert_eq!(row.get::<_, i64>(1), 1, "refused child call wrote no run");
 
     let child_begun = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
@@ -2615,7 +2619,10 @@ async fn a_child_workflow_step_deadline_overrides_the_version_deadline_and_refus
     )
     .await
     .unwrap();
-    assert!(matches!(child_report.outcome, DurableTurnOutcome::Completed { .. }));
+    assert!(matches!(
+        child_report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
 
     let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let replayed = run_durable_wake_up(

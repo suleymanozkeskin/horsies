@@ -43,7 +43,6 @@ pub(crate) const TAG: &str = "kind";
 /// for a delay, a deadline or a key window.
 pub(crate) const WIRE_DURATION_MAXIMUM_MICROS: i64 = JSON_INTEGER_MAXIMUM;
 
-
 /// A member `name` of the wire type `T`.
 pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {
     WireField {

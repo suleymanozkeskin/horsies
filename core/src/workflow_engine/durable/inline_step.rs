@@ -413,10 +413,9 @@ where
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
             let inline_signal = crate::worker::executor::child_host::RunCancelSignal::new();
-            let attempt_number = crate::events::AttemptNumber::try_from(
-                u32::try_from(attempt).unwrap_or(1),
-            )
-            .unwrap_or(crate::events::AttemptNumber::SMALLEST);
+            let attempt_number =
+                crate::events::AttemptNumber::try_from(u32::try_from(attempt).unwrap_or(1))
+                    .unwrap_or(crate::events::AttemptNumber::SMALLEST);
             let max_retries = crate::events::MaxRetries::try_from(
                 u32::try_from(max_attempts.saturating_sub(1)).unwrap_or(0),
             )

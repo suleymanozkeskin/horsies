@@ -489,7 +489,9 @@ const fn default_hourly_second() -> u32 {
 }
 
 /// Run task every hour at a specific minute and second.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct HourlySchedule {
     /// Minute of the hour (0–59).
@@ -529,7 +531,9 @@ fn validate_whole_second(pattern: &str, time: NaiveTime) -> Result<(), String> {
 }
 
 /// Run task every day at a specific time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct DailySchedule {
     /// Time of day to run (HH:MM:SS), in whole seconds, in the schedule's
@@ -545,7 +549,9 @@ impl DailySchedule {
 }
 
 /// Run task on specific days of the week at a specific time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct WeeklySchedule {
     /// Days of the week to run (at least one, each one time).
@@ -573,7 +579,9 @@ impl WeeklySchedule {
 }
 
 /// Run task on a specific day of the month at a specific time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct MonthlySchedule {
     /// Day of the month (1–31). A month without this day has no slot.
@@ -1127,7 +1135,9 @@ impl CronSchedule {
 
 /// Union of all schedule pattern types. The text form names the pattern in
 /// the member `kind` (`{"kind": "interval", "every": "PT30S"}`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SchedulePattern {
     Interval(IntervalSchedule),

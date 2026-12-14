@@ -623,7 +623,11 @@ fn deadlines_blueprint() -> GraphBlueprint {
         ],
         end: GraphEndRule::all_of(
             None,
-            vec![GraphEdge::ended(0), GraphEdge::ended(1), GraphEdge::ended(2)],
+            vec![
+                GraphEdge::ended(0),
+                GraphEdge::ended(1),
+                GraphEdge::ended(2),
+            ],
         ),
     }
 }
@@ -634,7 +638,8 @@ fn deadlines_blueprint() -> GraphBlueprint {
 #[tokio::test]
 async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
     let mut cfg = HarnessConfig::default();
-    cfg.workflows.push(WorkflowSpecConfig::graph("wf.deadlines"));
+    cfg.workflows
+        .push(WorkflowSpecConfig::graph("wf.deadlines"));
     let mut h = GraphTestHarness::new(cfg).await;
     h.builders
         .register_fn("wf.deadlines", 1, |_| Ok(deadlines_blueprint()));

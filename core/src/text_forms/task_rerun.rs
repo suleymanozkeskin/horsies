@@ -269,9 +269,14 @@ mod tests {
             },
         };
         let encoded_task = task_rerun.to_text().expect("encode task rerun");
-        let decoded_task = OutcomeUnknownTaskRerun::parse(&encoded_task).expect("decode task rerun");
+        let decoded_task =
+            OutcomeUnknownTaskRerun::parse(&encoded_task).expect("decode task rerun");
         assert_eq!(
-            decoded_task.request.once.as_ref().and_then(|o| o.keep_micros),
+            decoded_task
+                .request
+                .once
+                .as_ref()
+                .and_then(|o| o.keep_micros),
             Some(1_500_000)
         );
 

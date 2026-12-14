@@ -481,10 +481,12 @@ fn subsecond_database_durations_keep_their_milliseconds_end_to_end() {
         tcp_user_timeout: Duration::from_millis(250),
         ..v9_database()
     };
-    let inputs =
-        ConnectInputs::parse(&settings, PoolProfile::Producer).expect("500 ms is valid");
+    let inputs = ConnectInputs::parse(&settings, PoolProfile::Producer).expect("500 ms is valid");
     let config = inputs.config();
-    assert_eq!(config.pool_timeout.as_duration(), Duration::from_millis(500));
+    assert_eq!(
+        config.pool_timeout.as_duration(),
+        Duration::from_millis(500)
+    );
     assert_eq!(
         config.pool_recycle,
         crate::manifest::PoolRecycle::after_millis(1_500)

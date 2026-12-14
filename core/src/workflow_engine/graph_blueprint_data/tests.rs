@@ -454,9 +454,11 @@ fn task_and_child_node_deadlines_parse_and_validate() {
         json!({"AFTER_DUE": {"micros": 0}});
     let parsed_zero = parse_graph_blueprint_data(&zero_child.to_string()).expect("parses");
     let problems = validate_graph_blueprint(&parsed_zero).expect_err("zero deadline refused");
-    assert!(problems.contains(&crate::workflow_engine::graph_runtime::GraphValidationProblem::InvalidDeadline {
-        step_seq: 3,
-    }));
+    assert!(problems.contains(
+        &crate::workflow_engine::graph_runtime::GraphValidationProblem::InvalidDeadline {
+            step_seq: 3,
+        }
+    ));
 
     let mut version_child = every_kind();
     version_child["nodes"][0]["body"]["TASK"]["deadline"] = json!(null);

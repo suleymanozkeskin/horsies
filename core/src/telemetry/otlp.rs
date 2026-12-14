@@ -168,7 +168,10 @@ fn attempt_attributes(attempt: &EndedAttempt<'_>) -> Vec<KeyValue> {
             node_index,
             root_workflow_id,
         }) => {
-            attrs.push(KeyValue::new("horsies.workflow.id", workflow_id.to_string()));
+            attrs.push(KeyValue::new(
+                "horsies.workflow.id",
+                workflow_id.to_string(),
+            ));
             attrs.push(KeyValue::new(
                 "horsies.workflow.node_index",
                 i64::from(node_index.as_i32()),
@@ -230,10 +233,7 @@ mod tests {
 
     impl SpanExporter for CapturingExporter {
         async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
-            self.spans
-                .lock()
-                .expect("capturing lock")
-                .extend(batch);
+            self.spans.lock().expect("capturing lock").extend(batch);
             Ok(())
         }
     }
@@ -295,7 +295,8 @@ mod tests {
         );
 
         let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let subscriber = LogSubscriber::new(LogFormat::Json, Level::DEBUG, SharedBuf(Arc::clone(&buf)));
+        let subscriber =
+            LogSubscriber::new(LogFormat::Json, Level::DEBUG, SharedBuf(Arc::clone(&buf)));
         tracing::subscriber::with_default(subscriber, || {
             maker.make(&attempt);
         });
@@ -389,7 +390,12 @@ mod tests {
         let started_at = DateTime::from_timestamp(1_700_000_000, 0).expect("start");
         let ended_at = DateTime::from_timestamp(1_700_000_003, 0).expect("end");
         let carrier = sample_carrier();
-        let attempt = sample_attempt(&carrier, started_at, ended_at, EndedWorkflow::WorkflowNotKnown);
+        let attempt = sample_attempt(
+            &carrier,
+            started_at,
+            ended_at,
+            EndedWorkflow::WorkflowNotKnown,
+        );
         maker.make(&attempt);
         maker.force_flush().expect("force flush over HTTP");
         maker.shutdown().expect("shutdown OTLP provider");

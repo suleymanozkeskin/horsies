@@ -18,9 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
-use crate::broker::schedules::{
-    prepare_schedule_definition, ScheduleDeadline, ScheduleTarget,
-};
+use crate::broker::schedules::{prepare_schedule_definition, ScheduleDeadline, ScheduleTarget};
 use crate::check::CheckProblemCode;
 use crate::core::config::schedule::SchedulePattern;
 use crate::core::defaults::MAX_STEPS_PER_SEGMENT_MAXIMUM;

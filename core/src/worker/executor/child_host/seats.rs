@@ -1209,8 +1209,7 @@ async fn async_seat_run(
     let (end, post) = match (signal.state(), work) {
         (
             SignalState::Fired {
-                cause:
-                    CancelCause::Operator | CancelCause::ClaimLost | CancelCause::WakeUpTimeLimit,
+                cause: CancelCause::Operator | CancelCause::ClaimLost | CancelCause::WakeUpTimeLimit,
             },
             _,
         ) => cancelled_before_body(context, run_ref).await,

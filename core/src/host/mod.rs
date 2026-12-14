@@ -78,6 +78,7 @@ pub use crate::worker::from_manifest::AppCodec;
 
 // The child entries: the program of a worker child checks child mode first
 // and serves the worker with the app's code.
+pub use crate::telemetry::otlp::{OtlpEndedSpanMaker, OtlpTraceError};
 pub use crate::worker::executor::child_host::{
     child_command, child_mode, current_run, run_cancel_signal, run_cancel_state, run_child_host,
     run_fencing_token, spawn_in_run, BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope,
@@ -90,7 +91,6 @@ pub use crate::worker::executor::child_host::{
     RunSignalRefused, RunSpawnRefused, RunWorkflow, WorkStopCause, WorkflowNodeIndex,
     CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
 };
-pub use crate::telemetry::otlp::{OtlpEndedSpanMaker, OtlpTraceError};
 pub use crate::worker::executor::child_host::{
     EndPathEntry, EndPathStep, LoopSpanDefect, NegativeWorkflowNodeIndex,
 };

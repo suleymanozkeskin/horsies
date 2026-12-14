@@ -818,7 +818,8 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
         )
         .await
         .unwrap();
-    let expected_hash = crate::worker::scheduler::config_digest::config_digest(&updated_pattern, "UTC");
+    let expected_hash =
+        crate::worker::scheduler::config_digest::config_digest(&updated_pattern, "UTC");
     assert_ne!(state_row3.get::<_, chrono::DateTime<Utc>>(0), t1);
     assert_eq!(state_row3.get::<_, i32>(1), 7);
     assert_eq!(state_row3.get::<_, i16>(2), 2);
@@ -1192,9 +1193,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     // Attempt to register a code schedule with the data-owned name -> refused and rolled back.
     let mut req_conflict = req1.clone();
-    req_conflict
-        .code_schedules
-        .push(make_sched("data.owned"));
+    req_conflict.code_schedules.push(make_sched("data.owned"));
     let err = register_worker(&mut client, &req_conflict)
         .await
         .unwrap_err();
@@ -3137,8 +3136,11 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let mut req = empty_request("sched-builder-worker");
     req.retention_classes.push(task_rc);
     req.queues.push(uncapped_queue("default", 50));
-    req.tasks
-        .push(queued_task("t.scheduled", "default", ExecutionMode::Isolated));
+    req.tasks.push(queued_task(
+        "t.scheduled",
+        "default",
+        ExecutionMode::Isolated,
+    ));
     req.code_schedules.push(CodeScheduleDeclaration {
         name: "sched.from_v9".to_owned(),
         target: ScheduleTargetSpec::Task {
@@ -3172,8 +3174,7 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let stored_pattern: String = def_row.get(2);
     let stored_tz: String = def_row.get(3);
 
-    let expected_digest =
-        crate::core::history::identity::fingerprint::schedule_task_request_digest(
+    let expected_digest = crate::core::history::identity::fingerprint::schedule_task_request_digest(
         "t.scheduled",
         &plain_input,
         Some(25),
@@ -3181,7 +3182,10 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
         rc_id,
     );
     assert_eq!(stored_digest, expected_digest);
-    assert_eq!(stored_input[0], crate::core::value_codec::CODEC_HEADER_PLAIN);
+    assert_eq!(
+        stored_input[0],
+        crate::core::value_codec::CODEC_HEADER_PLAIN
+    );
     assert_eq!(&stored_input[1..], plain_input.as_slice());
     assert_eq!(
         stored_pattern,
@@ -3204,8 +3208,7 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
         crate::worker::scheduler::calculator::initial_next_fire_at(&pattern, pinned_clock, "UTC")
             .unwrap()
             .unwrap();
-    let expected_hash =
-        crate::worker::scheduler::config_digest::config_digest(&pattern, "UTC");
+    let expected_hash = crate::worker::scheduler::config_digest::config_digest(&pattern, "UTC");
     assert_eq!(stored_next_fire, expected_next_fire);
     assert_eq!(stored_hash, expected_hash.to_vec());
 

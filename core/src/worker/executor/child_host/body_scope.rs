@@ -227,9 +227,9 @@ impl<'a> BodyOutcome<'a> {
     pub(super) fn of_parent_stop(cause: CancelCause) -> BodyOutcome<'a> {
         match cause {
             CancelCause::Deadline => BodyOutcome::TimedOut,
-            CancelCause::Operator
-            | CancelCause::WakeUpTimeLimit
-            | CancelCause::WorkerDraining => BodyOutcome::Cancelled,
+            CancelCause::Operator | CancelCause::WakeUpTimeLimit | CancelCause::WorkerDraining => {
+                BodyOutcome::Cancelled
+            }
             CancelCause::ClaimLost => BodyOutcome::ClaimLost,
         }
     }
