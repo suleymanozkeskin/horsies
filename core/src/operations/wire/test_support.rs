@@ -15,7 +15,8 @@ use serde_json::Value;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::{CallForm, ClientCore, FaultSeam, IdClock, SendsAndStarts, WorkerChoice};
+use crate::client::config::CheckedWorker;
+use crate::client::{CallForm, ClientCore, FaultSeam, IdClock, SendsAndStarts};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::TaskRunId;
@@ -41,7 +42,7 @@ impl WireFixture {
             checked_on(
                 small_config(fx.pool.url()),
                 SendsAndStarts::Allowed,
-                WorkerChoice::NoWorker,
+                CheckedWorker::NoWorker,
             ),
             faults,
             IdClock::Wall,

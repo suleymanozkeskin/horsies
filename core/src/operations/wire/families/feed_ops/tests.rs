@@ -24,6 +24,7 @@ use crate::broker::repeat::{FeedPositionText, WorkerIdText};
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
+use crate::client::config::CheckedWorker;
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
@@ -354,7 +355,7 @@ fn client_on(url: &str) -> ClientCore {
     ClientCore::create(checked_on(
         small_config(url),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ))
 }
 
@@ -471,7 +472,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
     definitions.cluster_settings = cluster;
     ClientCore::create(CheckedClient::for_test(
         ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect),
+        ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
         definitions,
         app_code(),
     ))

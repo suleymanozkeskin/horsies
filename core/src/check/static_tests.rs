@@ -1,6 +1,6 @@
 //! One test for each static rule of the core: a definition that makes the
-//! problem and the clean definition that does not. Config rules run on a
-//! worker manifest.
+//! problem and the clean definition that does not. Config rules run on the
+//! worker manifest that the check builds of the worker settings.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,21 +15,26 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
-    test_durable_body, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
-    ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
-    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL, TEST_DURABLE_SEGMENT_STEPS,
+    test_durable_body, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
+    EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    ScheduleTargetSpec, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    WorkflowVersionBody, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
+    TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::BuiltInCode;
+use crate::client::{
+    ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, QueueCapSettings,
+    QueueSettings, RecycleSettings, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+};
 use crate::client::{ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts};
-use crate::client::{TelemetrySettings, WorkerChoice};
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 use crate::core::task::fn_trait::{
@@ -43,7 +48,6 @@ use crate::host::{
 use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::tests::{full_profile, manifest, named, parsed};
 use crate::worker_manifest::SchedulerChoice;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::durable::DurableBodyResult;
@@ -100,6 +104,46 @@ fn version(name: &str, steps: Vec<WaitTarget>, signals: &[&str]) -> WorkflowVers
         run_hooks: Vec::new(),
         step_definitions: steps,
         signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
+    }
+}
+
+/// The worker of the clean fixture: two isolated child processes and one
+/// shared async child process of 20 seats, a workflow policy, the queues
+/// `high` and `low`, and child processes that start as the host program.
+fn clean_worker() -> WorkerSettings {
+    let launch = ChildLaunchSettings {
+        command: crate::host::ChildCommand {
+            program: "/usr/bin/true".into(),
+            args: Vec::new(),
+        },
+        program: crate::worker_manifest::ChildProgram::Host,
+        preload: PreloadSettings::NoPreload,
+        log_level: crate::worker_manifest::WorkerLogLevel::Info,
+    };
+    let queues = vec![
+        QueueSettings {
+            name: "high".to_owned(),
+            priority: 1,
+            cap: QueueCapSettings::AtMost(3),
+        },
+        QueueSettings {
+            name: "low".to_owned(),
+            priority: 100,
+            cap: QueueCapSettings::Unlimited,
+        },
+    ];
+    WorkerSettings {
+        isolated: IsolatedProcessesSettings::Processes {
+            count: 2,
+            recycle: RecycleSettings::NO_RECYCLE,
+        },
+        shared_async: SharedProcessesSettings::Processes(SharedProcessSettings::of_spec(
+            1,
+            20,
+            Duration::from_secs(15),
+        )),
+        workflows: WorkflowPolicySettings::with_defaults(5),
+        ..WorkerSettings::with_defaults("batch".to_owned(), queues, launch)
     }
 }
 
@@ -228,7 +272,7 @@ struct Fixture {
     body_scans: Vec<DurableBodyScan>,
     family: ClientFamily,
     code: Option<AppCode>,
-    manifest: Value,
+    worker: WorkerSettings,
     database_url: String,
     session_url: Option<String>,
     scheduler: SchedulerChoice,
@@ -248,7 +292,7 @@ impl Fixture {
             body_scans: Vec::new(),
             family: ClientFamily::Python,
             code: None,
-            manifest: manifest(&json!({"batch": full_profile()}), &named("batch")),
+            worker: clean_worker(),
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
             scheduler: SchedulerChoice::NoScheduler,
@@ -271,7 +315,7 @@ impl Fixture {
     /// worker.
     fn checked(self) -> Result<crate::check::CheckedClient, crate::check::InvalidConfig> {
         let code = self.code.unwrap_or_else(|| code_of(&self.defs));
-        let worker = WorkerChoice::Worker(Box::new(parsed(&self.manifest)));
+        let worker = WorkerChoice::Worker(Box::new(self.worker));
         let config = ClientConfigData {
             database: crate::client::DatabaseSettings {
                 session: match self.session_url {
@@ -318,7 +362,10 @@ fn a_client_with_a_worker_parses_its_database_settings_for_the_app_connect() {
     let checked = Fixture::clean()
         .checked()
         .unwrap_or_else(|invalid| panic!("the clean fixture passes: {:?}", invalid.problems));
-    assert!(matches!(checked.config().worker(), WorkerChoice::Worker(_)));
+    assert!(matches!(
+        checked.config().worker(),
+        crate::client::config::CheckedWorker::Worker(_)
+    ));
     assert_eq!(
         checked.config().connect().profile(),
         crate::broker::PoolProfile::Producer
@@ -1005,23 +1052,21 @@ rule_case!(
     }
 );
 
-fn patch(f: &mut Fixture, path: &[&str], value: Value) {
-    let mut at = &mut f.manifest;
-    for step in &path[..path.len() - 1] {
-        at = &mut at[*step];
+/// The workflow policy of the clean worker with `slice` as its time slice.
+fn policy_with_slice(slice: Duration) -> WorkflowPolicySettings {
+    WorkflowPolicySettings::Policy {
+        wake_up_crash_limit: 5,
+        wake_up_time_limit: Duration::from_secs(60),
+        wake_up_time_slice: slice,
+        linger: Duration::from_secs(2),
     }
-    at[path[path.len() - 1]] = value;
 }
 
 rule_case!(
     a_worker_with_workflows_and_no_crash_limit_is_workflow_policy_missing,
     WorkflowPolicyMissing,
     |f| {
-        patch(
-            &mut f,
-            &["recovery", "wake_up_crash_limit"],
-            json!({"kind": "NOT_SET"}),
-        );
+        f.worker.workflows = WorkflowPolicySettings::NoPolicy;
     }
 );
 
@@ -1029,11 +1074,8 @@ rule_case!(
     a_worker_profile_with_no_children_is_worker_has_no_child_processes,
     WorkerHasNoChildProcesses,
     |f| {
-        let mut empty = full_profile();
-        empty["isolated"] = json!({"kind": "NO_CHILDREN"});
-        empty["shared_async"] = json!({"kind": "NO_CHILDREN"});
-        empty["claim"]["per_queue_per_pass"] = json!({"kind": "NO_LIMIT"});
-        patch(&mut f, &["profiles", "batch"], empty);
+        f.worker.isolated = IsolatedProcessesSettings::NoProcesses;
+        f.worker.shared_async = SharedProcessesSettings::NoProcesses;
     }
 );
 
@@ -1041,11 +1083,7 @@ rule_case!(
     a_slice_and_linger_not_below_the_limit_is_wake_up_slice_and_linger_not_below_time_limit,
     WakeUpSliceAndLingerNotBelowTimeLimit,
     |f| {
-        patch(
-            &mut f,
-            &["recovery", "wake_up_time_slice_ms"],
-            json!(58_000),
-        );
+        f.worker.workflows = policy_with_slice(Duration::from_secs(58));
     }
 );
 
@@ -1053,7 +1091,7 @@ rule_case!(
     a_self_stop_not_above_the_beat_is_self_stop_not_above_beat_interval,
     SelfStopNotAboveBeatInterval,
     |f| {
-        patch(&mut f, &["recovery", "beat_interval_ms"], json!(120_000));
+        f.worker.beat_interval = Duration::from_secs(120);
     }
 );
 
@@ -1061,12 +1099,11 @@ rule_case!(
     a_prefetch_buffer_with_a_cluster_cap_is_cluster_cap_with_prefetch,
     ClusterCapWithPrefetch,
     |f| {
-        patch(&mut f, &["claim", "prefetch_buffer"], json!(5));
-        patch(
-            &mut f,
-            &["claim", "cluster_wide_cap"],
-            json!({"kind": "TASKS", "tasks": 10}),
-        );
+        f.worker.prefetch_buffer = 5;
+        f.defs.cluster_settings.cluster_cap = Some(ClusterCapDeclaration {
+            limit: 10,
+            stripes: None,
+        });
     }
 );
 
@@ -1074,34 +1111,23 @@ rule_case!(
     a_queue_declared_twice_is_queue_name_repeated,
     QueueNameRepeated,
     |f| {
-        let queue = json!({"name": "q", "priority": 5, "max_concurrency": {"kind": "NO_LIMIT"}});
-        patch(
-            &mut f,
-            &["claim", "queues"],
-            json!({"kind": "CUSTOM", "queues": [queue.clone(), queue]}),
-        );
+        let queue = QueueSettings {
+            name: "q".to_owned(),
+            priority: 5,
+            cap: QueueCapSettings::Unlimited,
+        };
+        f.worker.queues = vec![queue.clone(), queue];
     }
 );
 
 rule_case!(
-    more_step_connections_than_the_pool_are_database_step_connections_above_pool_size,
-    DatabaseStepConnectionsAbovePoolSize,
+    a_worker_setting_outside_its_bound_is_value_out_of_bound,
+    ValueOutOfBound,
     |f| {
-        patch(
-            &mut f,
-            &[
-                "profiles",
-                "batch",
-                "shared_async",
-                "database_step_connections",
-            ],
-            json!(5),
-        );
-        patch(
-            &mut f,
-            &["profiles", "batch", "shared_async", "pool", "max_size"],
-            json!({"kind": "CONNECTIONS", "connections": 2}),
-        );
+        f.worker.isolated = IsolatedProcessesSettings::Processes {
+            count: 0,
+            recycle: RecycleSettings::NO_RECYCLE,
+        };
     }
 );
 
@@ -1449,11 +1475,7 @@ fn a_slice_and_linger_not_below_the_limit_is_reported_with_no_workflow_in_the_de
     fixture.defs.workflow_versions.clear();
     fixture.defs.workflows.clear();
     fixture.blueprints.clear();
-    patch(
-        &mut fixture,
-        &["recovery", "wake_up_time_slice_ms"],
-        json!(58_000),
-    );
+    fixture.worker.workflows = policy_with_slice(Duration::from_secs(58));
     assert!(fixture
         .problems()
         .contains(&CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit));
@@ -1528,19 +1550,20 @@ fn database_step_task(name: &str) -> TaskDeclaration {
     }
 }
 
-fn custom_queues(queues: &Value) -> Value {
-    json!({"kind": "CUSTOM", "queues": queues})
-}
-
-fn queue_of(name: &str, max_concurrency: &Value) -> Value {
-    json!({"name": name, "priority": 5, "max_concurrency": max_concurrency})
+/// A served queue named `name` with `cap`.
+fn queue_of(name: &str, cap: QueueCapSettings) -> QueueSettings {
+    QueueSettings {
+        name: name.to_owned(),
+        priority: 5,
+        cap,
+    }
 }
 
 rule_case!(
     a_worker_that_lists_no_queue_is_worker_serves_no_queue,
     WorkerServesNoQueue,
     |f| {
-        patch(&mut f, &["claim", "queues"], custom_queues(&json!([])));
+        f.worker.queues = Vec::new();
     }
 );
 
@@ -1548,8 +1571,7 @@ rule_case!(
     a_served_queue_with_an_empty_name_is_name_invalid,
     NameInvalid,
     |f| {
-        let queue = queue_of("", &json!({"kind": "NO_LIMIT"}));
-        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
+        f.worker.queues = vec![queue_of("", QueueCapSettings::Unlimited)];
     }
 );
 
@@ -1558,8 +1580,7 @@ rule_case!(
     NameInvalid,
     |f| {
         let name = "q".repeat(crate::broker::registries::QUEUE_NAME_MAX_BYTES + 1);
-        let queue = queue_of(&name, &json!({"kind": "NO_LIMIT"}));
-        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
+        f.worker.queues = vec![queue_of(&name, QueueCapSettings::Unlimited)];
     }
 );
 
@@ -1567,8 +1588,7 @@ rule_case!(
     a_served_queue_with_a_cap_of_zero_is_value_out_of_bound,
     ValueOutOfBound,
     |f| {
-        let queue = queue_of("capped", &json!({"kind": "TASKS", "tasks": 0}));
-        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
+        f.worker.queues = vec![queue_of("capped", QueueCapSettings::AtMost(0))];
     }
 );
 

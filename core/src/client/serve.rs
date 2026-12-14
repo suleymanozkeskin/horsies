@@ -18,8 +18,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::catalog::InvalidCallCode;
 use crate::client::client_core::raise_defect;
+use crate::client::config::CheckedWorker;
 use crate::client::guards::{check_call_guards, GuardFacts};
-use crate::client::{CallForm, ClientCore, WorkerChoice};
+use crate::client::{CallForm, ClientCore};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
@@ -144,8 +145,8 @@ impl ClientCore {
             raise_defect(call, DefectCause::ClientUsedAfterClose);
         }
         let mut manifest = match self.checked().config().worker() {
-            WorkerChoice::Worker(manifest) => (**manifest).clone(),
-            WorkerChoice::NoWorker => return Err(serve_refusal(worker_config_missing())),
+            CheckedWorker::Worker(manifest) => (**manifest).clone(),
+            CheckedWorker::NoWorker => return Err(serve_refusal(worker_config_missing())),
         };
         if let Some(handlers) = self.take_notice_handlers().filter(|set| !set.is_empty()) {
             manifest.handlers = handlers.manifest();

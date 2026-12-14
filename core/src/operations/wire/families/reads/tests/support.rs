@@ -21,7 +21,8 @@ use crate::broker::published_values::{publish_task_value, PublishTaskValueReques
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::{CallForm, ClientCore, SendsAndStarts, WorkerChoice};
+use crate::client::config::CheckedWorker;
+use crate::client::{CallForm, ClientCore, SendsAndStarts};
 use crate::core::lifecycle::AttemptFence;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::TaskRunId;
@@ -50,7 +51,7 @@ fn client_on(url: &str) -> ClientCore {
     ClientCore::create(checked_on(
         small_config(url),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ))
 }
 

@@ -22,6 +22,7 @@ use crate::broker::pools::open_pools_for_test_url;
 use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
+use crate::client::config::CheckedWorker;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::value_codec::NoValueCodec;
 use crate::core::{PostgresConfig, PostgresConfigError};
@@ -315,7 +316,7 @@ fn checked_inputs_give_back_the_config_the_family_and_the_code() {
     let data = config_data(SendsAndStarts::TurnedOff);
     let connect =
         ConnectInputs::parse(&data.database, PoolProfile::Producer).expect("a plain URL parses");
-    let config = ClientConfig::of_checked(data, connect);
+    let config = ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker);
     let code = AppCode::new(AppCodeParts {
         tasks: crate::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
@@ -330,7 +331,7 @@ fn checked_inputs_give_back_the_config_the_family_and_the_code() {
         checked.config().sends_and_starts(),
         SendsAndStarts::TurnedOff
     );
-    assert!(matches!(checked.config().worker(), WorkerChoice::NoWorker));
+    assert!(matches!(checked.config().worker(), CheckedWorker::NoWorker));
     assert_eq!(
         checked.config().connect().config().database_url,
         "postgresql://u@h/d"
@@ -345,7 +346,7 @@ fn unconnected_client() -> ClientCore {
     ClientCore::create(crate::client::client_core::tests::checked_on(
         crate::client::client_core::tests::small_config("postgresql://u@127.0.0.1:1/none"),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ))
 }
 
@@ -355,7 +356,7 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
         SendTaskRequest, TaskItem, TaskTarget,
     };
     use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
-    use crate::operations::wire::scalars::{Int, UserJson};
+    use crate::operations::wire::scalars::{Int, SmallInt, UserJson};
     SendTaskRequest {
         task: TaskTarget {
             name: crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
@@ -366,7 +367,7 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
         item: TaskItem {
             input: UserJson(b"{}".to_vec()),
             priority: Int(priority),
-            retention: RetentionWire::Days(14),
+            retention: RetentionWire::Days(SmallInt(14)),
             due: DueWire(TaskSendDue::Immediate),
             deadline: None,
             key: None,

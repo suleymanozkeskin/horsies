@@ -21,6 +21,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, empty_definitions, small_config};
+use crate::client::config::CheckedWorker;
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, FaultSeam, IdClock,
     LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
@@ -67,7 +68,7 @@ pub(crate) fn client_with_faults(
     ClientCore::create_with(
         CheckedClient::for_test(
             ClientFamily::Rust,
-            ClientConfig::of_checked(data, connect),
+            ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
             empty_definitions(),
             app_code(),
         ),
