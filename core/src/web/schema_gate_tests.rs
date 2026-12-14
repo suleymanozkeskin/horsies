@@ -14,9 +14,10 @@ use super::{
 };
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::wire::families::sends::test_support::client_on;
+use crate::operations::CallName;
 use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect,
-    RefusalKind, StoredWhat,
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
+    RefusalDetail, RefusalKind, RefusalSubject, SchemaVersionFacts, StoredWhat, SubjectTarget,
 };
 use crate::test_support::TestDatabase;
 
@@ -209,7 +210,11 @@ fn only_the_four_schema_states_of_the_page_come_from_a_refusal() {
             SchemaState::Older,
         ),
     ] {
-        let status = SchemaStatus::of_refusal(&RefusalKind::Deploy(code)).expect("a state");
+        let status = SchemaStatus::of_refusal(&refusal_of(
+            RefusalKind::Deploy(code),
+            SchemaVersionFacts::NotStated,
+        ))
+        .expect("a state");
         assert_eq!(status.state, state, "{code:?}");
         assert_eq!(status.version, None);
     }
@@ -219,8 +224,49 @@ fn only_the_four_schema_states_of_the_page_come_from_a_refusal() {
         RefusalKind::Transient(TransientCode::DatabaseUnreachable),
         RefusalKind::RunNotFound,
     ] {
-        assert!(SchemaStatus::of_refusal(&kind).is_none(), "{kind:?}");
+        let refusal = refusal_of(kind.clone(), SchemaVersionFacts::NotStated);
+        assert!(SchemaStatus::of_refusal(&refusal).is_none(), "{kind:?}");
     }
+}
+
+/// A refusal of `kind` for the gate call, with `versions` in its detail.
+fn refusal_of(kind: RefusalKind, versions: SchemaVersionFacts) -> Refusal {
+    Refusal::new(
+        kind,
+        RefusalSubject {
+            call: CallName::Serve,
+            target: SubjectTarget::NoTarget,
+        },
+        RefusalDetail::with_schema_versions("the connect refused", versions),
+    )
+}
+
+#[test]
+fn a_newer_or_older_schema_reports_the_found_and_the_client_version_as_numbers() {
+    let newer = refusal_of(
+        RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
+        SchemaVersionFacts::Newer {
+            found: 7,
+            client: 3,
+            minimum_compatible: 5,
+        },
+    );
+    let status = SchemaStatus::of_refusal(&newer).expect("a state");
+    assert_eq!(status.state, SchemaState::Newer);
+    assert_eq!(status.version, Some(7));
+    assert_eq!(status.expected_version, 3);
+
+    let older = refusal_of(
+        RefusalKind::Deploy(DeployCode::DatabaseSchemaOlderThanClient),
+        SchemaVersionFacts::Older {
+            found: 1,
+            client: 4,
+        },
+    );
+    let status = SchemaStatus::of_refusal(&older).expect("a state");
+    assert_eq!(status.state, SchemaState::Older);
+    assert_eq!(status.version, Some(1));
+    assert_eq!(status.expected_version, 4);
 }
 
 fn defect_of(cause: DefectCause) -> Box<dyn std::any::Any + Send> {
@@ -281,6 +327,18 @@ fn any_other_defect_and_any_other_panic_unwinds_on() {
     );
 }
 
+/// A row above this build's version, with a minimum above it: no build of
+/// this version works on the database.
+const NEWER_ROW: &str = "INSERT INTO horsies.horsies_migrations \
+    (version, description, installed_on, checksum, execution_time, min_compatible_version) \
+    VALUES (2, 'later', now(), '\\x00'::bytea, 0, 2)";
+
+/// The baseline row moved below the baseline version (the range CHECK that
+/// keeps real rows at 1 or above is dropped first).
+const VERSION_BELOW_THE_BASELINE: &str = "ALTER TABLE horsies.horsies_migrations \
+    DROP CONSTRAINT horsies_migrations_min_compatible_range; \
+    UPDATE horsies.horsies_migrations SET version = version - 1";
+
 async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
     let database = TestDatabase::create().await;
     database
@@ -294,8 +352,7 @@ async fn code_after_ledger_edit(edit: &str) -> (StatusCode, serde_json::Value) {
 
 #[tokio::test]
 async fn a_ledger_above_this_build_answers_409_newer_than_client() {
-    let (status, body) =
-        code_after_ledger_edit("UPDATE horsies.horsies_migrations SET version = version + 1").await;
+    let (status, body) = code_after_ledger_edit(NEWER_ROW).await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "DATABASE_SCHEMA_NEWER_THAN_CLIENT");
@@ -307,8 +364,7 @@ async fn a_ledger_above_this_build_answers_409_newer_than_client() {
 /// its code.
 #[tokio::test]
 async fn a_ledger_version_the_chain_does_not_ship_answers_409_not_own_chain() {
-    let (status, body) =
-        code_after_ledger_edit("UPDATE horsies.horsies_migrations SET version = version - 1").await;
+    let (status, body) = code_after_ledger_edit(VERSION_BELOW_THE_BASELINE).await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["code"], "DATABASE_SCHEMA_NOT_OWN_CHAIN");
@@ -343,16 +399,18 @@ async fn a_database_of_another_client_family_answers_409_other_client_family() {
 
 #[tokio::test]
 async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
-    for (edit, state) in [
+    for (edit, state, found) in [
+        (NEWER_ROW, "NEWER", serde_json::json!(2)),
         (
-            "UPDATE horsies.horsies_migrations SET version = version + 1",
-            "NEWER",
-        ),
-        (
-            "UPDATE horsies.horsies_migrations SET version = version - 1",
+            VERSION_BELOW_THE_BASELINE,
             "LEDGER_EMPTY",
+            serde_json::Value::Null,
         ),
-        ("DELETE FROM horsies.horsies_migrations", "LEDGER_EMPTY"),
+        (
+            "DELETE FROM horsies.horsies_migrations",
+            "LEDGER_EMPTY",
+            serde_json::Value::Null,
+        ),
     ] {
         let database = TestDatabase::create().await;
         database
@@ -366,7 +424,8 @@ async fn the_meta_route_reports_each_schema_state_of_the_page_with_200() {
 
         assert_eq!(status, StatusCode::OK, "{meta}");
         assert_eq!(meta["schema"]["state"], state, "{meta}");
-        assert_eq!(meta["schema"]["version"], serde_json::Value::Null);
+        assert_eq!(meta["schema"]["version"], found, "{meta}");
+        assert_eq!(meta["schema"]["expected_version"], 1, "{meta}");
         assert_eq!(meta["actions"], "DISABLED", "{meta}");
         assert_eq!(meta["actions_disabled_reason"], "SCHEMA_INCOMPATIBLE");
     }
@@ -393,7 +452,7 @@ async fn every_action_route_inherits_the_schema_gate() {
     let database = TestDatabase::create().await;
     database
         .client()
-        .batch_execute("UPDATE horsies.horsies_migrations SET version = version + 1")
+        .batch_execute(NEWER_ROW)
         .await
         .expect("edit the ledger");
     let handler = handler_on(database.url());
