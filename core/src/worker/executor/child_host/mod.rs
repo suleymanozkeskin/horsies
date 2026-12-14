@@ -144,6 +144,7 @@ pub use host_link::{
     HOST_LINK_FRAME_BOUND,
 };
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};
+pub(crate) use run_work::with_inline_step_scope;
 pub use run_work::{
     current_run, end_path_step, enter_end_path, in_end_path, run_cancel_signal, run_cancel_state,
     run_fencing_token, run_task_attempt, spawn_in_run, with_test_blocking_run_scope,

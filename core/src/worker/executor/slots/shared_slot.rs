@@ -596,6 +596,16 @@ async fn serve_step(
         }
         SlotEvent::PoolStopping => {
             generation.service.close_for_pool_stop();
+            let active_runs: Vec<RunRef> = generation.runs.iter().map(|seat| seat.run).collect();
+            for run in active_runs {
+                let _ = generation
+                    .channel
+                    .send(&ParentFrame::CancelRun {
+                        target: CancelTarget::Shared(run),
+                        cause: crate::worker::executor::protocol::CancelRunCause::WorkerDraining,
+                    })
+                    .await;
+            }
             Flow::Continue
         }
         SlotEvent::DrainDeadline => {

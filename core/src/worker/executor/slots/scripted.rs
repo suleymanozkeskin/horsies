@@ -573,7 +573,11 @@ pub(super) fn answer_runs(answers: &[(&ClaimedTask, Vec<ChildFrame>)], runs: usi
 /// As [`answer_runs`], with a shell action for each task in place of its
 /// frames.
 pub(super) fn act_on_runs(actions: &[(&ClaimedTask, String)], runs: usize) -> String {
-    act_on_runs_then(actions, runs, &format!("{}exit 3", read_frame()))
+    let wait_stop = format!(
+        "while true; do {}case $meta in *worker_draining*) ;; *) break;; esac; done; exit 3",
+        read_frame()
+    );
+    act_on_runs_then(actions, runs, &wait_stop)
 }
 
 /// As [`act_on_runs`], then `tail` in place of the wait for the stop frame.

@@ -344,6 +344,8 @@ fn cancel_cause_of(cause: CancelRunCause) -> CancelCause {
         | CancelRunCause::WorkflowStopSteps
         | CancelRunCause::RunCancel => CancelCause::Operator,
         CancelRunCause::ClaimLost => CancelCause::ClaimLost,
+        CancelRunCause::WakeUpTimeLimit => CancelCause::WakeUpTimeLimit,
+        CancelRunCause::WorkerDraining => CancelCause::WorkerDraining,
     }
 }
 
@@ -509,9 +511,13 @@ pub(super) async fn run_isolated(
     }
     let workflow = RunWorkflow::NotInWorkflow;
     match scope.cancel_state() {
-        SignalState::NotFired | SignalState::EndPath => {}
+        SignalState::NotFired
+        | SignalState::EndPath
+        | SignalState::Fired {
+            cause: CancelCause::WorkerDraining,
+        } => {}
         SignalState::Fired {
-            cause: CancelCause::Operator | CancelCause::ClaimLost,
+            cause: CancelCause::Operator | CancelCause::ClaimLost | CancelCause::WakeUpTimeLimit,
         } => {
             scope.close();
             let task_loop = CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop);
@@ -551,11 +557,16 @@ pub(super) async fn run_isolated(
                 )
                 .await;
                 match scope.cancel_state() {
-                    SignalState::NotFired | SignalState::EndPath => {
-                        result_end(&facts.task_name, result)
-                    }
+                    SignalState::NotFired
+                    | SignalState::EndPath
+                    | SignalState::Fired {
+                        cause: CancelCause::WorkerDraining,
+                    } => result_end(&facts.task_name, result),
                     SignalState::Fired {
-                        cause: CancelCause::Operator | CancelCause::ClaimLost,
+                        cause:
+                            CancelCause::Operator
+                            | CancelCause::ClaimLost
+                            | CancelCause::WakeUpTimeLimit,
                     } => {
                         end_cancelled_run(context, task_id, scope, started_at).await;
                         return RunAfter::ServesOn;
@@ -636,11 +647,15 @@ pub(super) async fn isolated_body(
         }
     };
     match scope.cancel_state() {
-        SignalState::NotFired | SignalState::EndPath => {
+        SignalState::NotFired
+        | SignalState::EndPath
+        | SignalState::Fired {
+            cause: CancelCause::WorkerDraining,
+        } => {
             body.close(&BodyOutcome::of_result(&result));
         }
         SignalState::Fired {
-            cause: CancelCause::Operator,
+            cause: CancelCause::Operator | CancelCause::WakeUpTimeLimit,
         } => body.close(&BodyOutcome::Cancelled),
         SignalState::Fired {
             cause: CancelCause::ClaimLost,
@@ -1194,7 +1209,8 @@ async fn async_seat_run(
     let (end, post) = match (signal.state(), work) {
         (
             SignalState::Fired {
-                cause: CancelCause::Operator | CancelCause::ClaimLost,
+                cause:
+                    CancelCause::Operator | CancelCause::ClaimLost | CancelCause::WakeUpTimeLimit,
             },
             _,
         ) => cancelled_before_body(context, run_ref).await,
@@ -1204,11 +1220,25 @@ async fn async_seat_run(
             },
             _,
         ) => unreachable!("{NO_DEADLINE_BEFORE_BODY}"),
-        (SignalState::NotFired | SignalState::EndPath, AsyncSeatWork::Refusal(refusal)) => (
+        (
+            SignalState::NotFired
+            | SignalState::EndPath
+            | SignalState::Fired {
+                cause: CancelCause::WorkerDraining,
+            },
+            AsyncSeatWork::Refusal(refusal),
+        ) => (
             SeatEnd::Finished(refusal_end(&facts.task_name, &refusal)),
             PostBodyCheck::CheckCore,
         ),
-        (SignalState::NotFired | SignalState::EndPath, AsyncSeatWork::Task { timeout, grace }) => {
+        (
+            SignalState::NotFired
+            | SignalState::EndPath
+            | SignalState::Fired {
+                cause: CancelCause::WorkerDraining,
+            },
+            AsyncSeatWork::Task { timeout, grace },
+        ) => {
             let body = SeatBody {
                 run_ref,
                 facts,
@@ -1336,15 +1366,21 @@ async fn async_body(
             joined = &mut handle => {
                 let result = joined_result(&facts.task_name, module, joined);
                 break match scope.cancel_state() {
-                    SignalState::NotFired | SignalState::EndPath => {
+                    SignalState::NotFired
+                    | SignalState::EndPath
+                    | SignalState::Fired {
+                        cause: CancelCause::WorkerDraining,
+                    } => {
                         open.close(&BodyOutcome::of_result(&result));
                         // The scan and the copy of the result run off the runtime
                         // worker: no other run, timer or deadline waits for them.
                         let end = in_end_path(|| result_end(&facts.task_name, result));
                         after_return(context, run_ref, &scope, end, grace, started_at).await
                     }
-                    SignalState::Fired { cause: CancelCause::Operator } => {
-                        // The body returned after the operator cancel: what it
+                    SignalState::Fired {
+                        cause: CancelCause::Operator | CancelCause::WakeUpTimeLimit,
+                    } => {
+                        // The body returned after the operator/wake-up cancel: what it
                         // returned is dropped.
                         open.close(&BodyOutcome::Cancelled);
                         stop_after_cancel(context, run_ref, &scope, grace).await
@@ -1385,9 +1421,11 @@ async fn async_body(
                     }
                 }
             }
-            cause = cancel.fired_cause() => {
-                // Before the deadline branch fires it, only a stop of the parent
-                // (an operator cancel, or a lost claim) fires the signal.
+            cause = cancel.cancelling_cause() => {
+                // Before the deadline branch fires it, only a cancelling stop of the
+                // parent (operator cancel, lost claim, or wake-up time limit) fires
+                // this arm. Advisory WorkerDraining notifies the body without dropping
+                // its return.
                 open.close(&BodyOutcome::of_parent_stop(cause));
                 break stop_after_cancel(context, run_ref, &scope, grace).await;
             }
@@ -1908,6 +1946,10 @@ async fn cancel_thread_run(
         log_ignored_cancel(target);
         return;
     };
+    if matches!(cause, CancelRunCause::WorkerDraining) {
+        let _fired = seat.signal.fire(CancelCause::WorkerDraining);
+        return;
+    }
     match seat.gate.cancel(cause) {
         GateCancel::BodyRunning => {
             let _fired = seat.signal.fire(cancel_cause_of(cause));
@@ -2021,6 +2063,10 @@ const GATE_END_PATH: u8 = 7;
 const GATE_END_PATH_CANCEL_STOPPED: u8 = 8;
 /// The stop of a lost claim stopped the end path.
 const GATE_END_PATH_CLAIM_LOST_STOPPED: u8 = 9;
+/// A wake-up time limit stop came first while the body ran.
+const GATE_WAKE_UP_TIME_LIMIT_FIRED: u8 = 10;
+/// A wake-up time limit stop stopped the end path.
+const GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED: u8 = 11;
 
 /// Which came first for a thread run whose body ran: its return, its
 /// deadline, or a stop of the parent (an operator cancel, or a lost claim).
@@ -2134,6 +2180,12 @@ impl RunGate {
             | CancelRunCause::WorkflowStopSteps
             | CancelRunCause::RunCancel => (GATE_CANCEL_FIRED, GATE_END_PATH_CANCEL_STOPPED),
             CancelRunCause::ClaimLost => (GATE_CLAIM_LOST_FIRED, GATE_END_PATH_CLAIM_LOST_STOPPED),
+            CancelRunCause::WakeUpTimeLimit => (
+                GATE_WAKE_UP_TIME_LIMIT_FIRED,
+                GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED,
+            ),
+            // WorkerDraining is advisory and handled before entering RunGate::cancel.
+            CancelRunCause::WorkerDraining => return GateCancel::RunEnded,
         };
         let changed =
             self.0
@@ -2178,6 +2230,11 @@ impl RunGate {
                     cause: CancelCause::ClaimLost,
                 }
             }
+            Err(GATE_WAKE_UP_TIME_LIMIT_FIRED | GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED) => {
+                EndPathEntry::AlreadyStopped {
+                    cause: CancelCause::WakeUpTimeLimit,
+                }
+            }
             Err(other) => unreachable!("a thread run entered its end path in state {other}"),
         }
     }
@@ -2204,6 +2261,12 @@ impl RunGate {
             },
             Err(GATE_END_PATH_CLAIM_LOST_STOPPED) => GateEnd::EndPathStopped {
                 cause: CancelRunCause::ClaimLost,
+            },
+            Err(GATE_WAKE_UP_TIME_LIMIT_FIRED) => GateEnd::CancelFired {
+                cause: CancelRunCause::WakeUpTimeLimit,
+            },
+            Err(GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED) => GateEnd::EndPathStopped {
+                cause: CancelRunCause::WakeUpTimeLimit,
             },
             Err(other) => unreachable!("the body of a thread run returned in state {other}"),
         }

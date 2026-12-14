@@ -412,7 +412,16 @@ where
             BodyRunOutcome::WakeUpTimeLimitHit
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
-            let fut = body(
+            let inline_signal = crate::worker::executor::child_host::RunCancelSignal::new();
+            let attempt_number = crate::events::AttemptNumber::try_from(
+                u32::try_from(attempt).unwrap_or(1),
+            )
+            .unwrap_or(crate::events::AttemptNumber::SMALLEST);
+            let max_retries = crate::events::MaxRetries::try_from(
+                u32::try_from(max_attempts.saturating_sub(1)).unwrap_or(0),
+            )
+            .unwrap_or(crate::events::MaxRetries::SMALLEST);
+            let raw_fut = body(
                 InlineAttemptFacts {
                     worker_id: req.worker_id,
                     claim_generation: req.claim_generation,
@@ -420,6 +429,13 @@ where
                     step_task_run_id: task_run_id,
                 },
                 req.plain_input.clone(),
+            );
+            let fut = crate::worker::executor::child_host::with_inline_step_scope(
+                task_run_id,
+                attempt_number,
+                max_retries,
+                inline_signal.clone(),
+                raw_fut,
             );
             tokio::pin!(fut);
 
@@ -431,19 +447,44 @@ where
                 tokio::pin!(step_sleep);
                 tokio::select! {
                     biased;
-                    () = cancel.cancelled() => BodyRunOutcome::WakeUpTimeLimitHit,
-                    () = &mut wake_sleep => BodyRunOutcome::WakeUpTimeLimitHit,
+                    () = cancel.cancelled() => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
+                        );
+                        BodyRunOutcome::WakeUpTimeLimitHit
+                    }
+                    () = &mut wake_sleep => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
+                        );
+                        BodyRunOutcome::WakeUpTimeLimitHit
+                    }
                     res = &mut fut => match res {
                         Ok(out) => BodyRunOutcome::Ok(out),
                         Err(err) => BodyRunOutcome::Err(err),
                     },
-                    () = &mut step_sleep => BodyRunOutcome::StepTimedOut,
+                    () = &mut step_sleep => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::Deadline,
+                        );
+                        BodyRunOutcome::StepTimedOut
+                    }
                 }
             } else {
                 tokio::select! {
                     biased;
-                    () = cancel.cancelled() => BodyRunOutcome::WakeUpTimeLimitHit,
-                    () = &mut wake_sleep => BodyRunOutcome::WakeUpTimeLimitHit,
+                    () = cancel.cancelled() => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
+                        );
+                        BodyRunOutcome::WakeUpTimeLimitHit
+                    }
+                    () = &mut wake_sleep => {
+                        let _ = inline_signal.fire(
+                            crate::worker::executor::child_host::CancelCause::WakeUpTimeLimit,
+                        );
+                        BodyRunOutcome::WakeUpTimeLimitHit
+                    }
                     res = &mut fut => match res {
                         Ok(out) => BodyRunOutcome::Ok(out),
                         Err(err) => BodyRunOutcome::Err(err),
