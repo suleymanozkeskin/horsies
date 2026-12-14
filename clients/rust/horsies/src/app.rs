@@ -722,6 +722,18 @@ pub trait RunRef: sealed::Sealed {
     /// `Client::state` for this kind of run.
     #[doc(hidden)]
     fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<Self::State, ReadRefusal>>;
+    /// `Client::input` for this kind of run.
+    #[doc(hidden)]
+    fn input_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<Self::Input, ValueReadError>>;
+    /// `Client::published` for this kind of run.
+    #[doc(hidden)]
+    fn published_of_run<'a, V: Value>(&'a self, client: &'a Client, value: PublishedValue<V>) -> BoxedCall<'a, Result<Option<V>, ValueReadError>>;
+    /// The id of the run, of either kind.
+    #[doc(hidden)]
+    fn run_id(&self) -> RunId;
+    /// `Client::cancel` for this kind of run.
+    #[doc(hidden)]
+    fn cancel_run<'a>(&'a self, client: &'a Client, how: Self::CancelHow, reason: &'a str) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, Self::CancelRefusal>>>;
 }
 
 /// A call of a client that has not run yet.
@@ -751,6 +763,16 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<TaskRunState, ReadRefusal>> {
         Box::pin(crate::calls::state_task(client, self))
     }
+    fn input_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<In, ValueReadError>> {
+        Box::pin(crate::calls_reads::input_task(client, self))
+    }
+    fn published_of_run<'a, V: Value>(&'a self, client: &'a Client, value: PublishedValue<V>) -> BoxedCall<'a, Result<Option<V>, ValueReadError>> {
+        Box::pin(crate::calls_reads::published_task(client, self, value))
+    }
+    fn run_id(&self) -> RunId { RunId::Task(self.id().clone()) }
+    fn cancel_run<'a>(&'a self, client: &'a Client, how: CancelScope, reason: &'a str) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, TaskCancelRefusal>>> {
+        Box::pin(crate::calls_commands::cancel_task(client, self, how, reason))
+    }
 }
 
 impl<In, T, E> sealed::Sealed for WorkflowRunRef<In, T, E> {}
@@ -771,10 +793,20 @@ impl<In, T, E> RunRef for WorkflowRunRef<In, T, E> {
     type TransactionRerun = Started<WorkflowRunRef<In, T, E>>;
     type TransactionRerunError = WorkflowTransactionRerunError;
     fn wait_run<'a>(&'a self, client: &'a Client, max_wait: Duration) -> BoxedCall<'a, Result<T, WorkflowWaitError<E>>> {
-        Box::pin(crate::calls::wait_workflow(client, self, max_wait))
+        Box::pin(crate::calls_workflow::wait_workflow(client, self, max_wait))
     }
     fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<WorkflowRunState, ReadRefusal>> {
-        Box::pin(crate::calls::state_workflow(client, self))
+        Box::pin(crate::calls_workflow::state_workflow(client, self))
+    }
+    fn input_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<In, ValueReadError>> {
+        Box::pin(crate::calls_reads::input_workflow(client, self))
+    }
+    fn published_of_run<'a, V: Value>(&'a self, client: &'a Client, value: PublishedValue<V>) -> BoxedCall<'a, Result<Option<V>, ValueReadError>> {
+        Box::pin(crate::calls_reads::published_workflow(client, self, value))
+    }
+    fn run_id(&self) -> RunId { RunId::Workflow(self.id().clone()) }
+    fn cancel_run<'a>(&'a self, client: &'a Client, how: RunningSteps, reason: &'a str) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>>> {
+        Box::pin(crate::calls_commands::cancel_workflow(client, self, how, reason))
     }
 }
 
@@ -1425,8 +1457,10 @@ pub struct BatchItem<C> {
 }
 
 impl<C> BatchItem<C> {
-    pub fn new(call: C) -> BatchItem<C> { todo!() }
-    pub fn keyed(call: C, key: Once) -> BatchItem<C> { todo!() }
+    pub fn new(call: C) -> BatchItem<C> { BatchItem { call, key: None } }
+    pub fn keyed(call: C, key: Once) -> BatchItem<C> { BatchItem { call, key: Some(key) } }
+    pub(crate) fn call(&self) -> &C { &self.call }
+    pub(crate) fn key(&self) -> Option<&Once> { self.key.as_ref() }
 }
 
 /// A task batch in a horsies-database caller transaction: written inline (no keyed item), or deferred (any keyed item).
@@ -1494,40 +1528,50 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
 /// A filter of `ops().list_runs`: one named list, narrowed by its optional builders.
 #[derive(Debug, Clone)]
 pub struct RunFilter {
-    list: u8,
+    pub(crate) list: crate::registry::ListKind,
+    pub(crate) name: Option<String>,
+    pub(crate) definition: Option<(&'static str, Option<u16>)>,
+    pub(crate) task_state: Option<TaskRunStateCode>,
+    pub(crate) workflow_state: Option<WorkflowRunStateCode>,
+    pub(crate) end: Option<RunEndKind>,
+    pub(crate) reasons: Vec<QuarantineReason>,
+    pub(crate) before: Option<DateTime<Utc>>,
 }
 
 impl RunFilter {
+    fn of(list: crate::registry::ListKind) -> RunFilter {
+        RunFilter { list, name: None, definition: None, task_state: None, workflow_state: None, end: None, reasons: Vec::new(), before: None }
+    }
     /// Open and non-completed task runs (completed task runs are not indexed for listing; read them from the feed).
     /// Accepts `definition`, `name`, `task_state` (open states), `end` (non-completed ends), and `before`.
-    pub fn task_runs() -> RunFilter { todo!() }
+    pub fn task_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::TaskRuns) }
     /// Workflow runs. Accepts `definition`, `name`, `workflow_state`, `end`, and `before`.
-    pub fn workflow_runs() -> RunFilter { todo!() }
+    pub fn workflow_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::WorkflowRuns) }
     /// Quarantined workflow runs across all versions. Accepts `definition`, `name`, `reasons`, and `before`.
-    pub fn quarantined() -> RunFilter { todo!() }
+    pub fn quarantined() -> RunFilter { RunFilter::of(crate::registry::ListKind::Quarantined) }
     /// Non-completed, non-step task runs. Accepts `definition`, `name`, `end` (non-completed), and `before`.
-    pub fn not_completed_task_runs() -> RunFilter { todo!() }
+    pub fn not_completed_task_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::NotCompletedTaskRuns) }
     /// Non-completed workflow runs. Accepts `definition`, `name`, `end` (non-completed), and `before`.
-    pub fn not_completed_workflow_runs() -> RunFilter { todo!() }
+    pub fn not_completed_workflow_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::NotCompletedWorkflowRuns) }
     /// Claimed and running task runs (bounded scan of at most 10,000 open entries per page; check `RunPage::scan_limit_reached` and continue while `next_page` is `Some`).
-    pub fn live_task_runs() -> RunFilter { todo!() }
-    pub fn children_of<In, T, E>(run: &WorkflowRunRef<In, T, E>) -> RunFilter { todo!() }
-    pub fn steps_of<In, T, E>(run: &WorkflowRunRef<In, T, E>) -> RunFilter { todo!() }
-    pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter { todo!() }
+    pub fn live_task_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::LiveTaskRuns) }
+    pub fn children_of<In, T, E>(run: &WorkflowRunRef<In, T, E>) -> RunFilter { RunFilter::of(crate::registry::ListKind::ChildrenOf(run.id().clone())) }
+    pub fn steps_of<In, T, E>(run: &WorkflowRunRef<In, T, E>) -> RunFilter { RunFilter::of(crate::registry::ListKind::StepsOf(run.id().clone())) }
+    pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter { RunFilter::of(crate::registry::ListKind::RerunsOf(run.run_id())) }
     /// Only runs of this exact definition (for workflows, this version only).
-    pub fn definition<R>(self, definition: DefinitionRef<R>) -> RunFilter { todo!() }
+    pub fn definition<R>(mut self, definition: DefinitionRef<R>) -> RunFilter { self.definition = Some((definition.name(), definition.version())); self }
     /// Only runs of this registered task or workflow name (across all versions for workflows; refuses `InvalidCall(NameInvalid)` on bad text).
-    pub fn name(self, name: &str) -> RunFilter { todo!() }
+    pub fn name(mut self, name: &str) -> RunFilter { self.name = Some(name.to_owned()); self }
     /// Applies to `task_runs` (open states only).
-    pub fn task_state(self, state: TaskRunStateCode) -> RunFilter { todo!() }
+    pub fn task_state(mut self, state: TaskRunStateCode) -> RunFilter { self.task_state = Some(state); self }
     /// Applies to `workflow_runs`.
-    pub fn workflow_state(self, state: WorkflowRunStateCode) -> RunFilter { todo!() }
+    pub fn workflow_state(mut self, state: WorkflowRunStateCode) -> RunFilter { self.workflow_state = Some(state); self }
     /// Applies to `workflow_runs`, `not_completed_workflow_runs`, `task_runs` (non-completed ends only), and `not_completed_task_runs`.
-    pub fn end(self, end: RunEndKind) -> RunFilter { todo!() }
+    pub fn end(mut self, end: RunEndKind) -> RunFilter { self.end = Some(end); self }
     /// Applies to `quarantined`.
-    pub fn reasons(self, reasons: &[QuarantineReason]) -> RunFilter { todo!() }
+    pub fn reasons(mut self, reasons: &[QuarantineReason]) -> RunFilter { self.reasons = reasons.to_vec(); self }
     /// Only runs whose ordered timestamp is before `at` (a stable cutoff for pagination loops).
-    pub fn before(self, at: DateTime<Utc>) -> RunFilter { todo!() }
+    pub fn before(mut self, at: DateTime<Utc>) -> RunFilter { self.before = Some(at); self }
 }
 
 #[derive(Debug, Clone)]
@@ -1545,15 +1589,15 @@ pub struct Schedules {
 
 impl Schedules {
     /// Creates a runtime-managed schedule. `catch_up`: >= 1. `deadline_after` (> 0, no maximum) and `priority` (1 to 100) apply to task targets only.
-    pub async fn create(&self, name: &str, target: impl ScheduleTarget, pattern: SchedulePattern, timezone: Tz, catch_up: u32, retention: Retention, deadline_after: Option<Duration>, priority: Option<u8>, reason: &str) -> Result<ScheduleCreated, ScheduleCreateError> { todo!() }
+    pub async fn create(&self, name: &str, target: impl ScheduleTarget, pattern: SchedulePattern, timezone: Tz, catch_up: u32, retention: Retention, deadline_after: Option<Duration>, priority: Option<u8>, reason: &str) -> Result<ScheduleCreated, ScheduleCreateError> { crate::calls_schedules::create(&self.shared.link, name, target, pattern, timezone, catch_up, retention, deadline_after, priority, reason).await }
     /// Updates a runtime-managed schedule (`ScheduleOwner::Data`).
-    pub async fn change(&self, name: &str, target: impl ScheduleTarget, pattern: SchedulePattern, timezone: Tz, catch_up: u32, retention: Retention, deadline_after: Option<Duration>, priority: Option<u8>, reason: &str) -> Result<CommandApplied, ScheduleChangeError> { todo!() }
-    pub async fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, ScheduleChangeError> { todo!() }
-    pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> { todo!() }
-    pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> { todo!() }
+    pub async fn change(&self, name: &str, target: impl ScheduleTarget, pattern: SchedulePattern, timezone: Tz, catch_up: u32, retention: Retention, deadline_after: Option<Duration>, priority: Option<u8>, reason: &str) -> Result<CommandApplied, ScheduleChangeError> { crate::calls_schedules::change(&self.shared.link, name, target, pattern, timezone, catch_up, retention, deadline_after, priority, reason).await }
+    pub async fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, ScheduleChangeError> { crate::calls_schedules::remove(&self.shared.link, name, reason).await }
+    pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> { crate::calls_schedules::pause(&self.shared.link, name, reason).await }
+    pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> { crate::calls_schedules::resume(&self.shared.link, name, reason).await }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run (`already_fired: true` if already fired).
-    pub async fn fire(&self, name: &str, fire_time: DateTime<Utc>, reason: &str) -> Result<FiredRun, ScheduleFireError> { todo!() }
-    pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadError> { todo!() }
+    pub async fn fire(&self, name: &str, fire_time: DateTime<Utc>, reason: &str) -> Result<FiredRun, ScheduleFireError> { crate::calls_schedules::fire(&self.shared.link, name, fire_time, reason).await }
+    pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadError> { crate::calls_schedules::state(&self.shared.link, name).await }
     /// Fire history of a schedule, optionally bounded to `[from, to]`.
     pub async fn fires(&self, name: &str, from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>, page: PageRequest) -> Result<Page<Fire>, ScheduleReadError> { todo!() }
 }
@@ -1565,9 +1609,9 @@ pub struct Queues {
 }
 
 impl Queues {
-    pub async fn state(&self, name: &str) -> Result<QueueState, InfrastructureRefusal> { todo!() }
-    pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> { todo!() }
-    pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> { todo!() }
+    pub async fn state(&self, name: &str) -> Result<QueueState, InfrastructureRefusal> { crate::calls_commands::queue_state(&self.shared.link, name).await }
+    pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> { crate::calls_commands::queue_pause(&self.shared.link, name, reason).await }
+    pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> { crate::calls_commands::queue_resume(&self.shared.link, name, reason).await }
 }
 
 /// Which key of a run limit to query in `limits().list_runs`.
@@ -1592,13 +1636,13 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub async fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> Result<MaxOpenChanged, OperatorCommandError<MaxOpenChanged>> { todo!() }
-    pub async fn state(&self, name: &str) -> Result<RunLimitState, InfrastructureRefusal> { todo!() }
+    pub async fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> Result<MaxOpenChanged, OperatorCommandError<MaxOpenChanged>> { crate::calls_commands::limit_set_max_open(&self.shared.link, name, max_open, reason).await }
+    pub async fn state(&self, name: &str) -> Result<RunLimitState, InfrastructureRefusal> { crate::calls_commands::limit_state(&self.shared.link, name).await }
     /// Runs holding or waiting for places of `name`, filtered by `key` and optional `role` (`HoldsPlace` / `WaitsForPlace`).
     /// Refuses `InvalidCall` (field `key`) with `RunLimitHasNoKeyField` for `Text` or `Int` on a limit that is not keyed
     /// by an input field, and with `RunLimitNotKeyedByCreatingRun` for `CreatingRun` or `CreatedByNoRun` on a limit that
     /// is not keyed by the creating run.
-    pub async fn list_runs(&self, name: &str, key: LimitKey<'_>, role: Option<LimitRole>, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> { todo!() }
+    pub async fn list_runs(&self, name: &str, key: LimitKey<'_>, role: Option<LimitRole>, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> { crate::calls_commands::limit_list_runs(&self.shared.link, name, key, role, page).await }
 }
 
 /// The event feed: every run event in transaction order, for registered readers.
@@ -1678,7 +1722,7 @@ pub struct ReplayReport {
 
 impl ReplayReport {
     /// `not_tested` is 0, and `groups` and `could_not_test` are empty.
-    pub fn clean(&self) -> bool { todo!() }
+    pub fn clean(&self) -> bool { self.not_tested == 0 && self.groups.is_empty() && self.could_not_test.is_empty() }
 }
 
 /// Operator, monitoring and deploy calls.
@@ -1688,14 +1732,14 @@ pub struct Ops {
 }
 
 impl Ops {
-    pub async fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> { todo!() }
+    pub async fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> { crate::calls_ops::list_runs(&self.shared.link, filter, page).await }
     /// Cluster health checks and live worker snapshots (bounded by registered workers and checks).
     pub async fn health(&self) -> Result<HealthReport, ServiceRefusal> { todo!() }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub async fn drain_worker(&self, worker: &WorkerId, reason: &str) -> Result<CommandApplied, DrainError> { todo!() }
+    pub async fn drain_worker(&self, worker: &WorkerId, reason: &str) -> Result<CommandApplied, DrainError> { crate::calls_ops::drain_worker(&self.shared.link, worker, reason).await }
     /// Registered metadata for workflow `name` (all versions when `version` is `None`, or one specific version).
-    pub async fn registered_workflow(&self, name: &str, version: Option<u16>) -> Result<RegisteredWorkflow, InfrastructureRefusal> { todo!() }
-    pub async fn database_time(&self) -> Result<DateTime<Utc>, ServiceRefusal> { todo!() }
+    pub async fn registered_workflow(&self, name: &str, version: Option<u16>) -> Result<RegisteredWorkflow, InfrastructureRefusal> { crate::calls_ops::registered_workflow(&self.shared.link, name, version).await }
+    pub async fn database_time(&self) -> Result<DateTime<Utc>, ServiceRefusal> { crate::calls_ops::database_time(&self.shared.link).await }
     /// The checks of `horsies check --live`: this build against the live database.
     pub async fn check_live(&self) -> Result<LiveCheck, ServiceRefusal> { todo!() }
     /// Runs this build's durable function code against the records of its live runs, with no side effect. `max_runs`: 1 to 1,000,000.
@@ -1751,11 +1795,16 @@ impl Client {
     /// Checks the configuration and the definitions, with no I/O. It parses the database settings and reads no file
     /// (`DatabaseConnectionSettingsUnreadable` shows at the first connect).
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
+        Client::create_in_form(definitions, config, horsies_core::client::CallForm::Async)
+    }
+
+    /// The client of `definitions` and `config`, whose calls have the form `form`.
+    pub(crate) fn create_in_form(definitions: Definitions, config: Config, form: horsies_core::client::CallForm) -> Result<Client, InvalidConfig> {
         let cluster = config.worker.as_ref().map(|worker| worker.cluster.clone()).unwrap_or_default();
         crate::child::enter_child_mode(definitions.registry(), &cluster);
         let checked = crate::checks::check_config(definitions.registry(), &config)?;
         let core = std::sync::Arc::new(horsies_core::client::ClientCore::create(checked));
-        let link = crate::link::Link::new(core, horsies_core::client::CallForm::Async);
+        let link = crate::link::Link::new(core, form);
         Ok(Client::over(link, std::sync::Arc::new(definitions.into_registry())))
     }
 
@@ -1793,7 +1842,7 @@ impl Client {
     /// Starts one workflow run guarded by an idempotency key.
     pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>, key: Once) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>> { todo!() }
     /// Sends a batch of 1 to 1,000 task runs atomically.
-    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(&self, items: Vec<BatchItem<TaskCall<In, T, E>>>) -> Result<BatchSent<Sent<TaskRunRef<In, T, E>>>, BatchError<BatchSent<Sent<TaskRunRef<In, T, E>>>>> { todo!() }
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(&self, items: Vec<BatchItem<TaskCall<In, T, E>>>) -> Result<BatchSent<Sent<TaskRunRef<In, T, E>>>, BatchError<BatchSent<Sent<TaskRunRef<In, T, E>>>>> { crate::calls::send_batch(self, items).await }
     /// Starts a batch of 1 to 1,000 workflow runs atomically.
     pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(&self, items: Vec<BatchItem<WorkflowCall<In, T, E>>>) -> Result<BatchSent<Started<WorkflowRunRef<In, T, E>>>, BatchError<BatchSent<Started<WorkflowRunRef<In, T, E>>>>> { todo!() }
     /// Sends a signal to an open workflow run.
@@ -1806,7 +1855,7 @@ impl Client {
     pub async fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> Result<R::Rerun, R::RerunError> { todo!() }
     pub async fn rerun_keyed<R: RunRef>(&self, source: &R, key: Once, reason: &str) -> Result<R::Rerun, R::KeyedRerunError> { todo!() }
     /// Repairs a lost reply: finds the record of the first call, or applies the exact request now.
-    pub async fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> { todo!() }
+    pub async fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> { crate::calls::repeat(self, lost).await }
     /// The run that an idempotency key of `definition` names now (`None`: no key row: never used, or expired).
     pub async fn run_for_key<R>(&self, definition: DefinitionRef<R>, key: &str) -> Result<Option<KeyedRun<R>>, InfrastructureRefusal> { todo!() }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
@@ -1837,9 +1886,9 @@ impl Client {
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> {
         run.state_of_run(self).await
     }
-    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadError> { todo!() }
+    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadError> { run.input_of_run(self).await }
     /// The latest value that the run published under this name (`None`: none yet).
-    pub async fn published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError> { todo!() }
+    pub async fn published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError> { run.published_of_run(self, value).await }
     /// Attempts of a task run, in attempt order (1 to 32,767 attempts).
     pub async fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadRefusal> { todo!() }
     pub async fn steps<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, page: PageRequest) -> Result<Page<StepFacts>, StepsReadError> { todo!() }
@@ -1854,17 +1903,17 @@ impl Client {
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a workflow run that is
     /// quarantined while ending lifts the quarantine and keeps the run's intended end
     /// (`StateChangeCause::QuarantineLiftedByOperatorCancel`).
-    pub async fn cancel<R: RunRef>(&self, run: &R, how: R::CancelHow, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, R::CancelRefusal>> { todo!() }
-    pub async fn pause<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { todo!() }
-    pub async fn resume<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { todo!() }
+    pub async fn cancel<R: RunRef>(&self, run: &R, how: R::CancelHow, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, R::CancelRefusal>> { run.cancel_run(self, how, reason).await }
+    pub async fn pause<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { crate::calls_commands::pause_workflow(self, run, reason).await }
+    pub async fn resume<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { crate::calls_commands::resume_workflow(self, run, reason).await }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
-    pub async fn unblock<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, quarantine: &QuarantineId, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, UnblockRefusal>> { todo!() }
+    pub async fn unblock<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, quarantine: &QuarantineId, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, UnblockRefusal>> { crate::calls_commands::unblock_workflow(self, run, quarantine, reason).await }
     /// Ends the workflow run as `Failed` (`FailedByOperator`) and cancels open steps; `running_steps` controls running steps.
-    pub async fn fail<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, running_steps: RunningSteps, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { todo!() }
+    pub async fn fail<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, running_steps: RunningSteps, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { crate::calls_commands::fail_workflow(self, run, running_steps, reason).await }
     /// Asks a durable function run to end (`window`: > 0, no maximum): its code decides; after `window` it ends cancelled. Graph runs refuse it.
-    pub async fn request_end<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, window: Duration, reason: &str) -> Result<EndRequestRecorded, CommandError<EndRequestRecorded, RequestEndRefusal>> { todo!() }
+    pub async fn request_end<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, window: Duration, reason: &str) -> Result<EndRequestRecorded, CommandError<EndRequestRecorded, RequestEndRefusal>> { crate::calls_commands::request_end(self, run, window, reason).await }
     /// Moves an open durable function run to `version` (checked by replay); a refused move leaves the run unchanged, and existing refs stay valid for the same run id.
-    pub async fn move_to_version<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, version: u16, reason: &str) -> Result<VersionMoveRecorded, CommandError<VersionMoveRecorded, VersionMoveRefusal>> { todo!() }
+    pub async fn move_to_version<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, version: u16, reason: &str) -> Result<VersionMoveRecorded, CommandError<VersionMoveRecorded, VersionMoveRefusal>> { crate::calls_commands::move_to_version(self, run, version, reason).await }
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or drain
     /// request. Refuses `InvalidCall(WorkerConfigMissing)` when no worker is configured. A start that the deployment
     /// cannot give is a `DeployError` whose code names the cause (the codes of the registry, the served queues, the

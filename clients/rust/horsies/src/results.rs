@@ -976,26 +976,38 @@ pub struct CallerTransactionFailed {
 
 /// The reply was lost after the commit may have happened. Repair it with `repeat(lost)`, never with a new call. `S` is
 /// the success value of the repair. `to_text()` stores it as private data (it holds the request's input).
-#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct OutcomeUnknown<S> {
     /// Pre-assigned ids of runs the lost call may have created (empty for commands and signals).
     pub new_runs: Vec<RunId>,
     pub subject: RefusalSubject,
     pub detail: String,
-    repair: PhantomData<fn() -> S>,
+    /// How the answer of the repeat becomes `S`; absent only on a lost call read from its text as no typed call.
+    pub(crate) repair: Option<crate::repair::Repair<S>>,
     pub(crate) lost_text: String,
+}
+
+impl<S> Clone for OutcomeUnknown<S> {
+    fn clone(&self) -> Self {
+        OutcomeUnknown { new_runs: self.new_runs.clone(), subject: self.subject.clone(), detail: self.detail.clone(), repair: self.repair.clone(), lost_text: self.lost_text.clone() }
+    }
+}
+
+impl<S> std::fmt::Debug for OutcomeUnknown<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutcomeUnknown").field("new_runs", &self.new_runs).field("subject", &self.subject).field("detail", &self.detail).finish_non_exhaustive()
+    }
 }
 
 impl<S> OutcomeUnknown<S> {
     /// The refusal of a lost call: the runs it may have created and the text that repairs it.
     pub(crate) fn of_lost_call(new_runs: Vec<RunId>, subject: RefusalSubject, detail: String, lost_text: String) -> OutcomeUnknown<S> {
-        OutcomeUnknown { new_runs, subject, detail, repair: PhantomData, lost_text }
+        OutcomeUnknown { new_runs, subject, detail, repair: None, lost_text }
     }
 
-    /// The same lost call, repaired as another success type.
-    pub(crate) fn retyped<T>(self) -> OutcomeUnknown<T> {
-        OutcomeUnknown { new_runs: self.new_runs, subject: self.subject, detail: self.detail, repair: PhantomData, lost_text: self.lost_text }
+    /// The same lost call with the repair of the call that answered it.
+    pub(crate) fn repairable_by<T>(self, repair: Option<crate::repair::Repair<T>>) -> OutcomeUnknown<T> {
+        OutcomeUnknown { new_runs: self.new_runs, subject: self.subject, detail: self.detail, repair, lost_text: self.lost_text }
     }
 
     pub const CODE: RefusalCode = RefusalCode::OutcomeUnknown;
@@ -1006,7 +1018,9 @@ impl<S> OutcomeUnknown<S> {
 impl OutcomeUnknown<EncodedValue> {
     /// Reads any stored lost reply (a signal, a command), its answer left encoded. `Task`/`BlockingTask::parse_lost_send`
     /// and `DurableFunction`/`BlockingDurableFunction`/`Graph::parse_lost_start` read typed sends or starts.
-    pub fn parse(text: &str) -> Result<OutcomeUnknown<EncodedValue>, InvalidCall> { todo!() }
+    pub fn parse(text: &str) -> Result<OutcomeUnknown<EncodedValue>, InvalidCall> {
+        todo!("the core gives no accessor for the runs that a stored lost call may have created (RepeatedCall)")
+    }
 }
 
 impl<S> Refusal for OutcomeUnknown<S> {
@@ -1140,10 +1154,10 @@ macro_rules! refusal_enum {
                 write!(f, "{}: {}", $crate::results::Refusal::code(self).as_text(), $crate::results::Refusal::detail(self))
             }
         }
-        impl$(<$($param $(: $bound + $crate::refusal_map::FromAnyRefusal)?),*>)? $crate::refusal_map::FromAnyRefusal for $name$(<$($param),*>)? {
-            fn from_any(any: $crate::refusal_map::AnyRefusal) -> Result<Self, $crate::refusal_map::AnyRefusal> {
+        impl$(<$($param: 'static $(+ $bound + $crate::refusal_map::FromAnyRefusal)?),*>)? $crate::refusal_map::FromAnyRefusal for $name$(<$($param),*>)? {
+            fn from_any(any: $crate::refusal_map::AnyRefusal, repairs: &$crate::refusal_map::Repairs<'_>) -> Result<Self, $crate::refusal_map::AnyRefusal> {
                 $(
-                    let any = match $crate::refusal_map::FromAnyRefusal::from_any(any) {
+                    let any = match $crate::refusal_map::FromAnyRefusal::from_any(any, repairs) {
                         Ok(found) => return Ok(Self::$variant(found)),
                         Err(rest) => rest,
                     };

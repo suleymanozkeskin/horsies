@@ -164,3 +164,97 @@ impl Registry {
         self.tasks.iter().find(|entry| entry.name == name)
     }
 }
+
+/// The list that a `RunFilter` names.
+#[derive(Debug, Clone)]
+pub(crate) enum ListKind {
+    TaskRuns,
+    NotCompletedTaskRuns,
+    LiveTaskRuns,
+    WorkflowRuns,
+    NotCompletedWorkflowRuns,
+    Quarantined,
+    ChildrenOf(crate::runs::WorkflowRunId),
+    StepsOf(crate::runs::WorkflowRunId),
+    RerunsOf(crate::results::RunId),
+}
+
+/// The options that a workflow call sets.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WorkflowCallOptions {
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) delay: Option<Bound>,
+    pub(crate) priority: Option<u8>,
+}
+
+/// What a schedule fires, as a schedule target call gives it.
+pub(crate) struct ScheduleTargetData {
+    pub(crate) kind: ScheduleTargetKind,
+    pub(crate) name: &'static str,
+    /// The input as the JSON the core stores, or the reason it does not encode.
+    pub(crate) input: Result<Vec<u8>, String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ScheduleTargetKind {
+    Task,
+    Workflow,
+}
+
+/// A schedule pattern as the core reads it: its document, or the reason that its values make no pattern.
+#[derive(Debug, Clone)]
+pub(crate) enum PatternData {
+    /// A JSON document of the core's pattern, or a five-field cron text.
+    Document(String),
+    /// A pattern whose values the constructor could not place (an hour above 23, an empty list of days).
+    Invalid(String),
+}
+
+fn time_of_day(hour: u8, minute: u8) -> Result<chrono::NaiveTime, String> {
+    chrono::NaiveTime::from_hms_opt(u32::from(hour), u32::from(minute), 0).ok_or_else(|| format!("the time of day {hour}:{minute} does not exist"))
+}
+
+impl PatternData {
+    fn document(pattern: Result<horsies_core::definitions::SchedulePattern, String>) -> PatternData {
+        match pattern.and_then(|pattern| serde_json::to_string(&pattern).map_err(|cause| cause.to_string())) {
+            Ok(text) => PatternData::Document(text),
+            Err(reason) => PatternData::Invalid(reason),
+        }
+    }
+
+    pub(crate) fn daily(hour: u8, minute: u8) -> PatternData {
+        PatternData::document(time_of_day(hour, minute).map(|time| horsies_core::definitions::SchedulePattern::Daily(horsies_core::definitions::DailySchedule { time })))
+    }
+
+    pub(crate) fn interval(every: Duration) -> PatternData {
+        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Interval(horsies_core::definitions::IntervalSchedule { every })))
+    }
+
+    pub(crate) fn hourly(minute: u8, second: u8) -> PatternData {
+        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Hourly(horsies_core::definitions::HourlySchedule { minute: u32::from(minute), second: u32::from(second) })))
+    }
+
+    pub(crate) fn weekly(days: &[crate::definitions::Weekday], hour: u8, minute: u8) -> PatternData {
+        use crate::definitions::Weekday as V9;
+        use horsies_core::definitions::Weekday as Core;
+        let weekdays = days
+            .iter()
+            .map(|day| match day {
+                V9::Monday => Core::Monday,
+                V9::Tuesday => Core::Tuesday,
+                V9::Wednesday => Core::Wednesday,
+                V9::Thursday => Core::Thursday,
+                V9::Friday => Core::Friday,
+                V9::Saturday => Core::Saturday,
+                V9::Sunday => Core::Sunday,
+            })
+            .collect();
+        PatternData::document(time_of_day(hour, minute).map(|time| horsies_core::definitions::SchedulePattern::Weekly(horsies_core::definitions::WeeklySchedule { weekdays, time })))
+    }
+
+    pub(crate) fn monthly(day: u8, hour: u8, minute: u8) -> PatternData {
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Monthly(horsies_core::definitions::MonthlySchedule { day_of_month: u32::from(day), time })
+        }))
+    }
+}

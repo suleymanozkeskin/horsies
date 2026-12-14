@@ -489,6 +489,11 @@ impl QuarantineId {
     pub(crate) fn of_core(id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
         QuarantineId { core: horsies_core::text_forms::QuarantineIdText { event_seq: id.event_seq(), workflow_run_id: None } }
     }
+    /// The id of a quarantine of the workflow run `run`: its text form names the run.
+    pub(crate) fn of_core_in(run: &WorkflowRunId, id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
+        QuarantineId { core: horsies_core::text_forms::QuarantineIdText { event_seq: id.event_seq(), workflow_run_id: Some(run.to_core().uuid()) } }
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::operations::reads::QuarantineId { horsies_core::operations::reads::QuarantineId::from_event_seq(self.core.event_seq) }
     pub fn to_text(&self) -> String { crate::link::text_of(self.core.to_text()) }
     pub fn parse(text: &str) -> Result<QuarantineId, InvalidCall> {
         match horsies_core::text_forms::QuarantineIdText::parse(text) {
@@ -912,16 +917,21 @@ pub struct Seen<V> {
 /// The cursor of the next page of a list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageCursor {
-    core: horsies_core::text_forms::PageCursorText,
+    text: String,
 }
 
 impl PageCursor {
-    pub(crate) fn of_core(core: horsies_core::text_forms::PageCursorText) -> PageCursor { PageCursor { core } }
-    pub(crate) fn to_core(&self) -> horsies_core::text_forms::PageCursorText { self.core.clone() }
-    pub fn to_text(&self) -> String { crate::link::text_of(self.core.to_text()) }
+    /// The cursor of a core cursor text form.
+    pub(crate) fn of_text(text: String) -> PageCursor { PageCursor { text } }
+    pub(crate) fn of_core(core: horsies_core::text_forms::PageCursorText) -> PageCursor {
+        PageCursor { text: crate::link::text_of(core.to_text()) }
+    }
+    /// The text of the cursor, which each list of the core reads with its own cursor type.
+    pub(crate) fn as_text(&self) -> &str { &self.text }
+    pub fn to_text(&self) -> String { self.text.clone() }
     pub fn parse(text: &str) -> Result<PageCursor, InvalidCall> {
         match horsies_core::text_forms::PageCursorText::parse(text) {
-            Ok(core) => Ok(PageCursor { core }),
+            Ok(_) => Ok(PageCursor { text: text.to_owned() }),
             Err(error) => Err(crate::link::invalid_text(&error)),
         }
     }

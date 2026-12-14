@@ -32,6 +32,8 @@ pub(crate) mod sealed {
         fn bound(&self) -> Option<crate::registry::Bound> { None }
         /// The run limit of a [`crate::definitions::RunLimitScope`], for an input of any type.
         fn run_limit_data(&self) -> Option<crate::registry::RunLimitData> { None }
+        /// What a [`crate::definitions::ScheduleTarget`] fires.
+        fn schedule_target(&self) -> Option<crate::registry::ScheduleTargetData> { None }
     }
 }
 
@@ -454,7 +456,9 @@ impl<P, R> Signal<P, R> {
     pub const fn new(name: &'static str, buffer_limit: u32) -> Signal<P, R> { Signal { name, buffer_limit, types: PhantomData } }
     pub fn name(&self) -> &'static str { self.name }
     /// A send of this signal with `payload`.
-    pub fn with(&self, payload: P) -> SignalCall<P, R> { todo!() }
+    pub fn with(&self, payload: P) -> SignalCall<P, R> {
+        SignalCall { name: self.name, payload, match_key: None, dedup_key: None, reply: PhantomData }
+    }
     /// A wait member: the next signal of this name sent without a `match_key`.
     pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> { todo!() }
     /// A wait member: the next signal of this name with this match key.
@@ -479,8 +483,14 @@ pub struct SignalCall<P, R> {
 }
 
 impl<P, R> SignalCall<P, R> {
-    pub fn match_key(self, key: impl Into<String>) -> SignalCall<P, R> { todo!() }
-    pub fn dedup_key(self, key: impl Into<String>) -> SignalCall<P, R> { todo!() }
+    pub fn match_key(mut self, key: impl Into<String>) -> SignalCall<P, R> {
+        self.match_key = Some(key.into());
+        self
+    }
+    pub fn dedup_key(mut self, key: impl Into<String>) -> SignalCall<P, R> {
+        self.dedup_key = Some(key.into());
+        self
+    }
 }
 
 /// The built-in end request of a durable function run. It is not a [`Signal`], so a graph cannot declare or wait for it.
@@ -691,8 +701,8 @@ pub trait DatabaseStepTask: Sized + Send + Sync + 'static {
         tx: &mut CallerTransaction<'_, Self::Connection>,
         input: Self::Input,
     ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send;
-    fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> { todo!() }
-    fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> { todo!() }
+    fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> { DatabaseStepCall { task_name: Self::NAME, input, types: PhantomData } }
+    fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> { DefinitionRef::of_task(Self::NAME) }
 }
 
 /// A database step task with a blocking `fn` body on the blocking caller transaction (thread or isolated wake-ups).
@@ -707,8 +717,8 @@ pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
         tx: &mut crate::blocking::CallerTransaction<'_, Self::Connection>,
         input: Self::Input,
     ) -> Result<Self::Output, Self::Error>;
-    fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> { todo!() }
-    fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> { todo!() }
+    fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> { DatabaseStepCall { task_name: Self::NAME, input, types: PhantomData } }
+    fn definition() -> DefinitionRef<TaskRunRef<Self::Input, Self::Output, Self::Error>> { DefinitionRef::of_task(Self::NAME) }
 }
 
 /// A call of a database step task. Only `DatabaseStepTask::call` and `BlockingDatabaseStepTask::call` make it.
@@ -749,16 +759,43 @@ pub struct WorkflowCall<In, T, E> {
     workflow_name: &'static str,
     workflow_version: u16,
     input: In,
+    /// The input as the JSON the core stores, or the reason it does not encode.
+    encoded_input: Result<Vec<u8>, String>,
+    options: crate::registry::WorkflowCallOptions,
     types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In: Serialize, T, E> WorkflowCall<In, T, E> {
+    pub(crate) fn new(workflow_name: &'static str, workflow_version: u16, input: In) -> WorkflowCall<In, T, E> {
+        let encoded_input = serde_json::to_vec(&input).map_err(|error| error.to_string());
+        WorkflowCall { workflow_name, workflow_version, input, encoded_input, options: crate::registry::WorkflowCallOptions::default(), types: PhantomData }
+    }
+}
+
+impl<In, T, E> WorkflowCall<In, T, E> {
+    pub(crate) fn workflow_name(&self) -> &'static str { self.workflow_name }
+    pub(crate) fn workflow_version(&self) -> u16 { self.workflow_version }
+    pub(crate) fn input(&self) -> &In { &self.input }
+    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> { &self.encoded_input }
+    pub(crate) fn options(&self) -> &crate::registry::WorkflowCallOptions { &self.options }
 }
 
 impl<In, T, E> WorkflowCall<In, T, E> {
     /// The run deadline of this run (no call: the version's deadline). Refused on schedules.
-    pub fn deadline(self, deadline: Duration) -> WorkflowCall<In, T, E> { todo!() }
+    pub fn deadline(mut self, deadline: Duration) -> WorkflowCall<In, T, E> {
+        self.options.deadline = Some(deadline);
+        self
+    }
     /// The run begins after this delay or at this time (no call: now). Standalone starts only; refused on children, graph nodes, and schedules.
-    pub fn delay(self, until: impl TimeBound) -> WorkflowCall<In, T, E> { todo!() }
+    pub fn delay(mut self, until: impl TimeBound) -> WorkflowCall<In, T, E> {
+        self.options.delay = Some(bound_of(&until));
+        self
+    }
     /// The priority of the run's wake-ups (no call: the queue's priority). Refused on schedules.
-    pub fn priority(self, priority: u8) -> WorkflowCall<In, T, E> { todo!() }
+    pub fn priority(mut self, priority: u8) -> WorkflowCall<In, T, E> {
+        self.options.priority = Some(priority);
+        self
+    }
 }
 
 /// A task or a workflow that starts when a workflow run or step ends, with `RunEndHookInput` or `StepEndHookInput` as
@@ -788,13 +825,13 @@ pub trait DurableFunction: Sized + Send + Sync + 'static {
     fn spec() -> DurableFunctionDefinitionSpec<Self>;
     fn run(ctx: WorkflowContext, input: Self::Input) -> impl Future<Output = WorkflowResult<Self::Output, Self::Error>> + Send;
     fn call(input: Self::Input) -> WorkflowCall<Self::Input, Self::Output, Self::Error> {
-        todo!()
+        WorkflowCall::new(Self::NAME, Self::VERSION, input)
     }
     fn ref_of(id: WorkflowRunId) -> WorkflowRunRef<Self::Input, Self::Output, Self::Error> {
-        todo!()
+        WorkflowRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION, crate::runs::RefCodec::typed())
     }
     fn definition() -> DefinitionRef<WorkflowRunRef<Self::Input, Self::Output, Self::Error>> {
-        todo!()
+        DefinitionRef::of_workflow(Self::NAME, Self::VERSION)
     }
     fn parse_lost_start(text: &str) -> Result<OutcomeUnknown<Started<WorkflowRunRef<Self::Input, Self::Output, Self::Error>>>, InvalidCall> {
         todo!()
@@ -812,13 +849,13 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
     fn spec() -> DurableFunctionDefinitionSpec<Self, BlockingBody>;
     fn run(ctx: blocking::WorkflowContext, input: Self::Input) -> WorkflowResult<Self::Output, Self::Error>;
     fn call(input: Self::Input) -> WorkflowCall<Self::Input, Self::Output, Self::Error> {
-        todo!()
+        WorkflowCall::new(Self::NAME, Self::VERSION, input)
     }
     fn ref_of(id: WorkflowRunId) -> WorkflowRunRef<Self::Input, Self::Output, Self::Error> {
-        todo!()
+        WorkflowRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION, crate::runs::RefCodec::typed())
     }
     fn definition() -> DefinitionRef<WorkflowRunRef<Self::Input, Self::Output, Self::Error>> {
-        todo!()
+        DefinitionRef::of_workflow(Self::NAME, Self::VERSION)
     }
     fn parse_lost_start(text: &str) -> Result<OutcomeUnknown<Started<WorkflowRunRef<Self::Input, Self::Output, Self::Error>>>, InvalidCall> {
         todo!()
@@ -870,13 +907,13 @@ pub trait Graph: Sized + Send + Sync + 'static {
     fn spec() -> GraphDefinitionSpec<Self>;
     fn build(g: &mut GraphBuilder, input: Self::Input) -> GraphEnd<Self::Output>;
     fn call(input: Self::Input) -> WorkflowCall<Self::Input, Self::Output, Infallible> {
-        todo!()
+        WorkflowCall::new(Self::NAME, Self::VERSION, input)
     }
     fn ref_of(id: WorkflowRunId) -> WorkflowRunRef<Self::Input, Self::Output, Infallible> {
-        todo!()
+        WorkflowRunRef::of_parts(id, Self::NAME.to_owned(), Self::VERSION, crate::runs::RefCodec::typed())
     }
     fn definition() -> DefinitionRef<WorkflowRunRef<Self::Input, Self::Output, Infallible>> {
-        todo!()
+        DefinitionRef::of_workflow(Self::NAME, Self::VERSION)
     }
     fn parse_lost_start(text: &str) -> Result<OutcomeUnknown<Started<WorkflowRunRef<Self::Input, Self::Output, Infallible>>>, InvalidCall> {
         todo!()
@@ -919,34 +956,45 @@ pub enum Weekday {
 /// When a schedule fires, in its time zone.
 #[derive(Debug, Clone)]
 pub struct SchedulePattern {
-    text: String,
+    pattern: crate::registry::PatternData,
 }
 
 impl SchedulePattern {
+    pub(crate) fn data(&self) -> &crate::registry::PatternData { &self.pattern }
     /// Fires every day at `hour` (0..=23) and `minute` (0..=59).
-    pub fn daily(hour: u8, minute: u8) -> SchedulePattern { todo!() }
+    pub fn daily(hour: u8, minute: u8) -> SchedulePattern { SchedulePattern { pattern: crate::registry::PatternData::daily(hour, minute) } }
     /// Every `every` (>= 1 second, no maximum), counted from the schedule's first registration.
-    pub fn interval(every: Duration) -> SchedulePattern { todo!() }
+    pub fn interval(every: Duration) -> SchedulePattern { SchedulePattern { pattern: crate::registry::PatternData::interval(every) } }
     /// Fires every hour at `minute` (0..=59) and `second` (0..=59).
-    pub fn hourly(minute: u8, second: u8) -> SchedulePattern { todo!() }
+    pub fn hourly(minute: u8, second: u8) -> SchedulePattern { SchedulePattern { pattern: crate::registry::PatternData::hourly(minute, second) } }
     /// Fires on each weekday in `days` (non-empty) at `hour` (0..=23) and `minute` (0..=59).
-    pub fn weekly(days: &[Weekday], hour: u8, minute: u8) -> SchedulePattern { todo!() }
+    pub fn weekly(days: &[Weekday], hour: u8, minute: u8) -> SchedulePattern { SchedulePattern { pattern: crate::registry::PatternData::weekly(days, hour, minute) } }
     /// Fires monthly on `day` (1..=31; shorter months skip nonexistent days) at `hour` (0..=23) and `minute` (0..=59).
-    pub fn monthly(day: u8, hour: u8, minute: u8) -> SchedulePattern { todo!() }
+    pub fn monthly(day: u8, hour: u8, minute: u8) -> SchedulePattern { SchedulePattern { pattern: crate::registry::PatternData::monthly(day, hour, minute) } }
     /// A cron expression; `horsies check` and the call refuse a malformed one.
-    pub fn cron(expression: &str) -> SchedulePattern { todo!() }
+    pub fn cron(expression: &str) -> SchedulePattern { SchedulePattern { pattern: crate::registry::PatternData::Document(expression.to_owned()) } }
     /// The fire times in `[start, end)` in `timezone`, at most `limit` (1 to 10,000). Refuses `InvalidCall` on out-of-range
     /// `limit`, `end < start`, or malformed cron pattern.
-    pub fn fire_times(&self, timezone: Tz, start: DateTime<Utc>, end: DateTime<Utc>, limit: u32) -> Result<Vec<DateTime<Utc>>, InvalidCall> { todo!() }
+    pub fn fire_times(&self, timezone: Tz, start: DateTime<Utc>, end: DateTime<Utc>, limit: u32) -> Result<Vec<DateTime<Utc>>, InvalidCall> {
+        todo!("the core does not export the fire time calculator of a schedule pattern")
+    }
 }
 
 /// What a schedule fires: a task call or a workflow call with its stored input. `.delay()` on the target call is
 /// refused by `horsies check` / `InvalidCall`.
 pub trait ScheduleTarget: sealed::Sealed {}
 
-impl<In, T, E> sealed::Sealed for TaskCall<In, T, E> {}
+impl<In, T, E> sealed::Sealed for TaskCall<In, T, E> {
+    fn schedule_target(&self) -> Option<crate::registry::ScheduleTargetData> {
+        Some(crate::registry::ScheduleTargetData { kind: crate::registry::ScheduleTargetKind::Task, name: self.task_name, input: self.encoded_input.clone() })
+    }
+}
 impl<In, T, E> ScheduleTarget for TaskCall<In, T, E> {}
-impl<In, T, E> sealed::Sealed for WorkflowCall<In, T, E> {}
+impl<In, T, E> sealed::Sealed for WorkflowCall<In, T, E> {
+    fn schedule_target(&self) -> Option<crate::registry::ScheduleTargetData> {
+        Some(crate::registry::ScheduleTargetData { kind: crate::registry::ScheduleTargetKind::Workflow, name: self.workflow_name, input: self.encoded_input.clone() })
+    }
+}
 impl<In, T, E> ScheduleTarget for WorkflowCall<In, T, E> {}
 
 /// A schedule owned by code. `catch_up`: after downtime, how many of the newest missed fire times fire (>= 1, no upper cap).

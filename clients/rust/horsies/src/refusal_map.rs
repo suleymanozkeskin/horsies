@@ -80,13 +80,13 @@ pub(crate) enum AnyRefusal {
 /// variant that takes it).
 pub(crate) trait FromAnyRefusal: Sized {
     /// Answers the value, or gives `any` back when this type holds no such refusal.
-    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal>;
+    fn from_any(any: AnyRefusal, repairs: &Repairs<'_>) -> Result<Self, AnyRefusal>;
 }
 
 macro_rules! struct_from_any {
     ($($name:ident),* $(,)?) => {$(
         impl FromAnyRefusal for $name {
-            fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+            fn from_any(any: AnyRefusal, _repairs: &Repairs<'_>) -> Result<Self, AnyRefusal> {
                 match any {
                     AnyRefusal::$name(found) => Ok(found),
                     other => Err(other),
@@ -98,12 +98,33 @@ macro_rules! struct_from_any {
 
 struct_from_any!(TransientError, DeployError, InvalidCall, KeyConflict, RunOfAnotherDefinition, TaskRunIsStepOfWorkflowRun, GraphRunRefusesEndRequest, SignalDedupKeyConflict, ScheduleNameTaken, StepLimitReached, RerunSourceIsChild, TokenOfAnotherRun, WaitTargetRunsInsideWakeUp, CommandOnOwnRun, NewSegmentWithOpenSteps, VersionMoveOfGraphRun, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, FireTimeTakenByAnotherRun, FeedPositionAheadOfReader, ScheduleOwnedByCode, BatchItemRefused, RunNotFound, RunDroppedByRetention, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded, AttemptLostClaim, OutputAfterLimit, SignalAlreadyReplied, ScheduleWasRemoved, RepeatRefusedFirstCallNotCommitted, NotQuarantined, QuarantineNotCurrent, RerunRefusedSourceCompleted, StepNotInGraph, FeedGap, IdRangeClosed, WorkerNotFound, WorkerAlreadyDeclaredDead, ValueErased, RunLimitFull, RunNotFoundMayStillCommit, CommandNotAllowedInState, CancelRefusedTaskRunning, SignalBufferFull, BatchItemRunLimitFull, RerunRefusedSourceNotEnded, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, StepNotRecordedYet, GraphNotBuiltYet, FeedReaderNotRegistered, ApplyRefused, OutcomeUnknownCallAgain, OutcomeUnknowable, CallerTransactionFailed);
 
-impl<S> FromAnyRefusal for OutcomeUnknown<S> {
-    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+impl<S: 'static> FromAnyRefusal for OutcomeUnknown<S> {
+    fn from_any(any: AnyRefusal, repairs: &Repairs<'_>) -> Result<Self, AnyRefusal> {
         match any {
-            AnyRefusal::OutcomeUnknown(found) => Ok(found.retyped()),
+            AnyRefusal::OutcomeUnknown(found) => Ok(found.repairable_by(repairs.of_type::<S>())),
             other => Err(other),
         }
+    }
+}
+
+/// The repair that the call of a refusal attaches to an `OutcomeUnknown` that it may answer: how the answer of the
+/// repeat of its lost call becomes the success value `S` of the call.
+pub(crate) struct Repairs<'a> {
+    erased: Option<&'a (dyn std::any::Any + Send + Sync)>,
+}
+
+impl<'a> Repairs<'a> {
+    /// A call that answers no `OutcomeUnknown`.
+    pub(crate) fn none() -> Repairs<'static> {
+        Repairs { erased: None }
+    }
+
+    pub(crate) fn of<S: 'static>(repair: &'a crate::repair::Repair<S>) -> Repairs<'a> {
+        Repairs { erased: Some(repair) }
+    }
+
+    fn of_type<S: 'static>(&self) -> Option<crate::repair::Repair<S>> {
+        self.erased.and_then(|erased| erased.downcast_ref::<crate::repair::Repair<S>>()).cloned()
     }
 }
 
@@ -177,9 +198,19 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
 /// The refusal that a call answers: the enum `E` of the call, from the core refusal. A refusal outside the enum is a
 /// defect.
 pub(crate) fn refusal_of<E: FromAnyRefusal>(refusal: core_refusal::Refusal) -> E {
+    refusal_of_with(refusal, &Repairs::none())
+}
+
+/// The refusal that a call answers when it may answer an `OutcomeUnknown` whose success value is `S`: the lost call is
+/// repaired by `repair`.
+pub(crate) fn refusal_of_repairable<E: FromAnyRefusal, S: 'static>(refusal: core_refusal::Refusal, repair: &crate::repair::Repair<S>) -> E {
+    refusal_of_with(refusal, &Repairs::of(repair))
+}
+
+fn refusal_of_with<E: FromAnyRefusal>(refusal: core_refusal::Refusal, repairs: &Repairs<'_>) -> E {
     let call = refusal.subject.call;
     let code = refusal.code();
-    match E::from_any(any_refusal(refusal)) {
+    match E::from_any(any_refusal(refusal), repairs) {
         Ok(found) => found,
         Err(rest) => crate::link::defect(
             format!("{call:?}"),
@@ -283,7 +314,7 @@ fn outcome_unknown(lost: &horsies_core::operations::LostCallRecord, subject: Ref
 
 /// The refusal `E` of a call from a refusal that the client itself found (a value it refuses before the core).
 pub(crate) fn any_refusal_of_struct<E: FromAnyRefusal>(any: AnyRefusal) -> E {
-    match E::from_any(any) {
+    match E::from_any(any, &Repairs::none()) {
         Ok(found) => found,
         Err(rest) => crate::link::defect("call".to_owned(), format!("the refusal {rest:?} is outside the refusals of its call")),
     }

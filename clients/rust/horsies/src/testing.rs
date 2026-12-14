@@ -227,7 +227,7 @@ impl TestRuntime {
                     Ok(input) => input,
                     Err(cause) => return stand_in_failure("STORED_INPUT_UNREADABLE", cause.to_string(), None),
                 };
-                let attempt = Attempt::of_handle(handle);
+                let attempt = Attempt::of_stand_in(handle, &view);
                 match stand_in(attempt, input).await {
                     Ok(output) => match serde_json::to_vec(&output) {
                         Ok(bytes) => horsies_core::testing::StandInResult::Completed(bytes),

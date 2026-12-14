@@ -10,8 +10,10 @@ use horsies_core::operations::reads::{
     PublicTaskRunState,
 };
 use horsies_core::operations::reads::task_wait::WaitTaskRun;
-use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask};
+use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask, SendTaskBatch};
 use horsies_core::operations::reads::{TaskRunEndCause as CoreEndCause, TaskRunOrigin};
+use horsies_core::operations::repeat::Repeat;
+use horsies_core::operations::wire::families::repeat::RepeatRequest;
 
 use crate::app::*;
 use crate::definitions::{HorsiesError, Once, TaskCall, Value};
@@ -75,26 +77,64 @@ fn sent_ref<In: Value, T: Value, E: HorsiesError>(task_name: &'static str, id: u
     )
 }
 
+/// The send of one item as the v9 answer.
+fn sent_of<In: Value, T: Value, E: HorsiesError>(task_name: &'static str, outcome: SendItemOutcome) -> Sent<TaskRunRef<In, T, E>> {
+    let (id, replayed) = match outcome {
+        SendItemOutcome::Sent { task_run_id, .. } => (task_run_id, false),
+        SendItemOutcome::Replayed { task_run_id, .. } => (task_run_id, true),
+    };
+    Sent { run: sent_ref(task_name, id), replayed }
+}
+
+/// How the repeat of a lost send of `task_name` becomes the v9 answer.
+fn sent_repair<In: Value, T: Value, E: HorsiesError>(task_name: &'static str) -> crate::repair::Repair<Sent<TaskRunRef<In, T, E>>> {
+    crate::repair::Repair::new(move |answer| match answer {
+        horsies_core::operations::repeat::RepeatedAnswer::TaskSend(answer) => sent_of(task_name, answer.item),
+        other => crate::link::defect("send".to_owned(), format!("the repeat of a lost send answered another call: {other:?}")),
+    })
+}
+
 /// Sends `call`, with the idempotency key `key` when it has one. `R` is the refusal enum of the call.
 pub(crate) async fn send_task<In: Value, T: Value, E: HorsiesError, R: FromAnyRefusal>(
     client: &Client,
     call: TaskCall<In, T, E>,
     key: Option<Once>,
 ) -> Result<Sent<TaskRunRef<In, T, E>>, R> {
-    let name = if key.is_some() { CallName::Send } else { CallName::Send };
+    let name = CallName::Send;
     let request = match wire::send_task_request(&client.shared.registry, &call, key.as_ref(), name) {
         Ok(request) => request,
         Err(invalid) => return Err(any_refusal_of_struct(AnyRefusalKind::InvalidCall(invalid))),
     };
-    let answer = match client.shared.link.run::<SendTask>(request).await {
-        Ok(answer) => answer,
-        Err(refusal) => return Err(refusal_of(refusal)),
+    match client.shared.link.run::<SendTask>(request).await {
+        Ok(answer) => Ok(sent_of(call.task_name(), answer.item)),
+        Err(refusal) => Err(crate::refusal_map::refusal_of_repairable(refusal, &sent_repair::<In, T, E>(call.task_name()))),
+    }
+}
+
+/// `Client::send_batch`: every item is stored, or none is.
+pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+    client: &Client,
+    items: Vec<BatchItem<TaskCall<In, T, E>>>,
+) -> Result<BatchSent<Sent<TaskRunRef<In, T, E>>>, BatchError<BatchSent<Sent<TaskRunRef<In, T, E>>>>> {
+    let calls: Vec<(&TaskCall<In, T, E>, Option<&Once>)> = items.iter().map(|item| (item.call(), item.key())).collect();
+    let request = match wire::send_task_batch_request(&client.shared.registry, &calls) {
+        Ok(request) => request,
+        Err(invalid) => return Err(any_refusal_of_struct(AnyRefusalKind::InvalidCall(invalid))),
     };
-    let (id, replayed) = match answer.item {
-        SendItemOutcome::Sent { task_run_id, .. } => (task_run_id, false),
-        SendItemOutcome::Replayed { task_run_id, .. } => (task_run_id, true),
+    let task_name = match items.first() {
+        Some(first) => first.call().task_name(),
+        None => crate::link::defect("send_batch".to_owned(), "a batch request was built from no item".to_owned()),
     };
-    Ok(Sent { run: sent_ref(call.task_name(), id), replayed })
+    let repair = crate::repair::Repair::new(move |answer| match answer {
+        horsies_core::operations::repeat::RepeatedAnswer::TaskSendBatch(answer) => {
+            BatchSent { answers: answer.items.into_iter().map(|outcome| sent_of::<In, T, E>(task_name, outcome)).collect() }
+        }
+        other => crate::link::defect("send_batch".to_owned(), format!("the repeat of a lost batch answered another call: {other:?}")),
+    });
+    match client.shared.link.run::<SendTaskBatch>(request).await {
+        Ok(answer) => Ok(BatchSent { answers: answer.items.into_iter().map(|outcome| sent_of::<In, T, E>(task_name, outcome)).collect() }),
+        Err(refusal) => Err(crate::refusal_map::refusal_of_repairable(refusal, &repair)),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -102,9 +142,14 @@ pub(crate) async fn send_task<In: Value, T: Value, E: HorsiesError, R: FromAnyRe
 // ---------------------------------------------------------------------------------------------------------------------
 
 fn expected_of(name: &str) -> Result<ExpectedDefinition, InvalidCall> {
+    expected_for(CallName::Wait, name)
+}
+
+/// The definition that a ref names for the run of the call `call`: none for a ref made from the id alone.
+pub(crate) fn expected_for(call: CallName, name: &str) -> Result<ExpectedDefinition, InvalidCall> {
     match name.is_empty() {
         true => Ok(ExpectedDefinition::Any),
-        false => Ok(ExpectedDefinition::Named(wire::registered_name(CallName::Wait, "run", name)?)),
+        false => Ok(ExpectedDefinition::Named(wire::registered_name(call, "run", name)?)),
     }
 }
 
@@ -218,28 +263,46 @@ pub(crate) async fn state_task<In, T, E>(client: &Client, run: &TaskRunRef<In, T
     }
 }
 
+/// A fact that the origin of a run holds by its kind. A stored run of that kind without it is a defect of the core.
+fn origin_fact<T>(what: &str, fact: Option<T>) -> T {
+    match fact {
+        Some(fact) => fact,
+        None => crate::link::defect("state".to_owned(), format!("a stored run has an origin that holds no {what}")),
+    }
+}
+
+fn step_of(step: Option<i32>) -> Option<u32> {
+    step.map(|step| match u32::try_from(step) {
+        Ok(step) => step,
+        Err(_) => crate::link::defect("state".to_owned(), format!("a stored step number {step} is below zero")),
+    })
+}
+
+fn workflow_run_of(id: uuid::Uuid) -> WorkflowRunId {
+    WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id))
+}
+
 fn origin_of(facts: &horsies_core::operations::reads::PublicTaskRunFacts) -> Origin {
-    let workflow = |id: Option<uuid::Uuid>| id.map(|id| RunId::Workflow(WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id))));
-    match (facts.origin, facts) {
-        (TaskRunOrigin::Send, _) => Origin::SentByCaller,
-        (TaskRunOrigin::ScheduleFire, facts) => Origin::ScheduledFire {
-            schedule: facts.schedule_name.clone().unwrap_or_default(),
-            fire_time: facts.fire_time.unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+    match facts.origin {
+        TaskRunOrigin::Send => Origin::SentByCaller,
+        TaskRunOrigin::ScheduleFire => Origin::ScheduledFire {
+            schedule: origin_fact("schedule name", facts.schedule_name.clone()),
+            fire_time: origin_fact("fire time", facts.fire_time),
         },
-        (TaskRunOrigin::Rerun, facts) => Origin::RerunOf {
-            source: RunId::Task(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(facts.rerun_of_task_run_id.unwrap_or_default()))),
+        TaskRunOrigin::Rerun => Origin::RerunOf {
+            source: RunId::Task(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(origin_fact("source run", facts.rerun_of_task_run_id)))),
         },
-        (TaskRunOrigin::WorkflowStep, facts) => Origin::SentByRun {
-            run: workflow(facts.workflow_run_id).unwrap_or(RunId::Workflow(WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::nil())))),
-            step: facts.step_seq.and_then(|step| u32::try_from(step).ok()),
+        TaskRunOrigin::WorkflowStep => Origin::SentByRun {
+            run: RunId::Workflow(workflow_run_of(origin_fact("workflow run", facts.workflow_run_id))),
+            step: step_of(facts.step_seq),
         },
-        (TaskRunOrigin::StepHook | TaskRunOrigin::RunHook, facts) => Origin::EndHookOf {
-            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(facts.workflow_run_id.unwrap_or_default())),
-            step: facts.step_seq.and_then(|step| u32::try_from(step).ok()),
+        TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => Origin::EndHookOf {
+            run: workflow_run_of(origin_fact("workflow run", facts.workflow_run_id)),
+            step: step_of(facts.step_seq),
         },
-        (TaskRunOrigin::SentByDurableFunction, facts) => Origin::SentByRun {
-            run: workflow(facts.sent_by_workflow_run_id).unwrap_or(RunId::Workflow(WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(uuid::Uuid::nil())))),
-            step: facts.sent_by_step_seq.and_then(|step| u32::try_from(step).ok()),
+        TaskRunOrigin::SentByDurableFunction => Origin::SentByRun {
+            run: RunId::Workflow(workflow_run_of(origin_fact("sending workflow run", facts.sent_by_workflow_run_id))),
+            step: step_of(facts.sent_by_step_seq),
         },
     }
 }
@@ -277,18 +340,39 @@ fn task_run_state_of(state: PublicTaskRunState) -> TaskRunState {
     }
 }
 
-/// `Client::wait` of a workflow run.
-pub(crate) async fn wait_workflow<In, T, E>(client: &Client, run: &WorkflowRunRef<In, T, E>, max_wait: Duration) -> Result<T, WorkflowWaitError<E>> {
-    todo!()
-}
-
-/// `Client::state` of a workflow run.
-pub(crate) async fn state_workflow<In, T, E>(client: &Client, run: &WorkflowRunRef<In, T, E>) -> Result<WorkflowRunState, ReadRefusal> {
-    todo!()
-}
-
-fn refusal_from_struct<R: FromAnyRefusal>(invalid: InvalidCall) -> R {
+pub(crate) fn refusal_from_struct<R: FromAnyRefusal>(invalid: InvalidCall) -> R {
     any_refusal_of_struct(AnyRefusalKind::InvalidCall(invalid))
 }
 
 pub(crate) use crate::refusal_map::AnyRefusal as AnyRefusalKind;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// repeat
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The same refusal of a repeat, whose `OutcomeUnknown` is repaired by `repair`.
+fn repeat_error_of<S>(error: RepeatError<()>, repair: &crate::repair::Repair<S>) -> RepeatError<S> {
+    match error {
+        RepeatError::Refused(refused) => RepeatError::Refused(refused),
+        RepeatError::RepeatRefusedFirstCallNotCommitted(refused) => RepeatError::RepeatRefusedFirstCallNotCommitted(refused),
+        RepeatError::OutcomeUnknowable(refused) => RepeatError::OutcomeUnknowable(refused),
+        RepeatError::OutcomeUnknown(lost) => RepeatError::OutcomeUnknown(lost.repairable_by(Some(repair.clone()))),
+        RepeatError::DeployError(refused) => RepeatError::DeployError(refused),
+        RepeatError::TransientError(refused) => RepeatError::TransientError(refused),
+    }
+}
+
+/// `Client::repeat`: runs the lost call again through the core and repairs its answer into `S`.
+pub(crate) async fn repeat<S>(client: &Client, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> {
+    let Some(repair) = lost.repair.clone() else {
+        crate::link::defect("repeat".to_owned(), "the lost call has no repair: it was not made by a call of this client".to_owned())
+    };
+    let request = match wire::Args::new().user_value("lost", lost.lost_text.as_bytes()).read::<RepeatRequest>(CallName::Repeat) {
+        Ok(request) => request,
+        Err(invalid) => crate::link::defect("repeat".to_owned(), format!("the text of a lost call does not read: {invalid:?}")),
+    };
+    match client.shared.link.run::<Repeat>(request).await {
+        Ok(answer) => Ok(repair.repaired(answer)),
+        Err(refusal) => Err(repeat_error_of(refusal_of::<RepeatError<()>>(refusal), &repair)),
+    }
+}

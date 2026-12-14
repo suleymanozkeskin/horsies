@@ -80,7 +80,7 @@ pub struct OutputWriter {
 }
 
 impl OutputWriter {
-    pub async fn write(&self, chunk: &[u8]) -> Result<(), OutputWriteError> { todo!() }
+    pub async fn write(&self, chunk: &[u8]) -> Result<(), OutputWriteError> { todo!("the attempt operations need the retention class id of the run (AttemptRun); the attempt scope does not give it") }
 }
 
 /// The calls of a task body that start, read or command other work. It has no wait: a body must not hold its seat
@@ -113,19 +113,35 @@ impl NoWaitApp {
     pub async fn move_to_version<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, version: u16, reason: &str) -> Result<VersionMoveRecorded, NoWaitCommandError<VersionMoveRecorded, VersionMoveRefusal>> { todo!() }
 }
 
+/// What the host scope or the test runtime tells an attempt about its run.
+#[derive(Debug)]
+pub(crate) enum ScopeFacts {
+    /// The attempt of a body that runs in a worker child: the core gives its fencing token, which names the run and the
+    /// number.
+    InRun { run: TaskRunId, number: u32, fencing_token: u64 },
+    /// The attempt of a stand-in body of the test runtime: the runtime tells the run and the number only.
+    StandIn { run: TaskRunId, number: u32 },
+}
+
 /// One attempt of a task run, as its `async fn` body sees it.
 #[derive(Debug)]
 pub struct Attempt {
     handle: crate::link::HeldAttempt,
     output: OutputWriter,
     app: NoWaitApp,
+    facts: ScopeFacts,
 }
 
 impl Attempt {
-    /// The attempt of a stand-in body: the handle that the test runtime gives it.
-    pub(crate) fn of_handle(handle: horsies_core::client::AttemptHandle) -> Attempt {
+    /// The attempt of a stand-in body: the handle and the facts that the test runtime gives it.
+    pub(crate) fn of_stand_in(handle: horsies_core::client::AttemptHandle, view: &horsies_core::testing::AttemptView) -> Attempt {
         let handle = crate::link::HeldAttempt(handle);
-        Attempt { output: OutputWriter { handle: handle.clone() }, app: NoWaitApp { handle: handle.clone() }, handle }
+        let number = match u32::try_from(view.attempt) {
+            Ok(number) => number,
+            Err(_) => crate::link::defect("attempt".to_owned(), format!("the test runtime gave the attempt number {}", view.attempt)),
+        };
+        let facts = ScopeFacts::StandIn { run: TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(view.task_run_id)), number };
+        Attempt { output: OutputWriter { handle: handle.clone() }, app: NoWaitApp { handle: handle.clone() }, handle, facts }
     }
 
     /// The attempt of the body that runs on this task or thread.
@@ -134,36 +150,61 @@ impl Attempt {
             Ok(handle) => crate::link::HeldAttempt(handle),
             Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
         };
+        let facts = match horsies_core::host::run_fencing_token() {
+            Ok(token) => ScopeFacts::InRun {
+                run: TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(token.task_id())),
+                number: token.value().get(),
+                fencing_token: u64::from(token.value().get()),
+            },
+            Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
+        };
         Attempt {
             output: OutputWriter { handle: handle.clone() },
             app: NoWaitApp { handle: handle.clone() },
             handle,
+            facts,
         }
     }
+
 }
 
 impl Attempt {
     pub fn output(&self) -> &OutputWriter { &self.output }
     /// The same text in every attempt of this task run. Give it alone as the idempotency key of an outside system that
     /// compares keys for equality.
-    pub fn operation_key(&self) -> &str { todo!() }
+    pub fn operation_key(&self) -> &str { todo!("the core does not export the operation key of an attempt (TaskAttempt::operation_key, host::run_task_attempt is crate-private)") }
     /// A number that grows with every attempt. Give it only to a store that compares tokens and refuses an older one.
-    pub fn fencing_token(&self) -> u64 { todo!() }
+    pub fn fencing_token(&self) -> u64 {
+        match &self.facts {
+            ScopeFacts::InRun { fencing_token, .. } => *fencing_token,
+            ScopeFacts::StandIn { .. } => {
+                crate::link::defect("attempt".to_owned(), "fencing_token is not given to the stand-in body of a test runtime".to_owned())
+            }
+        }
+    }
     pub fn app(&self) -> &NoWaitApp { &self.app }
-    pub fn run(&self) -> &TaskRunId { todo!() }
+    pub fn run(&self) -> &TaskRunId {
+        match &self.facts {
+            ScopeFacts::InRun { run, .. } | ScopeFacts::StandIn { run, .. } => run,
+        }
+    }
     /// 1-based attempt number.
-    pub fn number(&self) -> u32 { todo!() }
-    pub fn worker(&self) -> &WorkerId { todo!() }
+    pub fn number(&self) -> u32 {
+        match &self.facts {
+            ScopeFacts::InRun { number, .. } | ScopeFacts::StandIn { number, .. } => *number,
+        }
+    }
+    pub fn worker(&self) -> &WorkerId { todo!("the core gives an attempt no worker id: BodyRun holds the worker as text only") }
     /// What created this run.
-    pub fn origin(&self) -> &Origin { todo!() }
+    pub fn origin(&self) -> &Origin { todo!("the core gives an attempt no origin: only a read of the run's state holds it") }
     /// The top-level origin of this run's lineage (walking through steps, children, reruns, and end hooks).
-    pub fn root_origin(&self) -> &Origin { todo!() }
+    pub fn root_origin(&self) -> &Origin { todo!("the core gives an attempt no origin lineage") }
     /// A stop request that reached the attempt (`None`: none).
-    pub fn stop_request(&self) -> Option<StopRequested> { todo!() }
+    pub fn stop_request(&self) -> Option<StopRequested> { todo!("the core's cancel state names the cause and no request time (StopRequested.requested_at)") }
     /// Publishes the latest value of a declared name, fenced by the attempt's claim.
-    pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) -> Result<(), AttemptPublishError> { todo!() }
+    pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) -> Result<(), AttemptPublishError> { todo!("the attempt operations need the retention class id of the run (AttemptRun); the attempt scope does not give it") }
     /// The latest value published under this name by this task run (from an earlier attempt or earlier in this attempt).
-    pub async fn read_published<V: Value>(&self, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError<InfrastructureRefusal>> { todo!() }
+    pub async fn read_published<V: Value>(&self, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError<InfrastructureRefusal>> { todo!("the attempt operations need the retention class id of the run (AttemptRun); the attempt scope does not give it") }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
