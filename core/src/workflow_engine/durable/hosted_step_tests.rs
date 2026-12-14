@@ -922,35 +922,13 @@ impl DatabaseStepBody for WireCallerDbStep {
     }
 }
 
-/// Bridge path (`StepConnection::handle().run_caller_wire` and
-/// `DurableContextHandle::run_step_caller_wire`) executes caller-wire calls
-/// atomically inside the open database step transaction and refuses stale tokens.
-#[tokio::test]
-async fn step_connection_and_context_handle_run_caller_wire_atomically() {
+fn wire_caller_durable_body(stale_check: Arc<Mutex<Option<StepTxToken>>>) -> impl DurableBody {
     use crate::broker::client_family::ClientFamily;
     use crate::host::hosted_steps::StepCallerOutcome;
     use crate::operations::caller::task_send::SendTaskInCaller;
     use crate::operations::wire::families::caller::database::CallerDatabaseWire;
 
-    let fx = DurableFixture::new().await;
-    let target_wf_run = fx.start_parent(b"{\"target\":2}").await;
-    let stale_token = Arc::new(Mutex::new(None::<StepTxToken>));
-    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
-    steps.insert(
-        RegisteredName::new(DATABASE_TASK.to_owned()).expect("valid name"),
-        Arc::new(WireCallerDbStep {
-            target_wf_run,
-            stale_capture: Arc::clone(&stale_token),
-        }),
-    );
-    let code = app_with(TaskRegistry::new(), steps);
-    let _run = fx.start_parent(b"{\"wire_step\":true}").await;
-    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1";
-    let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
-    let tasks_before = count_rows(&fx, task_sql).await;
-    let cmds_before = count_rows(&fx, cmd_sql).await;
-    let stale_check = Arc::clone(&stale_token);
-    let durable = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
         let stale_check = Arc::clone(&stale_check);
         Box::pin(async move {
             let outcome = ctx
@@ -987,7 +965,32 @@ async fn step_connection_and_context_handle_run_caller_wire_atomically() {
                 }
             }
         })
-    };
+    }
+}
+
+/// Bridge path (`StepConnection::handle().run_caller_wire` and
+/// `DurableContextHandle::run_step_caller_wire`) executes caller-wire calls
+/// atomically inside the open database step transaction and refuses stale tokens.
+#[tokio::test]
+async fn step_connection_and_context_handle_run_caller_wire_atomically() {
+    let fx = DurableFixture::new().await;
+    let target_wf_run = fx.start_parent(b"{\"target\":2}").await;
+    let stale_token = Arc::new(Mutex::new(None::<StepTxToken>));
+    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    steps.insert(
+        RegisteredName::new(DATABASE_TASK.to_owned()).expect("valid name"),
+        Arc::new(WireCallerDbStep {
+            target_wf_run,
+            stale_capture: Arc::clone(&stale_token),
+        }),
+    );
+    let code = app_with(TaskRegistry::new(), steps);
+    let _run = fx.start_parent(b"{\"wire_step\":true}").await;
+    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1";
+    let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
+    let tasks_before = count_rows(&fx, task_sql).await;
+    let cmds_before = count_rows(&fx, cmd_sql).await;
+    let durable = wire_caller_durable_body(Arc::clone(&stale_token));
     let report = run_with(
         &fx,
         &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
