@@ -90,6 +90,7 @@ use RowShape
 use RunCreation
 use RuntimeOnThread
 use SchedulerDefaults
+use SchedulerSettings
 use SendsAndStarts
 use ServeStopped
 use SessionConnection
