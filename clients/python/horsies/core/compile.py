@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import sys
 from collections.abc import Callable
@@ -712,9 +713,106 @@ def compile_client_config(
     }
 
 
+def _merge_listed_targets(
+    dest: list[dict[str, str]],
+    candidates: list[tuple[str, str]],
+    listed_tasks: set[str],
+    listed_workflows: set[str],
+) -> None:
+    existing = {(item['kind'], item['name']) for item in dest}
+    for kind, name in candidates:
+        if (kind, name) in existing:
+            continue
+        if (kind == 'TASK' and name in listed_tasks) or (kind == 'WORKFLOW' and name in listed_workflows):
+            existing.add((kind, name))
+            dest.append({'kind': kind, 'name': name})
+
+
+def _enrich_workflow_version_targets(
+    app_defs: dict[str, object],
+    definitions: Definitions,
+    blueprints: list[dict[str, object]],
+    body_scans: list[dict[str, object]],
+) -> None:
+    listed_tasks = {t.name for t in definitions._tasks}
+    listed_workflows = {wf.name for wf in definitions._workflows}
+    versions = cast('list[dict[str, object]]', app_defs['workflow_versions'])
+    by_key = {(str(v['workflow_name']), int(cast('int', v['version']))): v for v in versions}
+
+    for bp in blueprints:
+        key = (str(bp['workflow_name']), int(cast('int', bp['version'])))
+        ver = by_key.get(key)
+        if ver is None:
+            continue
+        raw_json = bp.get('blueprint_json')
+        if not isinstance(raw_json, str):
+            continue
+        try:
+            doc = cast('dict[str, object]', json.loads(raw_json))
+        except Exception:
+            continue
+        nodes = cast('list[dict[str, object]]', doc.get('nodes', []))
+        found_targets: list[tuple[str, str]] = []
+        for node in nodes:
+            body = cast('dict[str, object]', node.get('body', {}))
+            if 'TASK' in body:
+                t_body = cast('dict[str, object]', body['TASK'])
+                found_targets.append(('TASK', str(t_body['task_name'])))
+            elif 'CHILD_WORKFLOW' in body:
+                c_body = cast('dict[str, object]', body['CHILD_WORKFLOW'])
+                found_targets.append(('WORKFLOW', str(c_body['workflow_name'])))
+        _merge_listed_targets(
+            cast('list[dict[str, str]]', ver['step_definitions']),
+            found_targets,
+            listed_tasks,
+            listed_workflows,
+        )
+
+    for scan in body_scans:
+        key = (str(scan['workflow_name']), int(cast('int', scan['version'])))
+        ver = by_key.get(key)
+        if ver is None:
+            continue
+        step_cands: list[tuple[str, str]] = [
+            (str(item['kind']), str(item['name']))
+            for item in cast('list[dict[str, str]]', scan.get('step_calls', []))
+        ]
+        for inline_name in cast('list[str]', scan.get('inline_step_tasks', [])):
+            step_cands.append(('TASK', inline_name))
+        _merge_listed_targets(
+            cast('list[dict[str, str]]', ver['step_definitions']),
+            step_cands,
+            listed_tasks,
+            listed_workflows,
+        )
+        obs_cands = [
+            (str(item['kind']), str(item['name']))
+            for item in cast('list[dict[str, str]]', scan.get('observed_calls', []))
+        ]
+        if 'observed_definitions' in ver:
+            _merge_listed_targets(
+                cast('list[dict[str, str]]', ver['observed_definitions']),
+                obs_cands,
+                listed_tasks,
+                listed_workflows,
+            )
+        sent_cands = [
+            (str(item['kind']), str(item['name']))
+            for item in cast('list[dict[str, str]]', scan.get('sent_calls', []))
+        ]
+        if 'sent_definitions' in ver:
+            _merge_listed_targets(
+                cast('list[dict[str, str]]', ver['sent_definitions']),
+                sent_cands,
+                listed_tasks,
+                listed_workflows,
+            )
+
+
 def compile_check_inputs(definitions: Definitions) -> dict[str, object]:
     app_defs, task_checks = compile_app_definitions(definitions)
     blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions)
     return {
         'code': code,
@@ -740,6 +838,7 @@ def compile_client_inputs(
     cluster = worker._cluster if worker is not None else None
     app_defs, task_checks = compile_app_definitions(definitions, cluster=cluster)
     blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
     config = compile_client_config(
         definitions,
@@ -764,6 +863,7 @@ def compile_client_inputs(
 def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
     app_defs, task_checks = compile_app_definitions(definitions)
     blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions)
     return {
         'code': code,

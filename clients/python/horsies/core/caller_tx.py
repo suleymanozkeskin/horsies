@@ -17,8 +17,21 @@ _DOLLAR_PARAM_RE: Final[re.Pattern[str]] = re.compile(r'\$(\d+)')
 
 
 def _translate_dollar_to_psycopg(sql: str) -> str:
-    """Convert PostgreSQL `$1`, `$2`, ... placeholders to psycopg `%s` placeholders."""
-    return _DOLLAR_PARAM_RE.sub('%s', sql)
+    """Convert PostgreSQL `$1`, `$2`, ... placeholders to psycopg `%(p1)s`, `%(p2)s` placeholders."""
+    escaped = sql.replace('%', '%%')
+    return _DOLLAR_PARAM_RE.sub(r'%(p\1)s', escaped)
+
+
+def _normalize_cell(val: object) -> object:
+    if isinstance(val, datetime) and val.tzinfo is not None:
+        return val.astimezone(timezone.utc)
+    if isinstance(val, list):
+        return [_normalize_cell(item) for item in cast('list[object]', val)]
+    return val
+
+
+def _normalize_rows(rows: Sequence[Sequence[object]]) -> list[list[object]]:
+    return [[_normalize_cell(cell) for cell in row] for row in rows]
 
 
 def _extract_sqlstate(exc: BaseException) -> tuple[str | None, bool]:
@@ -140,31 +153,33 @@ async def _exec_asyncpg(
         status = await conn.execute(sql, *params)
         return {'ok': True, 'affected': _extract_affected_from_status(status)}
     records = await conn.fetch(sql, *params)
-    return {'ok': True, 'rows': [list(row) for row in records]}
+    return {'ok': True, 'rows': _normalize_rows(records)}
 
 
 async def _exec_psycopg_async(
     conn: Any, sql: str, params: list[object], shape: str
 ) -> dict[str, object]:
     pg_sql = _translate_dollar_to_psycopg(sql)
-    cur = await conn.execute(pg_sql, params)
+    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
+    cur = await conn.execute(pg_sql, bind_map)
     if shape == 'NO_ROWS':
         rowcount = getattr(cur, 'rowcount', 0)
         return {'ok': True, 'affected': max(0, int(rowcount) if isinstance(rowcount, int) else 0)}
     rows = await cur.fetchall()
-    return {'ok': True, 'rows': [list(row) for row in rows]}
+    return {'ok': True, 'rows': _normalize_rows(rows)}
 
 
 def _exec_psycopg_sync(
     conn: Any, sql: str, params: list[object], shape: str
 ) -> dict[str, object]:
     pg_sql = _translate_dollar_to_psycopg(sql)
-    cur = conn.execute(pg_sql, params)
+    bind_map = {f'p{idx + 1}': val for idx, val in enumerate(params)}
+    cur = conn.execute(pg_sql, bind_map)
     if shape == 'NO_ROWS':
         rowcount = getattr(cur, 'rowcount', 0)
         return {'ok': True, 'affected': max(0, int(rowcount) if isinstance(rowcount, int) else 0)}
     rows = cur.fetchall()
-    return {'ok': True, 'rows': [list(row) for row in rows]}
+    return {'ok': True, 'rows': _normalize_rows(rows)}
 
 
 async def _exec_sqlalchemy_async(
@@ -177,7 +192,7 @@ async def _exec_sqlalchemy_async(
     if shape == 'NO_ROWS':
         rc = getattr(res, 'rowcount', 0)
         return {'ok': True, 'affected': max(0, int(rc) if isinstance(rc, int) else 0)}
-    return {'ok': True, 'rows': [list(row) for row in res.fetchall()]}
+    return {'ok': True, 'rows': _normalize_rows(res.fetchall())}
 
 
 def _exec_sqlalchemy_sync(
@@ -190,7 +205,7 @@ def _exec_sqlalchemy_sync(
     if shape == 'NO_ROWS':
         rc = getattr(res, 'rowcount', 0)
         return {'ok': True, 'affected': max(0, int(rc) if isinstance(rc, int) else 0)}
-    return {'ok': True, 'rows': [list(row) for row in res.fetchall()]}
+    return {'ok': True, 'rows': _normalize_rows(res.fetchall())}
 
 
 async def _exec_generic_async(
@@ -205,9 +220,9 @@ async def _exec_generic_async(
     if hasattr(res, 'fetchall'):
         fetched = res.fetchall()
         rows = await fetched if inspect.isawaitable(fetched) else fetched
-        return {'ok': True, 'rows': [list(r) for r in rows]}
+        return {'ok': True, 'rows': _normalize_rows(rows)}
     if isinstance(res, list):
-        return {'ok': True, 'rows': [list(r) for r in cast('list[Sequence[object]]', res)]}
+        return {'ok': True, 'rows': _normalize_rows(cast('list[Sequence[object]]', res))}
     return {'ok': True, 'rows': []}
 
 
@@ -222,9 +237,9 @@ def _exec_generic_sync(
         return {'ok': True, 'affected': max(0, int(rc) if isinstance(rc, int) else 0)}
     if hasattr(res, 'fetchall'):
         rows = res.fetchall()
-        return {'ok': True, 'rows': [list(r) for r in rows]}
+        return {'ok': True, 'rows': _normalize_rows(rows)}
     if isinstance(res, list):
-        return {'ok': True, 'rows': [list(r) for r in cast('list[Sequence[object]]', res)]}
+        return {'ok': True, 'rows': _normalize_rows(cast('list[Sequence[object]]', res))}
     return {'ok': True, 'rows': []}
 
 

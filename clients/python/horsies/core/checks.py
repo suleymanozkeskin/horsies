@@ -128,6 +128,18 @@ def _resolve_name(name: str, fn: Callable[..., Any]) -> object:
     return None
 
 
+def _resolve_dotted_name(dotted: str | None, fn: Callable[..., Any]) -> object | None:
+    if not dotted:
+        return None
+    parts = dotted.split('.')
+    obj = _resolve_name(parts[0], fn)
+    for part in parts[1:]:
+        if obj is None:
+            return None
+        obj = getattr(obj, part, None)
+    return obj
+
+
 def scan_durable_body(
     wf: DurableFunction[Any, Any, Any],
 ) -> tuple[dict[str, object], list[dict[str, str]]]:
@@ -336,7 +348,7 @@ class _DurableBodyScanner(ast.NodeVisitor):
         if not node.args:
             return
         first_name = _dotted_name(node.args[0])
-        resolved = _resolve_name(first_name, self._wf._body) if first_name and '.' not in first_name else None
+        resolved = _resolve_dotted_name(first_name, self._wf._body)
         if method in ('run_step', 'start_step', 'run_inline_step', 'run_database_step') and isinstance(resolved, AnyTask):
             self._step_calls.append({'kind': 'TASK', 'name': resolved.name})
             if method == 'run_inline_step':

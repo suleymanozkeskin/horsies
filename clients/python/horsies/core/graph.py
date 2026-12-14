@@ -221,8 +221,11 @@ class GraphBuildState:
             static_dict: dict[str, object] = {}
             for name, val in fields.items():
                 if isinstance(val, NodeBindingPlaceholder):
-                    bindings.append(self._compile_placeholder(name, val))
-                    bound_field_names.add(name)
+                    if val.kind in ('VALUES_OF', 'OUTCOMES_OF') and not val.node_ids:
+                        static_dict[name] = []
+                    else:
+                        bindings.append(self._compile_placeholder(name, val))
+                        bound_field_names.add(name)
                 else:
                     static_dict[name] = to_json_native(val)
             static_json: str | None = (

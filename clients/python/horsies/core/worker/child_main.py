@@ -101,13 +101,28 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: Any) -> int:
                 pass
             await asyncio.sleep(_LOOP_TICK_SECONDS)
 
-    worker_thread = threading.Thread(target=_serve_thread, name='horsies-child-host', daemon=True)
-    worker_thread.start()
+    prev_stack = threading.stack_size()
+    try:
+        try:
+            threading.stack_size(8 * 1024 * 1024)
+        except (ValueError, RuntimeError):
+            pass
+        worker_thread = threading.Thread(target=_serve_thread, name='horsies-child-host', daemon=True)
+        worker_thread.start()
+    finally:
+        try:
+            threading.stack_size(prev_stack)
+        except (ValueError, RuntimeError):
+            pass
     ticker_task = loop.create_task(_heartbeat())
     try:
         loop.run_forever()
     finally:
         ticker_task.cancel()
+        try:
+            loop.run_until_complete(asyncio.gather(ticker_task, return_exceptions=True))
+        except Exception:
+            pass
         worker_thread.join(timeout=2.0)
         try:
             loop.close()

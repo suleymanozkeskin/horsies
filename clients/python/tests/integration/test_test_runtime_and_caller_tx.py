@@ -1,0 +1,607 @@
+"""Real-PostgreSQL integration tests on `TestRuntime`, blocking `Horsies`, and `in_caller_transaction`."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import psycopg
+import pytest
+
+import horsies
+
+Q_MAIN = horsies.Queue('main', priority=1)
+Q_WF = horsies.Queue('wf', priority=2)
+PROGRESS = horsies.PublishedValue('progress', int)
+CAP_REFUSE = horsies.RunLimit('cap_refuse', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
+
+
+@horsies.error('TEMP_ERR')
+@dataclass(frozen=True)
+class _TempErr:
+    reason: str
+
+
+@horsies.error('PERM_ERR')
+@dataclass(frozen=True)
+class _PermErr:
+    code: int
+
+
+@horsies.signal('test.approve', buffer_limit=4)
+@dataclass(frozen=True)
+class _ApproveSignal(horsies.Signal[str]):
+    reviewer: str
+
+
+@dataclass(frozen=True)
+class _SumIn:
+    values: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class _OutcomeSumIn:
+    outcomes: tuple[horsies.NodeOutcome[int, _PermErr], ...]
+
+
+@horsies.task(
+    'echo_task',
+    execution=horsies.Execution.shared_async(Q_MAIN, cancel_grace=timedelta(seconds=1)),
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+    published=(PROGRESS,),
+)
+async def _echo_task(attempt: horsies.AsyncAttempt, text: str) -> horsies.TaskResult[str]:
+    _ = await attempt.publish(PROGRESS, 50)
+    _ = await attempt.output.write(f'chunk:{text}'.encode('utf-8'))
+    _ = await attempt.publish(PROGRESS, 100)
+    return horsies.Ok(f'echo:{text}:att={attempt.number}:tok={attempt.fencing_token}')
+
+
+@horsies.task(
+    'flaky_retry_task',
+    execution=horsies.Execution.shared_async(Q_MAIN, cancel_grace=timedelta(seconds=1)),
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.fixed(
+        max_attempts=3,
+        delay=timedelta(seconds=2, milliseconds=500),
+        on=(_TempErr, *horsies.PROCESS_LOSS_CODES),
+    ),
+    retention=horsies.Retention.days(7),
+)
+async def _flaky_retry_task(attempt: horsies.AsyncAttempt, fail_until: int) -> horsies.TaskResult[int, _TempErr]:
+    if attempt.number < fail_until:
+        return horsies.Err(_TempErr(reason=f'fail-{attempt.number}'))
+    return horsies.Ok(attempt.number)
+
+
+_RERUN_ATTEMPTS: list[int] = []
+
+
+@horsies.task(
+    'fail_once_task',
+    execution=horsies.Execution.shared_async(Q_MAIN, cancel_grace=timedelta(seconds=1)),
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+)
+async def _fail_once_task(attempt: horsies.AsyncAttempt, token: str) -> horsies.TaskResult[str, _PermErr]:
+    _ = attempt
+    _RERUN_ATTEMPTS.append(1)
+    if len(_RERUN_ATTEMPTS) == 1:
+        return horsies.Err(_PermErr(code=422))
+    return horsies.Ok(f'recovered:{token}')
+
+
+@horsies.task(
+    'limited_task',
+    execution=horsies.Execution.shared_async(Q_MAIN, cancel_grace=timedelta(seconds=1)),
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+    run_limit=CAP_REFUSE,
+)
+async def _limited_task(attempt: horsies.AsyncAttempt, val: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(val)
+
+
+@horsies.task(
+    'double_task',
+    execution=horsies.Execution.shared_async(Q_MAIN, cancel_grace=timedelta(seconds=1)),
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+)
+async def _double_task(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int, _PermErr]:
+    _ = attempt
+    if x < 0:
+        return horsies.Err(_PermErr(code=400))
+    return horsies.Ok(x * 2)
+
+
+@horsies.task(
+    'sum_task',
+    execution=horsies.Execution.shared_async(Q_MAIN, cancel_grace=timedelta(seconds=1)),
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+)
+async def _sum_task(attempt: horsies.AsyncAttempt, data: _SumIn) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(sum(data.values))
+
+
+@horsies.task(
+    'sum_outcomes_task',
+    execution=horsies.Execution.shared_async(Q_MAIN, cancel_grace=timedelta(seconds=1)),
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+)
+async def _sum_outcomes_task(attempt: horsies.AsyncAttempt, data: _OutcomeSumIn) -> horsies.TaskResult[int]:
+    _ = attempt
+    total = 0
+    for item in data.outcomes:
+        if isinstance(item, horsies.Ok):
+            total += item.value
+    return horsies.Ok(total)
+
+
+@horsies.database_step_task(
+    'db_step_add',
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+)
+async def _db_step_add(tx: horsies.AsyncCallerTransaction, x: int) -> horsies.TaskResult[int]:
+    rows = await tx.connection.execute('SELECT $1::int + 100', x)
+    assert isinstance(rows, list) and len(rows) == 1
+    val = int(rows[0][0])  # type: ignore[arg-type]
+    return horsies.Ok(val)
+
+
+@horsies.durable_function(
+    'child_flow',
+    version=1,
+    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+)
+async def _child_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+    res = await ctx.run_step(_double_task, x)
+    assert isinstance(res, horsies.Ok)
+    return horsies.Ok(res.value + 1)
+
+
+@horsies.durable_function(
+    'parent_flow',
+    version=1,
+    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+    signals=(_ApproveSignal,),
+    published=(PROGRESS,),
+    patches=(horsies.Patch('v1-extra'),),
+)
+async def _parent_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[str]:
+    _ = await ctx.publish(PROGRESS, 10)
+    db_res = await ctx.run_database_step(_db_step_add, x)
+    assert isinstance(db_res, horsies.Ok)
+    rec = await ctx.record(lambda: f'rec-{x}')
+    assert isinstance(rec, horsies.Ok)
+    patched = await ctx.patch_applies(horsies.Patch('v1-extra'))
+    child_res = await ctx.run_child(_child_flow, x, deadline=timedelta(minutes=5))
+    assert isinstance(child_res, horsies.Ok)
+    match await ctx.wait_first(_ApproveSignal.arrival(match_key=f'k-{x}'), until=timedelta(hours=2)):
+        case horsies.SignalReceived(payload=_ApproveSignal(reviewer=rev)) as sig:
+            _ = await ctx.reply(sig, f'ack:{rev}')
+        case _:
+            return horsies.Ok('timed-out')
+    await ctx.sleep(timedelta(minutes=5))
+    _ = await ctx.publish(PROGRESS, 100)
+    return horsies.Ok(f'db={db_res.value}:child={child_res.value}:rec={rec.value}:p={patched}:rev={rev}')
+
+
+@horsies.graph(
+    'fanout_graph',
+    version=1,
+    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+    check_inputs=(_SumIn(values=(1, 2)),),
+)
+def _fanout_graph(b: horsies.GraphBuilder, data: _SumIn) -> horsies.GraphEnd[int]:
+    nodes = [
+        b.task(
+            f'item_{i}',
+            _double_task,
+            v,
+            deadline=horsies.Deadline.first_attempt(timedelta(minutes=5)),
+        )
+        for i, v in enumerate(data.values)
+    ]
+    agg = b.task(
+        'agg',
+        _sum_outcomes_task,
+        _OutcomeSumIn(outcomes=horsies.outcomes_of(nodes)),
+        waits_for=horsies.AllOf(*(n.ended() for n in nodes)) if nodes else None,
+    )
+    return b.end(output=agg, completes_when=horsies.AllOf(agg))
+
+
+_ALL_DEFS = horsies.Definitions(
+    tasks=(
+        _echo_task,
+        _flaky_retry_task,
+        _fail_once_task,
+        _limited_task,
+        _double_task,
+        _sum_task,
+        _sum_outcomes_task,
+        _db_step_add,
+    ),
+    workflows=(_child_flow, _parent_flow, _fanout_graph),
+)
+
+
+async def _open_rt(db_url: str, defs: horsies.Definitions = _ALL_DEFS) -> horsies.TestRuntime:
+    res = await horsies.TestRuntime.create(defs, url=db_url)
+    assert isinstance(res, horsies.Ok), f'TestRuntime.create failed: {res}'
+    return res.value
+
+
+async def _idle(rt: horsies.TestRuntime) -> None:
+    res = await rt.run_until_idle(max_steps=500)
+    assert isinstance(res, horsies.Ok), f'run_until_idle failed: {res}'
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_task_send_wait_state_and_once(db_url: str) -> None:
+    """Task send, wait, state, input, `Once` replay, `KeyConflict`, `run_for_key`, and `send_batch` work on PG."""
+    async with await _open_rt(db_url) as rt:
+        key = horsies.Once('echo-key-1', keep=timedelta(minutes=5))
+        s1 = await rt.app.send(_echo_task, 'hello', key=key)
+        assert isinstance(s1, horsies.Ok) and not s1.value.replayed
+        run_ref = s1.value.run
+
+        # Same key + same input -> replayed.
+        s2 = await rt.app.send(_echo_task, 'hello', key=key)
+        assert isinstance(s2, horsies.Ok) and s2.value.replayed
+        assert s2.value.run.id == run_ref.id
+
+        # Same key + different input -> KeyConflict.
+        s3 = await rt.app.send(_echo_task, 'different', key=key)
+        assert isinstance(s3, horsies.KeyConflict)
+        assert s3.existing == run_ref.id
+
+        # Lookup by key.
+        found = await rt.app.run_for_key(_echo_task, 'echo-key-1')
+        assert isinstance(found, horsies.Ok) and found.value.run.id == run_ref.id
+
+        await _idle(rt)
+        res = await rt.app.wait(run_ref, max_wait=timedelta(seconds=5))
+        assert isinstance(res, horsies.Ok) and res.value.startswith('echo:hello:att=1:')
+
+        st = await rt.app.state(run_ref)
+        assert isinstance(st, horsies.Ok) and st.value.state is horsies.TaskRunStateCode.ENDED
+        inp = await rt.app.input(run_ref)
+        assert isinstance(inp, horsies.Ok) and inp.value == 'hello'
+
+        # Batch send.
+        batch_res = await rt.app.send_batch(
+            _double_task,
+            (
+                horsies.SendItem(3),
+                horsies.SendItem(4),
+            ),
+        )
+        assert isinstance(batch_res, horsies.Ok)
+        await _idle(rt)
+        w0 = await rt.app.wait(batch_res.value.answers[0].run, max_wait=timedelta(seconds=5))
+        w1 = await rt.app.wait(batch_res.value.answers[1].run, max_wait=timedelta(seconds=5))
+        assert isinstance(w0, horsies.Ok) and w0.value == 6
+        assert isinstance(w1, horsies.Ok) and w1.value == 8
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_attempt_facts_output_and_publish(db_url: str) -> None:
+    """Attempt facts, published values, and streamed output chunks are readable via `AsyncHorsies`."""
+    async with await _open_rt(db_url) as rt:
+        sent = await rt.app.send(_echo_task, 'stream')
+        assert isinstance(sent, horsies.Ok)
+        run_ref = sent.value.run
+        await _idle(rt)
+
+        pub = await rt.app.published(run_ref, PROGRESS)
+        assert isinstance(pub, horsies.Ok) and pub.value == 100
+
+        out = await rt.app.wait_output(run_ref, after=None, max_wait=timedelta(seconds=5))
+        assert isinstance(out, horsies.Ok)
+        assert any(chunk.data == b'chunk:stream' for chunk in out.value.chunks)
+
+        attempts = await rt.app.attempts(run_ref)
+        assert isinstance(attempts, horsies.Ok)
+        assert len(attempts.value) == 1
+        assert attempts.value[0].number == 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_task_retries_deadlines_and_limits(db_url: str) -> None:
+    """Microsecond retries advance on virtual clock, deadlines expire, and `REFUSE` run limits reject."""
+    async with await _open_rt(db_url) as rt:
+        # Microsecond retry: fails attempt 1 and 2, succeeds attempt 3.
+        sent = await rt.app.send(_flaky_retry_task, 3)
+        assert isinstance(sent, horsies.Ok)
+        run_ref = sent.value.run
+        await _idle(rt)
+        assert isinstance(await rt.clock.advance(timedelta(seconds=3)), horsies.Ok)
+        await _idle(rt)
+        assert isinstance(await rt.clock.advance(timedelta(seconds=3)), horsies.Ok)
+        await _idle(rt)
+        res = await rt.app.wait(run_ref, max_wait=timedelta(seconds=5))
+        assert isinstance(res, horsies.Ok) and res.value == 3
+
+        # RunLimit REFUSE: 1st waits while not executed, 2nd is refused with RunLimitFull.
+        l1 = await rt.app.send(_limited_task, 1)
+        assert isinstance(l1, horsies.Ok)
+        l2 = await rt.app.send(_limited_task, 2)
+        assert isinstance(l2, horsies.RunLimitFull)
+        await _idle(rt)
+
+        # Deadline expiry when queue is paused and clock jumps past deadline.
+        assert isinstance(await rt.app.queues.pause('main', reason='test deadline'), horsies.Ok)
+        dl_sent = await rt.app.send(
+            _double_task,
+            5,
+            deadline=horsies.Deadline.first_attempt(timedelta(seconds=10)),
+        )
+        assert isinstance(dl_sent, horsies.Ok)
+        assert isinstance(await rt.clock.advance(timedelta(seconds=20)), horsies.Ok)
+        await _idle(rt)
+        dl_res = await rt.app.wait(dl_sent.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(dl_res, horsies.DeadlinePassed)
+        assert isinstance(await rt.app.queues.resume('main', reason='done'), horsies.Ok)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_crash_and_lost_reply_repeat(db_url: str) -> None:
+    """`crash_at`, `lose_next_reply` + `repeat`, `lose_worker`, and `with_body` stand-ins work end-to-end."""
+    async with await _open_rt(db_url) as rt:
+        rt.crash_at(horsies.CrashPoint.AFTER_CLAIM_COMMIT)
+        rt.lose_next_reply(horsies.CallName.SEND)
+        s = await rt.app.send(_flaky_retry_task, 1)
+        assert isinstance(s, horsies.OutcomeUnknown)
+        repaired = await rt.app.repeat(s)
+        assert isinstance(repaired, horsies.Ok)
+        run_ref = repaired.value.answer.run
+
+        await _idle(rt)
+        assert isinstance(await rt.clock.advance(timedelta(seconds=5)), horsies.Ok)
+        await _idle(rt)
+        assert isinstance(await rt.lose_worker(), horsies.Ok)
+        await _idle(rt)
+        res = await rt.app.wait(run_ref, max_wait=timedelta(seconds=5))
+        assert isinstance(res, horsies.Ok) and res.value >= 1
+
+        # Stand-in body override.
+        async def _stand_in(attempt: horsies.AsyncAttempt, text: str) -> horsies.TaskResult[str]:
+            _ = attempt
+            return horsies.Ok(f'stub:{text}')
+
+        rt.with_body(_echo_task, _stand_in)
+        s2 = await rt.app.send(_echo_task, 'abc')
+        assert isinstance(s2, horsies.Ok)
+        await _idle(rt)
+        r2 = await rt.app.wait(s2.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(r2, horsies.Ok) and r2.value == 'stub:abc'
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_durable_workflow_features(db_url: str) -> None:
+    """Durable workflow executes db step, record, patch, child workflow, signal + reply, publish, and sleep."""
+    async with await _open_rt(db_url) as rt:
+        started = await rt.app.start(_parent_flow, 7)
+        assert isinstance(started, horsies.Ok)
+        wf_ref = started.value.run
+        await _idle(rt)
+
+        sig_res = await rt.app.signal(wf_ref, _ApproveSignal(reviewer='alice'), match_key='k-7')
+        assert isinstance(sig_res, horsies.Ok)
+        await _idle(rt)
+
+        reply = await rt.app.wait_reply(sig_res.value, max_wait=timedelta(seconds=5))
+        assert isinstance(reply, horsies.Ok) and reply.value == 'ack:alice'
+
+        assert isinstance(await rt.clock.advance(timedelta(minutes=10)), horsies.Ok)
+        await _idle(rt)
+
+        wf_end = await rt.app.wait(wf_ref, max_wait=timedelta(seconds=5))
+        assert isinstance(wf_end, horsies.Ok)
+        assert wf_end.value == 'db=107:child=15:rec=rec-7:p=True:rev=alice'
+
+        pub = await rt.app.published(wf_ref, PROGRESS)
+        assert isinstance(pub, horsies.Ok) and pub.value == 100
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_graph_workflow_features(db_url: str) -> None:
+    """Graph workflow fans out tasks with deadlines and fans in mixed `Ok` and `Err` outcomes."""
+    async with await _open_rt(db_url) as rt:
+        started = await rt.app.start(_fanout_graph, _SumIn(values=(3, -1, 5)))
+        assert isinstance(started, horsies.Ok)
+        wf_ref = started.value.run
+        await _idle(rt)
+
+        wf_end = await rt.app.wait(wf_ref, max_wait=timedelta(seconds=5))
+        assert isinstance(wf_end, horsies.Ok)
+        # 3*2 + (err ignored) + 5*2 = 16
+        assert wf_end.value == 16
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_ops_queues_limits_schedules_and_feed(db_url: str) -> None:
+    """Ops reads, queues, limits, schedules, and feed register/read/unregister work end-to-end."""
+    async with await _open_rt(db_url) as rt:
+        now_res = await rt.app.ops.database_time()
+        assert isinstance(now_res, horsies.Ok)
+
+        reg = await rt.app.feed.register('reader-1', start=horsies.FeedStart.OLDEST, max_lag=timedelta(hours=1))
+        assert isinstance(reg, horsies.Ok)
+
+        sent = await rt.app.send(_double_task, 9)
+        assert isinstance(sent, horsies.Ok)
+        await _idle(rt)
+
+        pos = await rt.app.feed.current_position()
+        assert isinstance(pos, horsies.Ok)
+
+        win = await rt.app.feed.read('reader-1', after=reg.value.position, max_wait=timedelta(seconds=2))
+        assert isinstance(win, (horsies.Ok, horsies.FeedEmpty))
+        if isinstance(win, horsies.Ok):
+            assert len(win.value.events) >= 1
+
+        unreg = await rt.app.feed.unregister('reader-1')
+        assert isinstance(unreg, horsies.Ok)
+
+        # Queues pause / state / resume.
+        assert isinstance(await rt.app.queues.pause('main', reason='maint'), horsies.Ok)
+        qs = await rt.app.queues.state('main')
+        assert isinstance(qs, horsies.Ok) and qs.value.state is horsies.QueueStateCode.PAUSED
+        assert isinstance(await rt.app.queues.resume('main', reason='done'), horsies.Ok)
+
+        # Limits set_max_open & list_runs.
+        assert isinstance(await rt.app.limits.set_max_open('cap_refuse', max_open=3, reason='bump'), horsies.Ok)
+        lr = await rt.app.limits.list_runs('cap_refuse', key=None, page_size=10)
+        assert isinstance(lr, horsies.Ok)
+
+        # Schedules create / pause / resume / fire / remove.
+        sc = await rt.app.schedules.create(
+            'dyn-sched',
+            _double_task,
+            4,
+            pattern=horsies.SchedulePattern.interval(timedelta(hours=1)),
+            timezone=ZoneInfo('UTC'),
+            catch_up=1,
+            reason='create-test',
+        )
+        assert isinstance(sc, horsies.Ok)
+        assert isinstance(await rt.app.schedules.pause('dyn-sched', reason='hold'), horsies.Ok)
+        assert isinstance(await rt.app.schedules.resume('dyn-sched', reason='go'), horsies.Ok)
+        fired = await rt.app.schedules.fire('dyn-sched', fire_time=sc.value.first_fire_at, reason='manual')
+        assert isinstance(fired, horsies.Ok)
+        assert isinstance(await rt.app.schedules.remove('dyn-sched', reason='cleanup'), horsies.Ok)
+
+        # Send a failing task so RunFilter.task_runs (open + not-completed) returns it.
+        failed_sent = await rt.app.send(_double_task, -5)
+        assert isinstance(failed_sent, horsies.Ok)
+        await _idle(rt)
+
+        # Ops list_runs & health.
+        now2 = await rt.app.ops.database_time()
+        assert isinstance(now2, horsies.Ok)
+        listed = await rt.app.ops.list_runs(
+            horsies.RunFilter.task_runs(task=_double_task, before=now2.value + timedelta(seconds=1)),
+            page_size=20,
+        )
+        assert isinstance(listed, horsies.Ok)
+        assert len(listed.value.items) >= 1
+
+        health = await rt.app.ops.health()
+        assert isinstance(health, horsies.Ok)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_rerun_and_blocking_client_parity(db_url: str) -> None:
+    """`app.rerun` reruns a failed task and blocking `Horsies` client sends & waits from a worker thread."""
+    _RERUN_ATTEMPTS.clear()
+    async with await _open_rt(db_url) as rt:
+        s1 = await rt.app.send(_fail_once_task, 't1')
+        assert isinstance(s1, horsies.Ok)
+        await _idle(rt)
+        r1 = await rt.app.wait(s1.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(r1, _PermErr) and r1.code == 422
+
+        rr = await rt.app.rerun(s1.value.run, reason='retry-after-fix')
+        assert isinstance(rr, horsies.Ok)
+        await _idle(rt)
+        r2 = await rt.app.wait(rr.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(r2, horsies.Ok) and r2.value == 'recovered:t1'
+
+        # Blocking `Horsies` client parity (runs in a background thread against the same PG database).
+        def _blocking_send_and_state() -> Any:
+            created = horsies.Horsies.create(
+                _ALL_DEFS,
+                database=horsies.Database(url=db_url),
+            )
+            assert isinstance(created, horsies.Ok), created
+            with created.value as sync_app:
+                bs = sync_app.send(_double_task, 11)
+                assert isinstance(bs, horsies.Ok)
+                bst = sync_app.state(bs.value.run)
+                assert isinstance(bst, horsies.Ok)
+                return bs.value.run
+
+        blocking_run = await asyncio.to_thread(_blocking_send_and_state)
+        await _idle(rt)
+        bw = await rt.app.wait(blocking_run, max_wait=timedelta(seconds=5))
+        assert isinstance(bw, horsies.Ok) and bw.value == 22
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
+    """`in_caller_transaction` commits atomically with caller SQL and rolls back cleanly on abort."""
+    async with await _open_rt(db_url) as rt:
+        # 1. Committed transaction: send is visible after commit.
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            async with conn.transaction():
+                tx = rt.app.transaction(conn)
+                res = await tx.send(_double_task, 21)
+                assert isinstance(res, horsies.Ok)
+                sent_or_def = res.value
+        await _idle(rt)
+        if isinstance(sent_or_def, horsies.Sent):
+            run_ref = sent_or_def.run
+        else:
+            ans = await rt.app.call_answer(sent_or_def)
+            assert isinstance(ans, horsies.Ok)
+            run_ref = ans.value.run
+        w = await rt.app.wait(run_ref, max_wait=timedelta(seconds=5))
+        assert isinstance(w, horsies.Ok) and w.value == 42
+
+        # 2. Rolled-back transaction: nothing committed.
+        rolled_back_ref: horsies.TaskRunRef[int, int, _PermErr] | horsies.DeferredCall[Any, Any] | None = None
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            try:
+                async with conn.transaction():
+                    tx = rt.app.transaction(conn)
+                    res2 = await tx.send(_double_task, 99)
+                    assert isinstance(res2, horsies.Ok)
+                    rolled_back_ref = res2.value
+                    raise RuntimeError('force rollback')
+            except RuntimeError:
+                pass
+        assert rolled_back_ref is not None
+        if isinstance(rolled_back_ref, horsies.Sent):
+            st = await rt.app.state(rolled_back_ref.run)
+            assert isinstance(st, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit))
+            # Verify directly in PostgreSQL that only the committed run exists.
+            async with await psycopg.AsyncConnection.connect(db_url) as verify_conn:
+                cur = await verify_conn.execute('SELECT count(*) FROM horsies.horsies_task_runs')
+                row = await cur.fetchone()
+                assert row is not None and row[0] == 1
+        else:
+            ans2 = await rt.app.call_answer(rolled_back_ref)
+            assert isinstance(ans2, (horsies.CallNotCommitted, horsies.CallNotCommittedYet))

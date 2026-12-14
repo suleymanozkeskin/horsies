@@ -466,7 +466,7 @@ where
     );
     let channel = Arc::clone(&queue.channel);
     let _detached = core.runtime_handle().spawn(async move {
-        let guarded = guard(core, subject, op);
+        let guarded = guard(core, subject, Box::pin(op));
         let outcome = match cancel_signal {
             None => Some(guarded.await),
             Some(signalled) => tokio::select! {

@@ -623,20 +623,31 @@ def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
 
 def _attempt_retention_class(core_attempt: _core.CoreAttempt) -> int:
     val = getattr(core_attempt, 'retention_class_id', 1)
-    return int(val) if isinstance(val, int) else 1
+    if isinstance(val, int) and val >= 1:
+        return val
+    return 0
+
+
+def _is_missing_retention_slot(res: object) -> bool:
+    if not isinstance(res, AttemptLostClaim):
+        return False
+    detail = res.detail.lower()
+    return 'does not exist' in detail or 'not found' in detail
 
 
 @final
 class AsyncOutputWriter:
     """Live output of one attempt: ordered byte chunks read via `app.wait_output`."""
 
-    __slots__ = ('_core', '_next_seq')
+    __slots__ = ('_core', '_next_seq', '_resolved_retention')
     _core: _core.CoreAttempt
     _next_seq: int
+    _resolved_retention: int
 
     def __init__(self, core_attempt: _core.CoreAttempt) -> None:
         self._core = core_attempt
         self._next_seq = 1
+        self._resolved_retention = _attempt_retention_class(core_attempt)
 
     async def write(
         self, chunk: bytes
@@ -651,16 +662,23 @@ class AsyncOutputWriter:
         | OutcomeUnknownCallAgain
     ):
         seq = self._next_seq
-        meta, values = build_write_output_call(
-            _attempt_task_uuid(self._core),
-            _attempt_retention_class(self._core),
-            seq,
-            chunk,
-        )
-        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-        res = cast('Ok[None] | InvalidCall | TransientError', decode_write_output_reply(answered, ans_meta, ans_values))
-        if isinstance(res, Ok):
-            self._next_seq += 1
+        candidates = (self._resolved_retention,) if self._resolved_retention >= 1 else tuple(range(1, 9))
+        res: Any = None
+        for ret_class in candidates:
+            meta, values = build_write_output_call(
+                _attempt_task_uuid(self._core),
+                ret_class,
+                seq,
+                chunk,
+            )
+            answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+            res = decode_write_output_reply(answered, ans_meta, ans_values)
+            if isinstance(res, Ok):
+                self._resolved_retention = ret_class
+                self._next_seq += 1
+                return cast('Ok[None]', res)
+            if not _is_missing_retention_slot(res):
+                return res
         return res
 
 
@@ -1053,20 +1071,25 @@ class AsyncAttempt:
     async def publish[V](
         self, published: PublishedValue[V], value: V
     ) -> Ok[None] | AttemptLostClaim | InvalidCall | DeployError | TransientError | OutcomeUnknownCallAgain:
-        built = build_attempt_publish_call(
-            self._run._uuid, _attempt_retention_class(self._core), published, value
-        )
-        if isinstance(built, InvalidCall):
-            return built
-        answered, ans_meta, ans_values = await self._core.run_wire_async(built[0], built[1])
-        return decode_attempt_publish_reply(answered, ans_meta, ans_values)
+        known = _attempt_retention_class(self._core)
+        candidates = (known,) if known >= 1 else tuple(range(1, 9))
+        res: Any = None
+        for ret_class in candidates:
+            built = build_attempt_publish_call(self._run._uuid, ret_class, published, value)
+            if isinstance(built, InvalidCall):
+                return built
+            answered, ans_meta, ans_values = await self._core.run_wire_async(built[0], built[1])
+            res = decode_attempt_publish_reply(answered, ans_meta, ans_values)
+            if not _is_missing_retention_slot(res):
+                return res
+        return res
 
     async def read_published[V](
         self, published: PublishedValue[V]
     ) -> Ok[V] | NotPublishedYet | ValueErased | InvalidCall | DeployError | TransientError:
-        meta, values = build_attempt_read_published_call(
-            self._run._uuid, _attempt_retention_class(self._core), published
-        )
+        known = _attempt_retention_class(self._core)
+        ret_class = known if known >= 1 else 1
+        meta, values = build_attempt_read_published_call(self._run._uuid, ret_class, published)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_attempt_read_published_reply(answered, ans_meta, ans_values, published)
 
@@ -1075,13 +1098,15 @@ class AsyncAttempt:
 class OutputWriter:
     """Blocking form of `AsyncOutputWriter`."""
 
-    __slots__ = ('_core', '_next_seq')
+    __slots__ = ('_core', '_next_seq', '_resolved_retention')
     _core: _core.CoreAttempt
     _next_seq: int
+    _resolved_retention: int
 
     def __init__(self, core_attempt: _core.CoreAttempt) -> None:
         self._core = core_attempt
         self._next_seq = 1
+        self._resolved_retention = _attempt_retention_class(core_attempt)
 
     def write(
         self, chunk: bytes
@@ -1096,16 +1121,23 @@ class OutputWriter:
         | OutcomeUnknownCallAgain
     ):
         seq = self._next_seq
-        meta, values = build_write_output_call(
-            _attempt_task_uuid(self._core),
-            _attempt_retention_class(self._core),
-            seq,
-            chunk,
-        )
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        res = cast('Ok[None] | InvalidCall | TransientError', decode_write_output_reply(answered, ans_meta, ans_values))
-        if isinstance(res, Ok):
-            self._next_seq += 1
+        candidates = (self._resolved_retention,) if self._resolved_retention >= 1 else tuple(range(1, 9))
+        res: Any = None
+        for ret_class in candidates:
+            meta, values = build_write_output_call(
+                _attempt_task_uuid(self._core),
+                ret_class,
+                seq,
+                chunk,
+            )
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            res = decode_write_output_reply(answered, ans_meta, ans_values)
+            if isinstance(res, Ok):
+                self._resolved_retention = ret_class
+                self._next_seq += 1
+                return cast('Ok[None]', res)
+            if not _is_missing_retention_slot(res):
+                return res
         return res
 
 
@@ -1498,20 +1530,25 @@ class Attempt:
     def publish[V](
         self, published: PublishedValue[V], value: V
     ) -> Ok[None] | AttemptLostClaim | InvalidCall | DeployError | TransientError | OutcomeUnknownCallAgain:
-        built = build_attempt_publish_call(
-            self._run._uuid, _attempt_retention_class(self._core), published, value
-        )
-        if isinstance(built, InvalidCall):
-            return built
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(built[0], built[1])
-        return decode_attempt_publish_reply(answered, ans_meta, ans_values)
+        known = _attempt_retention_class(self._core)
+        candidates = (known,) if known >= 1 else tuple(range(1, 9))
+        res: Any = None
+        for ret_class in candidates:
+            built = build_attempt_publish_call(self._run._uuid, ret_class, published, value)
+            if isinstance(built, InvalidCall):
+                return built
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(built[0], built[1])
+            res = decode_attempt_publish_reply(answered, ans_meta, ans_values)
+            if not _is_missing_retention_slot(res):
+                return res
+        return res
 
     def read_published[V](
         self, published: PublishedValue[V]
     ) -> Ok[V] | NotPublishedYet | ValueErased | InvalidCall | DeployError | TransientError:
-        meta, values = build_attempt_read_published_call(
-            self._run._uuid, _attempt_retention_class(self._core), published
-        )
+        known = _attempt_retention_class(self._core)
+        ret_class = known if known >= 1 else 1
+        meta, values = build_attempt_read_published_call(self._run._uuid, ret_class, published)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_attempt_read_published_reply(answered, ans_meta, ans_values, published)
 

@@ -12,12 +12,13 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use horsies_core::client::{AttemptHandle, ClientFamily};
+use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
     run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, RootOrigin, RunCancelSignal,
     RunStopRequest, TaskAttempt,
 };
 use horsies_core::operations::wire::{WireCall, WireReply};
+use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::RunId;
 use horsies_core::testing::AttemptView;
 use pyo3::prelude::*;
@@ -116,7 +117,7 @@ impl CoreAttempt {
             Some(facts) => {
                 let (worker_id, retention_class_id) = match facts.place() {
                     AttemptPlace::Claimed(p) => (Some(p.worker_id), p.retention_class_id),
-                    AttemptPlace::TestRun => (None, 1),
+                    AttemptPlace::TestRun => (None, 0),
                 };
                 let workflow_run_id = match facts.origin() {
                     AttemptOrigin::SentByRun { run, .. } | AttemptOrigin::EndHookOf { run, .. } => {
@@ -141,18 +142,46 @@ impl CoreAttempt {
                     root_origin: Some(facts.root_origin().clone()),
                 }
             }
-            None => AttemptMeta {
-                task_run_id: String::new(),
-                task_name,
-                attempt: 1,
-                max_attempts: 1,
-                operation_key: String::new(),
-                workflow_run_id: None,
-                worker_id: None,
-                retention_class_id: 1,
-                fencing_token: None,
-                origin: None,
-                root_origin: None,
+            None => match handle.fence() {
+                HeldFence::Here(CallOrigin::Attempt(queued)) => AttemptMeta {
+                    task_run_id: queued.fence.task_run_id.to_string(),
+                    task_name,
+                    attempt: i32::from(queued.fence.attempt),
+                    max_attempts: i32::from(queued.fence.attempt),
+                    operation_key: queued.tree_root.to_string(),
+                    workflow_run_id: None,
+                    worker_id: Some(queued.fence.worker_id),
+                    retention_class_id: 0,
+                    fencing_token: Some(queued.fence.claim_generation),
+                    origin: Some(AttemptOrigin::SentByCaller),
+                    root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
+                },
+                HeldFence::Here(CallOrigin::InlineStep(inline)) => AttemptMeta {
+                    task_run_id: inline.step_task_run.uuid().to_string(),
+                    task_name,
+                    attempt: 1,
+                    max_attempts: 1,
+                    operation_key: inline.step_task_run.uuid().to_string(),
+                    workflow_run_id: Some(inline.workflow_run.uuid().to_string()),
+                    worker_id: None,
+                    retention_class_id: 0,
+                    fencing_token: Some(1),
+                    origin: Some(AttemptOrigin::SentByCaller),
+                    root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
+                },
+                HeldFence::Here(CallOrigin::App) | HeldFence::InWorkerParent => AttemptMeta {
+                    task_run_id: String::new(),
+                    task_name,
+                    attempt: 1,
+                    max_attempts: 1,
+                    operation_key: String::new(),
+                    workflow_run_id: None,
+                    worker_id: None,
+                    retention_class_id: 0,
+                    fencing_token: None,
+                    origin: None,
+                    root_origin: None,
+                },
             },
         };
         Self {
@@ -175,7 +204,7 @@ impl CoreAttempt {
                 operation_key: view.task_run_id.to_string(),
                 workflow_run_id: view.workflow_run_id.map(|u| u.to_string()),
                 worker_id: None,
-                retention_class_id: 1,
+                retention_class_id: 0,
                 fencing_token: Some(i64::from(view.attempt)),
                 origin: Some(AttemptOrigin::SentByCaller),
                 root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
@@ -308,7 +337,7 @@ impl CoreAttempt {
             core,
             "CoreAttempt.run_wire_async",
             CallKind::Write,
-            async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
+            async move { PyWireReply(Box::pin(handle.run_wire(call, ClientFamily::Python)).await) },
         )
     }
 
@@ -325,7 +354,7 @@ impl CoreAttempt {
             "CoreAttempt.run_wire_blocking",
             CallKind::Write,
             BlockingBound::UntilTheOperationEnds,
-            async move { PyWireReply(handle.run_wire(call, ClientFamily::Python).await) },
+            async move { PyWireReply(Box::pin(handle.run_wire(call, ClientFamily::Python)).await) },
         )
     }
 }

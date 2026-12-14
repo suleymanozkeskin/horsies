@@ -254,7 +254,7 @@ impl CoreTestRuntime {
                 if let Some(limit) = wake_up_crash_limit {
                     builder = builder.wake_up_crash_limit(limit);
                 }
-                let result = builder.await;
+                let result = Box::pin(std::future::IntoFuture::into_future(builder)).await;
                 PyCreateOutcome { result, loop_slot }
             },
         )
@@ -287,7 +287,7 @@ impl CoreTestRuntime {
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
-                PyWireReply(rt.run_wire(call).await)
+                PyWireReply(Box::pin(rt.run_wire(call)).await)
             },
         )
     }
@@ -404,7 +404,7 @@ impl CoreTestRuntime {
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
-                PyReplayOutcome(rt.replay_test(max_runs).await)
+                PyReplayOutcome(Box::pin(rt.replay_test(max_runs)).await)
             },
         )
     }

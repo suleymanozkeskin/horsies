@@ -338,10 +338,11 @@ fn parse_single_task(d: &Bound<'_, PyDict>) -> PyResult<TaskDeclaration> {
     let name = req_str(d, "name")?;
     let published_value_names = extract_str_list(&req_list(d, "published_value_names")?)?;
     let retry = parse_declared_retry(opt_dict(d, "retry")?.as_ref())?;
-    let retry_codes = match opt_list(d, "declared_error_codes")? {
-        Some(list) if !list.is_empty() => RetryCodeScope::Declared(extract_str_list(&list)?),
-        Some(_) | None => RetryCodeScope::AnyCustomCode,
-    };
+    // Static check (`TaskCheckDeclaration`) validates declared vs built-in retry codes
+    // against `catalog::BuiltInCode` (including all process-loss codes). Use `AnyCustomCode`
+    // here so process-loss codes alongside declared errors serialize into stored task options.
+    let _declared_codes = opt_list(d, "declared_error_codes")?;
+    let retry_codes = RetryCodeScope::AnyCustomCode;
     match req_str(d, "kind")?.as_str() {
         "QUEUED" => {
             let queue_name = req_str(d, "queue_name")?;

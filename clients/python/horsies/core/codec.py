@@ -139,16 +139,57 @@ def _is_pydantic_model_instance(val: object) -> bool:
     return not isinstance(val, type) and _is_pydantic_model_class(type(val))
 
 
+def _substitute_type_params(tp: object, mapping: Mapping[object, object]) -> object:
+    """Substitute PEP 695 type parameters inside a type expression."""
+    if tp in mapping:
+        return mapping[tp]
+    if isinstance(tp, typing.TypeAliasType):
+        return _substitute_type_params(tp.__value__, mapping)
+    origin = get_origin(tp)
+    args = get_args(tp)
+    if origin is not None and args:
+        sub_args = tuple(_substitute_type_params(a, mapping) for a in args)
+        if isinstance(origin, typing.TypeAliasType):
+            return _expand_generic_alias(origin, sub_args)
+        if origin is typing.Union or origin is types.UnionType:
+            return _join_union(sub_args)
+        if origin is Annotated:
+            return sub_args[0]
+        try:
+            return origin[sub_args[0] if len(sub_args) == 1 else sub_args]
+        except TypeError:
+            return tp
+    return tp
+
+
+def _expand_generic_alias(alias: typing.TypeAliasType, args: tuple[object, ...]) -> object:
+    """Expand a parameterized PEP 695 `TypeAliasType` (e.g. `TaskResult[int, MyErr]`)."""
+    params = getattr(alias, '__type_params__', ())
+    mapping: dict[object, object] = {}
+    no_default = getattr(typing, 'NoDefault', object())
+    for idx, param in enumerate(params):
+        if idx < len(args):
+            mapping[param] = args[idx]
+        else:
+            default = getattr(param, '__default__', no_default)
+            mapping[param] = object if default is no_default else default
+    return _substitute_type_params(alias.__value__, mapping)
+
+
 def unwrap_type(tp: object) -> object:
-    """Unwrap `TypeAliasType` and `Annotated` layers until the underlying type."""
+    """Unwrap `TypeAliasType` (plain or parameterized) and `Annotated` layers until the underlying type."""
     seen: set[int] = set()
     current = tp
     while id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, typing.TypeAliasType):
-            current = current.__value__
+            current = _expand_generic_alias(current, ())
             continue
-        if get_origin(current) is Annotated:
+        origin = get_origin(current)
+        if isinstance(origin, typing.TypeAliasType):
+            current = _expand_generic_alias(origin, get_args(current))
+            continue
+        if origin is Annotated:
             args = get_args(current)
             if args:
                 current = args[0]
