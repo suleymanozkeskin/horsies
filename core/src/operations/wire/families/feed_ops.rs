@@ -19,7 +19,6 @@ mod ops;
 mod runs;
 
 // The requests of the feed and ops calls.
-pub use feed::ReadWait;
 pub use kit::NoArguments;
 pub use ops::{
     DrainWorkerRequest, ReasonWire, RegisteredWorkflowRequest, ReplayTestRequest, VersionWire,
