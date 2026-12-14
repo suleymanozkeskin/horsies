@@ -136,6 +136,13 @@ const INVALID_CALL_CODES: [RefusalCode; 37] = [
     RefusalCode::CallOfAnotherDatabase,
     RefusalCode::RunLimitHasNoKeyField,
     RefusalCode::RunLimitNotKeyedByCreatingRun,
+    RefusalCode::StepNotInSegment,
+    RefusalCode::RunLimitKeyMissing,
+    RefusalCode::ErrorCodeTextInvalid,
+    RefusalCode::EndHookTargetNotQueuedTask,
+    RefusalCode::RunLimitKeyOnEndHookTarget,
+    RefusalCode::WaitNeedsUntil,
+    RefusalCode::WaitAllSignalNotEarly,
 ];
 
 /// Joins two code lists into one array of length `N`. Evaluated at compile
