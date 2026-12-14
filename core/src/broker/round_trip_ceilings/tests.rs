@@ -333,8 +333,9 @@ async fn connect_plain(url: &str) -> Connected {
         pool_size: 4,
         ..crate::client::DatabaseSettings::with_defaults(crate::manifest::core_database_url(url))
     };
-    let inputs = crate::client::ConnectInputs::parse(&settings, crate::broker::PoolProfile::Producer)
-        .expect("the settings of the test database parse");
+    let inputs =
+        crate::client::ConnectInputs::parse(&settings, crate::broker::PoolProfile::Producer)
+            .expect("the settings of the test database parse");
     let connection = connect_process(&inputs, ClientFamily::Rust, ConnectingProcess::App)
         .await
         .expect("an app connects to the migrated test database");
