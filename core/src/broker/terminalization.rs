@@ -2545,12 +2545,12 @@ mod tests {
         h.register_builder("wf.main", 1, |_| {
             Ok(GraphBlueprint {
                 nodes: vec![GraphNodeSpec::task(
-                    0,
+                    1,
                     "only",
                     GraphTaskNodeSpec::new("t.slow"),
                     vec![],
                 )],
-                end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             })
         });
         for code in BuiltInCode::ALL {

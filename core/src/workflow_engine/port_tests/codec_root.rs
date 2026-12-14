@@ -118,20 +118,20 @@ fn parent_with_child_graph(h: &mut GraphTestHarness) {
     h.register_builder("wf.tree_child", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "child_step",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.tree_parent", 1, |_| {
         let mut child = GraphChildNodeSpec::new("wf.tree_child");
         child.static_input = Some(plain_stored(b"{}"));
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::child(0, "child_call", child, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::child(1, "child_call", child, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 }

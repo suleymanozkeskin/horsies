@@ -102,21 +102,21 @@ impl WorkflowWorld {
         h.register_builder("wf.main", 1, |_| {
             Ok(GraphBlueprint {
                 nodes: vec![
-                    GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
-                    GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
+                    GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                    GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
                     GraphNodeSpec::task(
-                        2,
+                        3,
                         "c",
                         GraphTaskNodeSpec::new("t.c"),
-                        vec![GraphEdge::succeeded(0)],
+                        vec![GraphEdge::succeeded(1)],
                     ),
                 ],
                 end: GraphEndRule::all_of(
-                    Some(2),
+                    Some(3),
                     vec![
-                        GraphEdge::succeeded(0),
                         GraphEdge::succeeded(1),
                         GraphEdge::succeeded(2),
+                        GraphEdge::succeeded(3),
                     ],
                 ),
             })

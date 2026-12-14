@@ -58,15 +58,15 @@ async fn failed_graph() -> (GraphTestHarness, Uuid) {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "req_fail", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(1, "req_fail", GraphTaskNodeSpec::new("t.fail"), vec![]),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "after_fail",
                     GraphTaskNodeSpec::new("t.c"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
     let id = h.start_graph("wf.main", 1, b"{}").await;

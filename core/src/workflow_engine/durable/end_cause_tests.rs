@@ -353,12 +353,12 @@ async fn a_graph_run_that_fails_by_its_end_join_ends_with_the_failure_cause_end_
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "req_fail",
                 GraphTaskNodeSpec::new("t.fail"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let run = h.start_graph("wf.main", 1, br#"{}"#).await;
@@ -381,12 +381,12 @@ async fn a_graph_run_that_completes_with_no_ending_ends_with_no_cause() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let run = h.start_graph("wf.main", 1, br#"{}"#).await;
@@ -508,12 +508,12 @@ async fn graph_harness() -> GraphTestHarness {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h

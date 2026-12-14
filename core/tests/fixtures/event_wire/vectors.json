@@ -1,5 +1,5 @@
 {
-  "contract_version": 23,
+  "contract_version": 24,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",

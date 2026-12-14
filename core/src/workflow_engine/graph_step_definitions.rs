@@ -177,8 +177,8 @@ mod tests {
         let nodes: Vec<GraphNodeSpec> = tasks
             .iter()
             .enumerate()
-            .map(|(seq, task)| {
-                let seq = i32::try_from(seq).expect("a few nodes");
+            .map(|(idx, task)| {
+                let seq = i32::try_from(idx + 1).expect("a few nodes");
                 GraphNodeSpec::task(
                     seq,
                     format!("n{seq}"),
@@ -187,7 +187,7 @@ mod tests {
                 )
             })
             .collect();
-        let members = (0..nodes.len())
+        let members = (1..=nodes.len())
             .map(|seq| GraphEdge::succeeded(i32::try_from(seq).expect("a few nodes")))
             .collect();
         GraphBlueprint {
@@ -287,17 +287,17 @@ mod tests {
     fn each_node_of_a_definition_outside_the_list_is_one_problem_and_a_listed_node_is_none() {
         let blueprint = GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.listed"), vec![]),
-                GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.other"), vec![]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.listed"), vec![]),
+                GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.other"), vec![]),
                 GraphNodeSpec::child(
-                    2,
+                    3,
                     "c",
                     GraphChildNodeSpec::new("wf.other"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
-                GraphNodeSpec::task(3, "d", GraphTaskNodeSpec::new("t.other"), vec![]),
+                GraphNodeSpec::task(4, "d", GraphTaskNodeSpec::new("t.other"), vec![]),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(2)]),
         };
         let not_listed: BTreeSet<NodeDefinition> = [
             NodeDefinition::Task("t.other".to_owned()),
@@ -317,7 +317,7 @@ mod tests {
                 *step_seq
             })
             .collect();
-        assert_eq!(steps, vec![1, 2, 3]);
+        assert_eq!(steps, vec![2, 3, 4]);
         assert!(problems
             .iter()
             .all(|p| p.code() == "NODE_DEFINITION_NOT_IN_DEFINITIONS"));

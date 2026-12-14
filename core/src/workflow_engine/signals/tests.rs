@@ -60,7 +60,7 @@ pub(super) async fn fixture() -> GraphTestHarness {
     h.register_builder("wf.sig", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::signal_wait(
-                0,
+                1,
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
@@ -70,7 +70,7 @@ pub(super) async fn fixture() -> GraphTestHarness {
                 },
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h

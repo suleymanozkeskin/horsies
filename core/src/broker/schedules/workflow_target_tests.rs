@@ -287,12 +287,12 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
             .push((ctx.origin, ctx.root_origin, ctx.plain_input.clone()));
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "a",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
         })
     });
     let (schedule, next_fire_at) = create(&h, "hourly.graph", "wf.sched", PLAIN_INPUT).await;

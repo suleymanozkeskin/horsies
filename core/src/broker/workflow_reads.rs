@@ -1646,7 +1646,7 @@ pub async fn read_workflow_step(
                 return Ok(WorkflowStepReadOutcome::NodeIdOnDurableFunctionRun);
             }
             StepSelector::BySeq(seq) => {
-                if *seq < 0 {
+                if *seq < 1 {
                     roll_back(tx, deadline).await?;
                     return Ok(WorkflowStepReadOutcome::StepNotRecordedYet);
                 }
@@ -4516,7 +4516,7 @@ mod tests {
                 &fx.pool,
                 StatementLog::Off,
                 missing_id,
-                &StepSelector::BySeq(0),
+                &StepSelector::BySeq(1),
                 Some(fx.period_class_id),
                 None,
             )
@@ -4592,7 +4592,7 @@ mod tests {
                 &fx.pool,
                 StatementLog::Off,
                 dur_id,
-                &StepSelector::BySeq(0),
+                &StepSelector::BySeq(1),
                 Some(fx.period_class_id),
                 None,
             )

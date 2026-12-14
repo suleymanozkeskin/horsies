@@ -57,7 +57,7 @@ const NODE_TASK: &str = "t.a";
 const OUTCOME_TEXT_CHARS: usize = 200;
 
 fn step_seq(node: usize) -> i32 {
-    i32::try_from(node).expect("a node number fits a step number")
+    i32::try_from(node + 1).expect("a node number fits a step number")
 }
 
 /// `nodes` task nodes in [`NODES_PER_ROOT`] layers; the end waits for every

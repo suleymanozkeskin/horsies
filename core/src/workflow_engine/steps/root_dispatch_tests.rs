@@ -79,15 +79,16 @@ fn static_input(root: i32) -> Vec<u8> {
     plain_stored(format!("{{\"root\":{root}}}").as_bytes())
 }
 
-/// `counts.tasks` task roots (steps from 0), then `counts.children` child
+/// `counts.tasks` task roots (steps from 1), then `counts.children` child
 /// roots; the run ends when each root ended.
 fn blueprint(counts: RootCounts) -> GraphBlueprint {
     let mut nodes = Vec::new();
     let mut end = Vec::new();
-    for step in 0..counts.tasks {
+    for idx in 0..counts.tasks {
+        let step = idx + 1;
         let mut spec = GraphTaskNodeSpec::new("t.a");
         spec.static_input = Some(static_input(step));
-        spec.priority_override = Some(TASK_PRIORITIES[usize::from(step % 2 == 1)]);
+        spec.priority_override = Some(TASK_PRIORITIES[usize::from(idx % 2 == 1)]);
         nodes.push(GraphNodeSpec::task(
             step,
             format!("task{step}"),
@@ -97,7 +98,7 @@ fn blueprint(counts: RootCounts) -> GraphBlueprint {
         end.push(GraphEdge::ended(step));
     }
     for child in 0..counts.children {
-        let step = counts.tasks + child;
+        let step = counts.tasks + child + 1;
         let which = usize::from(child % 2 == 1);
         let mut spec = GraphChildNodeSpec::new(CHILD_WORKFLOWS[which]);
         spec.priority_override = Some(CHILD_PRIORITY);

@@ -1494,8 +1494,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_three() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 23);
+fn the_contract_version_of_the_feed_notice_is_twenty_four() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 24);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {
@@ -1541,10 +1541,21 @@ fn of_event_gives_the_record_of_its_own_type_only() {
 #[test]
 fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from_one() {
     use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
-    let recorded = FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+    let zero_step = FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
         run: vector_run(),
         event_seq: 1,
         step: FeedField::Known(0),
+        kind: FeedField::Known(WorkflowStepKind::Sleep),
+        state: WorkflowStepState::Cancelled,
+    });
+    assert!(
+        notice_of(&zero_step).is_err(),
+        "step 0 is refused once all steps count from 1"
+    );
+    let recorded = FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+        run: vector_run(),
+        event_seq: 1,
+        step: FeedField::Known(1),
         kind: FeedField::Known(WorkflowStepKind::Sleep),
         state: WorkflowStepState::Cancelled,
     });
@@ -1557,7 +1568,7 @@ fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from
     assert_eq!(
         step,
         StepField::Known {
-            value: StepNumber::try_from(0).expect("a step number")
+            value: StepNumber::try_from(1).expect("a step number")
         }
     );
     assert_eq!(state, StepStateNotice::Cancelled);

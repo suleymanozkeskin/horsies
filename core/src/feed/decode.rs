@@ -552,8 +552,8 @@ fn task_origin(event: &PackedEvent, facts: &DecodeFacts) -> Result<RunOrigin, Ev
 /// The step that the first four bytes of `data` hold; `NotPacked` when empty.
 fn step_of(data: &[u8]) -> FeedField<Option<u32>> {
     match i32_at(data, 0).map(u32::try_from) {
-        Some(Ok(step)) => FeedField::Known(Some(step)),
-        Some(Err(_)) | None => FeedField::NotPacked,
+        Some(Ok(step)) if step >= 1 => FeedField::Known(Some(step)),
+        Some(Ok(_)) | Some(Err(_)) | None => FeedField::NotPacked,
     }
 }
 
@@ -1054,7 +1054,9 @@ fn decode_workflow_event(
         data: body.to_vec(),
         ..event.clone()
     };
-    let step = trailer.step.and_then(|step| u32::try_from(step).ok());
+    let step = trailer
+        .step
+        .and_then(|step| u32::try_from(step).ok().filter(|&s| s >= 1));
     let known_step = || known_or_not_packed(step);
     let event = &body_event;
     let seq = event.number;
@@ -1350,7 +1352,11 @@ fn end_hook_not_started(
         .and_then(|bytes| u16::try_from(i16::from_be_bytes(bytes)).ok());
     Ok(WorkflowRunEvent::EndHookNotStarted {
         run,
-        step: FeedField::Known(trailer.step.and_then(|step| u32::try_from(step).ok())),
+        step: FeedField::Known(
+            trailer
+                .step
+                .and_then(|step| u32::try_from(step).ok().filter(|&s| s >= 1)),
+        ),
         hook: known_or_not_packed(hook),
         cause,
     })

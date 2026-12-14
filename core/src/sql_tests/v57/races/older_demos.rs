@@ -49,8 +49,8 @@ async fn a_step_task_run_on_a_route_priority_pair_that_no_send_wrote_is_claimed_
         let mut step = GraphTaskNodeSpec::new("t.a");
         step.priority_override = Some(STEP_PRIORITY);
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(0, "only", step, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::task(1, "only", step, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let observer = h.db.connect().await;
@@ -123,12 +123,12 @@ fn one_place(name: &str) -> RunLimitDeclaration {
 fn two_steps(tasks: [&'static str; 2]) -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![
-            GraphNodeSpec::task(0, "first", GraphTaskNodeSpec::new(tasks[0]), vec![]),
-            GraphNodeSpec::task(1, "second", GraphTaskNodeSpec::new(tasks[1]), vec![]),
+            GraphNodeSpec::task(1, "first", GraphTaskNodeSpec::new(tasks[0]), vec![]),
+            GraphNodeSpec::task(2, "second", GraphTaskNodeSpec::new(tasks[1]), vec![]),
         ],
         end: GraphEndRule::all_of(
-            Some(0),
-            vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+            Some(1),
+            vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
         ),
     }
 }

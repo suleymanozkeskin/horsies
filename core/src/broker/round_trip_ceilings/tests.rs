@@ -402,15 +402,15 @@ async fn graph_harness() -> GraphTestHarness {
     h.register_builder("wf.main", 1, |_| {
         Ok(crate::workflow_engine::graph_runtime::GraphBlueprint {
             nodes: vec![crate::workflow_engine::graph_runtime::GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 crate::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
             end: crate::workflow_engine::graph_runtime::GraphEndRule::all_of(
-                Some(0),
+                Some(1),
                 vec![crate::workflow_engine::graph_runtime::GraphEdge::succeeded(
-                    0,
+                    1,
                 )],
             ),
         })

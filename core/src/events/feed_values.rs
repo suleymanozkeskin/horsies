@@ -101,9 +101,9 @@ pub type MoveDetailText = BoundedText<MAX_EVENT_MOVE_DETAIL_CHARS>;
 /// The reason of an operator command or of an end request.
 pub type ReasonText = BoundedText<MAX_EVENT_REASON_CHARS>;
 
-/// The number of a step, from 0 (`step_seq`: a graph counts its nodes from 0, a
-/// durable function counts its calls from 1).
-pub type StepNumber = BoundedU32<0, MAX_EVENT_STEP>;
+/// The number of a step, from 1 (`step_seq`: both graph runs and durable
+/// function runs count their steps from 1).
+pub type StepNumber = BoundedU32<1, MAX_EVENT_STEP>;
 
 /// The number of a hook, from 1. The store counts hooks from 0.
 pub type HookNumber = BoundedU32<1, MAX_EVENT_HOOK>;

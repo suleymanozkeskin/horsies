@@ -189,12 +189,12 @@ fn depends_on_the_server(finding: &LiveFinding) -> bool {
 fn one_task_graph() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only",
             GraphTaskNodeSpec::new("t.echo"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -332,7 +332,7 @@ async fn check_live_removed_awaited_signal() {
     harness.register_builder("wf.sig", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::signal_wait(
-                0,
+                1,
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
@@ -342,7 +342,7 @@ async fn check_live_removed_awaited_signal() {
                 },
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     harness.start_graph("wf.sig", 1, b"{}").await;
@@ -1573,12 +1573,12 @@ fn child_graph(task: &str) -> GraphBlueprint {
     let _ = task;
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::child(
-            0,
+            1,
             "call",
             GraphChildNodeSpec::new("wf.child"),
             vec![],
         )],
-        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
     }
 }
 

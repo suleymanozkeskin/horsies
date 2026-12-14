@@ -1842,7 +1842,7 @@ CREATE TABLE horsies_workflow_run_steps (
     inline_attempt_claimed_at timestamptz NULL,  -- the claim time of the wake-up entry of the wake-up that began it
     inline_attempt_began_at timestamptz NULL,    -- greatest(horsies_now, the claim time) in the begin of the attempt
     inline_attempt_claim_generation bigint NULL, -- the wake-up generation that began it
-    step_seq integer NOT NULL,            -- graph: the node index; durable: the call order
+    step_seq integer NOT NULL,            -- 1-based step number (graph: node index + 1; durable: call order)
     ended_rank integer NULL,              -- the order in which the wake-up recorded the end (every ended step)
     input_rank_bound integer NULL,        -- a started graph task step: its input uses only dependencies with a lower
                                           -- ended rank (the next_ended_rank at the start)
@@ -1880,6 +1880,7 @@ CREATE TABLE horsies_workflow_run_steps (
     signal_match_key_digests uuid[] NULL, -- kinds 6, 13 and 14: the match key digest of each signal member, by
                                           -- position of signal_name_ids; a NULL element: the member has no match key
     CONSTRAINT horsies_workflow_run_steps_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
+    CONSTRAINT horsies_workflow_run_steps_step_seq_positive CHECK (step_seq >= 1),
     CONSTRAINT horsies_workflow_run_steps_kind_known CHECK (kind BETWEEN 1 AND 19),
     CONSTRAINT horsies_workflow_run_steps_state_known CHECK (state BETWEEN 1 AND 8),
     CONSTRAINT horsies_workflow_run_steps_released_only_children CHECK (state <> 8 OR kind = 4),

@@ -53,18 +53,18 @@ const MATCH_KEY: Uuid = Uuid::from_u128(0x5e7_0002);
 const WAIT: Duration = Duration::from_secs(3_600);
 /// How far before the build the instant of the past sleep lies.
 const PAST_SLEEP_AGE_MINUTES: i64 = 5;
-const PAST_SLEEP: i32 = 0;
-const SLEEP: i32 = 1;
-const SIGNAL_WAIT: i32 = 2;
-const CHILD_STEP: i32 = 3;
+const PAST_SLEEP: i32 = 1;
+const SLEEP: i32 = 2;
+const SIGNAL_WAIT: i32 = 3;
+const CHILD_STEP: i32 = 4;
 /// The task roots that the build starts (within the start bound).
-const STARTED_TASKS: [i32; 2] = [4, 5];
+const STARTED_TASKS: [i32; 2] = [5, 6];
 /// The task roots past the start bound: ready at the end of the build.
-const READY_TASKS: [i32; 2] = [6, 7];
+const READY_TASKS: [i32; 2] = [7, 8];
 /// The task after the past sleep: ready at the end of the build.
-const AFTER_PAST_SLEEP: i32 = 8;
+const AFTER_PAST_SLEEP: i32 = 9;
 /// The task after the first started task root: pending.
-const AFTER_STARTED_TASK: i32 = 9;
+const AFTER_STARTED_TASK: i32 = 10;
 const NODES: i64 = 10;
 /// The start bound of the build: the sleep, the signal wait, the child and
 /// the two started task roots.

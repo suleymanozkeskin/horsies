@@ -510,22 +510,22 @@ fn leaf_flow() -> Arc<dyn DurableBody> {
 fn fan_in_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
     Ok(GraphBlueprint {
         nodes: vec![
-            GraphNodeSpec::task(0, "left", GraphTaskNodeSpec::new(ECHO_TASK), vec![]),
-            GraphNodeSpec::task(1, "right", GraphTaskNodeSpec::new(ECHO_TASK), vec![]),
+            GraphNodeSpec::task(1, "left", GraphTaskNodeSpec::new(ECHO_TASK), vec![]),
+            GraphNodeSpec::task(2, "right", GraphTaskNodeSpec::new(ECHO_TASK), vec![]),
             GraphNodeSpec::join(
-                2,
+                3,
                 "both",
                 GraphJoinRule::AllOf,
-                vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
             ),
             GraphNodeSpec::child(
-                3,
+                4,
                 "leaf",
                 GraphChildNodeSpec::new(LEAF_FLOW),
-                vec![GraphEdge::succeeded(2)],
+                vec![GraphEdge::succeeded(3)],
             ),
         ],
-        end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
+        end: GraphEndRule::all_of(Some(4), vec![GraphEdge::succeeded(4)]),
     })
 }
 

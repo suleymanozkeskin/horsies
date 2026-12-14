@@ -268,8 +268,13 @@ fn packed_of(run: Uuid, row: &StoredEventRow, state: Option<WorkflowRunState>) -
     }
 }
 
-/// A step number of the stored form as a step number of an event.
+/// A step number of the stored form as a 1-based step number of an event.
 fn step_of(step: i32, what: &str) -> Result<u32, HistoryBuildError> {
+    if step < 1 {
+        return Err(HistoryBuildError::Shape(format!(
+            "{what} {step} is below 1"
+        )));
+    }
     u32::try_from(step).map_err(|_| HistoryBuildError::Shape(format!("{what} {step} is negative")))
 }
 

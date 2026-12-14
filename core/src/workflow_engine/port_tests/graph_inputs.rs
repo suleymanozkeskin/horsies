@@ -42,22 +42,22 @@ async fn a_child_node_takes_its_input_from_an_upstream_node_value() {
         // is an opaque bag of stored values: the node takes it as it is.
         task.static_input = Some(ctx.stored_input.clone());
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(0, "triple", task, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::task(1, "triple", task, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.main", 1, |_| {
         let mut child = GraphChildNodeSpec::new("wf.child");
         child.input_bindings.push(NodeInputBinding::NodeValue {
             field: "n".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "up", GraphTaskNodeSpec::new("t.b"), vec![]),
-                GraphNodeSpec::child(1, "call", child, vec![GraphEdge::succeeded(0)]),
+                GraphNodeSpec::task(1, "up", GraphTaskNodeSpec::new("t.b"), vec![]),
+                GraphNodeSpec::child(2, "call", child, vec![GraphEdge::succeeded(1)]),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
 
@@ -98,23 +98,23 @@ async fn a_child_graphs_build_context_reads_its_roots_origin() {
             .push((ctx.origin, ctx.root_origin));
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "leaf",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
-                0,
+                1,
                 "call",
                 GraphChildNodeSpec::new("wf.child"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -141,12 +141,12 @@ async fn a_step_task_run_of_a_graph_carries_no_caller_key() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "step",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     let run = h.start_graph("wf.main", 1, b"{}").await;
@@ -220,12 +220,12 @@ async fn a_graph_child_of_a_parent_on_an_older_version_runs_the_called_or_the_ne
         h.register_builder("wf.child", version, |_| {
             Ok(GraphBlueprint {
                 nodes: vec![GraphNodeSpec::task(
-                    0,
+                    1,
                     "leaf",
                     GraphTaskNodeSpec::new("t.a"),
                     vec![],
                 )],
-                end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             })
         });
     }
@@ -234,12 +234,12 @@ async fn a_graph_child_of_a_parent_on_an_older_version_runs_the_called_or_the_ne
         called.version = Some(1);
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::child(0, "newest", GraphChildNodeSpec::new("wf.child"), vec![]),
-                GraphNodeSpec::child(1, "called", called, vec![]),
+                GraphNodeSpec::child(1, "newest", GraphChildNodeSpec::new("wf.child"), vec![]),
+                GraphNodeSpec::child(2, "called", called, vec![]),
             ],
             end: GraphEndRule::all_of(
-                Some(1),
-                vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                Some(2),
+                vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
             ),
         })
     });
@@ -342,10 +342,10 @@ async fn a_root_step_task_run_stores_its_queue_and_its_priority() {
         urgent.priority_override = Some(7);
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "plain", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "urgent", urgent, vec![]),
+                GraphNodeSpec::task(1, "plain", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "urgent", urgent, vec![]),
             ],
-            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(0), GraphEdge::ended(1)]),
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(1), GraphEdge::ended(2)]),
         })
     });
     let started_at = chrono::DateTime::from_timestamp_micros(
@@ -373,12 +373,12 @@ async fn two_concurrent_starts_with_no_id_and_no_key_make_two_runs() {
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 

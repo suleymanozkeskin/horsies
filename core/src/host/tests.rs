@@ -49,12 +49,12 @@ fn durable_body() -> Arc<dyn DurableBody> {
 fn one_node_blueprint() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only".to_owned(),
             GraphTaskNodeSpec::new("t.a"),
             vec![],
         )],
-        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
     }
 }
 
