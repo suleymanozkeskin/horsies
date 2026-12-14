@@ -24,14 +24,16 @@ mod tests;
 use std::time::Duration;
 
 pub use self::window::{FeedEventRead, FeedWindow};
+// The name of a feed reader and its lag bound.
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::InvalidCallCode;
 use crate::client::{Connected, ListenerAccess};
 use crate::feed::position::FeedPosition;
 use crate::feed::reader::{
-    current_position, read_feed, register_reader, unregister_reader, Doorbell, FeedMaxLag,
-    FeedRead, FeedReadContext, FeedReadRequest, FeedReaderName, FeedStart,
+    current_position, read_feed, register_reader, unregister_reader, Doorbell, FeedRead,
+    FeedReadContext, FeedReadRequest, FeedStart,
 };
+pub use crate::feed::reader::{FeedMaxLag, FeedMaxLagError, FeedReaderName, FeedReaderNameError};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
 use crate::operations::commands::support::{call_again_site, invalid_call, open_pools, read_site};
 use crate::operations::{

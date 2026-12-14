@@ -31,4 +31,10 @@ pub use crate::core::task::declared_options::{
     DeclaredTaskOptions, RetryCodeScope,
 };
 pub use crate::core::task::error::CodeTextRefusal;
-pub use crate::core::task::{Execution, RetryPolicyError};
+pub use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
+pub use crate::core::task::{Execution, GraceUse, RetryPolicyError, TimeoutUse};
+// The pattern of a schedule.
+pub use crate::core::config::schedule::{
+    CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,
+    IntervalSchedule, Month, MonthlySchedule, SchedulePattern, Weekday, WeeklySchedule,
+};

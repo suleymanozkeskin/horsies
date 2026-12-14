@@ -25,6 +25,7 @@ pub mod start;
 
 pub use answered::{Answered, CopyOutcome};
 // The answers of the workflow starts.
+pub use crate::core::history::rerun::{RerunKey, WorkflowRerunAnswer};
 pub use crate::workflow_engine::start_statement::{
     StartLimitDisposition, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowItemOutcome,
 };

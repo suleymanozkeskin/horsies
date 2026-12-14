@@ -129,3 +129,36 @@ pub use crate::workflow_engine::graph_runtime::{
     GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
     GraphTimerTarget,
 };
+
+// The requests and answers of the calls of a durable context that send,
+// start, signal, command, wait and read, the configs of its hosted steps,
+// and the detail of a quarantine of its run.
+pub use crate::broker::workflow_reads::WorkflowAbsenceReason;
+pub use crate::core::history::enqueue::{TaskSendItem, TaskSendTrace};
+pub use crate::core::task::error::{
+    DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
+};
+pub use crate::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};
+pub use crate::workflow_engine::args_merge::NodeInputBinding;
+pub use crate::workflow_engine::change_waiters::{
+    ChangeMemberRefusal, ObservedFact, SeenToken, TaskEndOutcome, TaskRunFact, TaskRunLocation,
+    WatchedFact, WorkflowRunFact,
+};
+pub use crate::workflow_engine::durable::{
+    DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,
+    InlineStepConfig,
+};
+pub use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
+pub use crate::workflow_engine::lifecycle::{
+    CommandAnswer, CommandRefusal, WorkflowRunCommandAction,
+};
+pub use crate::workflow_engine::quarantine::{
+    CodePlace, DetailProblem, DetailTarget, DetailText, NextCall, QuarantineDetail,
+    QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss, UnreadableRecord,
+};
+pub use crate::workflow_engine::signals::{
+    EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled, SignalDedup,
+    SignalDelivery, SignalMatchKey, SignalOrStartAnswer, SignalOrStartRefusal, SignalRefusal,
+    SignalSendAnswer, SignalSendRequest, SignalTargetKnowledge,
+};
+pub use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};

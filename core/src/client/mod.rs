@@ -47,6 +47,8 @@ pub use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
     AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMs, RelayWakeManifest,
 };
+// What the close of the pools of a client found.
+pub use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
 // The stop signal of `serve`.
 pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
 pub use connect_stage::ConnectWait;

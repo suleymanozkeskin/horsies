@@ -11,7 +11,9 @@
     clippy::unused_result_ok
 )]
 
-pub use crate::core::codec::{JsonText, JsonTextRefused};
+pub use crate::core::codec::{
+    JsonConstant, JsonText, JsonTextRefused, StrictJsonError, SyntaxReason, UserValueRefused,
+};
 pub use crate::core::value_codec::{
     decode_stored_bytes, digest_plain_bytes, encode_stored_bytes, CodecContext, CodecOperation,
     CodecRole, NoValueCodec, ValueCodec, ValueCodecError, ValueErased, KEY_TEXT_PLAIN_MAXIMUM,

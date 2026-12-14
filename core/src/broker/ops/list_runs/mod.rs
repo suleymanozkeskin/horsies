@@ -24,7 +24,6 @@ mod read;
 mod statements;
 pub(in crate::broker::ops) mod summary;
 
-#[cfg(test)]
 pub use filter::RunListRequestError;
 pub use filter::{
     NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunSubject,
