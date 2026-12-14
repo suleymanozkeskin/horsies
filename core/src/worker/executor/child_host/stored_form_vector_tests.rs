@@ -5,7 +5,7 @@
 //! of the refusals of stored options (`error_data.json`) through
 //! `run::refusal_end`.
 
-use super::run::{error_end_under, refusal_end, result_end};
+use super::run::{build_task_input, error_end_under, refusal_end, result_end};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::{read_task_result_text, TaskResultText};
@@ -171,5 +171,54 @@ fn every_writer_of_the_over_bound_error_writes_the_vector_text() {
     match error_end_under(task_name, refused_error, 16) {
         RunEnd::Result(envelope) => assert_eq!(envelope.to_text(), error_vector.text),
         other => panic!("the child host ended with {other:?}"),
+    }
+}
+
+/// The texts of `task_input.json`: the ones the child host passes to a task
+/// body, and the ones it refuses.
+#[derive(serde::Deserialize)]
+struct TaskInputTexts {
+    vectors: Vec<NamedText>,
+    refused_texts: Vec<NamedText>,
+}
+
+#[derive(serde::Deserialize)]
+struct NamedText {
+    name: String,
+    text: String,
+}
+
+fn task_input_texts() -> TaskInputTexts {
+    serde_json::from_str(&crate::stored_form_vectors::vector_file("task_input.json"))
+        .expect("task_input.json parses")
+}
+
+/// A stored input text that the read rule accepts reaches the task body as
+/// the bytes it was stored with.
+#[test]
+fn the_child_host_passes_each_stored_input_text_byte_for_byte() {
+    for vector in task_input_texts().vectors {
+        let passed = build_task_input(&vector.text).unwrap_or_else(|refused| {
+            panic!("{}: the child host refused: {refused:?}", vector.name)
+        });
+        assert_eq!(passed, vector.text.as_bytes(), "{}", vector.name);
+    }
+}
+
+/// A stored input text that the read rule refuses ends the attempt with
+/// `WORKER_SERIALIZATION_ERROR` before the body runs.
+#[test]
+fn the_child_host_refuses_each_refused_input_text_with_a_serialization_error() {
+    let refused_texts = task_input_texts().refused_texts;
+    assert!(!refused_texts.is_empty());
+    for refused in refused_texts {
+        let error = build_task_input(&refused.text)
+            .expect_err(&format!("{}: the child host passed the text", refused.name));
+        assert_eq!(
+            error.error_code.to_string(),
+            "WORKER_SERIALIZATION_ERROR",
+            "{}",
+            refused.name
+        );
     }
 }

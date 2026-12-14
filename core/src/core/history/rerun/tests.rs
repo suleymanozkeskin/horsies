@@ -121,6 +121,51 @@ pub(super) fn sample_end(run: &TaskRunRecord, outcome: RunEndKind) -> TaskRunEnd
     }
 }
 
+/// The provenance table classifies every column of `horsies_task_runs`, and
+/// each of its fields is a column of `horsies_task_runs` or of
+/// `horsies_attempt_queue`: a column that a migration adds or removes shows
+/// here before a rerun copies or drops it unclassified.
+#[tokio::test]
+async fn the_provenance_table_matches_the_columns_of_the_schema() {
+    use crate::test_support::sql;
+    use std::collections::BTreeSet;
+
+    let pool = crate::test_support::migrated_pool().await;
+    let columns_of = |table: &'static str| {
+        let pool = &pool;
+        async move {
+            sql::query_scalar::<String>(
+                "SELECT column_name::text FROM information_schema.columns \
+                 WHERE table_schema = 'horsies' AND table_name = $1",
+            )
+            .bind(table)
+            .fetch_all(pool)
+            .await
+            .expect("read the columns")
+            .into_iter()
+            .collect::<BTreeSet<String>>()
+        }
+    };
+    let task_runs = columns_of("horsies_task_runs").await;
+    let attempt_queue = columns_of("horsies_attempt_queue").await;
+    let classified: BTreeSet<String> = super::provenance::RERUN_FIELD_PROVENANCE
+        .iter()
+        .map(|entry| entry.field.to_owned())
+        .collect();
+
+    assert!(!task_runs.is_empty());
+    let unclassified: Vec<&String> = task_runs.difference(&classified).collect();
+    assert!(
+        unclassified.is_empty(),
+        "columns with no provenance: {unclassified:?}"
+    );
+    let unknown: Vec<&String> = classified
+        .iter()
+        .filter(|field| !task_runs.contains(*field) && !attempt_queue.contains(*field))
+        .collect();
+    assert!(unknown.is_empty(), "fields that are no column: {unknown:?}");
+}
+
 #[test]
 fn provenance_map_marks_trace_as_caller_explicit_and_workflow_fields_null() {
     assert_eq!(

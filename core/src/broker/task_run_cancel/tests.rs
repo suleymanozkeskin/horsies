@@ -4,7 +4,7 @@
 use super::test_cancels::cancel_of;
 use super::*;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::terminalization::end_task_run;
+use crate::broker::terminalization::{end_task_run, EndTaskRunRetry};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::lifecycle::AttemptFence;
@@ -33,8 +33,13 @@ async fn fixture() -> TaskSendFixture {
 }
 
 async fn send_plain(fx: &TaskSendFixture, tag: &str) -> Uuid {
+    send_plain_with_attempts(fx, tag, 1).await
+}
+
+async fn send_plain_with_attempts(fx: &TaskSendFixture, tag: &str, max_attempts: i16) -> Uuid {
     let cfg = PrepareSendConfig::default();
-    let item = TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
+    let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
+    item.max_attempts = max_attempts;
     let prepared = prepare_task_send(&item, &cfg).unwrap();
     match send_task(
         &fx.core,
@@ -312,4 +317,222 @@ async fn a_task_runs_cancel_of_itself_is_refused_and_a_cancel_older_than_the_swe
         run(&fx, &absent).await,
         CancelTaskRunOutcome::RequestRecordLostToRetention { .. }
     ));
+}
+
+/// The attempts of `task_run_id` as the history read gives them: the number
+/// and the status of each.
+async fn attempts_of(
+    fx: &TaskSendFixture,
+    task_run_id: Uuid,
+) -> Vec<(i16, crate::core::history::reads::TaskAttemptEntryStatus)> {
+    use crate::broker::history_reads::read_task_run_attempts;
+    use crate::core::history::reads::TaskReadOutcome;
+
+    let TaskReadOutcome::Found(read) =
+        read_task_run_attempts(&fx.core, StatementLog::Off, task_run_id, None, None, None)
+            .await
+            .expect("the attempts read")
+    else {
+        panic!("the task run has attempts");
+    };
+    read.attempts
+        .iter()
+        .map(|entry| (entry.attempt, entry.status))
+        .collect()
+}
+
+/// Runs the first attempt of `task_run_id` to a failure that retries at
+/// once, and returns the entry as attempt 2, waiting.
+async fn fail_the_first_attempt_with_a_retry(fx: &TaskSendFixture, task_run_id: Uuid) {
+    sql::query(
+        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+         VALUES (3003, 'RETRY_ME') ON CONFLICT (code) DO NOTHING",
+    )
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    let generation = claim_entry(fx, task_run_id, 3).await;
+    let fence = AttemptFence::new(task_run_id, generation, fx.ids.worker_id, 1).unwrap();
+    let end = EndTaskRunItem::worker_failed(
+        fence,
+        fx.period_14d_class,
+        crate::catalog::SeatEndCode::BodyEnded,
+        None,
+        "RETRY_ME",
+        Some("transient".to_owned()),
+        None,
+        Some(EndTaskRunRetry {
+            delay: std::time::Duration::from_secs(0),
+            retry_route_id: None,
+            next_suspect_count: None,
+        }),
+    );
+    let ended = end_task_run(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        &end,
+        EndBatchOptions::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            ended,
+            EndTaskRunItemOutcome::Applied {
+                next_attempt: Some(2),
+                ..
+            }
+        ),
+        "{ended:?}"
+    );
+}
+
+/// A cancel of a task run that failed once and waits for its retry ends the
+/// run as cancelled and keeps the failed first attempt: the history reads
+/// attempt 1 as superseded, and no attempt 2, which no worker began.
+#[tokio::test]
+async fn a_cancel_of_a_waiting_retry_keeps_the_failed_attempt_and_ends_the_next_one_cancelled() {
+    use crate::core::history::reads::TaskAttemptEntryStatus;
+
+    let fx = fixture().await;
+    let run_id = send_plain_with_attempts(&fx, "cancel-after-retry", 3).await;
+    fail_the_first_attempt_with_a_retry(&fx, run_id).await;
+
+    let cancelled = run(&fx, &cancel(&fx, run_id, OPERATOR, STOP)).await;
+
+    assert!(
+        matches!(
+            cancelled,
+            CancelTaskRunOutcome::Cancelled {
+                prior_state: AttemptQueueState::Waiting,
+                ..
+            }
+        ),
+        "{cancelled:?}"
+    );
+    assert_eq!(
+        attempts_of(&fx, run_id).await,
+        vec![(1, TaskAttemptEntryStatus::Superseded)]
+    );
+    assert!(matches!(
+        run(&fx, &cancel(&fx, run_id, OPERATOR, STOP)).await,
+        CancelTaskRunOutcome::AlreadyEnded {
+            outcome: RunEndKind::Cancelled,
+            ..
+        }
+    ));
+}
+
+/// A cancel of a task run whose retry attempt runs requests the stop of that
+/// attempt: the history reads attempt 1 as superseded and attempt 2 as live
+/// with its stop requested; when the worker ends the stopped attempt, attempt
+/// 2 is the cancelled end.
+#[tokio::test]
+async fn a_cancel_of_a_running_retry_requests_its_stop_and_keeps_the_failed_attempt() {
+    use crate::core::history::reads::TaskAttemptEntryStatus;
+
+    let fx = fixture().await;
+    let run_id = send_plain_with_attempts(&fx, "stop-after-retry", 3).await;
+    fail_the_first_attempt_with_a_retry(&fx, run_id).await;
+    let generation = claim_entry(&fx, run_id, 3).await;
+
+    let requested = run(&fx, &cancel(&fx, run_id, OPERATOR, STOP)).await;
+
+    assert!(
+        matches!(requested, CancelTaskRunOutcome::CancelRequested { .. }),
+        "{requested:?}"
+    );
+    assert_eq!(
+        attempts_of(&fx, run_id).await,
+        vec![
+            (1, TaskAttemptEntryStatus::Superseded),
+            (
+                2,
+                TaskAttemptEntryStatus::Live(AttemptQueueState::StopRequested)
+            ),
+        ]
+    );
+
+    let fence = AttemptFence::new(run_id, generation, fx.ids.worker_id, 2).unwrap();
+    let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"x".to_vec()));
+    end_task_run(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        &end,
+        EndBatchOptions::default(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        attempts_of(&fx, run_id).await,
+        vec![
+            (1, TaskAttemptEntryStatus::Superseded),
+            (2, TaskAttemptEntryStatus::Final(RunEndKind::Cancelled)),
+        ]
+    );
+}
+
+/// The cancel notices owed for `task_run_id`.
+async fn cancel_notices_owed(fx: &TaskSendFixture) -> i64 {
+    sql::query_scalar("SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1")
+        .bind(CANCEL_CHANNEL)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap()
+}
+
+/// A cancel owes a cancel notice only when it requests the stop of a running
+/// attempt. A refused cancel (the scope forbids it, the run is its own
+/// issuer), a replay of an applied cancel, a repeat on a stopping run and a
+/// cancel of an ended run owe none: the one notice stays one.
+#[tokio::test]
+async fn a_refused_or_repeated_cancel_owes_no_notice() {
+    let fx = fixture().await;
+    let running = send_plain(&fx, "notice-running").await;
+    let _generation = claim_entry(&fx, running, 3).await;
+
+    let refused = run(&fx, &cancel(&fx, running, OPERATOR, NOT_RUNNING)).await;
+    assert_eq!(refused, CancelTaskRunOutcome::RefusedTaskRunning);
+    let mut own = cancel(&fx, running, OPERATOR, STOP);
+    own.issuer = CommandIssuer::TaskRun {
+        task_run_id: running,
+    };
+    assert_eq!(run(&fx, &own).await, CancelTaskRunOutcome::CommandOnOwnRun);
+    assert_eq!(cancel_notices_owed(&fx).await, 0);
+
+    let stop = cancel(&fx, running, OPERATOR, STOP);
+    assert!(matches!(
+        run(&fx, &stop).await,
+        CancelTaskRunOutcome::CancelRequested { .. }
+    ));
+    assert_eq!(cancel_notices_owed(&fx).await, 1);
+
+    assert!(matches!(
+        run(&fx, &stop).await,
+        CancelTaskRunOutcome::AlreadyApplied { .. }
+    ));
+    assert!(matches!(
+        run(&fx, &cancel(&fx, running, OPERATOR, STOP)).await,
+        CancelTaskRunOutcome::AlreadyCancelling { .. }
+    ));
+    assert_eq!(cancel_notices_owed(&fx).await, 1);
+
+    let waiting = send_plain(&fx, "notice-waiting").await;
+    assert!(matches!(
+        run(&fx, &cancel(&fx, waiting, OPERATOR, STOP)).await,
+        CancelTaskRunOutcome::Cancelled { .. }
+    ));
+    assert!(matches!(
+        run(&fx, &cancel(&fx, waiting, OPERATOR, STOP)).await,
+        CancelTaskRunOutcome::AlreadyEnded { .. }
+    ));
+    assert_eq!(
+        cancel_notices_owed(&fx).await,
+        1,
+        "a cancel of a task run that had not begun owes no notice"
+    );
 }

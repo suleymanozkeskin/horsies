@@ -2927,4 +2927,160 @@ mod tests {
             .iter()
             .all(|e| e.state_code == TaskRunStateCode::Waiting && e.end_outcome.is_none()));
     }
+
+    /// One end row as the history read statement answers it, with each
+    /// code as an SQL literal so a test can break one field.
+    struct EndWire {
+        origin: &'static str,
+        outcome: &'static str,
+        ended_by: &'static str,
+        error_code: &'static str,
+        ended_how: &'static str,
+        exit_kind: &'static str,
+    }
+
+    impl EndWire {
+        fn completed() -> Self {
+            Self {
+                origin: "1",
+                outcome: "1",
+                ended_by: "1",
+                error_code: "NULL",
+                ended_how: "NULL",
+                exit_kind: "NULL",
+            }
+        }
+
+        async fn row(&self, client: &tokio_postgres::Client) -> Row {
+            let sql = format!(
+                "SELECT {origin}::int2 AS origin, {outcome}::int2 AS outcome, \
+                        {ended_by}::int2 AS ended_by, NULL::bytea AS result, \
+                        NULL::bytea AS error_data, {error_code}::text AS error_code, \
+                        gen_random_uuid() AS task_run_id, 1::int2 AS retention_class_id, \
+                        1::int8 AS xact_id, now() AS ended_at, NULL::int2 AS final_attempt, \
+                        NULL::int2 AS claims, NULL::int4 AS worker_id, \
+                        NULL::int8 AS claim_generation, NULL::timestamptz AS claimed_at, \
+                        NULL::timestamptz AS began_at, {ended_how}::int2 AS ended_how, \
+                        {exit_kind}::int2 AS exit_kind, NULL::int4 AS exit_value, \
+                        NULL::int4 AS error_code_id, NULL::text AS error_message",
+                origin = self.origin,
+                outcome = self.outcome,
+                ended_by = self.ended_by,
+                error_code = self.error_code,
+                ended_how = self.ended_how,
+                exit_kind = self.exit_kind,
+            );
+            client
+                .query_one(sql.as_str(), &[])
+                .await
+                .expect("an end row")
+        }
+    }
+
+    fn shape_reason(refused: TaskReadError) -> String {
+        match refused {
+            TaskReadError::Broker(BrokerError::RowDecode(RowDecodeError::Shape {
+                statement,
+                reason,
+            })) => {
+                assert_eq!(statement, "history_reads_task_run_end_by_id");
+                reason
+            }
+            other => panic!("not a row shape refusal: {other:?}"),
+        }
+    }
+
+    /// A stored end row decodes into typed values. A row with a code outside
+    /// its closed set, or an end that needs an error code and has none, is
+    /// refused as a row of the wrong shape that names the field; nothing is
+    /// read as a default.
+    #[tokio::test]
+    async fn a_stored_end_row_decodes_into_typed_values_and_a_broken_one_is_refused() {
+        let pool = crate::test_support::migrated_pool().await;
+        let client = crate::test_support::connect(pool.url()).await;
+        let root = Uuid::new_v4();
+
+        let completed =
+            decode_task_run_end_row(&EndWire::completed().row(&client).await, None, root)
+                .expect("a completed end row");
+        assert_eq!(completed.outcome, RunEndKind::Completed);
+        assert_eq!(completed.origin, TaskRunOrigin::Send);
+        assert_eq!(completed.cause, TaskRunEndCause::NoCause);
+        assert_eq!(completed.ended_how, None);
+
+        let failed = EndWire {
+            outcome: "2",
+            error_code: "'UNHANDLED_EXCEPTION'",
+            ended_how: "1",
+            ..EndWire::completed()
+        };
+        let failed = decode_task_run_end_row(&failed.row(&client).await, None, root)
+            .expect("a failed end row");
+        assert_eq!(failed.outcome, RunEndKind::Failed);
+        assert_eq!(failed.ended_how, SeatEndCode::from_db_code(1));
+        assert!(
+            matches!(failed.cause, TaskRunEndCause::BuiltIn(_)),
+            "{failed:?}"
+        );
+
+        let broken = [
+            (
+                EndWire {
+                    origin: "99",
+                    ..EndWire::completed()
+                },
+                "origin 99",
+            ),
+            (
+                EndWire {
+                    outcome: "9",
+                    ..EndWire::completed()
+                },
+                "outcome 9",
+            ),
+            (
+                EndWire {
+                    ended_by: "99",
+                    ..EndWire::completed()
+                },
+                "ended_by 99",
+            ),
+            (
+                EndWire {
+                    ended_how: "999",
+                    ..EndWire::completed()
+                },
+                "ended_how 999",
+            ),
+            (
+                EndWire {
+                    exit_kind: "99",
+                    ..EndWire::completed()
+                },
+                "exit_kind 99",
+            ),
+            (
+                EndWire {
+                    outcome: "2",
+                    error_code: "NULL",
+                    ..EndWire::completed()
+                },
+                "stores no error code",
+            ),
+            (
+                EndWire {
+                    outcome: "3",
+                    error_code: "'NOT_A_CANCEL_CAUSE'",
+                    ..EndWire::completed()
+                },
+                "the end cause is refused",
+            ),
+        ];
+        for (wire, expected) in broken {
+            let refused = decode_task_run_end_row(&wire.row(&client).await, None, root)
+                .expect_err("a broken end row is refused");
+            let reason = shape_reason(refused);
+            assert!(reason.contains(expected), "{expected}: {reason}");
+        }
+    }
 }

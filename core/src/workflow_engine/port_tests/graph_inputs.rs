@@ -260,3 +260,145 @@ async fn a_graph_child_of_a_parent_on_an_older_version_runs_the_called_or_the_ne
     assert_eq!(parent_version, 1, "the parent keeps its own version");
     h.teardown().await;
 }
+
+/// Starts `workflow` version 1 of the harness with `started_at` as its start
+/// call time.
+async fn start_at(h: &GraphTestHarness, started_at: chrono::DateTime<chrono::Utc>) -> uuid::Uuid {
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::enqueue_task::NoticeDrain;
+    use crate::broker::workflow_start::{
+        prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+        StartWorkflowItemOutcome, WorkflowStartItem,
+    };
+
+    let mut item =
+        WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, br#"{}"#.to_vec());
+    item.started_at = Some(started_at);
+    let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
+        .expect("a valid start");
+    let started = start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the start");
+    match started.item {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id, ..
+        } => workflow_run_id,
+        other @ StartWorkflowItemOutcome::Replayed { .. } => {
+            panic!("expected a started run, got {other:?}")
+        }
+    }
+}
+
+/// The record of the task run of the step `node` of `run`.
+async fn task_run_of_step(
+    h: &GraphTestHarness,
+    run: uuid::Uuid,
+    node: &str,
+) -> crate::core::history::reads::TaskRunRecord {
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::history_reads::read_task_run_detail;
+    use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
+    use crate::core::history::reads::TaskReadOutcome;
+
+    let step = match h
+        .read_step(run, &StepSelector::ByNodeId(node.to_owned()), None)
+        .await
+    {
+        WorkflowStepReadOutcome::Found(step) => step,
+        other @ (WorkflowStepReadOutcome::StepNotRecordedYet
+        | WorkflowStepReadOutcome::StepNotInGraph
+        | WorkflowStepReadOutcome::NodeIdOnDurableFunctionRun
+        | WorkflowStepReadOutcome::GraphNotBuiltYet
+        | WorkflowStepReadOutcome::Absent(_)) => panic!("expected the step {node}, got {other:?}"),
+    };
+    let task_run_id = step.task_run_id.expect("the step has a task run");
+    match read_task_run_detail(&h.pool, StatementLog::Off, task_run_id, None, None, None)
+        .await
+        .expect("the task run read")
+    {
+        TaskReadOutcome::Found(detail) => detail.run,
+        other @ TaskReadOutcome::Absent { .. } => {
+            panic!("expected the task run of {node}, got {other:?}")
+        }
+    }
+}
+
+/// A root step's task run stores the queue that its task registered for and
+/// the priority of the task (or its override).
+#[tokio::test]
+async fn a_root_step_task_run_stores_its_queue_and_its_priority() {
+    use crate::core::history::reads::RunQueue;
+
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::LeaveRunning);
+    h.register_builder("wf.main", 1, |_| {
+        let mut urgent = GraphTaskNodeSpec::new("t.a");
+        urgent.priority_override = Some(7);
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(0, "plain", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(1, "urgent", urgent, vec![]),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::ended(0), GraphEdge::ended(1)]),
+        })
+    });
+    let started_at = chrono::DateTime::from_timestamp_micros(
+        (chrono::Utc::now() - chrono::Duration::seconds(30)).timestamp_micros(),
+    )
+    .expect("a time in range");
+    let run = start_at(&h, started_at).await;
+    let _report = h.drive_until_quiescent(None, 40).await;
+
+    let plain = task_run_of_step(&h, run, "plain").await;
+    let urgent = task_run_of_step(&h, run, "urgent").await;
+
+    assert!(plain.sent_at >= started_at && urgent.sent_at >= started_at);
+    assert_eq!(plain.queue, RunQueue::Named("default".to_owned()));
+    assert_eq!(urgent.queue, RunQueue::Named("default".to_owned()));
+    assert_eq!(plain.priority, 50);
+    assert_eq!(urgent.priority, 7);
+    h.teardown().await;
+}
+
+/// Two starts of one workflow with no run id and no key make two runs.
+#[tokio::test]
+async fn two_concurrent_starts_with_no_id_and_no_key_make_two_runs() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+
+    let (first, second) = tokio::join!(
+        h.start_graph("wf.main", 1, br#"{}"#),
+        h.start_graph("wf.main", 1, br#"{}"#),
+    );
+
+    assert_ne!(first, second);
+    let runs: i64 = count_of_runs(&h).await;
+    assert_eq!(runs, 2);
+    h.teardown().await;
+}
+
+/// The number of workflow runs of the harness database.
+async fn count_of_runs(h: &GraphTestHarness) -> i64 {
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .await
+        .expect("count the runs")
+        .get(0)
+}

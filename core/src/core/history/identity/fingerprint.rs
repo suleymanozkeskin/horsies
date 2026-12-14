@@ -451,4 +451,20 @@ mod tests {
             schedule_workflow_request_digest("orders.charge", br#"{"amt":10}"#, 1)
         );
     }
+
+    /// The request digest of a fixed send, computed outside this code from
+    /// the framing of [`digest_plain_bytes`]. A change of the digest changes
+    /// the replay and conflict answer of every keyed send.
+    #[test]
+    fn a_task_request_digest_of_a_fixed_send_keeps_its_released_value() {
+        let options_fingerprint = [0_u8, 0, 50, 0, 3, 0, 1];
+        assert_eq!(
+            task_request_digest(
+                "billing.charge",
+                br#"{"amount":1e-06}"#,
+                &options_fingerprint
+            ),
+            Uuid::parse_str("c82c76fb-8dd0-50ab-f4d2-962e5996ee5b").unwrap()
+        );
+    }
 }

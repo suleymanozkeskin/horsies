@@ -516,3 +516,62 @@ async fn check_inputs_and_max_10000_nodes_validation_work_offline() {
         .iter()
         .any(|p| matches!(p, GraphValidationProblem::GraphTooManyNodes { .. })));
 }
+
+/// The state check of a workflow step row (`state BETWEEN 1 AND 8`) accepts
+/// the code of each state of the step state enum and refuses a code outside
+/// them, whichever other column is written. The test runs the one check on a
+/// temporary table that carries it and no other constraint.
+#[tokio::test]
+async fn the_step_state_check_accepts_each_state_of_the_enum_and_refuses_another() {
+    use crate::broker::workflow_reads::WorkflowStepState;
+
+    let pool = crate::test_support::migrated_pool().await;
+    let client = crate::test_support::connect(pool.url()).await;
+    client
+        .batch_execute(
+            "CREATE TEMP TABLE step_state_probe \
+                 (LIKE horsies.horsies_workflow_run_steps INCLUDING CONSTRAINTS); \
+             DO $$ DECLARE c record; BEGIN \
+                 FOR c IN SELECT conname FROM pg_constraint \
+                          WHERE conrelid = 'step_state_probe'::regclass AND contype = 'c' \
+                            AND conname <> 'horsies_workflow_run_steps_state_known' LOOP \
+                     EXECUTE format('ALTER TABLE step_state_probe DROP CONSTRAINT %I', c.conname); \
+                 END LOOP; \
+                 FOR c IN SELECT attname FROM pg_attribute \
+                          WHERE attrelid = 'step_state_probe'::regclass AND attnum > 0 \
+                            AND NOT attisdropped AND attname <> 'state' LOOP \
+                     EXECUTE format('ALTER TABLE step_state_probe ALTER COLUMN %I DROP NOT NULL', c.attname); \
+                 END LOOP; \
+             END $$",
+        )
+        .await
+        .expect("build the probe table of the state check");
+    let carries_the_check: i64 = client
+        .query_one(
+            "SELECT count(*) FROM pg_constraint \
+             WHERE conrelid = 'step_state_probe'::regclass \
+               AND conname = 'horsies_workflow_run_steps_state_known'",
+            &[],
+        )
+        .await
+        .expect("count the checks")
+        .get(0);
+    assert_eq!(carries_the_check, 1, "the probe carries the state check");
+
+    for code in -1_i16..=10 {
+        let written = client
+            .execute("INSERT INTO step_state_probe (state) VALUES ($1)", &[&code])
+            .await;
+        match WorkflowStepState::from_db_code(code) {
+            Some(_) => assert!(written.is_ok(), "state {code} is refused: {written:?}"),
+            None => {
+                let refused = written.expect_err("a state outside the enum is accepted");
+                assert_eq!(
+                    refused.code(),
+                    Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+                    "state {code}: {refused}"
+                );
+            }
+        }
+    }
+}

@@ -717,4 +717,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn validate_returns_every_violation_of_one_config() {
+        let config = RecoveryConfig {
+            check_interval_ms: CHECK_INTERVAL_MIN_MS - 1,
+            claim_lease_ms: CLAIM_LEASE_MAX_MS + 1,
+            ..Default::default()
+        };
+        let errors = config.validate();
+        assert!(
+            errors.contains(&RecoveryConfigError::BelowMinimum {
+                field: "check_interval_ms",
+                value: CHECK_INTERVAL_MIN_MS - 1,
+                min: CHECK_INTERVAL_MIN_MS,
+            }),
+            "{errors:?}"
+        );
+        assert!(
+            errors.contains(&RecoveryConfigError::AboveMaximum {
+                field: "claim_lease_ms",
+                value: CLAIM_LEASE_MAX_MS + 1,
+                max: CLAIM_LEASE_MAX_MS,
+            }),
+            "{errors:?}"
+        );
+    }
 }

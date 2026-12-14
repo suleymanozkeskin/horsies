@@ -190,3 +190,38 @@ pub fn disposition_of(field: &str) -> Option<RerunFieldDisposition> {
         .find(|entry| entry.field == field)
         .map(|entry| entry.disposition)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    /// A field is classified once, and every disposition is in use: a
+    /// disposition with no field is a name that nothing means.
+    #[test]
+    fn the_table_names_each_field_once_and_uses_every_disposition() {
+        let mut names = HashSet::new();
+        for entry in RERUN_FIELD_PROVENANCE {
+            assert!(names.insert(entry.field), "duplicate field {}", entry.field);
+            assert_eq!(disposition_of(entry.field), Some(entry.disposition));
+        }
+        assert_eq!(disposition_of("not_a_field"), None);
+
+        let used: Vec<RerunFieldDisposition> = RERUN_FIELD_PROVENANCE
+            .iter()
+            .map(|entry| entry.disposition)
+            .collect();
+        for disposition in [
+            RerunFieldDisposition::NewIdentity,
+            RerunFieldDisposition::ReplayedFromSource,
+            RerunFieldDisposition::DerivedLineage,
+            RerunFieldDisposition::CallerExplicit,
+            RerunFieldDisposition::ResolvedAtEnqueue,
+            RerunFieldDisposition::FreshRuntimeState,
+            RerunFieldDisposition::AlwaysNullForRerun,
+        ] {
+            assert!(used.contains(&disposition), "{disposition:?} has no field");
+        }
+    }
+}
