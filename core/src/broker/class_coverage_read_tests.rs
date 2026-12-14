@@ -1,12 +1,22 @@
 //! PostgreSQL 18.2 integration tests for 0.9.0 fleet execution-class coverage.
 
+use crate::broker::claims::{
+    claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
+};
 use crate::broker::class_coverage::StreamCoverageState;
-use crate::broker::class_coverage_reads::read_class_coverage;
+use crate::broker::class_coverage_reads::{
+    read_class_coverage, CLASS_COVERAGE_STMT, LIVE_SNAPSHOT_ROW_LIMIT, PENDING_STREAM_LIMIT,
+};
 use crate::broker::core_rows::{ReadUnit, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::ExecutionMode;
+use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
+use crate::core::history::enqueue::TaskSendDue;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::Execution;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use std::time::Duration;
 
 async fn insert_worker_state(
     client: &tokio_postgres::Client,
@@ -126,4 +136,319 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
         .streams
         .iter()
         .all(|s| s.coverage == StreamCoverageState::Unserved));
+}
+
+async fn send_on_default(fx: &TaskSendFixture, task_name: &str, due: TaskSendDue) -> uuid::Uuid {
+    let item = TaskSendItem {
+        due,
+        ..TaskSendItem::new(task_name, fx.period_14d_class, b"{}".to_vec())
+    };
+    let prep = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+    let sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep,
+        SendMode::Fresh,
+    )
+    .await
+    .unwrap();
+    match sent.item {
+        crate::broker::enqueue_task::SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_older_than_the_live_window_serves_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
+    let gone = WORKER_STATE_LIVE_WINDOW_SECONDS as f64 + 5.0;
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states \
+             SET snapshot_at = horsies.horsies_now() - make_interval(secs => $1::double precision)",
+            &[&gone],
+        )
+        .await
+        .expect("age the snapshot");
+
+    let cov = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read class coverage");
+
+    assert_eq!(cov.live_workers, 0);
+    assert_eq!(cov.streams.len(), 1);
+    assert_eq!(cov.streams[0].coverage, StreamCoverageState::Unserved);
+}
+
+#[tokio::test]
+async fn a_delayed_row_is_pending_and_a_claimed_row_is_not() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    let async_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM horsies.horsies_claim_routes \
+             WHERE kind = 1 AND queue_id = $1 AND execution_mode = 2",
+            &[&default_qid],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    send_on_default(
+        &fx,
+        "plain_task",
+        TaskSendDue::AfterDelay(Duration::from_secs(3600)),
+    )
+    .await;
+    let claimed = send_on_default(&fx, "shared_task", TaskSendDue::Immediate).await;
+    let pass = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id: async_route,
+                queue_id: default_qid,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::SharedAsync,
+            }],
+            limit: 1,
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+        },
+    )
+    .await
+    .expect("claim the shared row");
+    assert_eq!(pass.claimed[0].task_run_id, claimed);
+
+    let cov = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read class coverage");
+
+    let streams: Vec<(&str, Execution)> = cov
+        .streams
+        .iter()
+        .map(|stream| (stream.queue.as_str(), stream.execution))
+        .collect();
+    assert_eq!(streams, [("default", Execution::Isolated)]);
+}
+
+/// Stores `count` snapshots of the fixture worker, one millisecond apart, the
+/// first `first_millisecond_ago` before now: all inside the live window.
+async fn insert_snapshots(
+    client: &tokio_postgres::Client,
+    worker_id: i32,
+    first_millisecond_ago: i64,
+    count: i64,
+) {
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_worker_states ( \
+                 worker_id, snapshot_at, worker_started_at, pid, attempts_running, attempts_claimed, \
+                 wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
+                 child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, \
+                 queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, \
+                 tasks_without_body, hostname \
+             ) SELECT $1, horsies.horsies_now() - g * interval '1 millisecond', horsies.horsies_now(), 9001, \
+                 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, '{}', '{}', '{}', '{}', '{}', '{}', '{}', 'h' \
+               FROM generate_series($2::bigint, $2::bigint + $3::bigint - 1) AS g",
+            &[&worker_id, &first_millisecond_ago, &count],
+        )
+        .await
+        .expect("insert snapshots");
+}
+
+#[tokio::test]
+async fn the_snapshot_bound_refuses_one_row_past_it() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    insert_snapshots(&client, fx.ids.worker_id, 1, LIVE_SNAPSHOT_ROW_LIMIT as i64).await;
+
+    let at_bound = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("a read at the bound answers");
+    assert_eq!(at_bound.live_workers, 1);
+
+    insert_snapshots(
+        &client,
+        fx.ids.worker_id,
+        LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1,
+        1,
+    )
+    .await;
+    let past = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect_err("a read past the bound is refused");
+    match past {
+        BrokerError::HistoryReadContract(reason) => {
+            assert!(
+                reason.contains(&format!("bound of {LIVE_SNAPSHOT_ROW_LIMIT}")),
+                "{reason}"
+            );
+        }
+        other => panic!("expected the read contract refusal, got {other:?}"),
+    }
+}
+
+/// Stores one waiting entry on each of `queues` queues and each of the three
+/// classes, with no send: the stream read decides on the route and the
+/// waiting state only.
+async fn insert_waiting_streams(
+    client: &tokio_postgres::Client,
+    queues: i32,
+    task_name_id: i32,
+    retention_class_id: i16,
+) {
+    client
+        .batch_execute(
+            "INSERT INTO horsies.horsies_queues (queue_id, priority, permit_cap_kind, name) \
+             SELECT 1000 + g, 50, 1, 'bulk_' || g FROM generate_series(1, 1000) g",
+        )
+        .await
+        .expect("insert queues");
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_claim_routes (route_id, queue_id, kind, execution_mode) \
+             SELECT 100000 + g * 3 + m, 1000 + g, 1, m \
+             FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
+            &[&queues],
+        )
+        .await
+        .expect("insert routes");
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_attempt_queue ( \
+                 task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+                 origin, suspect_count, retention_class_id \
+             ) SELECT gen_random_uuid(), horsies.horsies_now(), 100000 + g * 3 + m, $2, 50, 1, 1, 0, \
+                 1, 0, $3 \
+               FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
+            &[&queues, &task_name_id, &retention_class_id],
+        )
+        .await
+        .expect("insert waiting entries");
+}
+
+#[tokio::test]
+async fn the_stream_bound_refuses_one_stream_past_it() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let task_name_id: i32 = client
+        .query_one(
+            "SELECT task_name_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+            &[],
+        )
+        .await
+        .expect("task name id")
+        .get(0);
+    let queues = (PENDING_STREAM_LIMIT / 3) as i32;
+    insert_waiting_streams(&client, queues, task_name_id, fx.period_14d_class).await;
+
+    let at_bound = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("a read at the bound answers");
+    assert_eq!(at_bound.streams.len(), PENDING_STREAM_LIMIT);
+
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    let past = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect_err("a read past the bound is refused");
+    match past {
+        BrokerError::HistoryReadContract(reason) => {
+            assert!(
+                reason.contains(&format!("bound of {PENDING_STREAM_LIMIT}")),
+                "{reason}"
+            );
+        }
+        other => panic!("expected the read contract refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_stored_class_outside_the_check_refuses_the_read() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    client
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_claim_routes DROP CONSTRAINT horsies_claim_routes_mode_known; \
+             UPDATE horsies.horsies_claim_routes SET execution_mode = 9 WHERE route_id IN \
+                 (SELECT route_id FROM horsies.horsies_attempt_queue)",
+        )
+        .await
+        .expect("store a class outside the check");
+
+    let refused = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect_err("a class outside the enum is refused");
+
+    match refused {
+        BrokerError::HistoryReadContract(reason) => {
+            assert!(reason.contains("unknown execution_mode code 9"), "{reason}");
+        }
+        other => panic!("expected the read contract refusal, got {other:?}"),
+    }
+}
+
+/// With 20,000 waiting entries over the routes of the fixture, the planner
+/// picks the claim index for the stream part on its own and reads no entry
+/// by a sequential scan.
+#[tokio::test]
+async fn the_stream_part_probes_the_pending_class_index() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let task_name_id: i32 = client
+        .query_one(
+            "SELECT task_name_id FROM horsies.horsies_task_names WHERE name = 'plain_task'",
+            &[],
+        )
+        .await
+        .expect("task name id")
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_attempt_queue ( \
+                 task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+                 origin, suspect_count, retention_class_id \
+             ) SELECT gen_random_uuid(), horsies.horsies_now() - g * interval '1 millisecond', \
+                 r.route_id, $1, 1 + (g % 100)::int, 1, 1, 0, 1, 0, $2 \
+               FROM generate_series(1, 20000) g \
+               JOIN (SELECT route_id, row_number() OVER (ORDER BY route_id) - 1 AS n \
+                     FROM horsies.horsies_claim_routes WHERE kind = 1) r ON r.n = g % 9",
+            &[&task_name_id, &fx.period_14d_class],
+        )
+        .await
+        .expect("seed the waiting entries");
+    client
+        .batch_execute("ANALYZE horsies.horsies_attempt_queue")
+        .await
+        .expect("analyze");
+
+    let literal = CLASS_COVERAGE_STMT
+        .sql()
+        .replace("$1", &WORKER_STATE_LIVE_WINDOW_SECONDS.to_string())
+        .replace("$2", "20001")
+        .replace("$3", "3001");
+    let plan_text: String = client
+        .query(&format!("EXPLAIN {literal}"), &[])
+        .await
+        .expect("explain the class read")
+        .iter()
+        .map(|row| row.get::<_, String>(0))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        plan_text.contains("horsies_attempt_queue_claim"),
+        "{plan_text}"
+    );
+    assert!(
+        !plan_text.contains("Seq Scan on horsies_attempt_queue"),
+        "{plan_text}"
+    );
 }

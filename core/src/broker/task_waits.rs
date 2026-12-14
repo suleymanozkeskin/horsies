@@ -944,7 +944,9 @@ mod tests {
         }
     }
 
-    async fn complete_task_and_drain_notices(fx: &TaskSendFixture, task_run_id: Uuid) {
+    /// Begins `task_run_id` on the worker of the fixture and ends it as
+    /// completed. The end owes its `task_done` notice; nothing sends it.
+    async fn complete_task_and_leave_its_notice_owed(fx: &TaskSendFixture, task_run_id: Uuid) {
         let gen: i64 = sql::query_scalar(
             "UPDATE horsies.horsies_attempt_queue \
              SET state = 3, \
@@ -980,6 +982,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(status, "APPLIED");
+    }
+
+    async fn complete_task_and_drain_notices(fx: &TaskSendFixture, task_run_id: Uuid) {
+        complete_task_and_leave_its_notice_owed(fx, task_run_id).await;
 
         // Drain horsies_notice_outbox so NOTIFY task_done, '<task_run_id>' fires!
         let (notices_sent, _): (i32, i32) = sql::query_as(
@@ -1260,5 +1266,178 @@ mod tests {
 
         // Ensure unused import warning cannot occur if mint_task_id used below.
         let _ = mint_task_id().unwrap();
+    }
+
+    /// The last statement of the listener's backend on `fx`: the backend
+    /// whose last statement is a `LISTEN` or an `UNLISTEN`.
+    async fn last_listen_statement(client: &tokio_postgres::Client) -> Option<String> {
+        client
+            .query_opt(
+                "SELECT query FROM pg_stat_activity \
+                 WHERE datname = current_database() AND (query LIKE 'LISTEN %' OR query LIKE 'UNLISTEN %') \
+                 ORDER BY backend_start DESC LIMIT 1",
+                &[],
+            )
+            .await
+            .unwrap()
+            .map(|row| row.get(0))
+    }
+
+    /// A wait whose listener loses its connection wakes at once when the
+    /// listener reconnects (a gap: a notice may have been lost), and
+    /// reads the task again, instead of sleeping on to its repoll slice.
+    #[tokio::test]
+    async fn a_listener_gap_ends_the_pause_at_once() {
+        let fx = TaskSendFixture::new().await;
+        let run_id = send_waiting_task(&fx).await;
+        let observer = crate::test_support::connect(fx.pool.url()).await;
+        let listener = ProcessListener::on_session_url(
+            fx.pool.url(),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let long_slice = Duration::from_secs(60);
+        let options = TaskWaitOptions::default()
+            .with_timeout(Some(Duration::from_secs(30)))
+            .with_repoll_slice(long_slice);
+        let waiting = wait_task_run_end(
+            &fx.core,
+            Some(&listener),
+            StatementLog::Off,
+            run_id,
+            &options,
+            None,
+        );
+        let disturbing = async {
+            for _ in 0..200 {
+                if last_listen_statement(&observer).await.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            // Let the wait pass its re-probe after the LISTEN and go to sleep. The end then
+            // owes its notice and nothing sends it: only the gap can wake the wait.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            complete_task_and_leave_its_notice_owed(&fx, run_id).await;
+            observer
+                .execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND query LIKE 'LISTEN %'",
+                    &[],
+                )
+                .await
+                .unwrap();
+            Instant::now()
+        };
+
+        let (outcome, cut_at) = tokio::join!(waiting, disturbing);
+
+        assert!(matches!(
+            outcome.unwrap(),
+            TaskWaitOutcome::Ended(ref end) if end.outcome == RunEndKind::Completed
+        ));
+        assert!(
+            cut_at.elapsed() < Duration::from_secs(10),
+            "the wait ended on the gap, far below its repoll slice of {long_slice:?}"
+        );
+    }
+
+    /// A pause that ends with no wake keeps the subscription of the wait:
+    /// after two empty slices a notice still wakes the wait at once, not at
+    /// the end of the next slice.
+    #[tokio::test]
+    async fn a_pause_without_a_wake_keeps_the_subscription() {
+        let fx = TaskSendFixture::new().await;
+        let run_id = send_waiting_task(&fx).await;
+        let listener = ProcessListener::on_session_url(
+            fx.pool.url(),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let slice = Duration::from_secs(2);
+        let options = TaskWaitOptions::default()
+            .with_timeout(Some(Duration::from_secs(30)))
+            .with_repoll_slice(slice);
+        let waiting = wait_task_run_end(
+            &fx.core,
+            Some(&listener),
+            StatementLog::Off,
+            run_id,
+            &options,
+            None,
+        );
+        let notifying = async {
+            // Two slices end with no wake; the notice comes one second after the second.
+            tokio::time::sleep(slice * 2 + Duration::from_secs(1)).await;
+            complete_task_and_drain_notices(&fx, run_id).await;
+            Instant::now()
+        };
+
+        let (outcome, notified_at) = tokio::join!(waiting, notifying);
+        let woke_after = notified_at.elapsed();
+
+        assert!(matches!(outcome.unwrap(), TaskWaitOutcome::Ended(_)));
+        assert!(
+            woke_after < Duration::from_millis(600),
+            "the wait woke on the notice, not on the next slice end one second later: {woke_after:?}"
+        );
+    }
+
+    /// A wait dropped while it waits unlistens its channel: the listener
+    /// runs the `UNLISTEN` once the last subscriber of the channel is gone.
+    #[tokio::test]
+    async fn a_result_wait_dropped_while_it_waits_unlistens_its_channel() {
+        let fx = TaskSendFixture::new().await;
+        let run_id = send_waiting_task(&fx).await;
+        let observer = crate::test_support::connect(fx.pool.url()).await;
+        let listener = ProcessListener::on_session_url(
+            fx.pool.url(),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let options = TaskWaitOptions::default()
+            .with_timeout(Some(Duration::from_secs(60)))
+            .with_repoll_slice(Duration::from_secs(30));
+        let waiting = wait_task_run_end(
+            &fx.core,
+            Some(&listener),
+            StatementLog::Off,
+            run_id,
+            &options,
+            None,
+        );
+        let listen_seen = async {
+            for _ in 0..200 {
+                if last_listen_statement(&observer).await.as_deref() == Some("LISTEN \"task_done\"")
+                {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            false
+        };
+
+        // The wait runs until the listener has LISTENed; then its future is dropped.
+        let dropped_while_waiting = tokio::select! {
+            _ = waiting => false,
+            listened = listen_seen => listened,
+        };
+
+        assert!(
+            dropped_while_waiting,
+            "the wait LISTENs on task_done while it waits"
+        );
+        let mut unlistened = false;
+        for _ in 0..200 {
+            if last_listen_statement(&observer).await.as_deref() == Some("UNLISTEN \"task_done\"") {
+                unlistened = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            unlistened,
+            "the listener UNLISTENs the channel of the dropped wait"
+        );
     }
 }

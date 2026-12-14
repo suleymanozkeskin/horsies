@@ -1830,3 +1830,211 @@ async fn a_queue_name_of_255_bytes_registers_sends_and_claims_and_256_bytes_is_r
     assert_eq!(claimed.claimed.len(), 1);
     assert_eq!(claimed.claimed[0].task_run_id, task_run_id);
 }
+
+/// The default queue's isolated route as a claim input.
+async fn default_isolated_route(
+    fx: &TaskSendFixture,
+    client: &tokio_postgres::Client,
+) -> ClaimRouteInput {
+    let queue_id = fx.ids.queues["default"];
+    ClaimRouteInput {
+        route_id: route_id_for(client, queue_id, 1).await,
+        queue_id,
+        queue_priority: 50,
+        execution_mode: ExecutionMode::Isolated,
+    }
+}
+
+fn claim_request(
+    fx: &TaskSendFixture,
+    route: ClaimRouteInput,
+    limit: usize,
+) -> ClaimAttemptsRequest {
+    ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![route],
+        limit,
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+    }
+}
+
+#[tokio::test]
+async fn a_claimed_row_of_a_class_outside_the_check_is_refused_and_stays_waiting() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let route = default_isolated_route(&fx, &client).await;
+    let task = send_plain(&fx, "plain_task", br#"{"n":1}"#).await;
+    client
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_claim_routes DROP CONSTRAINT horsies_claim_routes_mode_known; \
+             UPDATE horsies.horsies_claim_routes SET execution_mode = 9 WHERE route_id = (SELECT route_id \
+             FROM horsies.horsies_attempt_queue LIMIT 1)",
+        )
+        .await
+        .expect("store a class outside the check");
+
+    let refused = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 1))
+        .await
+        .expect_err("a class outside the enum breaks the row contract");
+
+    match refused {
+        BrokerError::RowDecode(RowDecodeError::Shape { reason, .. }) => {
+            assert!(reason.contains("unknown execution_mode code 9"), "{reason}");
+        }
+        other => panic!("expected a row contract refusal, got {other:?}"),
+    }
+    let state: i16 = client
+        .query_one(
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            &[&task],
+        )
+        .await
+        .expect("the entry")
+        .get(0);
+    assert_eq!(state, 1, "the refused pass claims nothing");
+}
+
+#[tokio::test]
+async fn a_claim_limit_past_the_integer_range_claims_what_is_due() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let route = default_isolated_route(&fx, &client).await;
+    for limit in [i32::MAX as usize + 1, usize::MAX] {
+        let task = send_plain(&fx, "plain_task", br#"{"n":1}"#).await;
+
+        let pass = claim_attempts(
+            &fx.core,
+            StatementLog::Off,
+            &claim_request(&fx, route, limit),
+        )
+        .await
+        .expect("a limit past the integer range is a limit with no practical bound");
+
+        let claimed: Vec<Uuid> = pass.claimed.iter().map(|row| row.task_run_id).collect();
+        assert_eq!(claimed, [task], "limit {limit}");
+    }
+}
+
+#[tokio::test]
+async fn the_claim_returns_the_attempt_and_claim_counts_of_its_rows() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let route = default_isolated_route(&fx, &client).await;
+    let task = send_plain(&fx, "plain_task", br#"{"n":1}"#).await;
+
+    let first = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 1))
+        .await
+        .expect("first claim");
+    assert_eq!(first.claimed.len(), 1);
+    assert_eq!((first.claimed[0].attempt, first.claimed[0].claims), (1, 1));
+
+    let released = release_attempt(
+        &fx.core,
+        StatementLog::Off,
+        task,
+        fx.ids.worker_id,
+        first.claimed[0].claim_generation,
+        None,
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("release");
+    assert_eq!(released, ReleaseAttemptOutcome::Released);
+
+    let second = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 1))
+        .await
+        .expect("claim after the release");
+    assert_eq!(second.claimed.len(), 1);
+    assert_eq!(
+        (second.claimed[0].attempt, second.claimed[0].claims),
+        (1, 2)
+    );
+}
+
+#[tokio::test]
+async fn a_release_outcome_outside_the_contract_fails_closed_with_its_statement() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(
+            "CREATE OR REPLACE FUNCTION horsies.horsies_release_attempt( \
+                 p_task_run_id uuid, p_worker_id integer, p_generation bigint, p_delay interval DEFAULT NULL \
+             ) RETURNS text LANGUAGE sql AS $$ SELECT 'KEPT'::text $$",
+        )
+        .await
+        .expect("replace the release function");
+
+    let refused = release_attempt(
+        &fx.core,
+        StatementLog::Off,
+        mint_task_id().unwrap(),
+        fx.ids.worker_id,
+        1,
+        None,
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect_err("an outcome outside the four breaks the contract");
+
+    match refused {
+        BrokerError::RowDecode(RowDecodeError::Shape { statement, reason }) => {
+            assert_eq!(statement, "claims_release_attempt");
+            assert!(reason.contains("KEPT"), "{reason}");
+        }
+        other => panic!("expected a row contract refusal, got {other:?}"),
+    }
+}
+
+/// The statements that the claim passes of a test ran, by name, in order.
+fn statements_of(capture: &crate::test_support::LogCapture) -> Vec<String> {
+    capture
+        .events()
+        .iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter_map(|event| event.field("statement").map(str::to_owned))
+        .collect()
+}
+
+/// A claim pass on a queue with no cap runs the same statements whatever the
+/// number of rows it claims: one row or three, the round trips of a pass do
+/// not grow with its rows. A pass that finds nothing due runs the same
+/// statements as one that claims. (A queue with a permit cap also reads the
+/// stripes that its earlier passes used, so its statements follow the
+/// permits left and not the rows.)
+#[tokio::test]
+async fn a_claim_pass_runs_the_same_statements_whatever_the_rows_it_claims() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let route = default_isolated_route(&fx, &client).await;
+    let capture = crate::test_support::LogCapture::new();
+    let _installed = capture.set_default();
+
+    let pass_of = |rows_due: usize| {
+        let fx = &fx;
+        let capture = &capture;
+        async move {
+            for _ in 0..rows_due {
+                send_plain(fx, "plain_task", b"{}").await;
+            }
+            let before = statements_of(capture).len();
+            let pass = claim_attempts(&fx.core, StatementLog::Info, &claim_request(fx, route, 4))
+                .await
+                .expect("claim pass");
+            assert_eq!(pass.claimed.len(), rows_due);
+            statements_of(capture)[before..].to_vec()
+        }
+    };
+    let nothing_due = pass_of(0).await;
+    let one_row = pass_of(1).await;
+    let three_rows = pass_of(3).await;
+
+    assert_eq!(
+        one_row, three_rows,
+        "the statements do not grow with the rows"
+    );
+    assert_eq!(
+        nothing_due, one_row,
+        "a pass that finds nothing runs the statements of one that claims"
+    );
+}

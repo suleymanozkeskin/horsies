@@ -84,6 +84,68 @@ async fn the_read_of_the_fleet_on_a_database_with_no_task_run_counts_no_waiting_
     assert!(answered(&reading.oldest_waiting).is_empty());
 }
 
+/// Sends one `task_name` task of `priority`, due `due_in_seconds` from now
+/// (negative: already due).
+async fn send_due_in(fx: &TaskSendFixture, task_name: &str, priority: i16, due_in_seconds: i64) {
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+    use crate::core::history::enqueue::{
+        prepare_task_send, PrepareSendConfig, TaskSendDue, TaskSendItem,
+    };
+    let item = TaskSendItem {
+        priority,
+        due: TaskSendDue::At(chrono::Utc::now() + chrono::Duration::seconds(due_in_seconds)),
+        ..TaskSendItem::new(task_name, fx.period_14d_class, b"{}".to_vec())
+    };
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let _sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send the task");
+}
+
+/// The wait of a class is the age of its oldest due entry over every
+/// priority of its route. An entry that is not due yet gives no wait.
+#[tokio::test]
+async fn the_oldest_due_entry_across_priorities_is_the_wait_of_its_class() {
+    use crate::core::task::Execution;
+    use crate::telemetry::fleet::ClassKey;
+    let fx = TaskSendFixture::new().await;
+    for (priority, due_in_seconds) in [(1, -30), (50, -300), (50, -100), (90, 600)] {
+        send_due_in(&fx, "plain_task", priority, due_in_seconds).await;
+    }
+    send_due_in(&fx, "shared_task", 100, 120).await;
+
+    let reading = read_fleet(&fx.core).await;
+
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    let ages = answered(&reading.oldest_waiting);
+    let [isolated] = ages.as_slice() else {
+        panic!("only the class with a due entry has an age: {ages:?}");
+    };
+    assert_eq!(
+        isolated.class,
+        ClassKey {
+            queue: "default".to_owned(),
+            execution: Execution::Isolated,
+        }
+    );
+    let seconds = isolated.age.as_secs_f64();
+    assert!(
+        (300.0..330.0).contains(&seconds),
+        "the oldest due entry is the one due 300 s ago: {seconds} s"
+    );
+}
+
 #[tokio::test]
 async fn the_metrics_route_renders_the_fleet_gauges_in_the_prometheus_text_form() {
     let fx = TaskSendFixture::new().await;

@@ -1060,3 +1060,57 @@ fn a_pool_settings_error_is_unreadable_settings_or_a_defect_of_the_check() {
         "{refused:?}"
     );
 }
+
+/// The handles that a process shares across tasks and threads are `Send`
+/// and `Sync`: the core pool, the opened pools, the pool handle, the
+/// process listener and the connection of a process. A field that is not
+/// breaks this test at compile time.
+#[test]
+fn the_connection_handles_of_a_process_are_send_and_sync() {
+    fn assert_send_and_sync<T: Send + Sync>() {}
+    assert_send_and_sync::<crate::db::CorePool>();
+    assert_send_and_sync::<crate::broker::pools::OpenPools>();
+    assert_send_and_sync::<crate::broker::pools::CoreHandle>();
+    assert_send_and_sync::<crate::broker::process_listener::ProcessListener>();
+    assert_send_and_sync::<ProcessConnection>();
+    assert_send_and_sync::<std::sync::Arc<ProcessConnection>>();
+}
+
+/// The install of the schema does not start the listener: it opens its
+/// connection at the first subscription only. A worker that installs the
+/// schema starts it at its session check; an app handle that subscribes to
+/// nothing leaves it unstarted.
+#[tokio::test]
+async fn the_schema_install_does_not_start_the_listener() {
+    let database = TestDatabase::create_empty().await;
+    let worker = connect_process(
+        &inputs_of(small_config(database.url()), PoolProfile::Worker),
+        ClientFamily::Rust,
+        ConnectingProcess::Worker {
+            loops: WORKER_LOOPS,
+        },
+    )
+    .await
+    .expect("the worker installs the schema into the empty database and checks its session");
+    assert_eq!(worker.schema(), SchemaStepOutcome::Installed);
+    assert!(
+        worker.listener().is_started(),
+        "the session check of the worker subscribed on the listener"
+    );
+    let _closed = worker.close().await;
+
+    let app = connect_process(
+        &inputs_of(small_config(database.url()), PoolProfile::Producer),
+        ClientFamily::Rust,
+        ConnectingProcess::App,
+    )
+    .await
+    .expect("the app connects to the installed database");
+    assert_eq!(app.schema(), SchemaStepOutcome::NotRun);
+    assert!(
+        !app.listener().is_started(),
+        "an app that has subscribed to nothing has not started its listener"
+    );
+    let _closed = app.close().await;
+    database.drop().await;
+}

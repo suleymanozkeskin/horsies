@@ -502,6 +502,37 @@ fn options_that_are_not_text_read_as_unreadable() {
     ));
 }
 
+/// A stored carrier within the frame's bound that is one JSON object of
+/// texts reaches the claimed task. A stored text over the bound, and one
+/// that is not an object of texts, were not written by a send: the attempt
+/// claims with no carrier.
+#[test]
+fn a_stored_trace_carrier_reaches_the_task_only_within_its_bound_and_shape() {
+    use crate::events::{RunTrace, MAX_EVENT_TRACE_CARRIER_CHARS};
+
+    let queues = QueueNames::of_registered(&[("default".to_owned(), 3_i16)].into_iter().collect());
+    let trace_of = |stored: String| {
+        let attempt = PreparedBegunAttempt {
+            trace_carrier: Some(stored),
+            ..begun_attempt()
+        };
+        let ChildRun::Ready(claimed) = child_run_of(&attempt, b"{}", &queues) else {
+            panic!("a UTF-8 input reaches a child");
+        };
+        claimed.task.trace
+    };
+    let within = r#"{"traceparent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}"#;
+    let over = format!(r#"{{"k":"{}"}}"#, "v".repeat(MAX_EVENT_TRACE_CARRIER_CHARS));
+
+    assert!(matches!(
+        trace_of(within.to_owned()),
+        RunTrace::Carrier { text } if text.as_str() == within
+    ));
+    assert_eq!(trace_of(over), RunTrace::NoCarrier);
+    assert_eq!(trace_of("[1,2]".to_owned()), RunTrace::NoCarrier);
+    assert_eq!(trace_of(r#"{"k":1}"#.to_owned()), RunTrace::NoCarrier);
+}
+
 /// The capabilities name the execution modes of the worker's children, one
 /// stored code each.
 #[test]

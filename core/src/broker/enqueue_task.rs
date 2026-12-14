@@ -3044,4 +3044,42 @@ mod tests {
             } if existing_task_run_id == forever_id
         ));
     }
+
+    /// A send stores its `sent_at` in whole microseconds, as PostgreSQL does:
+    /// the stored value is the value of the call with its nanoseconds cut.
+    #[tokio::test]
+    async fn a_send_stores_its_sent_at_in_whole_microseconds() {
+        use chrono::Timelike;
+
+        let fx = TaskSendFixture::new().await;
+        let sent_at = DateTime::parse_from_rfc3339("2026-12-13T12:00:00.123456789Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        item.sent_at = Some(sent_at);
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+
+        let sent = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("the send commits");
+
+        let SendItemOutcome::Sent { task_run_id, .. } = sent.item else {
+            panic!("expected Sent, got {:?}", sent.item);
+        };
+        let stored: DateTime<Utc> =
+            sql::query_scalar("SELECT sent_at FROM horsies.horsies_task_runs WHERE id = $1")
+                .bind(task_run_id)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.nanosecond(), 123_456_000);
+        assert_eq!(stored, sent_at.with_nanosecond(123_456_000).unwrap());
+    }
 }

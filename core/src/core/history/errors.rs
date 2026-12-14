@@ -188,4 +188,35 @@ mod leaf_refusal_tests {
             HistoryLeafRefusal::OtherCause
         );
     }
+
+    /// A history failure is retryable only when it is a statement failure
+    /// whose cause may clear; a row of the wrong shape, a contract violation
+    /// and a leaf lock that is not held are not.
+    #[tokio::test]
+    async fn a_history_failure_is_retryable_only_when_its_statement_cause_may_clear() {
+        for (code, retryable) in [
+            ("40001", true),
+            ("55P03", true),
+            ("42P01", false),
+            ("23514", false),
+        ] {
+            assert_eq!(
+                HistoryError::Statement(refused(code).await).is_retryable(),
+                retryable,
+                "{code}"
+            );
+        }
+        let not_sent = StatementFailure::NotSent {
+            statement: "end_write",
+            cause: NotSentCause::Checkout(CheckoutFailure::PoolClosed {
+                role: PoolRole::Main,
+            }),
+        };
+        assert!(!HistoryError::Statement(not_sent).is_retryable());
+        assert!(
+            !HistoryError::RowDecode(RowDecodeError::NoRow { statement: "read" }).is_retryable()
+        );
+        assert!(!HistoryError::contract("a leaf is missing").is_retryable());
+        assert!(!HistoryError::LeafLockNotHeld.is_retryable());
+    }
 }

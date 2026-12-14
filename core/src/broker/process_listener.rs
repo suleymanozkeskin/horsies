@@ -647,6 +647,12 @@ impl ProcessListener {
         );
     }
 
+    /// Whether the listener has been started: its plan loaded, and the
+    /// process listener of its session URL taken.
+    pub(crate) fn is_started(&self) -> bool {
+        self.started.initialized()
+    }
+
     /// The shared listener itself, so a test can hold a weak reference.
     async fn started_for_test(&self) -> &Arc<StartedListener> {
         let _started = self.start().await.expect("the plan loads");
@@ -1038,4 +1044,337 @@ mod tests {
     // `a_subscription_registered_during_a_turn_receives_the_notify_sent_after_its_subscribe`,
     // `a_subscription_registered_during_a_turn_confirms_after_the_next_turns_listen`,
     // `the_schema_install_does_not_start_the_listener`).
+
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A TCP proxy between a listener and PostgreSQL that acts on the
+    /// statements the listener sends. It can refuse a statement with an
+    /// error of the server's form, and it can hold the reply to a statement
+    /// until the test releases it, so a test decides what happens while a
+    /// turn of the listener waits for the server.
+    struct StatementProxy {
+        address: std::net::SocketAddr,
+        rules: std::sync::Arc<ProxyRules>,
+        stop: tokio_util::sync::CancellationToken,
+    }
+
+    /// What the proxy does with the statements of its connections.
+    struct ProxyRules {
+        /// A statement that contains this text is answered with an error and
+        /// not sent to the server.
+        refuse: Mutex<Option<&'static str>>,
+        /// A statement that contains this text is sent to the server, and its
+        /// reply is held while `held` is true.
+        hold_reply_to: Mutex<Option<&'static str>>,
+        held: tokio::sync::watch::Sender<bool>,
+    }
+
+    /// The error that a server sends for a refused statement, then ready for
+    /// a new query.
+    fn refusal_frames(message: &str) -> Vec<u8> {
+        let mut fields = Vec::new();
+        for (code, text) in [
+            (b'S', "ERROR"),
+            (b'V', "ERROR"),
+            (b'C', "55000"),
+            (b'M', message),
+        ] {
+            fields.push(code);
+            fields.extend_from_slice(text.as_bytes());
+            fields.push(0);
+        }
+        fields.push(0);
+        let mut frames = vec![b'E'];
+        frames.extend_from_slice(
+            &u32::try_from(fields.len() + 4)
+                .expect("short")
+                .to_be_bytes(),
+        );
+        frames.extend_from_slice(&fields);
+        frames.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+        frames
+    }
+
+    impl StatementProxy {
+        async fn start(database_url: &str) -> StatementProxy {
+            use tokio::net::TcpListener;
+            let (_scheme_and_user, rest) = database_url.split_once('@').expect("a URL with a user");
+            let upstream = rest
+                .split(['/', '?'])
+                .next()
+                .expect("an authority")
+                .to_owned();
+            let socket = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind the proxy");
+            let address = socket.local_addr().expect("the proxy address");
+            let (held, _initial) = tokio::sync::watch::channel(false);
+            let rules = std::sync::Arc::new(ProxyRules {
+                refuse: Mutex::new(None),
+                hold_reply_to: Mutex::new(None),
+                held,
+            });
+            let stop = tokio_util::sync::CancellationToken::new();
+            let accepting = (std::sync::Arc::clone(&rules), stop.clone());
+            let _task = tokio::spawn(async move {
+                let (rules, stop) = accepting;
+                loop {
+                    let accepted = tokio::select! {
+                        () = stop.cancelled() => return,
+                        accepted = socket.accept() => accepted,
+                    };
+                    let Ok((client, _peer)) = accepted else {
+                        return;
+                    };
+                    let rules = std::sync::Arc::clone(&rules);
+                    let stop = stop.clone();
+                    let upstream = upstream.clone();
+                    let _connection = tokio::spawn(async move {
+                        let Ok(server) = tokio::net::TcpStream::connect(upstream).await else {
+                            return;
+                        };
+                        relay(client, server, rules, stop).await;
+                    });
+                }
+            });
+            StatementProxy {
+                address,
+                rules,
+                stop,
+            }
+        }
+
+        /// `database_url` with the address of the proxy in place of its host.
+        fn url_for(&self, database_url: &str) -> String {
+            let (head, rest) = database_url.split_once('@').expect("a URL with a user");
+            let tail = rest.find(['/', '?']).map_or("", |at| &rest[at..]);
+            format!("{head}@{}{tail}", self.address)
+        }
+
+        fn refuse_statements_containing(&self, text: &'static str) {
+            *lock(&self.rules.refuse) = Some(text);
+        }
+
+        fn hold_the_reply_to(&self, text: &'static str) {
+            *lock(&self.rules.hold_reply_to) = Some(text);
+        }
+
+        /// Whether a reply is held now.
+        fn is_holding(&self) -> bool {
+            *self.rules.held.borrow()
+        }
+
+        fn release(&self) {
+            *lock(&self.rules.hold_reply_to) = None;
+            self.rules.held.send_replace(false);
+        }
+    }
+
+    impl Drop for StatementProxy {
+        fn drop(&mut self) {
+            self.stop.cancel();
+        }
+    }
+
+    async fn relay(
+        client: tokio::net::TcpStream,
+        server: tokio::net::TcpStream,
+        rules: std::sync::Arc<ProxyRules>,
+        stop: tokio_util::sync::CancellationToken,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut from_client, to_client) = client.into_split();
+        let (mut from_server, mut to_server) = server.into_split();
+        let to_client = std::sync::Arc::new(tokio::sync::Mutex::new(to_client));
+        let replies = {
+            let to_client = std::sync::Arc::clone(&to_client);
+            let mut held = rules.held.subscribe();
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                let mut buffer = [0_u8; 8192];
+                loop {
+                    let read = tokio::select! {
+                        () = stop.cancelled() => return,
+                        read = from_server.read(&mut buffer) => read,
+                    };
+                    let Ok(count) = read else { return };
+                    if count == 0 {
+                        return;
+                    }
+                    if held.wait_for(|held| !*held).await.is_err() {
+                        return;
+                    }
+                    if to_client
+                        .lock()
+                        .await
+                        .write_all(&buffer[..count])
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            })
+        };
+        let mut buffer = [0_u8; 8192];
+        loop {
+            let read = tokio::select! {
+                () = stop.cancelled() => break,
+                read = from_client.read(&mut buffer) => read,
+            };
+            let Ok(count) = read else { break };
+            if count == 0 {
+                break;
+            }
+            let statement = &buffer[..count];
+            let contains = |text: Option<&'static str>| {
+                text.is_some_and(|text| statement.windows(text.len()).any(|w| w == text.as_bytes()))
+            };
+            if contains(*lock(&rules.refuse)) {
+                let frames = refusal_frames("injected refusal of the statement");
+                if to_client.lock().await.write_all(&frames).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            if contains(*lock(&rules.hold_reply_to)) {
+                rules.held.send_replace(true);
+            }
+            if to_server.write_all(statement).await.is_err() {
+                break;
+            }
+        }
+        replies.abort();
+    }
+
+    /// A listener whose server refuses its `LISTEN` refuses the first
+    /// subscription with that refusal as its cause; the refusal may clear.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_listener_whose_listen_fails_refuses_its_first_subscription_with_the_cause() {
+        let database = crate::test_support::TestDatabase::create_empty().await;
+        let proxy = StatementProxy::start(database.url()).await;
+        proxy.refuse_statements_containing("LISTEN");
+        let listener = ProcessListener::on_session_url(
+            &proxy.url_for(database.url()),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+
+        let Err(refused) = listener
+            .subscribe_wake(any_channel(), PayloadFilter::AnyPayload)
+            .await
+        else {
+            panic!("a listener whose LISTEN fails must refuse the subscription");
+        };
+
+        assert_start_refused(&refused, a_failed_listen);
+        let ListenError::Subscribe(SubscribeError::StartFailed { cause }) = &refused else {
+            panic!("expected the failed start of the listener, got {refused}");
+        };
+        assert!(cause.to_string().contains("injected refusal"), "{cause}");
+        drop(listener);
+        drop(proxy);
+        database.drop().await;
+    }
+
+    /// The channel of a subscription that registers while the listener waits
+    /// for an `UNLISTEN` of another channel. The first subscription is
+    /// dropped, its `UNLISTEN` reaches the server and the reply is held;
+    /// the subscription of `channel` registers during that turn.
+    async fn subscribe_during_an_unlisten_turn(
+        database: &crate::test_support::TestDatabase,
+        channel: &'static str,
+    ) -> (ProcessListener, WakeSubscription, StatementProxy) {
+        let proxy = StatementProxy::start(database.url()).await;
+        let listener = ProcessListener::on_session_url(
+            &proxy.url_for(database.url()),
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let first = listener
+            .subscribe_wake(
+                fixed_channel("horsies_listener_unit_first"),
+                PayloadFilter::AnyPayload,
+            )
+            .await
+            .expect("the first subscription confirms");
+        proxy.hold_the_reply_to("UNLISTEN");
+        drop(first);
+        for _ in 0..200 {
+            if proxy.is_holding() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(proxy.is_holding(), "the UNLISTEN turn waits for its reply");
+
+        let mut second =
+            Box::pin(listener.subscribe_wake(fixed_channel(channel), PayloadFilter::AnyPayload));
+        assert!(
+            futures::poll!(&mut second).is_pending(),
+            "the turn that waits for the UNLISTEN cannot confirm a later subscription"
+        );
+        proxy.release();
+        let confirmed = tokio::time::timeout(Duration::from_secs(10), second)
+            .await
+            .expect("the next turn LISTENs the channel and confirms it")
+            .expect("the subscription confirms");
+        (listener, confirmed, proxy)
+    }
+
+    /// A subscription registered during a turn that waits for an `UNLISTEN`
+    /// is confirmed by the next turn, after that turn's `LISTEN`: not by
+    /// the turn it registered in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_subscription_registered_during_a_turn_confirms_after_the_next_turns_listen() {
+        let database = crate::test_support::TestDatabase::create_empty().await;
+
+        let (listener, confirmed, proxy) =
+            subscribe_during_an_unlisten_turn(&database, "horsies_listener_unit_second").await;
+
+        let backend_listens: bool = database
+            .client()
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() AND query = 'LISTEN \"horsies_listener_unit_second\"')",
+                &[],
+            )
+            .await
+            .expect("read the backends")
+            .get(0);
+        assert!(
+            backend_listens,
+            "the confirmation came after the LISTEN of its channel"
+        );
+        drop(confirmed);
+        drop(listener);
+        drop(proxy);
+        database.drop().await;
+    }
+
+    /// A subscription registered during such a turn receives the NOTIFY sent
+    /// after its subscribe returned.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_subscription_registered_during_a_turn_receives_the_notify_sent_after_its_subscribe()
+    {
+        let database = crate::test_support::TestDatabase::create_empty().await;
+        let (listener, confirmed, proxy) =
+            subscribe_during_an_unlisten_turn(&database, "horsies_listener_unit_second").await;
+
+        database
+            .client()
+            .batch_execute("NOTIFY horsies_listener_unit_second, 'after the subscribe'")
+            .await
+            .expect("notify");
+
+        let woke = tokio::time::timeout(Duration::from_secs(10), confirmed.recv())
+            .await
+            .expect("the notice reaches the subscription");
+        assert_eq!(woke, WakeEvent::Notified);
+        drop(listener);
+        drop(proxy);
+        database.drop().await;
+    }
 }

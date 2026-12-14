@@ -868,4 +868,193 @@ mod tests {
             "lease expiry must preserve run-limit place"
         );
     }
+
+    async fn send_expiring(fx: &TaskSendFixture, tag: &str, deadline_seconds: u64) -> Uuid {
+        let mut item =
+            TaskSendItem::new("plain_task", fx.period_14d_class, tag.as_bytes().to_vec());
+        item.deadline = Some(TaskSendDeadline::AfterDue {
+            duration: Duration::from_secs(deadline_seconds),
+            scope: DeadlineScope::BeforeFirstAttempt,
+        });
+        let answer = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepare_task_send(&item, &PrepareSendConfig::default()).unwrap(),
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
+        match answer.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        }
+    }
+
+    /// Each expired pending task owes one `task_done` notice, written in the
+    /// transaction of its end: a pass that ends three tasks owes three
+    /// notices, each naming its task run once.
+    #[tokio::test]
+    async fn a_deadline_pass_owes_one_task_done_notice_for_each_task_it_ends() {
+        let fx = TaskSendFixture::new().await;
+        let mut sent = Vec::new();
+        for (tag, seconds) in [("a", 10), ("b", 11), ("c", 12)] {
+            sent.push(send_expiring(&fx, tag, seconds).await);
+        }
+        crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
+        fx.advance_clock(Duration::from_secs(60)).await;
+
+        let report = run_deadline_pass(&fx.core, StatementLog::Off, 64)
+            .await
+            .unwrap();
+
+        assert_eq!(report.total_expired(), 3);
+        let mut owed: Vec<String> = sql::query_scalar(
+            "SELECT payload FROM horsies.horsies_notice_outbox WHERE channel = 'task_done'",
+        )
+        .fetch_all(&fx.pool)
+        .await
+        .unwrap();
+        owed.sort();
+        let mut expected: Vec<String> = sent.iter().map(Uuid::to_string).collect();
+        expected.sort();
+        assert_eq!(owed, expected);
+    }
+
+    /// An expired end takes its end time from the database clock.
+    #[tokio::test]
+    async fn an_expired_end_takes_its_end_time_from_the_database_clock() {
+        let fx = TaskSendFixture::new().await;
+        let task = send_expiring(&fx, "clock", 10).await;
+        fx.advance_clock(Duration::from_secs(3_600)).await;
+        let before = fx.db_now().await;
+
+        let report = run_deadline_pass(&fx.core, StatementLog::Off, 64)
+            .await
+            .unwrap();
+        let after = fx.db_now().await;
+
+        assert_eq!(report.total_expired(), 1);
+        let ended_at: chrono::DateTime<chrono::Utc> = sql::query_scalar(
+            "SELECT ended_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        )
+        .bind(task)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert!(
+            before <= ended_at && ended_at <= after,
+            "{before} <= {ended_at} <= {after}: the clock of the database, one hour ahead of the caller's"
+        );
+    }
+
+    /// A deadline pass ends at most its batch size of tasks, the earliest
+    /// deadlines first; the next pass ends the rest.
+    #[tokio::test]
+    async fn a_deadline_pass_ends_the_earliest_deadlines_first_and_no_more_than_its_batch() {
+        let fx = TaskSendFixture::new().await;
+        // Sent latest deadline first, so the order of the sends is not the order of the deadlines.
+        let mut by_deadline = Vec::new();
+        for seconds in [50, 40, 30, 20, 10] {
+            by_deadline.push((
+                seconds,
+                send_expiring(&fx, &format!("d{seconds}"), seconds).await,
+            ));
+        }
+        by_deadline.sort();
+        fx.advance_clock(Duration::from_secs(120)).await;
+        let ended_ids = || async {
+            let mut ids: Vec<Uuid> =
+                sql::query_scalar("SELECT task_run_id FROM horsies.horsies_task_run_ends")
+                    .fetch_all(&fx.pool)
+                    .await
+                    .unwrap();
+            ids.sort();
+            ids
+        };
+        let sorted = |ids: &[(u64, Uuid)]| {
+            let mut ids: Vec<Uuid> = ids.iter().map(|(_, id)| *id).collect();
+            ids.sort();
+            ids
+        };
+
+        let first = run_deadline_pass(&fx.core, StatementLog::Off, 2)
+            .await
+            .unwrap();
+        assert_eq!(first.total_expired(), 2);
+        assert_eq!(ended_ids().await, sorted(&by_deadline[..2]));
+
+        let second = run_deadline_pass(&fx.core, StatementLog::Off, 64)
+            .await
+            .unwrap();
+        assert_eq!(second.total_expired(), 3);
+        assert_eq!(ended_ids().await, sorted(&by_deadline));
+    }
+
+    async fn claim_one_each(fx: &TaskSendFixture, count: usize) {
+        use crate::broker::claims::{
+            claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
+        };
+        use crate::broker::registries::ExecutionMode;
+        let queue_id = fx.ids.queues["default"];
+        let route_id: i32 = sql::query_scalar(
+            "SELECT route_id FROM horsies.horsies_claim_routes \
+             WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+        )
+        .bind(queue_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        let pass = claim_attempts(
+            &fx.core,
+            StatementLog::Off,
+            &ClaimAttemptsRequest {
+                worker_id: fx.ids.worker_id,
+                routes: vec![ClaimRouteInput {
+                    route_id,
+                    queue_id,
+                    queue_priority: 50,
+                    execution_mode: ExecutionMode::Isolated,
+                }],
+                limit: count,
+                lease: Duration::from_secs(30),
+                skipped_task_name_ids: SkippedTaskNameIds::none(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(pass.claimed.len(), count);
+    }
+
+    /// A lease expiry pass returns at most its batch size of claimed
+    /// attempts to waiting, in one statement; the next pass returns the rest.
+    #[tokio::test]
+    async fn a_lease_expiry_pass_returns_no_more_than_its_batch_in_one_statement() {
+        let fx = TaskSendFixture::new().await;
+        for tag in ["a", "b", "c"] {
+            send_expiring(&fx, tag, 3_600).await;
+        }
+        claim_one_each(&fx, 3).await;
+        fx.advance_clock(Duration::from_secs(31)).await;
+        let capture = crate::test_support::LogCapture::new();
+        let _installed = capture.set_default();
+        let statements_sent = || {
+            capture
+                .events()
+                .iter()
+                .filter(|event| event.target == "horsies.sql")
+                .count()
+        };
+
+        let first = run_lease_expiry_pass(&fx.core, StatementLog::Info, 2)
+            .await
+            .unwrap();
+        let statements_of_one_pass = statements_sent();
+        let rest = run_lease_expiry_pass(&fx.core, StatementLog::Off, 64)
+            .await
+            .unwrap();
+
+        assert_eq!((first, rest), (2, 1));
+        assert_eq!(statements_of_one_pass, 1, "a pass is one statement");
+    }
 }

@@ -1655,3 +1655,56 @@ async fn a_leaf_detaches_while_another_leaf_of_its_parent_is_pending_and_two_wor
     first_worker.close();
     second_worker.close();
 }
+
+/// A failed read of the close candidates keeps its retry rule: a lock
+/// refusal (`55P03`) may clear, so the failure is retryable; a refusal of a
+/// relation that is gone (`42P01`) does not clear, so it is not.
+#[tokio::test]
+async fn a_failed_candidate_read_keeps_its_retry_rule() {
+    use crate::test_support::TestDatabase;
+
+    let locked = TestDatabase::create().await;
+    locked
+        .client()
+        .batch_execute(&format!(
+            "ALTER DATABASE \"{}\" SET lock_timeout = '100ms'",
+            locked.name()
+        ))
+        .await
+        .expect("bound the lock wait of the database");
+    let locker = locked.connect().await;
+    locker
+        .batch_execute(
+            "BEGIN; LOCK TABLE horsies.horsies_partition_ranges IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .expect("lock the candidate table");
+    let pool = session_core_pool_for_test_url(locked.url(), 2);
+
+    let refused = close_eligible_ranges(&pool, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect_err("the read waits for the lock and is refused");
+
+    assert!(matches!(refused, HistoryError::Statement(_)), "{refused:?}");
+    assert!(refused.is_retryable(), "{refused}");
+    locker.batch_execute("ROLLBACK").await.expect("release");
+    drop(locker);
+    pool.close();
+    locked.drop().await;
+
+    let gone = TestDatabase::create().await;
+    gone.client()
+        .batch_execute("DROP TABLE horsies.horsies_partition_ranges CASCADE")
+        .await
+        .expect("drop the candidate table");
+    let pool = session_core_pool_for_test_url(gone.url(), 2);
+
+    let refused = close_eligible_ranges(&pool, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect_err("the read of a missing relation is refused");
+
+    assert!(matches!(refused, HistoryError::Statement(_)), "{refused:?}");
+    assert!(!refused.is_retryable(), "{refused}");
+    pool.close();
+    gone.drop().await;
+}
