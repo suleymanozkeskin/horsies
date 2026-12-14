@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::{HeldSignalCallError, SignalRefusedAtApply};
+use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefusedAtApply};
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat_signal::repeat_signal;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
@@ -545,12 +545,12 @@ async fn the_stored_refusals_of_a_held_signal_convert_to_their_classes() {
     let h = fixture().await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
     let site = stored_answer_site();
-    let class = h.workflow_class_id;
+    let receiving = DeferredRunEntry::in_class(run_id, h.workflow_class_id);
     let pool = &*h.pool;
     let stored = |refusal: SignalRefusedAtApply| {
         let site = &site;
         async move {
-            signal_refusal_kind_of_stored(pool, StatementLog::Off, None, &refusal, class, site)
+            signal_refusal_kind_of_stored(pool, StatementLog::Off, None, &refusal, &receiving, site)
                 .await
         }
     };
@@ -579,6 +579,55 @@ async fn the_stored_refusals_of_a_held_signal_convert_to_their_classes() {
         Ok(RefusalKind::KeyRunEndedKeyKeptForever {
             ended_run: WorkflowRunId::new(run_id)
         })
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn the_stored_refusal_of_a_signal_to_a_target_not_yet_found_locates_the_run_by_its_id() {
+    let h = fixture().await;
+    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let site = stored_answer_site();
+    let receiving = DeferredRunEntry::NotYetFound {
+        call_id: Uuid::from_u128(7),
+    };
+    let ended = signal_refusal_kind_of_stored(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &SignalRefusedAtApply::RunEnded {
+            workflow_run_id: run_id,
+        },
+        &receiving,
+        &site,
+    )
+    .await;
+    assert_eq!(
+        ended,
+        Ok(RefusalKind::SignalRefusedWorkflowRunEnded {
+            run_key: RunKey::Unkeyed
+        })
+    );
+    let no_run = signal_refusal_kind_of_stored(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &SignalRefusedAtApply::RunEnded {
+            workflow_run_id: Uuid::from_u128(5),
+        },
+        &receiving,
+        &site,
+    )
+    .await;
+    assert!(
+        matches!(
+            no_run,
+            Err(Failure::Refused {
+                kind: RefusalKind::RunDroppedByRetention,
+                ..
+            })
+        ),
+        "a run that no class holds is a refusal that names retention: {no_run:?}"
     );
     h.teardown().await;
 }

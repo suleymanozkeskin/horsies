@@ -29,7 +29,7 @@ use crate::broker::outbox::{
     app_outbox_insert_statement, encode_task_rerun_command_payload,
     encode_task_send_batch_command_payload, encode_task_send_command_payload,
     held_caller_command_statement, AppOutbox, CallerBatchOutcome, CallerCommandKind,
-    CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, OutboxError,
+    CallerSendOutcome, DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, OutboxError,
     TaskRerunCommandPayload,
 };
 use crate::core::config::app_databases::AppDatabaseName;
@@ -46,10 +46,10 @@ use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::values::{read, read_opt};
 
 /// The rows of a held command: one entry for each run that the call creates.
-fn run_entries(items: &[PreparedTaskSend]) -> Vec<(Uuid, i16)> {
+fn run_entries(items: &[PreparedTaskSend]) -> Vec<DeferredRunEntry> {
     items
         .iter()
-        .map(|item| (item.task_run_id, item.retention_class_id))
+        .map(|item| DeferredRunEntry::in_class(item.task_run_id, item.retention_class_id))
         .collect()
 }
 

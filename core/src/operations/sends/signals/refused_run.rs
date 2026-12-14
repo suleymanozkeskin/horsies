@@ -20,7 +20,10 @@ use crate::broker::core_rows::{
     checkout_batch, first_row, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::outbox::DeferredRunEntry;
+use crate::broker::workflow_reads::{
+    locate_workflow_run, WorkflowReadOutcome, WorkflowRunLocation,
+};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
@@ -66,6 +69,40 @@ pub enum RefusedRunReadError {
 impl From<RowDecodeError> for RefusedRunReadError {
     fn from(error: RowDecodeError) -> Self {
         Self::Broker(BrokerError::from(error))
+    }
+}
+
+/// The location of the refused run `workflow_run_id`, for the entry `receiving`
+/// of the deferred call that the run refused. An entry in a class names the
+/// class of the run. A target that the call did not find has no class: the run
+/// is located by its id.
+///
+/// Reads only. Errors: [`RefusedRunReadError::RunGone`] for a run that no class
+/// holds any more; [`RefusedRunReadError::Broker`] for a failed read.
+pub(crate) async fn location_of_refused_run(
+    pool: &CorePool,
+    log: StatementLog,
+    receiving: &DeferredRunEntry,
+    workflow_run_id: Uuid,
+) -> Result<WorkflowRunLocation, RefusedRunReadError> {
+    match receiving {
+        DeferredRunEntry::InClass {
+            retention_class_id, ..
+        } => Ok(WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id: *retention_class_id,
+        }),
+        DeferredRunEntry::NotYetFound { .. } => {
+            match locate_workflow_run(pool, log, workflow_run_id)
+                .await
+                .map_err(|error| RefusedRunReadError::Broker(error.into_broker()))?
+            {
+                WorkflowReadOutcome::Found(location) => Ok(location),
+                WorkflowReadOutcome::Absent(_) => {
+                    Err(RefusedRunReadError::RunGone { workflow_run_id })
+                }
+            }
+        }
     }
 }
 

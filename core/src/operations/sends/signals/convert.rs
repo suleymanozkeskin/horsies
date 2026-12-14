@@ -11,13 +11,15 @@
 )]
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::outbox::{HeldSignalCallError, SignalRefusedAtApply};
+use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefusedAtApply};
 use crate::broker::pools::PoolSettingsError;
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::value_codec::{ValueCodec, ValueCodecError};
 use crate::db::CorePool;
-use crate::operations::sends::signals::refused_run::{read_refused_run_facts, RefusedRunReadError};
+use crate::operations::sends::signals::refused_run::{
+    location_of_refused_run, read_refused_run_facts, RefusedRunReadError,
+};
 use crate::operations::{CallSite, LostReplyRepair};
 use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::{
@@ -219,9 +221,10 @@ impl RefusalOf for HeldSignalCallError {
 
 /// The class that a held signal's stored refusal answers.
 ///
-/// A stored refusal names the run by id only. `receiving_class` is the
-/// retention class of the receiving run (the class of the call's run entry);
-/// it is read for `RunEnded`, whose class names the ended run's key. Reads
+/// A stored refusal names the run by id only. `receiving` is the run entry
+/// of the call that the signal targeted; it is read for `RunEnded`, whose
+/// class names the ended run's key: an entry in a class gives the class of the
+/// run, and a target not yet found is located by the id of the run. Reads
 /// only: nothing is written.
 ///
 /// Errors: the [`Failure`] of a read that failed, or the defect of a stored
@@ -231,16 +234,15 @@ pub(crate) async fn signal_refusal_kind_of_stored(
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     refusal: &SignalRefusedAtApply,
-    receiving_class: i16,
+    receiving: &DeferredRunEntry,
     site: &CallSite,
 ) -> Result<RefusalKind, Failure> {
     match refusal {
         SignalRefusedAtApply::RunEnding { .. } => Ok(RefusalKind::SignalRefusedWorkflowRunEnding),
         SignalRefusedAtApply::RunEnded { workflow_run_id } => {
-            let location = WorkflowRunLocation {
-                workflow_run_id: *workflow_run_id,
-                retention_class_id: receiving_class,
-            };
+            let location = location_of_refused_run(pool, log, receiving, *workflow_run_id)
+                .await
+                .map_err(|error| error.failure(site))?;
             let facts = read_refused_run_facts(pool, log, codec, location)
                 .await
                 .map_err(|error| error.failure(site))?;

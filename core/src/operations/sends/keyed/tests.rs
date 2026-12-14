@@ -18,7 +18,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::history_reads::{KeyedTaskRunRead, TaskReadError};
 use crate::broker::outbox::DeferredCallStorage;
-use crate::broker::outbox::{CallRefusedAtApply, CallerCommandKind, DeferredCallRecord};
+use crate::broker::outbox::{
+    CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredRunEntry,
+};
 use crate::broker::workflow_reads::{KeyedWorkflowRunRead, WorkflowReadError};
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::client::{Connected, FaultSeam};
@@ -216,7 +218,7 @@ fn call(kind: CallerCommandKind) -> DeferredCallRecord {
         storage: DeferredCallStorage::SameDbHeld,
         kind,
         command_id: Uuid::nil(),
-        run_entries: vec![(Uuid::nil(), 1)],
+        run_entries: vec![DeferredRunEntry::in_class(Uuid::nil(), 1)],
     }
 }
 

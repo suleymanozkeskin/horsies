@@ -933,7 +933,7 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
         CallerRerunOutcome::Written { call, .. } => {
             assert_eq!(call.storage, DeferredCallStorage::SameDbInline);
             assert_eq!(call.kind, CallerCommandKind::TaskRerun);
-            call.run_entries[0].0
+            call.run_entries[0].id()
         }
         other => panic!("expected Written, got {other:?}"),
     };

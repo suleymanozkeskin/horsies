@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{RerunLineage, SendItemOutcome};
 use crate::broker::outbox::{
-    pre_insert_route_priorities, DeferredCallRecord, TaskRerunCommandPayload,
+    pre_insert_route_priorities, DeferredCallRecord, DeferredRunEntry, TaskRerunCommandPayload,
 };
 use crate::core::history::enqueue::PrepareSendConfig;
 use crate::db::CorePool;
@@ -97,7 +97,7 @@ pub(crate) fn to_rerun_command_payload(prepared: &PreparedTaskRerun) -> TaskReru
 pub fn outcome_task_run_id(outcome: &CallerRerunOutcome) -> Option<Uuid> {
     match outcome {
         CallerRerunOutcome::Written { call, .. } | CallerRerunOutcome::Deferred { call, .. } => {
-            call.run_entries.first().map(|(id, _)| *id)
+            call.run_entries.first().map(DeferredRunEntry::id)
         }
         CallerRerunOutcome::Refused(_) => None,
     }

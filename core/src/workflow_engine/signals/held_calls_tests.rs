@@ -1095,9 +1095,10 @@ async fn a_held_signal_to_a_run_that_the_call_does_not_find_admits_the_range_of_
     );
     let entries: Vec<i16> = held
         .call
-        .run_entries
-        .iter()
-        .map(|(_, class)| *class)
+        .located_entries()
+        .expect("a call on the horsies database has a class for each entry")
+        .into_iter()
+        .map(|(_, class)| class)
         .collect();
     assert_eq!(
         entries, classes,
