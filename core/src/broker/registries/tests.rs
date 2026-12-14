@@ -487,6 +487,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 name: "sched.workflow".to_owned(),
                 target: ScheduleTargetSpec::Workflow {
                     workflow_name: "wf.durable".to_owned(),
+                    version: 1,
                     retention: wf_rc_365.kind,
                 },
                 pattern: "0 0 * * *".to_owned(),

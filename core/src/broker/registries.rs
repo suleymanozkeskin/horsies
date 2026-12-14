@@ -925,6 +925,9 @@ pub enum ScheduleTargetSpec {
     },
     Workflow {
         workflow_name: String,
+        /// The version that every fire starts (1 to 32,767): the version that
+        /// the schedule declares, not the newest one at the fire.
+        version: i16,
         retention: RetentionKind,
     },
 }
@@ -1773,12 +1776,25 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                     let _ = duration_to_micros("schedule deadline_after", *d)?;
                 }
             }
-            ScheduleTargetSpec::Workflow { workflow_name, .. } => {
+            ScheduleTargetSpec::Workflow {
+                workflow_name,
+                version,
+                ..
+            } => {
                 validate_non_empty_text(
                     "schedule workflow_name",
                     workflow_name,
                     REGISTRY_NAME_MAX_BYTES,
                 )?;
+                if *version < 1 {
+                    return Err(RegistrationError::RefusedByCheckRule {
+                        rule: CheckProblemCode::ValueOutOfBound,
+                        detail: format!(
+                            "schedule `{}` workflow version {version} is outside 1..=32767",
+                            sched.name
+                        ),
+                    });
+                }
             }
         }
         if !schedule_names.insert(sched.name.as_str()) {
@@ -3438,12 +3454,13 @@ async fn register_worker_in_tx(
             }
         }
 
-        let (target_kind, task_name_id, workflow_id, priority, deadline_after_us): (
+        let (target_kind, task_name_id, workflow_id, priority, deadline_after_us, workflow_version): (
             i16,
             Option<i32>,
             Option<i32>,
             Option<i16>,
             Option<i64>,
+            Option<i16>,
         ) = match &sched.target {
             ScheduleTargetSpec::Task {
                 task_name,
@@ -3465,32 +3482,37 @@ async fn register_worker_in_tx(
                     Some(d) => Some(duration_to_micros("schedule deadline_after", *d)?),
                     None => None,
                 };
-                (1, Some(tid), None, *priority, deadline_us)
+                (1, Some(tid), None, *priority, deadline_us, None)
             }
-            ScheduleTargetSpec::Workflow { workflow_name, .. } => {
+            ScheduleTargetSpec::Workflow {
+                workflow_name,
+                version,
+                ..
+            } => {
                 let (wid, _) = lookup_workflow_info(tx, workflow_name).await?;
-                (2, None, Some(wid), None, None)
+                (2, None, Some(wid), None, None, Some(*version))
             }
         };
 
         tx.execute(
             "INSERT INTO horsies.horsies_schedule_definitions ( \
                  schedule_name_id, command_id, request_digest, created_at, deadline_after, \
-                 task_name_id, workflow_id, catch_up, priority, retention_class_id, \
-                 owner, target_kind, input, pattern, time_zone \
+                 task_name_id, workflow_id, workflow_version, catch_up, priority, \
+                 retention_class_id, owner, target_kind, input, pattern, time_zone \
              ) VALUES ( \
                  $1, NULL, $2, horsies.horsies_now(), \
                  CASE WHEN $3::bigint IS NULL THEN NULL \
                       ELSE ($3::bigint || ' microseconds')::interval \
                  END, \
-                 $4, $5, $6, $7, $8, \
-                 1, $9, $10, $11, $12 \
+                 $4, $5, $6, $7, $8, $9, \
+                 1, $10, $11, $12, $13 \
              ) \
              ON CONFLICT (schedule_name_id) DO UPDATE SET \
                  request_digest = EXCLUDED.request_digest, \
                  deadline_after = EXCLUDED.deadline_after, \
                  task_name_id = EXCLUDED.task_name_id, \
                  workflow_id = EXCLUDED.workflow_id, \
+                 workflow_version = EXCLUDED.workflow_version, \
                  catch_up = EXCLUDED.catch_up, \
                  priority = EXCLUDED.priority, \
                  retention_class_id = EXCLUDED.retention_class_id, \
@@ -3505,6 +3527,7 @@ async fn register_worker_in_tx(
                 &deadline_after_us,
                 &task_name_id,
                 &workflow_id,
+                &workflow_version,
                 &sched.catch_up,
                 &priority,
                 &retention_class_id,

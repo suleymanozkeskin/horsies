@@ -45,6 +45,8 @@ pub(crate) const PRIORITY: &str = "priority";
 pub(crate) const DEADLINE_AFTER_MICROSECONDS: &str = "deadline_after_microseconds";
 /// The workflow name of a workflow target.
 pub(crate) const WORKFLOW: &str = "workflow";
+/// The version of a workflow target.
+pub(crate) const WORKFLOW_VERSION: &str = "version";
 /// The plain input of a schedule, as lower-case hex.
 pub(crate) const INPUT_HEX: &str = "input_hex";
 /// The registry id of the retention class of a schedule.

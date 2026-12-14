@@ -1007,6 +1007,23 @@ rule_case!(
 );
 
 rule_case!(
+    a_schedule_of_a_workflow_version_that_the_definitions_do_not_list_is_definition_referenced_not_listed,
+    DefinitionReferencedNotListed,
+    |f| {
+        let mut declared = schedule("s", Vec::new());
+        declared.target = ScheduleTargetSpec::Workflow {
+            workflow_name: "wf.g".to_owned(),
+            version: 30_000,
+            retention: RetentionKind::Forever,
+        };
+        f.defs.code_schedules = vec![declared];
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
+        };
+    }
+);
+
+rule_case!(
     a_schedule_input_above_the_stored_limit_is_schedule_input_too_large,
     ScheduleInputTooLarge,
     |f| {

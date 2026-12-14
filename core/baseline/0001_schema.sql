@@ -533,7 +533,8 @@ CREATE TABLE horsies_schedule_definitions (
     created_at timestamptz NOT NULL,
     deadline_after interval NULL,         -- task targets: the task run deadline after its fire time
     task_name_id integer NULL,            -- target_kind 1
-    workflow_id integer NULL,             -- target_kind 2: a run of its newest registered version
+    workflow_id integer NULL,             -- target_kind 2: the workflow of the runs that a fire starts
+    workflow_version smallint NULL,       -- target_kind 2: the version that every fire starts (the declared one)
     catch_up integer NOT NULL,            -- the newest missed fire times that a fire sends (>= 1)
     priority smallint NULL,               -- task targets: 1 to 100
     retention_class_id smallint NOT NULL, -- the class of every run that a fire makes
@@ -547,6 +548,7 @@ CREATE TABLE horsies_schedule_definitions (
         owner IN (1, 2) AND target_kind IN (1, 2)
         AND (owner = 2) = (command_id IS NOT NULL)
         AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
+        AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1)
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
         AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'))
         AND catch_up >= 1

@@ -413,6 +413,8 @@ pub enum ScheduleTarget {
     },
     Workflow {
         workflow_name: String,
+        /// The version that every fire starts (1 to 32,767).
+        version: i16,
     },
 }
 
@@ -1080,8 +1082,10 @@ static LOOKUP_TASK_TARGET: TypedStatement = TypedStatement::new(
 
 static LOOKUP_WORKFLOW_TARGET: TypedStatement = TypedStatement::new(
     "schedules_lookup_workflow_target",
-    "SELECT workflow_id FROM horsies.horsies_workflows WHERE name = $1",
-    &[ParameterType::Text],
+    "SELECT w.workflow_id FROM horsies.horsies_workflows w \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
+     WHERE w.name = $1 AND wv.version = $2",
+    &[ParameterType::Text, ParameterType::Int2],
 );
 
 static CHECK_RETENTION_CLASS_FAMILY: TypedStatement = TypedStatement::new(
@@ -1094,21 +1098,22 @@ static UPSERT_CODE_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "schedules_upsert_code_definition",
     "INSERT INTO horsies.horsies_schedule_definitions ( \
          schedule_name_id, command_id, request_digest, created_at, deadline_after, \
-         task_name_id, workflow_id, catch_up, priority, retention_class_id, \
+         task_name_id, workflow_id, workflow_version, catch_up, priority, retention_class_id, \
          owner, target_kind, input, pattern, time_zone \
      ) VALUES ( \
          $1, NULL, $2, $3, \
          CASE WHEN $4::bigint IS NULL THEN NULL \
               ELSE ($4::bigint * interval '1 microsecond') \
          END, \
-         $5, $6, $7, $8, $9, \
-         1::smallint, $10, $11, $12, $13 \
+         $5, $6, $7, $8, $9, $10, \
+         1::smallint, $11, $12, $13, $14 \
      ) \
      ON CONFLICT (schedule_name_id) DO UPDATE SET \
          request_digest = EXCLUDED.request_digest, \
          deadline_after = EXCLUDED.deadline_after, \
          task_name_id = EXCLUDED.task_name_id, \
          workflow_id = EXCLUDED.workflow_id, \
+         workflow_version = EXCLUDED.workflow_version, \
          catch_up = EXCLUDED.catch_up, \
          priority = EXCLUDED.priority, \
          retention_class_id = EXCLUDED.retention_class_id, \
@@ -1124,6 +1129,7 @@ static UPSERT_CODE_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
         ParameterType::Int8,
         ParameterType::Int4,
         ParameterType::Int4,
+        ParameterType::Int2,
         ParameterType::Int4,
         ParameterType::Int2,
         ParameterType::Int2,
@@ -1138,15 +1144,15 @@ static INSERT_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "schedules_insert_data_definition",
     "INSERT INTO horsies.horsies_schedule_definitions ( \
          schedule_name_id, command_id, request_digest, created_at, deadline_after, \
-         task_name_id, workflow_id, catch_up, priority, retention_class_id, \
+         task_name_id, workflow_id, workflow_version, catch_up, priority, retention_class_id, \
          owner, target_kind, input, pattern, time_zone \
      ) VALUES ( \
          $1, $2, $3, $4, \
          CASE WHEN $5::bigint IS NULL THEN NULL \
               ELSE ($5::bigint * interval '1 microsecond') \
          END, \
-         $6, $7, $8, $9, $10, \
-         2::smallint, $11, $12, $13, $14 \
+         $6, $7, $8, $9, $10, $11, \
+         2::smallint, $12, $13, $14, $15 \
      )",
     &[
         ParameterType::Int4,
@@ -1156,6 +1162,7 @@ static INSERT_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
         ParameterType::Int8,
         ParameterType::Int4,
         ParameterType::Int4,
+        ParameterType::Int2,
         ParameterType::Int4,
         ParameterType::Int2,
         ParameterType::Int2,
@@ -1175,13 +1182,14 @@ static UPDATE_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
                           END, \
          task_name_id = $4, \
          workflow_id = $5, \
-         catch_up = $6, \
-         priority = $7, \
-         retention_class_id = $8, \
-         target_kind = $9, \
-         input = $10, \
-         pattern = $11, \
-         time_zone = $12 \
+         workflow_version = $6, \
+         catch_up = $7, \
+         priority = $8, \
+         retention_class_id = $9, \
+         target_kind = $10, \
+         input = $11, \
+         pattern = $12, \
+         time_zone = $13 \
      WHERE schedule_name_id = $1 \
        AND owner = 2",
     &[
@@ -1190,6 +1198,7 @@ static UPDATE_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
         ParameterType::Int8,
         ParameterType::Int4,
         ParameterType::Int4,
+        ParameterType::Int2,
         ParameterType::Int4,
         ParameterType::Int2,
         ParameterType::Int2,
@@ -1294,6 +1303,7 @@ static READ_SCHEDULE_DEFINITION_BY_ID: TypedStatement = TypedStatement::new(
          d.task_name_id, \
          tn.name AS task_name, \
          d.workflow_id, \
+         d.workflow_version, \
          w.name AS workflow_name, \
          d.priority, \
          CASE WHEN d.deadline_after IS NULL THEN NULL \
@@ -1410,6 +1420,7 @@ static READ_SCHEDULE_RECORD_BY_NAME: TypedStatement = TypedStatement::new(
          d.target_kind, \
          tn.name AS task_name, \
          w.name AS workflow_name, \
+         d.workflow_version, \
          d.priority, \
          CASE WHEN d.deadline_after IS NULL THEN NULL \
               ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000)::bigint \
@@ -1450,6 +1461,7 @@ static LIST_SCHEDULES_PAGE: TypedStatement = TypedStatement::new(
          d.target_kind, \
          tn.name AS task_name, \
          w.name AS workflow_name, \
+         d.workflow_version, \
          d.priority, \
          CASE WHEN d.deadline_after IS NULL THEN NULL \
               ELSE ROUND(EXTRACT(EPOCH FROM d.deadline_after) * 1000000)::bigint \
@@ -1724,10 +1736,18 @@ fn prepare_schedule_definition(
             );
             (*priority, deadline_us, digest)
         }
-        ScheduleTarget::Workflow { workflow_name } => {
+        ScheduleTarget::Workflow {
+            workflow_name,
+            version,
+        } => {
             if workflow_name.is_empty() || workflow_name.len() > DEFINITION_NAME_MAX_BYTES {
                 return Err(ScheduleError::ScheduleTargetNotRegistered {
                     target_name: workflow_name.clone(),
+                });
+            }
+            if *version < 1 {
+                return Err(ScheduleError::ScheduleTargetNotRegistered {
+                    target_name: format!("{workflow_name} version {version}"),
                 });
             }
             let digest =
@@ -1950,7 +1970,7 @@ async fn resolve_target_and_class_in_tx(
     target: &ScheduleTarget,
     retention_class_id: i16,
     deadline: WorkDeadline,
-) -> Result<(i16, Option<i32>, Option<i32>), ScheduleError> {
+) -> Result<(i16, Option<i32>, Option<i32>, Option<i16>), ScheduleError> {
     let expected_family = match target {
         ScheduleTarget::Task { .. } => RetentionFamily::Task.as_i16(),
         ScheduleTarget::Workflow { .. } => RetentionFamily::Workflow.as_i16(),
@@ -1999,25 +2019,32 @@ async fn resolve_target_and_class_in_tx(
                     target_name: task_name.clone(),
                 });
             }
-            Ok((SCHEDULE_TARGET_TASK, Some(task_name_id), None))
+            Ok((SCHEDULE_TARGET_TASK, Some(task_name_id), None, None))
         }
-        ScheduleTarget::Workflow { workflow_name } => {
+        ScheduleTarget::Workflow {
+            workflow_name,
+            version,
+        } => {
             let rows = query_in(
                 tx,
                 log,
-                &LOOKUP_WORKFLOW_TARGET.bind().value(&workflow_name).finish(),
+                &LOOKUP_WORKFLOW_TARGET
+                    .bind()
+                    .value(&workflow_name)
+                    .value(version)
+                    .finish(),
                 deadline,
             )
             .await
             .map_err(BrokerError::from)?;
             let Some(row) = first_row(rows) else {
                 return Err(ScheduleError::ScheduleTargetNotRegistered {
-                    target_name: workflow_name.clone(),
+                    target_name: format!("{workflow_name} version {version}"),
                 });
             };
             let workflow_id: i32 =
                 column(&row, &LOOKUP_WORKFLOW_TARGET, "workflow_id").map_err(BrokerError::from)?;
-            Ok((SCHEDULE_TARGET_WORKFLOW, None, Some(workflow_id)))
+            Ok((SCHEDULE_TARGET_WORKFLOW, None, Some(workflow_id), Some(*version)))
         }
     }
 }
@@ -2081,7 +2108,18 @@ fn decode_schedule_record(
                     reason: format!("workflow schedule {name:?} missing workflow_name"),
                 })
             })?;
-            ScheduleTarget::Workflow { workflow_name }
+            let version: Option<i16> =
+                column(row, stmt, "workflow_version").map_err(BrokerError::from)?;
+            let version = version.ok_or_else(|| {
+                BrokerError::RowDecode(RowDecodeError::Shape {
+                    statement: stmt.name(),
+                    reason: format!("workflow schedule {name:?} missing workflow_version"),
+                })
+            })?;
+            ScheduleTarget::Workflow {
+                workflow_name,
+                version,
+            }
         }
         other => {
             return Err(BrokerError::RowDecode(RowDecodeError::Shape {
@@ -2280,7 +2318,7 @@ async fn sync_code_schedules_in_tx(
 
     for def in prepared.values() {
         check_cluster_value_limit(def.encoded_input.len(), stored_value_limit)?;
-        let (target_kind, task_name_id, workflow_id) =
+        let (target_kind, task_name_id, workflow_id, workflow_version) =
             resolve_target_and_class_in_tx(tx, log, &def.target, def.retention_class_id, deadline)
                 .await?;
 
@@ -2350,6 +2388,7 @@ async fn sync_code_schedules_in_tx(
                 .value(&def.deadline_after_us)
                 .value(&task_name_id)
                 .value(&workflow_id)
+                .value(&workflow_version)
                 .value(&def.catch_up)
                 .value(&def.priority)
                 .value(&def.retention_class_id)
@@ -2592,7 +2631,7 @@ pub(crate) async fn create_data_schedule(
         .map_err(BrokerError::from)?;
         check_cluster_value_limit(def.encoded_input.len(), stored_value_limit)?;
 
-        let (target_kind, task_name_id, workflow_id) = resolve_target_and_class_in_tx(
+        let (target_kind, task_name_id, workflow_id, workflow_version) = resolve_target_and_class_in_tx(
             &mut tx,
             log,
             &def.target,
@@ -2682,6 +2721,7 @@ pub(crate) async fn create_data_schedule(
                 .value(&def.deadline_after_us)
                 .value(&task_name_id)
                 .value(&workflow_id)
+                .value(&workflow_version)
                 .value(&def.catch_up)
                 .value(&def.priority)
                 .value(&def.retention_class_id)
@@ -2894,7 +2934,7 @@ pub(crate) async fn update_data_schedule(
         .map_err(BrokerError::from)?;
         check_cluster_value_limit(def.encoded_input.len(), stored_value_limit)?;
 
-        let (target_kind, task_name_id, workflow_id) = resolve_target_and_class_in_tx(
+        let (target_kind, task_name_id, workflow_id, workflow_version) = resolve_target_and_class_in_tx(
             &mut tx,
             log,
             &def.target,
@@ -2913,6 +2953,7 @@ pub(crate) async fn update_data_schedule(
                 .value(&def.deadline_after_us)
                 .value(&task_name_id)
                 .value(&workflow_id)
+                .value(&workflow_version)
                 .value(&def.catch_up)
                 .value(&def.priority)
                 .value(&def.retention_class_id)
@@ -3806,6 +3847,7 @@ struct StoredScheduleDefRow {
     target_kind: i16,
     task_name_id: Option<i32>,
     workflow_id: Option<i32>,
+    workflow_version: Option<i16>,
     priority: Option<i16>,
     deadline_after_us: Option<i64>,
     catch_up: i32,
@@ -3844,6 +3886,9 @@ async fn read_schedule_definition_row_in_tx(
         column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "task_name_id").map_err(BrokerError::from)?;
     let workflow_id: Option<i32> =
         column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "workflow_id").map_err(BrokerError::from)?;
+    let workflow_version: Option<i16> =
+        column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "workflow_version")
+            .map_err(BrokerError::from)?;
     let priority: Option<i16> =
         column(&row, &READ_SCHEDULE_DEFINITION_BY_ID, "priority").map_err(BrokerError::from)?;
     let deadline_after_us: Option<i64> =
@@ -3874,6 +3919,7 @@ async fn read_schedule_definition_row_in_tx(
         target_kind,
         task_name_id,
         workflow_id,
+        workflow_version,
         priority,
         deadline_after_us,
         catch_up,
