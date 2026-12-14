@@ -21,8 +21,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use horsies_core::client::{
-    AppDatabasesManifest, AppDatabasesRefused, ClientConfigData, DatabaseSettings, LogFormat,
-    MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
+    AppDatabasesManifest, AppDatabasesRefused, ChildLaunchSettings, ClientConfigData,
+    DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort, OtlpEndpoint,
+    PreloadSettings, QueueCapSettings, QueueSettings, RecycleSettings, SendsAndStarts,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterSettingsDeclaration, DeclaredMilliseconds, DeclaredOptionRefusal,
@@ -44,8 +46,7 @@ use horsies_core::host::{
 use horsies_core::manifest::core_database_url;
 use horsies_core::process_exit::ProcessExit;
 use horsies_core::refusal::{RegisteredName, RegisteredNameRefused};
-use horsies_core::worker_manifest::{parse_worker_manifest, SchedulerChoice, WorkerManifest};
-use serde_json::{json, Value};
+use horsies_core::worker_manifest::{ChildProgram, SchedulerChoice, WorkerLogLevel};
 
 /// The task of the app: it returns its input.
 pub const ECHO_TASK: &str = "outside.tasks.echo";
@@ -88,8 +89,6 @@ pub enum OutsideAppRefused {
     TaskOptions(Vec<DeclaredOptionRefusal>),
     #[error("the app databases are refused: {0}")]
     AppDatabases(#[from] AppDatabasesRefused),
-    #[error("the worker manifest is refused: {0}")]
-    WorkerManifest(String),
 }
 
 /// The echo task: its output is its input.
@@ -272,110 +271,35 @@ pub fn definitions() -> Result<AppDefinitions, OutsideAppRefused> {
     })
 }
 
-/// The worker manifest document of a worker on `url` with one isolated child
-/// of the program `child`.
-fn worker_document(url: &str, child: &ChildCommand) -> Value {
-    json!({
-        "manifest_version": 1,
-        "database": {
-            "database_url": url,
-            "session_database": {"kind": "SAME_AS_DATABASE_URL"},
-            "pool_pre_ping": true,
-            "worker_pool_pre_ping": false,
-            "pool_timeout_seconds": 10,
-            "pool_recycle": {"kind": "AFTER_SECONDS", "seconds": 1800},
-            "echo": false,
-            "tcp_keepalives": {"kind": "ON", "idle_seconds": 30, "interval_seconds": 10, "probes": 3},
-            "tcp_user_timeout": {"kind": "AFTER", "milliseconds": 30000}
-        },
-        "send": {"retain_rerun_input_default": false},
-        "profiles": {"one_isolated": one_isolated_child()},
-        "profile": {"kind": "NAMED", "name": "one_isolated"},
-        "metrics_endpoint": {"kind": "NO_METRICS_ENDPOINT"},
-        "claim": {
-            "queues": {"kind": "DEFAULT"},
-            "prefetch_buffer": 0,
-            "claim_lease": {"kind": "WORKER_DEFAULT"},
-            "max_claim_renew_age_ms": 180_000,
-            "cluster_wide_cap": {"kind": "NO_LIMIT"}
-        },
-        "recovery": {
-            "beat_interval_ms": 20_000,
-            "self_stop_after_ms": 120_000,
-            "liveness_margin_ms": 30_000,
-            "claim_lease_ms": 60_000,
-            "shutdown_wait_limit_ms": 300_000,
-            "wake_up_crash_limit": {"kind": "LIMIT", "limit": 5},
-            "wake_up_time_limit_ms": 60_000,
-            "wake_up_time_slice_ms": 10_000,
-            "wake_up_linger_ms": 2_000,
-            "check_interval_ms": 30_000,
-            "worker_state_snapshot_interval_ms": 15_000
-        },
-        "retention": {
-            "worker_snapshot_days": 7,
-            "incident_record_days": 30,
-            "request_record_days": 7,
-            "retention_periods": [RETENTION_DAYS],
-            "queue_retention": {},
-            "partition_maintenance_interval_seconds": 900,
-            "retention_sweep_interval_seconds": 300,
-            "retention_delete_batch_size": 500
-        },
-        "payload": {
-            "warn_bytes": {"kind": "BYTES", "bytes": 1_048_576},
-            "reject_bytes": {"kind": "NO_LIMIT"}
-        },
-        "idempotency_key_horizon": 86_400_000_000_u64,
-        "handlers": {"kind": "NO_HANDLERS"},
-        "worker_ended_spans": "NO_SPANS",
-        "child_launch": {
-            "command": {
-                "program": child.program.to_string_lossy(),
-                "args": child.args.iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>(),
-            },
-            "preload": {"kind": "NO_PRELOAD_PROGRAM"},
-            "program": {"kind": "HOST"},
-            "log_level": "INFO",
-            "start_hook": {"kind": "NO_START_HOOK"}
-        },
-        "app_databases": {},
-        "scheduler": {"kind": "NO_SCHEDULER"}
-    })
-}
+/// The wake-up crash limit of the workflow policy of the worker.
+const WAKE_UP_CRASH_LIMIT: u32 = 5;
+/// The claim priority of the queue of the app: 1 is claimed first, 100 last.
+const QUEUE_PRIORITY: u32 = 100;
 
-/// The profile of one isolated child that runs one task at a time.
-fn one_isolated_child() -> Value {
-    json!({
-        "isolated": {
-            "kind": "CHILDREN",
-            "count": 1,
-            "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
-            "pool": {"min_size": 0, "max_size": 1, "pre_ping": false}
+/// The v9 worker settings of one isolated child process of the program
+/// `child`, with a workflow policy, that serves the queue of the app. The
+/// core builds the worker manifest of them; this client writes no manifest
+/// text.
+pub fn worker_settings(child: &ChildCommand) -> WorkerSettings {
+    let launch = ChildLaunchSettings {
+        command: child.clone(),
+        program: ChildProgram::Host,
+        preload: PreloadSettings::NoPreload,
+        log_level: WorkerLogLevel::Info,
+    };
+    let queues = vec![QueueSettings {
+        name: QUEUE.to_owned(),
+        priority: QUEUE_PRIORITY,
+        cap: QueueCapSettings::Unlimited,
+    }];
+    WorkerSettings {
+        isolated: IsolatedProcessesSettings::Processes {
+            count: 1,
+            recycle: RecycleSettings::NO_RECYCLE,
         },
-        "shared_async": {"kind": "NO_CHILDREN"},
-        "shared_thread": {"kind": "NO_CHILDREN"},
-        "pool": {"max_size": {"kind": "FROM_SEATS"}},
-        "claim": {
-            "per_queue_per_pass": {"kind": "TASKS", "tasks": 1},
-            "claimed_per_worker": {"kind": "NO_LIMIT"}
-        },
-        "drain_timeout_ms": 5000,
-        "preload": "NO_PRELOAD",
-        "parent_cpu": "SHARED"
-    })
-}
-
-/// The worker manifest of a worker on `url` whose child program is `child`.
-///
-/// Errors: [`OutsideAppRefused::WorkerManifest`] with the refusal of the
-/// parser.
-pub fn worker_manifest(
-    url: &str,
-    child: &ChildCommand,
-) -> Result<WorkerManifest, OutsideAppRefused> {
-    parse_worker_manifest(&worker_document(url, child).to_string())
-        .map_err(|refused| OutsideAppRefused::WorkerManifest(refused.to_string()))
+        workflows: WorkflowPolicySettings::with_defaults(WAKE_UP_CRASH_LIMIT),
+        ..WorkerSettings::with_defaults("one_isolated".to_owned(), queues, launch)
+    }
 }
 
 /// The config of a client on `url` with `worker`: the v9 defaults of the

@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use horsies_core::catalog::RunEndKind;
+use horsies_core::catalog::{InvalidCallCode, RunEndKind};
 use horsies_core::client::{CallForm, ClientCore};
 use horsies_core::operations::commands::queues::{
     PauseQueue, QueueClaiming, ReadQueueState, ResumeQueue,
@@ -17,13 +17,15 @@ use horsies_core::operations::reads::{
 use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask};
 use horsies_core::operations::sends::workflow_start::{StartWorkflow, StartWorkflowItemOutcome};
 use horsies_core::operations::wire::families::commands::{NameArgs, NamedCommandArgs};
+use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    SendTaskRequest, StartWorkflowRequest, TaskItem, TaskTarget, WorkflowItem, WorkflowTarget,
+    SendTaskRequest, StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget, WorkflowItem,
+    WorkflowTarget,
 };
 use horsies_core::operations::wire::families::sends::values::{
     DueWire, RetentionWire, TaskSendDue, WorkflowDeadlineWire, WorkflowStartDeadline,
 };
-use horsies_core::operations::wire::scalars::{Int, UserJson};
+use horsies_core::operations::wire::scalars::{Int, SmallInt, UserJson};
 use horsies_core::refusal::{RefusalCode, RegisteredName, TaskRunId, WorkflowRunId};
 use horsies_outside_client::{ECHO_FLOW, ECHO_GRAPH, ECHO_TASK, QUEUE, RETENTION_DAYS};
 
@@ -32,7 +34,7 @@ use super::LifeFailure;
 /// Every call of the life awaits its answer.
 const ASYNC: CallForm = CallForm::Async;
 /// The input of the send and of the durable start.
-pub(super) const INPUT: &[u8] = br#"{"n":1}"#;
+pub(super) const INPUT: &str = r#"{"n":1}"#;
 /// The longest wait of the life for the worker to install the schema and
 /// register the definitions.
 const REGISTRATION_WAIT: Duration = Duration::from_secs(60);
@@ -92,13 +94,13 @@ pub(super) async fn send_echo(client: &ClientCore) -> Result<TaskRunId, LifeFail
         task: TaskTarget {
             name: name(ECHO_TASK)?,
             queue: None,
-            max_attempts: Int(1),
+            max_attempts: Int::new(1)?,
         },
         trace: None,
         item: TaskItem {
-            input: UserJson(INPUT.to_vec()),
-            priority: Int(50),
-            retention: RetentionWire::Days(RETENTION_DAYS),
+            input: UserJson::new(INPUT.to_owned())?,
+            priority: Int::new(50)?,
+            retention: RetentionWire::Days(SmallInt::new(RETENTION_DAYS)?),
             due: DueWire(TaskSendDue::Immediate),
             deadline: None,
             key: None,
@@ -123,7 +125,7 @@ pub(super) async fn send_echo(client: &ClientCore) -> Result<TaskRunId, LifeFail
 pub(super) async fn start(
     client: &ClientCore,
     workflow: &str,
-    input: &[u8],
+    input: &str,
 ) -> Result<WorkflowRunId, LifeFailure> {
     let refused = |refusal| LifeFailure::Refused {
         step: "a start",
@@ -136,9 +138,9 @@ pub(super) async fn start(
         },
         trace: None,
         item: WorkflowItem {
-            input: UserJson(input.to_vec()),
+            input: UserJson::new(input.to_owned())?,
             priority: None,
-            retention: RetentionWire::Days(RETENTION_DAYS),
+            retention: RetentionWire::Days(SmallInt::new(RETENTION_DAYS)?),
             due: DueWire(TaskSendDue::Immediate),
             deadline: WorkflowDeadlineWire(WorkflowStartDeadline::OfVersion),
             key: None,
@@ -182,7 +184,7 @@ pub(super) async fn wait_echo(client: &ClientCore, run: TaskRunId) -> Result<(),
     let request = WaitTaskRun {
         run,
         expected: ExpectedDefinition::Named(name(ECHO_TASK)?),
-        max_wait: END_WAIT,
+        max_wait: MaxWait::new(END_WAIT)?,
     };
     let wait = client
         .build::<WaitTaskRun>(request, ASYNC)
@@ -191,7 +193,7 @@ pub(super) async fn wait_echo(client: &ClientCore, run: TaskRunId) -> Result<(),
     match client.run(wait, ASYNC).await.map_err(refused)? {
         TaskWaitAnswer::Ended(end) if end.outcome == RunEndKind::Completed => {
             let output = decoded("the task wait", end.result)?;
-            match output.as_slice() == INPUT {
+            match output.as_slice() == INPUT.as_bytes() {
                 true => Ok(()),
                 false => Err(LifeFailure::unexpected("the task output", &output)),
             }
@@ -215,7 +217,7 @@ pub(super) async fn wait_completed(
     let request = WaitWorkflowRun {
         run,
         expected: ExpectedDefinition::Named(name(workflow)?),
-        max_wait: END_WAIT,
+        max_wait: MaxWait::new(END_WAIT)?,
     };
     let wait = client
         .build::<WaitWorkflowRun>(request, ASYNC)
@@ -273,12 +275,36 @@ async fn queue_commands(client: &ClientCore) -> Result<(), LifeFailure> {
     Ok(())
 }
 
-/// The operations of the served client: a send, its state, its end; a
-/// start of the durable function and of the graph and their ends; the
-/// queue commands.
+/// A value of a call outside its bound is refused at its constructor, with
+/// the code that the reader of the wire gives it, so no call that a client
+/// builds by hand skips a bound: a priority of 500 (1 to 100), a wait of
+/// zero, and a text that is not JSON as a user value.
+///
+/// Errors: [`LifeFailure::Unexpected`] for a value that a constructor took.
+fn hand_built_values_outside_their_bounds_are_refused() -> Result<(), LifeFailure> {
+    let step = "a hand-built value outside its bound";
+    match TaskPriority::new(500) {
+        Err(refused) if refused.invalid_call() == InvalidCallCode::CountOutOfRange => {}
+        other => return Err(LifeFailure::unexpected(step, &other)),
+    }
+    match MaxWait::new(Duration::ZERO) {
+        Err(refused) if refused.invalid_call() == InvalidCallCode::DurationOutOfRange => {}
+        other => return Err(LifeFailure::unexpected(step, &other)),
+    }
+    match UserJson::new("not json".to_owned()) {
+        Err(refused) if refused.invalid_call() == InvalidCallCode::InputRefused => Ok(()),
+        other => Err(LifeFailure::unexpected(step, &other)),
+    }
+}
+
+/// The operations of the served client: the refusal of hand-built values
+/// outside their bounds; a send, its state, its end; a start of the durable
+/// function and of the graph and their ends; the queue commands.
 ///
 /// Errors: the first failure.
 pub async fn served_operations(client: &ClientCore) -> Result<(), LifeFailure> {
+    hand_built_values_outside_their_bounds_are_refused()?;
+    println!("the hand-built values outside their bounds were refused");
     let task_run = once_ready("the send", || send_echo(client)).await?;
     let state = ReadTaskState {
         run: task_run,
@@ -302,10 +328,10 @@ pub async fn served_operations(client: &ClientCore) -> Result<(), LifeFailure> {
     wait_echo(client, task_run).await?;
     let flow_run = once_ready("the durable start", || start(client, ECHO_FLOW, INPUT)).await?;
     let flow_output = wait_completed(client, ECHO_FLOW, flow_run).await?;
-    if flow_output.as_slice() != INPUT {
+    if flow_output.as_slice() != INPUT.as_bytes() {
         return Err(LifeFailure::unexpected("the durable output", &flow_output));
     }
-    let graph_run = once_ready("the graph start", || start(client, ECHO_GRAPH, b"{}")).await?;
+    let graph_run = once_ready("the graph start", || start(client, ECHO_GRAPH, "{}")).await?;
     let _graph_output = wait_completed(client, ECHO_GRAPH, graph_run).await?;
     queue_commands(client).await?;
     println!("the served operations answered");
