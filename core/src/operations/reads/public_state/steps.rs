@@ -69,6 +69,9 @@ pub struct PublicWorkflowStep {
     pub state: WorkflowStepState,
     pub task_run_id: Option<Uuid>,
     pub child_workflow_run_id: Option<Uuid>,
+    /// The workflow run that a start, a signal or a signal-or-start step
+    /// made or signalled.
+    pub target_workflow_run_id: Option<Uuid>,
     pub due_at: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
@@ -143,6 +146,7 @@ impl From<&WorkflowStepRecord> for PublicWorkflowStep {
             state: step.state,
             task_run_id: step.task_run_id,
             child_workflow_run_id: step.child_workflow_run_id,
+            target_workflow_run_id: step.target_workflow_run_id,
             due_at: step.due_at,
             started_at: step.started_at,
             ended_at: step.ended_at,

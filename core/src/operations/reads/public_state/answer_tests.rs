@@ -103,6 +103,7 @@ fn step(outcome: Option<PublicStepOutcome>) -> PublicWorkflowStep {
         state: any(2),
         task_run_id: Some(id(2)),
         child_workflow_run_id: Some(id(3)),
+        target_workflow_run_id: Some(id(4)),
         due_at: Some(at(1)),
         started_at: Some(at(2)),
         ended_at: Some(at(3)),

@@ -68,7 +68,7 @@ async fn the_read_of_the_fleet_gives_the_queue_names_the_waiting_task_and_the_li
     assert_eq!(waiting_exactly(&reading), [1]);
     assert_eq!(answered(&reading.oldest_waiting).len(), 1);
     let workers = answered(&reading.workers);
-    assert_eq!(workers.reported.len() + workers.not_yet_reported.len(), 1);
+    assert_eq!(workers.workers.len(), 1);
     assert!(answered(&reading.workflows).is_empty());
     assert!(answered(&reading.schedules).is_empty());
 }

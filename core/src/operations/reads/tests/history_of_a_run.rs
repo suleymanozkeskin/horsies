@@ -16,7 +16,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::support::run;
-use super::workflow_world::{durable_turn, run_id, world, yields};
+use super::workflow_world::{completes, durable_turn, run_id, world, yields};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{WorkflowRunStateCode, WorkflowStateChangeCause};
@@ -195,5 +195,23 @@ async fn pages_of_every_size_cut_the_history_into_the_same_list() {
         }
         assert_eq!(collected, all.items, "pages of {size}");
     }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_durable_run_that_returns_with_no_open_step_has_an_ended_event_in_its_history() {
+    let (h, on) = world().await;
+    let id = h.start_graph("dur.w", 1, b"{}").await;
+    durable_turn(&h, completes).await;
+    let all = run(&on, history_of(id, page(1_000, None)))
+        .await
+        .expect("the history");
+    let labels: Vec<&str> = all.items.iter().map(label).collect();
+    assert_eq!(
+        labels.iter().filter(|label| **label == "ended").count(),
+        1,
+        "{labels:?}"
+    );
+    assert!(!labels.contains(&"state_changed"), "{labels:?}");
     h.teardown().await;
 }

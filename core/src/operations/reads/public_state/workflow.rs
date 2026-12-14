@@ -9,6 +9,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::telemetry::trace_carrier::TraceIdHex;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -78,7 +79,8 @@ pub struct PublicWorkflowRunFacts {
     pub end_requested_at: Option<DateTime<Utc>>,
     pub intended_end: Option<WorkflowRunState>,
     pub ending_task_policy: Option<EndingTaskPolicy>,
-    pub trace_id: Option<Uuid>,
+    /// The trace id as the log records write it: 32 lowercase hex digits.
+    pub trace_id: Option<TraceIdHex>,
     pub started_at: DateTime<Utc>,
     pub due_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
@@ -171,7 +173,7 @@ impl From<&WorkflowRunRecord> for PublicWorkflowRunFacts {
             end_requested_at: run.end_requested_at,
             intended_end: run.intended_end,
             ending_task_policy: run.ending_task_policy,
-            trace_id: run.trace_id,
+            trace_id: run.trace_id.map(TraceIdHex::of_uuid),
             started_at: run.started_at,
             due_at: run.due_at,
             ended_at: run.ended_at,

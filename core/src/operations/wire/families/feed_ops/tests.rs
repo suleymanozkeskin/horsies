@@ -184,7 +184,7 @@ async fn a_wire_read_answers_each_event_in_the_wire_form_of_the_event_contract()
     let events = answer["events"].as_array().expect("a list of events");
     assert_eq!(events.len(), 1);
     assert_eq!(answer["last_position"], events[0]["position"]);
-    assert!(events[0]["sequenced_at"].is_i64());
+    assert!(events[0]["at"].is_i64());
     let decoded = decode_event(&events[0]["notice"]).expect("the event contract decodes it");
     assert!(matches!(decoded, AnyEvent::FeedNotice(_)));
 }
@@ -303,11 +303,7 @@ async fn a_wire_health_read_answers_the_workers_and_each_of_the_seven_checks() {
         ]
     );
     let workers = &report["workers"];
-    let listed = workers["reported"].as_array().expect("a list").len()
-        + workers["not_yet_reported"]
-            .as_array()
-            .expect("a list")
-            .len();
+    let listed = workers["workers"].as_array().expect("a list").len();
     assert!(listed >= 1, "{report}");
     assert!(report["child_exits"].is_array());
 }
@@ -335,7 +331,7 @@ async fn a_wire_drain_answers_when_it_applied_and_a_second_drain_finds_the_worke
             .call("drain_worker", drain_args(worker, "deploy"), &[])
             .await,
     );
-    assert_eq!(second["effect"], "ALREADY_IN_TARGET_STATE");
+    assert_eq!(second["kind"], "already_in_target_state");
 }
 
 #[tokio::test]

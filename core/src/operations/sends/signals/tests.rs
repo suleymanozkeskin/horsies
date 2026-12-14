@@ -224,6 +224,59 @@ async fn the_key_of_an_ended_run_is_read_from_its_stored_key_text() {
     h.teardown().await;
 }
 
+/// A codec whose key is destroyed: it reads no value.
+struct ErasedKeyCodec;
+
+impl crate::core::value_codec::ValueCodec for ErasedKeyCodec {
+    fn encode(&self, data: &[u8], _context: &crate::core::value_codec::CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(
+        &self,
+        _data: &[u8],
+        _context: &crate::core::value_codec::CodecContext,
+    ) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn the_key_of_an_ended_run_whose_key_is_erased_reads_as_erased_and_not_as_no_key() {
+    let h = fixture().await;
+    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let updated = client
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET key_digest = $2, key_text = $3 WHERE id = $1",
+            &[&run_id, &Uuid::from_u128(9), &b"\x01sealed".to_vec()],
+        )
+        .await
+        .expect("set the key");
+    assert_eq!(updated, 1);
+    let codec = ErasedKeyCodec;
+    let facts = read_refused_run_facts(
+        &h.pool,
+        StatementLog::Off,
+        Some(&codec),
+        location(&h, run_id),
+    )
+    .await
+    .expect("an erased key is a state of the key, not a failure of the read");
+    assert_eq!(facts.run_key, RunKey::Erased);
+    let unkeyed = h.start_graph("dur.sig", 1, b"{}").await;
+    let facts = read_refused_run_facts(
+        &h.pool,
+        StatementLog::Off,
+        Some(&codec),
+        location(&h, unkeyed),
+    )
+    .await
+    .expect("facts");
+    assert_eq!(facts.run_key, RunKey::Unkeyed);
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_signal_to_a_run_that_does_not_exist_is_refused_as_absent() {
     let h = fixture().await;

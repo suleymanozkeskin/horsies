@@ -136,7 +136,10 @@ fn domain_classes_1() -> Vec<ClassSample> {
 /// Domain and recovery classes 15 to 28 of v9, with their codes.
 fn domain_classes_2() -> Vec<ClassSample> {
     vec![
-        ("SIGNAL_ALREADY_REPLIED", RefusalKind::SignalAlreadyReplied),
+        (
+            "SIGNAL_ALREADY_REPLIED",
+            RefusalKind::SignalAlreadyReplied { replied_at: at() },
+        ),
         ("SCHEDULE_WAS_REMOVED", RefusalKind::ScheduleWasRemoved),
         (
             "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED",

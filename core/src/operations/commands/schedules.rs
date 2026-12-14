@@ -372,7 +372,7 @@ impl CreateSchedule {
 }
 
 fn applied(applied_at: DateTime<Utc>, effect: CommandEffect) -> CommandApplied {
-    CommandApplied { applied_at, effect }
+    CommandApplied::of_effect(effect, applied_at)
 }
 
 /// Changes a data-owned schedule.

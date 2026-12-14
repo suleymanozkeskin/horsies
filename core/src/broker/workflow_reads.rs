@@ -540,6 +540,8 @@ pub struct WorkflowStepRecord {
     pub state: WorkflowStepState,
     pub task_run_id: Option<Uuid>,
     pub child_workflow_run_id: Option<Uuid>,
+    /// The run that a start, signal or signal-or-start step made or signalled.
+    pub target_workflow_run_id: Option<Uuid>,
     pub due_at: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
@@ -950,7 +952,7 @@ pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &s
     format!(
         "SELECT \
              s.workflow_run_id, s.step_seq, s.kind, s.state, \
-             s.task_run_id, s.child_workflow_run_id, \
+             s.task_run_id, s.child_workflow_run_id, s.target_workflow_run_id, \
              s.due_at, s.started_at, s.ended_at, s.recorded_at, s.ended_rank, \
              s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
@@ -975,7 +977,7 @@ pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &
     format!(
         "SELECT \
              s.workflow_run_id, s.step_seq, s.kind, s.state, \
-             s.task_run_id, s.child_workflow_run_id, \
+             s.task_run_id, s.child_workflow_run_id, s.target_workflow_run_id, \
              s.due_at, s.started_at, s.ended_at, s.recorded_at, s.ended_rank, \
              s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
@@ -2716,6 +2718,7 @@ fn decode_workflow_step_row(
         state,
         task_run_id: row_col(row, stmt, "task_run_id")?,
         child_workflow_run_id,
+        target_workflow_run_id: row_col(row, stmt, "target_workflow_run_id")?,
         due_at: row_col(row, stmt, "due_at")?,
         started_at: row_col(row, stmt, "started_at")?,
         ended_at,
@@ -3151,7 +3154,7 @@ fn compute_limit_place(
         Some(WakeUpQueueState::Waiting | WakeUpQueueState::Claimed) => LimitPlace::HoldsPlace,
         None => {
             if run_state.is_terminal() {
-                LimitPlace::NoRunLimit
+                LimitPlace::PlaceReleased
             } else {
                 // Suspended live limited run still holds its limit place.
                 LimitPlace::HoldsPlace
@@ -4624,5 +4627,22 @@ mod tests {
 
         fx.pool.close();
         fx.db.drop().await;
+    }
+
+    #[test]
+    fn an_ended_limited_workflow_run_has_released_its_place_and_an_unlimited_one_never_had_one() {
+        use crate::catalog::WorkflowRunState as S;
+        assert_eq!(
+            compute_limit_place(Some(2), S::Completed, None),
+            LimitPlace::PlaceReleased
+        );
+        assert_eq!(
+            compute_limit_place(None, S::Completed, None),
+            LimitPlace::NoRunLimit
+        );
+        assert_eq!(
+            compute_limit_place(Some(2), S::Active, None),
+            LimitPlace::HoldsPlace
+        );
     }
 }

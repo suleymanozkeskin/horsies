@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::{CommandIssuer, WorkflowRunCommand, WorkflowRunCommandAction};
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::catalog::WorkflowCommand;
 use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
@@ -82,6 +83,34 @@ impl OperatorCommandKind {
             WorkflowRunCommandAction::Fail { .. } => Self::Fail,
             WorkflowRunCommandAction::Cancel { .. } => Self::Cancel,
             WorkflowRunCommandAction::MoveToVersion { .. } => Self::VersionMove,
+        }
+    }
+
+    /// The command kind of a stored code. `None`: no kind has the code. Pure.
+    pub(crate) const fn from_db_code(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Pause),
+            2 => Some(Self::Resume),
+            3 => Some(Self::Unblock),
+            4 => Some(Self::Fail),
+            5 => Some(Self::Cancel),
+            6 => Some(Self::VersionMove),
+            9 => Some(Self::TaskRunCancel),
+            _ => None,
+        }
+    }
+
+    /// The command of a workflow run that this kind is. `None`: the cancel of
+    /// a task run, which no workflow run holds. Pure.
+    pub(crate) const fn workflow_command(self) -> Option<WorkflowCommand> {
+        match self {
+            Self::Pause => Some(WorkflowCommand::Pause),
+            Self::Resume => Some(WorkflowCommand::Resume),
+            Self::Unblock => Some(WorkflowCommand::Unblock),
+            Self::Fail => Some(WorkflowCommand::Fail),
+            Self::Cancel => Some(WorkflowCommand::Cancel),
+            Self::VersionMove => Some(WorkflowCommand::MoveToVersion),
+            Self::TaskRunCancel => None,
         }
     }
 

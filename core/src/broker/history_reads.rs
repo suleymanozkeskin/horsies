@@ -61,11 +61,12 @@ use crate::core::value_codec::{
     decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, ToSql, Transaction,
     TypedStatement, WorkDeadline,
 };
 use crate::feed::decode::end_cause_of;
 use crate::feed::event::TaskRunEndCause;
+use crate::workflow_engine::hooks::end_cause::cancel_cause_of_stopper;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
@@ -406,10 +407,7 @@ async fn probe_leaf_with_savepoint(
     retention_class_id: i16,
     deadline: WorkDeadline,
 ) -> Result<LeafQueryOutcome, BrokerError> {
-    log.log_script(&SAVEPOINT_LEAF_PROBE);
-    tx.run_script(&SAVEPOINT_LEAF_PROBE, deadline).await?;
-
-    match query_unnamed_in(
+    probe_with_savepoint(
         tx,
         log,
         stmt_name,
@@ -419,7 +417,23 @@ async fn probe_leaf_with_savepoint(
         deadline,
     )
     .await
-    {
+}
+
+/// Runs `sql` inside a savepoint, so that a leaf that does not exist (`42P01`)
+/// fails only this statement and not the snapshot.
+async fn probe_with_savepoint(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    stmt_name: &'static str,
+    sql: &str,
+    types: &[ParameterType],
+    params: &[&(dyn ToSql + Sync)],
+    deadline: WorkDeadline,
+) -> Result<LeafQueryOutcome, BrokerError> {
+    log.log_script(&SAVEPOINT_LEAF_PROBE);
+    tx.run_script(&SAVEPOINT_LEAF_PROBE, deadline).await?;
+
+    match query_unnamed_in(tx, log, stmt_name, sql, types, params, deadline).await {
         Ok(rows) => {
             log.log_script(&RELEASE_SAVEPOINT_LEAF_PROBE);
             tx.run_script(&RELEASE_SAVEPOINT_LEAF_PROBE, deadline)
@@ -448,6 +462,7 @@ fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, BrokerError> {
             TASK_RUN_TREE_FACTS_STATEMENT,
             "rerun_root_task_run_id",
         )?,
+        step_seq: decode_col(row, TASK_RUN_TREE_FACTS_STATEMENT, "step_seq")?,
     })
 }
 
@@ -824,12 +839,18 @@ fn decode_exit_kind(
 /// The typed cause of an end of kind `end` with the stored error code
 /// `error_code`. A run that completed has no cause; every other end stores a
 /// code.
+///
+/// The code `TASK_CANCELLED` of a cancelled end is the stored code of every
+/// stopper; the cause is the one that `ended_by` names, so the answer is a
+/// [`CancelCause`](crate::catalog::CancelCause) and never the feed's
+/// stopped-at-stop-request cause.
 fn decode_end_cause(
     stmt: &'static str,
     end: RunEndKind,
+    ended_by: AttemptEndedBy,
     error_code: Option<&str>,
 ) -> Result<TaskRunEndCause, BrokerError> {
-    match (end, error_code) {
+    let cause = match (end, error_code) {
         (RunEndKind::Completed, _) => Ok(TaskRunEndCause::NoCause),
         (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, Some(text)) => {
             end_cause_of(end, text.to_owned())
@@ -838,6 +859,24 @@ fn decode_end_cause(
         (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, None) => Err(
             row_shape(stmt, format!("an end of kind {end:?} stores no error code")),
         ),
+    }?;
+    match cause {
+        TaskRunEndCause::StoppedAtStopRequest => cancel_cause_of_stopper(ended_by)
+            .map(TaskRunEndCause::Cancel)
+            .ok_or_else(|| {
+                row_shape(
+                    stmt,
+                    format!(
+                        "a cancelled end was written by {}, which writes no cancelled end",
+                        ended_by.as_str()
+                    ),
+                )
+            }),
+        TaskRunEndCause::NoCause
+        | TaskRunEndCause::BuiltIn(_)
+        | TaskRunEndCause::Cancel(_)
+        | TaskRunEndCause::Deadline(_)
+        | TaskRunEndCause::DeclaredError(_) => Ok(cause),
     }
 }
 
@@ -910,7 +949,7 @@ fn decode_task_run_end_row(
         exit_kind: decode_exit_kind(row, STMT)?,
         exit_value: decode_col(row, STMT, "exit_value")?,
         error_code_id: decode_col(row, STMT, "error_code_id")?,
-        cause: decode_end_cause(STMT, outcome, error_code.as_deref())?,
+        cause: decode_end_cause(STMT, outcome, ended_by, error_code.as_deref())?,
         error_code,
         error_message: decode_col(row, STMT, "error_message")?,
         result,
@@ -958,16 +997,25 @@ fn decode_superseded_attempt_row(
         exit_kind: decode_exit_kind(row, STMT)?,
         exit_value: decode_col(row, STMT, "exit_value")?,
         error_code_id: Some(decode_col(row, STMT, "error_code_id")?),
-        cause: decode_end_cause(STMT, RunEndKind::Failed, error_code.as_deref())?,
+        cause: decode_end_cause(STMT, RunEndKind::Failed, ended_by, error_code.as_deref())?,
         error_code,
         error_message: decode_col(row, STMT, "error_message")?,
         error_data,
     })
 }
 
-/// Locates a task run's `(retention_class_id, RetentionClassMeta, codec root)`
+/// Locates a task run's retention class, its codec root and its tree facts
 /// inside an already-open `REPEATABLE READ` transaction, recording any candidate
 /// classes whose leaf hit `42P01`.
+/// A task run that a class holds: the class, its codec root and the facts of
+/// its row that decide the root and the owning step.
+struct LocatedTaskRun {
+    class_id: i16,
+    meta: RetentionClassMeta,
+    root: Uuid,
+    facts: TaskRunTreeFacts,
+}
+
 async fn locate_task_run_class_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -975,7 +1023,7 @@ async fn locate_task_run_class_in(
     task_run_id: Uuid,
     known_class_id: Option<i16>,
     deadline: WorkDeadline,
-) -> Result<(Option<(i16, RetentionClassMeta, Uuid)>, HashSet<i16>), BrokerError> {
+) -> Result<(Option<LocatedTaskRun>, HashSet<i16>), BrokerError> {
     let mut missing_leaf_classes = HashSet::new();
     let candidates = load_candidate_classes_in(tx, log, family, known_class_id, deadline).await?;
     for (class_id, meta) in candidates {
@@ -1000,7 +1048,15 @@ async fn locate_task_run_class_in(
                     let facts = tree_facts_of_row(row)?;
                     let root =
                         tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await?;
-                    return Ok((Some((class_id, meta, root)), missing_leaf_classes));
+                    return Ok((
+                        Some(LocatedTaskRun {
+                            class_id,
+                            meta,
+                            root,
+                            facts,
+                        }),
+                        missing_leaf_classes,
+                    ));
                 }
             }
         }
@@ -1011,6 +1067,97 @@ async fn locate_task_run_class_in(
 // ---------------------------------------------------------------------------
 // Public read entry points
 // ---------------------------------------------------------------------------
+
+/// What the read of the end of a run in one class knows about the run.
+struct EndedRunInClass {
+    task_run_id: Uuid,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+    codec_root: Uuid,
+}
+
+/// Puts the result, the error message and the error data of a step task run
+/// into its end record: its end row does not hold them, the outcome row of its
+/// step does. An end of another origin is left as it is.
+async fn complete_step_end_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &EndedRunInClass,
+    end: &mut TaskRunEndRecord,
+    codec: Option<&dyn ValueCodec>,
+    deadline: WorkDeadline,
+) -> Result<(), TaskReadError> {
+    match step_values::values_source_of(end, run.facts)? {
+        step_values::StepValuesSource::EndRow => Ok(()),
+        step_values::StepValuesSource::OutcomeRow(owner) => {
+            let row = step_values::read_step_outcome_in(
+                tx,
+                log,
+                run.task_run_id,
+                owner,
+                run.class_id,
+                run.meta,
+                deadline,
+            )
+            .await?;
+            let values = step_values::step_run_values(
+                run.task_run_id,
+                end.outcome,
+                &row,
+                codec,
+                run.codec_root,
+            )?;
+            step_values::apply_step_values(end, values);
+            Ok(())
+        }
+    }
+}
+
+/// The live attempt of an inline step task run that has no queue row and no end
+/// row: the facts that its step and its superseded attempts hold.
+///
+/// Errors: a run that is no step task run, or whose step holds no attempt, is
+/// a defect of the stored data (`HistoryReadContract`).
+async fn inline_live_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &TaskRunRecord,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+    deadline: WorkDeadline,
+) -> Result<LiveAttemptFacts, TaskReadError> {
+    let owner = step_owner_of(run.task_run_id, facts)?;
+    let attempt = inline_attempt::read_inline_attempt_in(
+        tx,
+        log,
+        run.task_run_id,
+        owner,
+        class_id,
+        meta,
+        deadline,
+    )
+    .await?;
+    Ok(attempt.live_facts(run.due_at, run.deadline))
+}
+
+/// The step that the task run `task_run_id` is the work of.
+fn step_owner_of(
+    task_run_id: Uuid,
+    facts: TaskRunTreeFacts,
+) -> Result<step_values::StepOwner, BrokerError> {
+    match (facts.workflow_run_id, facts.step_seq) {
+        (Some(workflow_run_id), Some(step_seq)) => Ok(step_values::StepOwner {
+            workflow_run_id,
+            step_seq,
+        }),
+        (owner, step) => Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} has no attempt queue row and no end row, and it names the \
+             workflow run {owner:?} and the step {step:?}"
+        ))),
+    }
+}
 
 /// Reads the full task run detail (`horsies_task_runs` + live queue entry or
 /// `horsies_task_run_ends`) using leaf-named by-id queries that name both PK
@@ -1138,30 +1285,41 @@ pub async fn read_task_run_detail(
                 break;
             }
             LeafQueryOutcome::Rows(end_rows) => {
+                let facts = TaskRunTreeFacts {
+                    workflow_run_id: run.workflow_run_id,
+                    rerun_root_task_run_id: run.rerun_root_task_run_id,
+                    step_seq: run.step_seq,
+                };
                 if let Some(end_row) = end_rows.first() {
                     let codec_root = match codec_root_override {
                         Some(explicit) => explicit,
                         None => {
-                            let facts = TaskRunTreeFacts {
-                                workflow_run_id: run.workflow_run_id,
-                                rerun_root_task_run_id: run.rerun_root_task_run_id,
-                            };
                             tree_root_in(&mut tx, log, task_run_id, class_id, meta, facts, deadline)
                                 .await?
                         }
                     };
-                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                    let mut end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                    let owned = EndedRunInClass {
+                        task_run_id,
+                        class_id,
+                        meta,
+                        facts,
+                        codec_root,
+                    };
+                    complete_step_end_in(&mut tx, log, &owned, &mut end, codec, deadline).await?;
                     roll_back(tx, deadline).await?;
                     return Ok(TaskReadOutcome::Found(TaskRunDetail {
                         run,
                         state: TaskRunLifecycleState::Ended(Box::new(end)),
                     }));
                 }
+                let live =
+                    inline_live_in(&mut tx, log, &run, class_id, meta, facts, deadline).await?;
                 roll_back(tx, deadline).await?;
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "task run {task_run_id} exists in {runs_leaf} with no attempt_queue or end row"
-                ))
-                .into());
+                return Ok(TaskReadOutcome::Found(TaskRunDetail {
+                    run,
+                    state: TaskRunLifecycleState::Live(live),
+                }));
             }
         }
     }
@@ -1321,6 +1479,7 @@ pub async fn read_task_run_input(
                             "history_reads_task_run_input_by_id",
                             "rerun_root_task_run_id",
                         )?,
+                        step_seq: None,
                     };
                     let tree_root =
                         tree_root_in(&mut tx, log, task_run_id, class_id, meta, facts, deadline)
@@ -1381,6 +1540,8 @@ pub async fn read_task_run_input(
 }
 
 mod end_read;
+mod inline_attempt;
+mod step_values;
 
 pub(crate) use end_read::{
     build_task_run_end_probe_sql, read_task_run_end_checked, CheckedEndRead, ExpectedTaskName,
@@ -1487,7 +1648,13 @@ pub async fn read_task_run_attempts(
     )
     .await?;
 
-    let Some((class_id, meta, default_root)) = located else {
+    let Some(LocatedTaskRun {
+        class_id,
+        meta,
+        root: default_root,
+        facts,
+    }) = located
+    else {
         roll_back(tx, deadline).await?;
         let reason = classify_absent_task_run_on(
             &mut conn,
@@ -1552,26 +1719,7 @@ pub async fn read_task_run_attempts(
     };
 
     if let Some((_, live)) = live_opt {
-        attempts.push(TaskRunAttemptEntry {
-            attempt: live.attempt,
-            status: TaskAttemptEntryStatus::Live(live.state),
-            claims: live.claims,
-            worker_id: live.worker_id,
-            claim_generation: live.claim_generation,
-            claimed_at: live.claimed_at,
-            began_at: live.begun_at,
-            ended_at: None,
-            retry_due_at: None,
-            ended_by: None,
-            ended_how: None,
-            exit_kind: None,
-            exit_value: None,
-            error_code_id: None,
-            error_code: None,
-            error_message: None,
-            cause: TaskRunEndCause::NoCause,
-            error_data: None,
-        });
+        attempts.extend(claimed_attempt_entry(&live));
     } else {
         let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
         let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
@@ -1605,29 +1753,33 @@ pub async fn read_task_run_attempts(
                 });
             }
             LeafQueryOutcome::Rows(end_rows) => {
-                if let Some(end_row) = end_rows.first() {
-                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
-                    if let Some(final_attempt) = end.final_attempt {
-                        attempts.push(TaskRunAttemptEntry {
-                            attempt: final_attempt,
-                            status: TaskAttemptEntryStatus::Final(end.outcome),
-                            claims: end.claims.unwrap_or(1),
-                            worker_id: end.worker_id,
-                            claim_generation: end.claim_generation,
-                            claimed_at: end.claimed_at,
-                            began_at: end.began_at,
-                            ended_at: Some(end.ended_at),
-                            retry_due_at: None,
-                            ended_by: Some(end.ended_by),
-                            ended_how: end.ended_how,
-                            exit_kind: end.exit_kind,
-                            exit_value: end.exit_value,
-                            error_code_id: end.error_code_id,
-                            error_code: end.error_code,
-                            error_message: end.error_message,
-                            cause: end.cause,
-                            error_data: end.error_data,
-                        });
+                let owned = EndedRunInClass {
+                    task_run_id,
+                    class_id,
+                    meta,
+                    facts,
+                    codec_root,
+                };
+                match end_rows.first() {
+                    Some(end_row) => {
+                        let mut end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                        complete_step_end_in(&mut tx, log, &owned, &mut end, codec, deadline)
+                            .await?;
+                        attempts.extend(final_attempt_entry(end));
+                    }
+                    None => {
+                        let owner = step_owner_of(task_run_id, facts)?;
+                        let inline = inline_attempt::read_inline_attempt_in(
+                            &mut tx,
+                            log,
+                            task_run_id,
+                            owner,
+                            class_id,
+                            meta,
+                            deadline,
+                        )
+                        .await?;
+                        attempts.extend(inline.claimed_entry());
                     }
                 }
             }
@@ -1640,6 +1792,90 @@ pub async fn read_task_run_attempts(
         retention_class_id: class_id,
         attempts,
     }))
+}
+
+/// The claim of a live attempt that a worker holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AttemptClaim {
+    worker_id: i32,
+    claim_generation: Option<i64>,
+    claimed_at: DateTime<Utc>,
+    began_at: Option<DateTime<Utc>>,
+}
+
+/// The entry of a live attempt that a worker claimed.
+fn live_attempt_entry(
+    attempt: i16,
+    state: AttemptQueueState,
+    claims: i16,
+    claim: AttemptClaim,
+) -> TaskRunAttemptEntry {
+    TaskRunAttemptEntry {
+        attempt,
+        status: TaskAttemptEntryStatus::Live(state),
+        claims,
+        worker_id: Some(claim.worker_id),
+        claim_generation: claim.claim_generation,
+        claimed_at: Some(claim.claimed_at),
+        began_at: claim.began_at,
+        ended_at: None,
+        retry_due_at: None,
+        ended_by: None,
+        ended_how: None,
+        exit_kind: None,
+        exit_value: None,
+        error_code_id: None,
+        error_code: None,
+        error_message: None,
+        cause: TaskRunEndCause::NoCause,
+        error_data: None,
+    }
+}
+
+/// The entry of the live attempt of a run, once a worker claimed it. An
+/// attempt that no worker claimed has no worker and no claim time, so it is no
+/// entry of the attempt history.
+fn claimed_attempt_entry(live: &LiveAttemptFacts) -> Option<TaskRunAttemptEntry> {
+    let (Some(worker_id), Some(claimed_at)) = (live.worker_id, live.claimed_at) else {
+        return None;
+    };
+    Some(live_attempt_entry(
+        live.attempt,
+        live.state,
+        live.claims,
+        AttemptClaim {
+            worker_id,
+            claim_generation: live.claim_generation,
+            claimed_at,
+            began_at: live.begun_at,
+        },
+    ))
+}
+
+/// The entry of the last attempt of an ended run: none for a run that ended
+/// before any attempt began.
+fn final_attempt_entry(end: TaskRunEndRecord) -> Option<TaskRunAttemptEntry> {
+    let final_attempt = end.final_attempt?;
+    Some(TaskRunAttemptEntry {
+        attempt: final_attempt,
+        status: TaskAttemptEntryStatus::Final(end.outcome),
+        claims: end.claims.unwrap_or(1),
+        worker_id: end.worker_id,
+        claim_generation: end.claim_generation,
+        claimed_at: end.claimed_at,
+        began_at: end.began_at,
+        ended_at: Some(end.ended_at),
+        retry_due_at: None,
+        ended_by: Some(end.ended_by),
+        ended_how: end.ended_how,
+        exit_kind: end.exit_kind,
+        exit_value: end.exit_value,
+        error_code_id: end.error_code_id,
+        error_code: end.error_code,
+        error_message: end.error_message,
+        cause: end.cause,
+        error_data: end.error_data,
+    })
 }
 
 /// Reads output chunks for a task run attempt, classifying missing leaves
@@ -2364,7 +2600,7 @@ mod tests {
         assert_eq!(retry_status, "APPLIED");
         assert_eq!(next_attempt, Some(2));
 
-        // Attempt history while attempt 2 is live waiting: [Superseded(1), Live(2)].
+        // Attempt 2 is live and no worker claimed it: the history holds [Superseded(1)] only.
         let TaskReadOutcome::Found(live_attempts) = read_task_run_attempts(
             &fx.core,
             StatementLog::Off,
@@ -2377,7 +2613,7 @@ mod tests {
         .unwrap() else {
             panic!("expected attempts");
         };
-        assert_eq!(live_attempts.attempts.len(), 2);
+        assert_eq!(live_attempts.attempts.len(), 1);
         assert_eq!(live_attempts.attempts[0].attempt, 1);
         assert_eq!(
             live_attempts.attempts[0].status,
@@ -2386,11 +2622,6 @@ mod tests {
         assert_eq!(
             live_attempts.attempts[0].error_data,
             Some(DecodedValue::Decoded(b"{\"attempt\":1}".to_vec()))
-        );
-        assert_eq!(live_attempts.attempts[1].attempt, 2);
-        assert_eq!(
-            live_attempts.attempts[1].status,
-            TaskAttemptEntryStatus::Live(AttemptQueueState::Waiting)
         );
 
         // 3. Begin attempt 2 and complete with codec-encoded output.
@@ -3088,6 +3319,59 @@ mod tests {
                 .expect_err("a broken end row is refused");
             let reason = shape_reason(refused);
             assert!(reason.contains(expected), "{expected}: {reason}");
+        }
+    }
+
+    /// The stored code `TASK_CANCELLED` of a cancelled end names no cause: the
+    /// path that stopped the run does, so each stopper reads as its own
+    /// cancel cause and a path that writes no cancelled end is refused.
+    #[test]
+    fn a_cancelled_end_reads_the_cancel_cause_of_the_path_that_stopped_it() {
+        use crate::catalog::CancelCause;
+        let stoppers = [
+            (
+                AttemptEndedBy::TaskRunCancel,
+                CancelCause::TaskRunCancelledByOperator,
+            ),
+            (
+                AttemptEndedBy::WorkflowRunEnding,
+                CancelCause::CancelledByWorkflowEnding,
+            ),
+            (
+                AttemptEndedBy::StoppedByWorkflowCode,
+                CancelCause::StoppedByWorkflowCode,
+            ),
+            (
+                AttemptEndedBy::TaskRunCancelByRun,
+                CancelCause::CancelledByRun,
+            ),
+            (
+                AttemptEndedBy::RefusedByRunLimit,
+                CancelCause::RefusedByRunLimit,
+            ),
+        ];
+        for (ended_by, cause) in stoppers {
+            let read = decode_end_cause(
+                "test",
+                RunEndKind::Cancelled,
+                ended_by,
+                Some("TASK_CANCELLED"),
+            )
+            .expect("a stopper that writes a cancelled end");
+            assert_eq!(read, TaskRunEndCause::Cancel(cause), "{ended_by:?}");
+        }
+        for ended_by in [
+            AttemptEndedBy::Worker,
+            AttemptEndedBy::Recovery,
+            AttemptEndedBy::DeadlineExpiry,
+        ] {
+            let refused = decode_end_cause(
+                "test",
+                RunEndKind::Cancelled,
+                ended_by,
+                Some("TASK_CANCELLED"),
+            );
+            assert!(refused.is_err(), "{ended_by:?}");
         }
     }
 }

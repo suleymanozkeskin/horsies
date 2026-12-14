@@ -253,8 +253,7 @@ fn the_ending_check_fails_for_a_stuck_ending_or_an_overdue_end_window() {
 #[test]
 fn no_worker_without_a_released_task_fails_the_body_check() {
     let none = WorkerFactsRead {
-        reported: Vec::new(),
-        not_yet_reported: Vec::new(),
+        workers: Vec::new(),
     };
     assert_eq!(
         decide_task_body_missing(&none).status,
@@ -271,8 +270,7 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
             admission: SchemaAdmission::Current,
         },
         workers: WorkerFactsRead {
-            reported: Vec::new(),
-            not_yet_reported: Vec::new(),
+            workers: Vec::new(),
         },
         child_exits: Vec::new(),
         ending: ending(None, 0, EndingScan::Complete),
@@ -529,7 +527,7 @@ async fn health_and_database_time() {
         report.checks
     );
     assert_eq!(
-        report.workers.not_yet_reported.len(),
+        report.workers.not_yet_reported().count(),
         1,
         "the registered worker"
     );
@@ -558,7 +556,11 @@ async fn health_lists_a_declared_dead_worker_with_its_state() {
     let report = read_health(&fixture.core, StatementLog::Off, settings(&watch, 0))
         .await
         .expect("read the health");
-    let silent = &report.workers.not_yet_reported[0];
+    let silent = report
+        .workers
+        .not_yet_reported()
+        .next()
+        .expect("the worker that never reported");
     assert!(matches!(
         silent.state,
         super::worker_facts::WorkerStateOfRow::DeclaredDead { .. }

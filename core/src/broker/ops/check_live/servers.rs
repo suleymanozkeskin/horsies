@@ -13,7 +13,9 @@
 use super::{CheckLiveError, LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection};
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::ops::worker_facts::{read_worker_facts, WorkerFacts, WorkerStateOfRow};
+use crate::broker::ops::worker_facts::{
+    read_worker_facts, WorkerEntry, WorkerFacts, WorkerStateOfRow,
+};
 use crate::broker::outbox::{verify_separate_app_database, OutboxError};
 use crate::core::config::worker_profile::checked_worker_profiles;
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, FRONTIER_TARGETS_MAXIMUM, GROW_BATCH};
@@ -292,8 +294,12 @@ async fn lock_table_findings(
 ) -> Result<Vec<LiveFinding>, CheckLiveError> {
     let facts = read_worker_facts(pool, log).await?;
     let live: Vec<WorkerFacts> = facts
-        .reported
+        .workers
         .into_iter()
+        .filter_map(|entry| match entry {
+            WorkerEntry::Reported(worker) => Some(worker),
+            WorkerEntry::NotYetReported(_) => None,
+        })
         .filter(|worker| match worker.state {
             WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => true,
             WorkerStateOfRow::DeclaredDead { .. } => false,

@@ -37,8 +37,8 @@ use crate::operations::commands::types::{
 };
 use crate::operations::ops::check_live::LiveCheck;
 use crate::operations::ops::replay_test::{
-    ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReport,
-    REPLAY_GROUP_SAMPLE, REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM,
+    ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
+    ReplayReport, REPLAY_GROUP_SAMPLE, REPLAY_RUNS_MAXIMUM, REPLAY_RUNS_MINIMUM,
 };
 use crate::operations::ops::ReadDatabaseTime;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -264,8 +264,16 @@ closed_choice!(
     CouldNotTestWire(ReplayCouldNotTestReason) {
         ReplayCouldNotTestReason::NoBodyInThisBuild => "NO_BODY_IN_THIS_BUILD",
         ReplayCouldNotTestReason::ReadFailed => "READ_FAILED",
+        ReplayCouldNotTestReason::RunEndedDuringTest => "RUN_ENDED_DURING_TEST",
+        ReplayCouldNotTestReason::BodyCallRefused => "BODY_CALL_REFUSED",
+        ReplayCouldNotTestReason::RecordUnreadable => "RECORD_UNREADABLE",
     }
 );
+
+wire_union!(ReplayReachedStep, "kind", {
+    ReplayReachedStep::NoStepReached => "no_step_reached" {},
+    ReplayReachedStep::Step(number) => "step" { number: UnsignedCount = count(*number) },
+});
 
 wire_answer!(ReplayQuarantineGroup {
     workflow_name: Text<DEFINITION_NAME_MAX_BYTES> = |group| bounded_text(&group.workflow_name),
@@ -280,7 +288,7 @@ wire_answer!(ReplayQuarantineGroup {
 wire_answer!(ReplayCouldNotTestGroup {
     workflow_name: Text<DEFINITION_NAME_MAX_BYTES> = |group| bounded_text(&group.workflow_name),
     workflow_version: StoredVersion = |group| StoredVersion(group.workflow_version),
-    step: UnsignedCount = |group| count(group.step),
+    step: ReplayReachedStep = |group| group.step,
     reason: CouldNotTestWire = |group| CouldNotTestWire(group.reason),
     runs: Items<Uuid, REPLAY_GROUP_SAMPLE> = |group| Items(group.runs.clone()),
     total: UnsignedCount = |group| count(group.total),

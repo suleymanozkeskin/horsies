@@ -351,7 +351,7 @@ pub fn decide_feed_reader_lag(readers: &[FeedReaderFacts]) -> HealthCheck {
 /// worker that lacks a task.
 pub fn decide_task_body_missing(workers: &WorkerFactsRead) -> HealthCheck {
     let mut lines: Vec<String> = Vec::new();
-    for worker in &workers.reported {
+    for worker in workers.reported() {
         match worker.state {
             WorkerStateOfRow::DeclaredDead { .. } => {}
             WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => {
@@ -367,7 +367,7 @@ pub fn decide_task_body_missing(workers: &WorkerFactsRead) -> HealthCheck {
         }
     }
     let detail = match lines.is_empty() {
-        true => format!("{} workers released no task", workers.reported.len()),
+        true => format!("{} workers released no task", workers.reported().count()),
         false => named(&lines),
     };
     verdict(!lines.is_empty(), HealthCheckName::TaskBodyMissing, detail)

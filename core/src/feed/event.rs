@@ -26,12 +26,12 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::workflow_reads::WorkflowStepKind;
+use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::core::task::error::ErrorCodeText;
 
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
+    SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowStateChangeCause,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
@@ -208,7 +208,7 @@ pub(crate) struct WakeUpEndFacts {
     pub ended_at: DateTime<Utc>,
     pub worker_id: i32,
     pub steps_recorded: i32,
-    pub ended_how: SeatEndCode,
+    pub ended_how: WakeUpEndCode,
     pub exit_kind: Option<ChildProcessExitKind>,
     /// Present exactly when `exit_kind` is an OS signal, the core stopped, or
     /// another exit code.
@@ -276,6 +276,8 @@ pub(crate) enum WorkflowRunEvent {
     CommandApplied {
         run: Uuid,
         event_seq: i64,
+        /// The command of the workflow run that the event records.
+        action: WorkflowCommand,
         command: Option<CommandFacts>,
         reason: Option<String>,
     },
@@ -290,6 +292,8 @@ pub(crate) enum WorkflowRunEvent {
         event_seq: i64,
         step: FeedField<u32>,
         kind: FeedField<WorkflowStepKind>,
+        /// The state that the step has after the change.
+        state: WorkflowStepState,
     },
     ChildStepReleased {
         run: Uuid,

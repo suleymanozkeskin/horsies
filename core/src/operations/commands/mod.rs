@@ -58,7 +58,7 @@ pub use schedules::{
     ScheduleFired, ScheduleStateRead,
 };
 pub use types::{
-    CommandApplied, CommandEffect, CommandId, CommandIdRefused, EndWindow, EndWindowRefused,
-    MaxOpen, MaxOpenRefused, OperatorReason, OperatorReasonRefused, VersionNumber,
-    VersionNumberRefused,
+    AppliedByRepeat, CommandApplied, CommandEffect, CommandId, CommandIdRefused, EndWindow,
+    EndWindowRefused, MaxOpen, MaxOpenRefused, OperatorReason, OperatorReasonRefused,
+    VersionNumber, VersionNumberRefused,
 };

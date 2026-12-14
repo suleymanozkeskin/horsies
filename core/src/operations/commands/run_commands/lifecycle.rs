@@ -104,7 +104,7 @@ pub(super) async fn applied_of(
 }
 
 fn applied(applied_at: DateTime<Utc>, effect: CommandEffect) -> CommandApplied {
-    CommandApplied { applied_at, effect }
+    CommandApplied::of_effect(effect, applied_at)
 }
 
 /// The database time of a command that wrote nothing.

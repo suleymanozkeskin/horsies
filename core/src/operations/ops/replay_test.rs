@@ -44,7 +44,7 @@ use crate::operations::{
 };
 use crate::refusal::{CallField, Failure, RefusalCode, RefusalOf, RegisteredName, SubjectTarget};
 use crate::workflow_engine::durable::frontier::dry_replay::{
-    dry_replay_hosted, DryReplayEnd, DryReplayInputs,
+    dry_replay_hosted, DryReplayEnd, DryReplayFailure, DryReplayInputs, NotReplayableKind,
 };
 
 /// The fewest runs that one `replay_test` call takes.
@@ -99,18 +99,34 @@ pub struct ReplayQuarantineGroup {
 pub enum ReplayCouldNotTestReason {
     /// This build has no code for the run's workflow version.
     NoBodyInThisBuild,
-    /// Reading the run's recorded steps failed, or the run has no record to
-    /// replay.
+    /// Reading the run's recorded steps failed.
     ReadFailed,
+    /// The run ended, or its record was dropped, while the test ran.
+    RunEndedDuringTest,
+    /// A call of the body was refused (an invalid argument, a refused new
+    /// segment, a call that the next wake-up makes again, a failure that the
+    /// body returned).
+    BodyCallRefused,
+    /// A stored value of the run does not read.
+    RecordUnreadable,
 }
 
-/// Live runs of one version that stopped at the same 1-based `step` for the
-/// same `reason`.
+/// Where a replay that could not test a run stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReplayReachedStep {
+    /// The replay stopped before its first step: no body, or no record.
+    NoStepReached,
+    /// The replay stopped at this 1-based step.
+    Step(u32),
+}
+
+/// Live runs of one version that stopped at the same `step` for the same
+/// `reason`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayCouldNotTestGroup {
     pub workflow_name: String,
     pub workflow_version: i16,
-    pub step: u32,
+    pub step: ReplayReachedStep,
     pub reason: ReplayCouldNotTestReason,
     /// A sample of the affected runs, at most [`REPLAY_GROUP_SAMPLE`].
     pub runs: Vec<Uuid>,
@@ -218,7 +234,7 @@ enum RunFinding {
         text: String,
     },
     CouldNotTest {
-        step: u32,
+        step: ReplayReachedStep,
         reason: ReplayCouldNotTestReason,
     },
 }
@@ -235,12 +251,27 @@ async fn replay_one(code: &AppCode, mut inputs: DryReplayInputs<'_>, run: &LiveR
     match dry_replay_hosted(&inputs, durable.body.as_ref()).await {
         Ok(DryReplayEnd::Matched { .. }) => RunFinding::Matched,
         Ok(DryReplayEnd::Differs { text, .. }) => RunFinding::Differs { text },
-        Ok(DryReplayEnd::Failed { steps_replayed, .. }) => RunFinding::CouldNotTest {
-            step: step_after(steps_replayed),
-            reason: ReplayCouldNotTestReason::ReadFailed,
+        Ok(DryReplayEnd::Failed {
+            kind,
+            steps_replayed,
+            ..
+        }) => RunFinding::CouldNotTest {
+            step: ReplayReachedStep::Step(step_after(steps_replayed)),
+            reason: match kind {
+                DryReplayFailure::RunGone => ReplayCouldNotTestReason::RunEndedDuringTest,
+                DryReplayFailure::BodyCallRefused => ReplayCouldNotTestReason::BodyCallRefused,
+                DryReplayFailure::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
+            },
         },
-        Ok(DryReplayEnd::NotReplayable { .. }) | Err(_) => RunFinding::CouldNotTest {
-            step: 1,
+        Ok(DryReplayEnd::NotReplayable { kind, .. }) => RunFinding::CouldNotTest {
+            step: ReplayReachedStep::NoStepReached,
+            reason: match kind {
+                NotReplayableKind::RunGone => ReplayCouldNotTestReason::RunEndedDuringTest,
+                NotReplayableKind::RecordUnreadable => ReplayCouldNotTestReason::RecordUnreadable,
+            },
+        },
+        Err(_) => RunFinding::CouldNotTest {
+            step: ReplayReachedStep::NoStepReached,
             reason: ReplayCouldNotTestReason::ReadFailed,
         },
     }
@@ -248,7 +279,7 @@ async fn replay_one(code: &AppCode, mut inputs: DryReplayInputs<'_>, run: &LiveR
 
 fn no_body() -> RunFinding {
     RunFinding::CouldNotTest {
-        step: 1,
+        step: ReplayReachedStep::NoStepReached,
         reason: ReplayCouldNotTestReason::NoBodyInThisBuild,
     }
 }
@@ -274,7 +305,10 @@ fn code_key_of(run: &LiveRun) -> Option<WorkflowCodeKey> {
 struct Tally {
     tested: u32,
     differing: BTreeMap<(String, i16, String), ReplayQuarantineGroup>,
-    untestable: BTreeMap<(String, i16, u32, ReplayCouldNotTestReason), ReplayCouldNotTestGroup>,
+    untestable: BTreeMap<
+        (String, i16, ReplayReachedStep, ReplayCouldNotTestReason),
+        ReplayCouldNotTestGroup,
+    >,
 }
 
 impl Tally {

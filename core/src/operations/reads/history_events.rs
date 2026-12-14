@@ -183,6 +183,31 @@ fn state_after_change(
     }
 }
 
+/// The seq of the stored event that ends the run, from the state changes of an
+/// ended run. Pure.
+///
+/// A run that went through its ending has the 'ended' row (code 18) after the
+/// row that entered the ending. A run that ended in one step (a return with no
+/// open step) holds one row, whose code is the cause of its ending. So the end
+/// is the last 'ended' row, and for a run with none, the last row whose code
+/// names an ending.
+pub(crate) fn end_event_seq(events: &[StateEventRow]) -> Option<i64> {
+    let ended = WorkflowStateChangeCause::Ended.to_db_code();
+    let is_state_change = |event: &&StateEventRow| event.kind == WorkflowEventKind::StateChange;
+    let ended_row = events
+        .iter()
+        .filter(is_state_change)
+        .rfind(|event| event.code == ended);
+    let ending_row = || {
+        events.iter().filter(is_state_change).rfind(|event| {
+            WorkflowStateChangeCause::from_db_code(event.code)
+                .and_then(ending_event_cause)
+                .is_some()
+        })
+    };
+    ended_row.or_else(ending_row).map(|event| event.seq)
+}
+
 /// The state of the run after each state change and quarantine event, by the
 /// seq of the event, from the state of its start (active). The event that
 /// ends the run ('ended') has `terminal` as its state.
@@ -193,16 +218,13 @@ pub(crate) fn states_after_events(
     events: &[StateEventRow],
     terminal: Option<WorkflowRunState>,
 ) -> Result<HashMap<i64, WorkflowRunState>, HistoryBuildError> {
+    let end_seq = terminal.and_then(|_| end_event_seq(events));
     let mut states = HashMap::with_capacity(events.len());
     let mut before = WorkflowRunState::Active;
     for event in events {
-        let ended = event.kind == WorkflowEventKind::StateChange
-            && WorkflowStateChangeCause::from_db_code(event.code)
-                == Some(WorkflowStateChangeCause::Ended);
-        let after = match (ended, terminal) {
-            (true, Some(terminal)) => Some(terminal),
-            (true, None) => None,
-            (false, _) => state_after(before, event.kind, event.code),
+        let after = match (terminal, end_seq == Some(event.seq)) {
+            (Some(terminal), true) => Some(terminal),
+            (Some(_) | None, _) => state_after(before, event.kind, event.code),
         };
         let after = after.ok_or(HistoryBuildError::StateReplay {
             event_seq: event.seq,
@@ -345,11 +367,10 @@ fn ended_event(
 fn stored_event(
     detail: &WorkflowRunDetail,
     row: &StoredEventRow,
+    end_seq: Option<i64>,
     states: &HashMap<i64, WorkflowRunState>,
 ) -> Result<UndecodedEvent, HistoryBuildError> {
-    let ends_run = row.kind == WorkflowEventKind::StateChange
-        && row.code == Some(WorkflowStateChangeCause::Ended.to_db_code());
-    if ends_run {
+    if end_seq == Some(row.seq) {
         return ended_event(detail, row).map(UndecodedEvent::Typed);
     }
     Ok(UndecodedEvent::Packed(packed_of(
@@ -429,6 +450,7 @@ pub(crate) fn place_events(
     let run = detail.run.workflow_run_id;
     let terminal = detail.run.end_kind.map(|_| detail.run.state);
     let states = states_after_events(&rows.state_events, terminal)?;
+    let end_seq = terminal.and_then(|_| end_event_seq(&rows.state_events));
     let mut placed: Vec<PlacedEvent> = Vec::new();
     let started = HistoryPosition::of(detail.run.started_at, HistorySource::RunRow, 0);
     if after.is_none_or(|after| started > after) {
@@ -442,7 +464,7 @@ pub(crate) fn place_events(
         placed.push(PlacedEvent {
             position: HistoryPosition::of(row.at, HistorySource::StoredEvent, row.seq),
             at: row.at,
-            event: stored_event(detail, row, &states)?,
+            event: stored_event(detail, row, end_seq, &states)?,
         });
     }
     for row in &rows.signals {

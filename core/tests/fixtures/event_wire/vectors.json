@@ -1,5 +1,5 @@
 {
-  "contract_version": 22,
+  "contract_version": 23,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -617,6 +617,7 @@
             "CommandApplied",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             12,
+            "PAUSE",
             [
               "Command",
               "0192f6a1-7b3c-7d4e-8f00-0123456789cd",
@@ -669,7 +670,8 @@
             [
               "Known",
               "SLEEP"
-            ]
+            ],
+            "SUCCEEDED"
           ]
         ]
       ]

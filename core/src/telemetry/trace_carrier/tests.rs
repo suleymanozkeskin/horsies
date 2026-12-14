@@ -390,3 +390,26 @@ fn a_stored_trace_id_is_its_text_none_or_a_length_refusal() {
         );
     }
 }
+
+#[test]
+fn the_trace_id_of_a_stored_uuid_is_the_hex_text_that_the_logs_write() {
+    let id = TraceIdHex::of_uuid(uuid::Uuid::from_bytes(TRACE_ID));
+    assert_eq!(id.to_string(), "0af7651916cd43dd8448eb211c80319c");
+    assert_eq!(id.to_string(), trace_id_text(&TRACE_ID));
+}
+
+#[test]
+fn a_trace_id_text_reads_back_and_a_text_of_another_form_is_refused() {
+    let id = TraceIdHex::of_uuid(uuid::Uuid::from_bytes(TRACE_ID));
+    assert_eq!(TraceIdHex::parse(&id.to_string()), Some(id));
+    for refused in [
+        "",
+        "0af7651916cd43dd8448eb211c80319",
+        "0af7651916cd43dd8448eb211c80319cc",
+        "0AF7651916CD43DD8448EB211C80319C",
+        "0af7651916cd43dd8448eb211c80319g",
+        "0af76519-16cd-43dd-8448-eb211c80319c",
+    ] {
+        assert_eq!(TraceIdHex::parse(refused), None, "{refused}");
+    }
+}

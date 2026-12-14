@@ -32,6 +32,9 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
+use super::step_values::{
+    apply_step_values, read_step_outcome_on, step_run_values, values_source_of, StepValuesSource,
+};
 use super::{
     classify_absent_task_run_on, decode_col, decode_live_attempt_row, decode_task_run_end_row,
     retention_family_of_task_run_id, TaskReadError, HISTORY_READS_CHECKOUT_TAG,
@@ -46,7 +49,9 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
 use crate::broker::retention_class_cache::CachedClass;
 use crate::broker::value_tree_root::{owner_root_of_facts_on, TaskRunTreeFacts};
-use crate::core::history::reads::{TaskAbsenceReason, TaskEndRead, TaskReadOutcome};
+use crate::core::history::reads::{
+    TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord,
+};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
 
@@ -90,7 +95,7 @@ pub(crate) fn build_task_run_end_probe_sql(ends_leaf: &str, runs_leaf: &str) -> 
              e.claimed_at, e.began_at, e.ended_how, e.exit_kind, e.exit_value, \
              e.error_code_id, ec.code AS error_code, e.error_message, \
              e.result, e.error_data, \
-             tn.name AS task_name, t.workflow_run_id, t.rerun_root_task_run_id \
+             tn.name AS task_name, t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq \
          FROM horsies.{ends_leaf} e \
          LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
          LEFT JOIN horsies.{runs_leaf} t \
@@ -371,30 +376,73 @@ async fn probe_class(
             found_name: name,
         }));
     }
-    let codec_root = codec_root_of_end_row(conn, request, class_id, meta, &row).await?;
-    let end = decode_task_run_end_row(&row, request.codec, codec_root)?;
+    let facts = tree_facts_of_end_row(&row)?;
+    let codec_root = codec_root_of_end_row(conn, request, class_id, meta, facts).await?;
+    let mut end = decode_task_run_end_row(&row, request.codec, codec_root)?;
+    complete_step_end(conn, request, class_id, meta, facts, codec_root, &mut end).await?;
     Ok(ClassProbe::Answered(CheckedEndRead::Read(
         TaskEndRead::Ended(Box::new(end)),
     )))
 }
 
-/// The codec root of the run of `row`: the root that the caller supplied, or
-/// the root that the run's tree facts give (one more statement for a run that
-/// a workflow run owns).
+/// The tree facts of the run of the end probe row `row`.
+fn tree_facts_of_end_row(row: &crate::db::Row) -> Result<TaskRunTreeFacts, BrokerError> {
+    Ok(TaskRunTreeFacts {
+        workflow_run_id: decode_col(row, END_PROBE_STATEMENT, "workflow_run_id")?,
+        rerun_root_task_run_id: decode_col(row, END_PROBE_STATEMENT, "rerun_root_task_run_id")?,
+        step_seq: decode_col(row, END_PROBE_STATEMENT, "step_seq")?,
+    })
+}
+
+/// Puts the values of a step task run, which its step stores, into its end.
+async fn complete_step_end(
+    conn: &mut PooledConnection,
+    request: &EndReadRequest<'_>,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+    codec_root: Uuid,
+    end: &mut TaskRunEndRecord,
+) -> Result<(), TaskReadError> {
+    match values_source_of(end, facts)? {
+        StepValuesSource::EndRow => Ok(()),
+        StepValuesSource::OutcomeRow(owner) => {
+            let row = read_step_outcome_on(
+                conn,
+                request.log,
+                request.task_run_id,
+                owner,
+                class_id,
+                meta,
+                request.deadline,
+            )
+            .await?;
+            let values = step_run_values(
+                request.task_run_id,
+                end.outcome,
+                &row,
+                request.codec,
+                codec_root,
+            )?;
+            apply_step_values(end, values);
+            Ok(())
+        }
+    }
+}
+
+/// The codec root of the run whose tree facts are `facts`: the root that the
+/// caller supplied, or the root that the facts give (one more statement for a
+/// run that a workflow run owns).
 async fn codec_root_of_end_row(
     conn: &mut PooledConnection,
     request: &EndReadRequest<'_>,
     class_id: i16,
     meta: RetentionClassMeta,
-    row: &crate::db::Row,
+    facts: TaskRunTreeFacts,
 ) -> Result<Uuid, BrokerError> {
     if let Some(supplied) = request.codec_root_override {
         return Ok(supplied);
     }
-    let facts = TaskRunTreeFacts {
-        workflow_run_id: decode_col(row, END_PROBE_STATEMENT, "workflow_run_id")?,
-        rerun_root_task_run_id: decode_col(row, END_PROBE_STATEMENT, "rerun_root_task_run_id")?,
-    };
     owner_root_of_facts_on(
         conn,
         request.log,
