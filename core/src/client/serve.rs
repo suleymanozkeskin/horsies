@@ -24,7 +24,6 @@ use crate::client::{CallForm, ClientCore};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::process_exit::ProcessExit;
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
     CallField, ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
@@ -157,7 +156,7 @@ impl ClientCore {
             definitions: (**self.checked().definitions()).clone(),
             family: self.family(),
             codec: config.codec.clone(),
-            self_stop: Arc::new(ProcessExitSelfStopHook(ProcessExit::Standard)),
+            self_stop: Arc::new(ProcessExitSelfStopHook(config.process_exit.clone())),
             app: self.attempt_app(),
             #[cfg(test)]
             loop_fault: Default::default(),

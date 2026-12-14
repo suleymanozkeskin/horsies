@@ -26,6 +26,7 @@ use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
 use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizingError, UrlError};
 use crate::manifest::{DatabaseUrl, PoolRecycle};
+use crate::process_exit::ProcessExit;
 use crate::worker::from_manifest::AppCodec;
 use crate::worker_manifest::WorkerManifest;
 
@@ -224,6 +225,9 @@ pub struct ClientConfigData {
     pub telemetry: TelemetrySettings,
     pub codec: AppCodec,
     pub sends_and_starts: SendsAndStarts,
+    /// How a self-stopping worker of this client ends its process. Default:
+    /// [`ProcessExit::Standard`].
+    pub process_exit: ProcessExit,
 }
 
 /// Why the database settings are refused. The same settings are refused
@@ -371,6 +375,7 @@ pub struct ClientConfig {
     pub(crate) telemetry: TelemetrySettings,
     pub(crate) codec: AppCodec,
     pub(crate) sends_and_starts: SendsAndStarts,
+    pub(crate) process_exit: ProcessExit,
 }
 
 impl ClientConfig {
@@ -388,6 +393,7 @@ impl ClientConfig {
             telemetry: data.telemetry,
             codec: data.codec,
             sends_and_starts: data.sends_and_starts,
+            process_exit: data.process_exit,
         }
     }
 
@@ -399,6 +405,11 @@ impl ClientConfig {
     /// Whether the creating calls run.
     pub fn sends_and_starts(&self) -> SendsAndStarts {
         self.sends_and_starts
+    }
+
+    /// How a self-stopping worker of this client ends its process.
+    pub fn process_exit(&self) -> &ProcessExit {
+        &self.process_exit
     }
 
     /// Whether the client has a worker, with the manifest of its worker.

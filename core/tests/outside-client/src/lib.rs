@@ -322,6 +322,7 @@ pub fn client_config(
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
+        process_exit: ProcessExit::Standard,
     })
 }
 
