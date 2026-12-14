@@ -2252,7 +2252,7 @@ mod tests {
         let (culprit_id, timeout_only_neighbour, neighbour_retry_id) = (ids[0], ids[1], ids[2]);
         let policy = |code: &str| {
             format!(
-                r#"{{"retry_policy":{{"max_retries":2,"intervals_seconds":[1,2],"backoff_strategy":"fixed","jitter":false,"retry_for":["{code}"]}}}}"#
+                r#"{{"retry_policy":{{"max_retries":2,"intervals_micros":[1000000,2000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["{code}"]}}}}"#
             )
         };
         let occupants = vec![
