@@ -142,9 +142,9 @@ impl ReadWire for FeedMaxLag {
         let micros = u64::try_from(micros)
             .map_err(|_| refused(format!("{micros} microseconds are below zero")))?;
         FeedMaxLag::new(Duration::from_micros(micros)).map_err(|error| match error {
-            FeedMaxLagError::BelowMinimum { .. } | FeedMaxLagError::OverStorageLimit { .. } => {
-                refused(error.to_string())
-            }
+            FeedMaxLagError::BelowMinimum { .. }
+            | FeedMaxLagError::OverStorageLimit { .. }
+            | FeedMaxLagError::NotWholeMicroseconds { .. } => refused(error.to_string()),
         })
     }
 }
