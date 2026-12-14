@@ -86,6 +86,20 @@ impl FirstCall {
     }
 }
 
+/// Whether the answer of a repeated task rerun is the answer of a first call
+/// that had committed. A first copy writes its command row also when it finds
+/// the run of its key, so a repeat that reaches `KeyReplayed` proves that the
+/// first call did not commit; only a repeat that finds the stored command
+/// answers `AlreadyApplied`. Pure.
+fn task_rerun_was_committed_before(answer: &TaskRerunAnswer) -> bool {
+    match answer {
+        TaskRerunAnswer::AlreadyApplied { .. } => true,
+        TaskRerunAnswer::KeyReplayed { .. }
+        | TaskRerunAnswer::Enqueued { .. }
+        | TaskRerunAnswer::Refused(_) => false,
+    }
+}
+
 /// A call that a repeat runs again as the repeat copy.
 trait Repeatable: CoreOperation + Sized {
     /// Runs the call as a repeat from `origin`. Answers the stored first
@@ -142,12 +156,7 @@ repeatable_by_answer! {
     // A first copy writes its command row also when it finds the run of its
     // key, so a repeat that reaches `KeyReplayed` proves that the first call
     // did not commit.
-    RerunTaskRun => |answer| FirstCall::of_committed(match answer {
-        TaskRerunAnswer::AlreadyApplied { .. } => true,
-        TaskRerunAnswer::KeyReplayed { .. }
-        | TaskRerunAnswer::Enqueued { .. }
-        | TaskRerunAnswer::Refused(_) => false,
-    }),
+    RerunTaskRun => |answer| FirstCall::of_committed(task_rerun_was_committed_before(answer)),
     CancelTaskRun => |answer| FirstCall::of_effect(answer.effect),
     CancelWorkflowRun => |answer| FirstCall::of_effect(answer.effect),
     PauseWorkflowRun => |answer| FirstCall::of_effect(answer.effect),
@@ -554,3 +563,47 @@ pub(super) const REPEAT_REFUSALS: &[RefusalCode] = crate::refusal_set![
     DEPLOY_CODES,
     TRANSIENT_CODES,
 ];
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::broker::enqueue_task::{ReplayedRunEnd, SendLimitDisposition};
+
+    #[test]
+    fn a_repeat_that_reaches_the_key_replay_of_a_task_rerun_proves_the_first_call_did_not_commit() {
+        let id = Uuid::from_u128(1);
+        assert!(task_rerun_was_committed_before(
+            &TaskRerunAnswer::AlreadyApplied {
+                command_id: id,
+                new_task_run_id: id,
+                source_task_run_id: id,
+                rerun_root_task_run_id: id,
+                replayed: false,
+            }
+        ));
+        assert!(!task_rerun_was_committed_before(
+            &TaskRerunAnswer::KeyReplayed {
+                command_id: id,
+                existing_task_run_id: id,
+                source_task_run_id: id,
+                rerun_root_task_run_id: id,
+                end_kind: ReplayedRunEnd::NotEnded,
+                kept_until: None,
+            }
+        ));
+        assert!(!task_rerun_was_committed_before(
+            &TaskRerunAnswer::Enqueued {
+                command_id: id,
+                new_task_run_id: id,
+                source_task_run_id: id,
+                rerun_root_task_run_id: id,
+                due_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                deadline: None,
+                route_id: 1,
+                limit: SendLimitDisposition::Unlimited,
+            }
+        ));
+    }
+}

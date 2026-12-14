@@ -190,3 +190,39 @@ fn answer_was_committed_before(answer: &WorkflowRerunAnswer) -> bool {
         WorkflowRerunAnswer::Started { .. } | WorkflowRerunAnswer::KeyReplayed { .. } => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::broker::enqueue_task::ReplayedRunEnd;
+    use crate::workflow_engine::start_statement::StartLimitDisposition;
+
+    #[test]
+    fn a_repeat_that_reaches_the_key_replay_of_a_workflow_rerun_proves_the_first_call_did_not_commit(
+    ) {
+        let run = Uuid::from_u128(1);
+        assert!(answer_was_committed_before(
+            &WorkflowRerunAnswer::AlreadyApplied {
+                workflow_run_id: run,
+                replayed: true,
+            }
+        ));
+        assert!(!answer_was_committed_before(
+            &WorkflowRerunAnswer::KeyReplayed {
+                workflow_run_id: run,
+                end_kind: ReplayedRunEnd::NotEnded,
+                kept_until: None,
+            }
+        ));
+        assert!(!answer_was_committed_before(
+            &WorkflowRerunAnswer::Started {
+                workflow_run_id: run,
+                rerun_root_workflow_run_id: run,
+                due_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                limit: StartLimitDisposition::Unlimited,
+            }
+        ));
+    }
+}
