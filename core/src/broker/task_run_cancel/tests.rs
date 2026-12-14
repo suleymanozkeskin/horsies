@@ -537,6 +537,37 @@ async fn a_refused_or_repeated_cancel_owes_no_notice() {
     );
 }
 
+async fn assert_cancelled_without_begin(fx: &TaskSendFixture, task_id: Uuid, round: usize) {
+    let live: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count live entries");
+    assert_eq!(live, 0, "round {round}: no live entry remains after cancel");
+    let end_outcome: i16 = sql::query_scalar(
+        "SELECT outcome FROM horsies.horsies_task_run_ends \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+    )
+    .bind(task_id)
+    .bind(fx.period_14d_class)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("end row exists");
+    assert_eq!(end_outcome, RunEndKind::Cancelled.to_db_code());
+    let superseded: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+    )
+    .bind(task_id)
+    .bind(fx.period_14d_class)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count superseded attempts");
+    assert_eq!(superseded, 0, "round {round}: no attempt began");
+}
+
 #[tokio::test]
 async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
     use crate::broker::claims::{
@@ -570,12 +601,10 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
             lease: std::time::Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         };
-
         let (cancelled, claimed) = tokio::join!(
             cancel_task_run(&fx.core, StatementLog::Off, &cancel_req, None),
             claim_attempts(&fx.core, StatementLog::Off, &claim_req),
         );
-
         let cancelled = cancelled.expect("cancel succeeds without deadlock");
         let claimed = claimed.expect("claim succeeds without deadlock");
         assert!(
@@ -593,33 +622,6 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
             claimed_ids.is_empty() || claimed_ids == [task_id],
             "round {round}: {claimed_ids:?}"
         );
-        let live: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
-        )
-        .bind(task_id)
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count live entries");
-        assert_eq!(live, 0, "round {round}: no live entry remains after cancel");
-        let end_outcome: i16 = sql::query_scalar(
-            "SELECT outcome FROM horsies.horsies_task_run_ends \
-             WHERE task_run_id = $1 AND retention_class_id = $2",
-        )
-        .bind(task_id)
-        .bind(fx.period_14d_class)
-        .fetch_one(&fx.pool)
-        .await
-        .expect("end row exists");
-        assert_eq!(end_outcome, RunEndKind::Cancelled.to_db_code());
-        let superseded: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
-             WHERE task_run_id = $1 AND retention_class_id = $2",
-        )
-        .bind(task_id)
-        .bind(fx.period_14d_class)
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count superseded attempts");
-        assert_eq!(superseded, 0, "round {round}: no attempt began");
+        assert_cancelled_without_begin(&fx, task_id, round).await;
     }
 }
