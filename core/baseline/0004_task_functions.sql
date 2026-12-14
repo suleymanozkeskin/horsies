@@ -867,6 +867,7 @@ DECLARE
     v_key_update_outcomes smallint[] := '{}';
     v_key_update_ats timestamptz[] := '{}';
     v_stripe record;
+    v_permit_route_id integer;
 
     -- Output arrays indexed 1..v_n matching input ordinal order.
     v_out_statuses text[];
@@ -1467,6 +1468,15 @@ BEGIN
                 SET free = free + v_stripe.delta
                 WHERE pool_id = v_stripe.pool_id
                   AND stripe = v_stripe.stripe;
+            END LOOP;
+
+            FOR v_permit_route_id IN
+                SELECT DISTINCT u.route_id
+                FROM unnest(v_del_routes, v_del_qstripes, v_del_cstripes) AS u(route_id, qstripe, cstripe)
+                WHERE u.qstripe IS NOT NULL OR u.cstripe IS NOT NULL
+                ORDER BY u.route_id
+            LOOP
+                PERFORM horsies_owe_notice('horsies_route_' || v_permit_route_id, v_permit_route_id::text);
             END LOOP;
         END IF;
 
