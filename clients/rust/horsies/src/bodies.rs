@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use horsies_core::catalog::BuiltInCode as CoreBuiltInCode;
 use horsies_core::host::{
-    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, ResultBlocks, TaskError, TaskMetadata,
+    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, ResultBlocks, TaskError,
+    TaskMetadata,
 };
 
 use crate::context::Attempt;
@@ -26,8 +27,14 @@ pub(crate) fn task_error_of<E: HorsiesError>(error: &E) -> TaskError {
             )
         }
     };
-    match error.encode_error().map(|text| horsies_core::values::JsonText::parse(&text)) {
-        Ok(Ok(data)) => TaskError { data: Some(data), ..stored },
+    match error
+        .encode_error()
+        .map(|text| horsies_core::values::JsonText::parse(&text))
+    {
+        Ok(Ok(data)) => TaskError {
+            data: Some(data),
+            ..stored
+        },
         Ok(Err(refused)) => TaskError::from_built_in_code(
             CoreBuiltInCode::ReturnTypeMismatch,
             format!("the data of the declared error {code} is not strict JSON: {refused}"),
@@ -101,12 +108,18 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
 
 /// The registered body of the async task `D`.
 pub(crate) fn async_task_body<D: Task>() -> RegisteredTask {
-    RegisteredTask::Async { task: Arc::new(AsyncBodyOf::<D>(PhantomData)), metadata: TaskMetadata::in_module(module_path!()) }
+    RegisteredTask::Async {
+        task: Arc::new(AsyncBodyOf::<D>(PhantomData)),
+        metadata: TaskMetadata::in_module(module_path!()),
+    }
 }
 
 /// The registered body of the blocking task `D`.
 pub(crate) fn blocking_task_body<D: BlockingTask>() -> RegisteredTask {
-    RegisteredTask::Blocking { task: Arc::new(BlockingBodyOf::<D>(PhantomData)), metadata: TaskMetadata::in_module(module_path!()) }
+    RegisteredTask::Blocking {
+        task: Arc::new(BlockingBodyOf::<D>(PhantomData)),
+        metadata: TaskMetadata::in_module(module_path!()),
+    }
 }
 
 /// Items that the code of `#[derive(HorsiesError)]` calls. Not part of the API.

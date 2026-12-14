@@ -45,7 +45,9 @@ pub(crate) struct RunLimitData {
 
 impl std::fmt::Debug for RunLimitData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunLimitData").field("name", &self.name).finish()
+        f.debug_struct("RunLimitData")
+            .field("name", &self.name)
+            .finish()
     }
 }
 
@@ -53,8 +55,16 @@ impl std::fmt::Debug for RunLimitData {
 #[derive(Debug, Clone)]
 pub(crate) enum RetryPolicy {
     NoRetry,
-    Fixed { max_attempts: u32, delay: Duration },
-    Exponential { max_attempts: u32, base: Duration, max_delay: Duration, jitter_pct: u32 },
+    Fixed {
+        max_attempts: u32,
+        delay: Duration,
+    },
+    Exponential {
+        max_attempts: u32,
+        base: Duration,
+        max_delay: Duration,
+        jitter_pct: u32,
+    },
 }
 
 /// The retry rule and the failures that it retries.
@@ -70,7 +80,8 @@ impl RetryData {
     pub(crate) fn max_attempts(&self) -> u32 {
         match &self.policy {
             RetryPolicy::NoRetry => 1,
-            RetryPolicy::Fixed { max_attempts, .. } | RetryPolicy::Exponential { max_attempts, .. } => *max_attempts,
+            RetryPolicy::Fixed { max_attempts, .. }
+            | RetryPolicy::Exponential { max_attempts, .. } => *max_attempts,
         }
     }
 }
@@ -154,7 +165,11 @@ impl Registry {
     }
 
     pub(crate) fn retention_periods(&self) -> RetentionPeriods {
-        let mut days: Vec<u32> = self.tasks.iter().filter_map(|entry| entry.spec.retention.period_days()).collect();
+        let mut days: Vec<u32> = self
+            .tasks
+            .iter()
+            .filter_map(|entry| entry.spec.retention.period_days())
+            .collect();
         days.sort_unstable();
         days.dedup();
         RetentionPeriods(days)
@@ -211,30 +226,50 @@ pub(crate) enum PatternData {
 }
 
 fn time_of_day(hour: u8, minute: u8) -> Result<chrono::NaiveTime, String> {
-    chrono::NaiveTime::from_hms_opt(u32::from(hour), u32::from(minute), 0).ok_or_else(|| format!("the time of day {hour}:{minute} does not exist"))
+    chrono::NaiveTime::from_hms_opt(u32::from(hour), u32::from(minute), 0)
+        .ok_or_else(|| format!("the time of day {hour}:{minute} does not exist"))
 }
 
 impl PatternData {
-    fn document(pattern: Result<horsies_core::definitions::SchedulePattern, String>) -> PatternData {
-        match pattern.and_then(|pattern| serde_json::to_string(&pattern).map_err(|cause| cause.to_string())) {
+    fn document(
+        pattern: Result<horsies_core::definitions::SchedulePattern, String>,
+    ) -> PatternData {
+        match pattern
+            .and_then(|pattern| serde_json::to_string(&pattern).map_err(|cause| cause.to_string()))
+        {
             Ok(text) => PatternData::Document(text),
             Err(reason) => PatternData::Invalid(reason),
         }
     }
 
     pub(crate) fn daily(hour: u8, minute: u8) -> PatternData {
-        PatternData::document(time_of_day(hour, minute).map(|time| horsies_core::definitions::SchedulePattern::Daily(horsies_core::definitions::DailySchedule { time })))
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Daily(
+                horsies_core::definitions::DailySchedule { time },
+            )
+        }))
     }
 
     pub(crate) fn interval(every: Duration) -> PatternData {
-        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Interval(horsies_core::definitions::IntervalSchedule { every })))
+        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Interval(
+            horsies_core::definitions::IntervalSchedule { every },
+        )))
     }
 
     pub(crate) fn hourly(minute: u8, second: u8) -> PatternData {
-        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Hourly(horsies_core::definitions::HourlySchedule { minute: u32::from(minute), second: u32::from(second) })))
+        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Hourly(
+            horsies_core::definitions::HourlySchedule {
+                minute: u32::from(minute),
+                second: u32::from(second),
+            },
+        )))
     }
 
-    pub(crate) fn weekly(days: &[crate::definitions::Weekday], hour: u8, minute: u8) -> PatternData {
+    pub(crate) fn weekly(
+        days: &[crate::definitions::Weekday],
+        hour: u8,
+        minute: u8,
+    ) -> PatternData {
         use crate::definitions::Weekday as V9;
         use horsies_core::definitions::Weekday as Core;
         let weekdays = days
@@ -249,12 +284,21 @@ impl PatternData {
                 V9::Sunday => Core::Sunday,
             })
             .collect();
-        PatternData::document(time_of_day(hour, minute).map(|time| horsies_core::definitions::SchedulePattern::Weekly(horsies_core::definitions::WeeklySchedule { weekdays, time })))
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Weekly(
+                horsies_core::definitions::WeeklySchedule { weekdays, time },
+            )
+        }))
     }
 
     pub(crate) fn monthly(day: u8, hour: u8, minute: u8) -> PatternData {
         PatternData::document(time_of_day(hour, minute).map(|time| {
-            horsies_core::definitions::SchedulePattern::Monthly(horsies_core::definitions::MonthlySchedule { day_of_month: u32::from(day), time })
+            horsies_core::definitions::SchedulePattern::Monthly(
+                horsies_core::definitions::MonthlySchedule {
+                    day_of_month: u32::from(day),
+                    time,
+                },
+            )
         }))
     }
 }

@@ -17,8 +17,8 @@
 #![allow(unused_variables, dead_code)]
 
 mod app;
-mod bodies;
 pub mod blocking;
+mod bodies;
 mod calls;
 mod calls_commands;
 mod calls_ops;
@@ -29,14 +29,14 @@ mod checks;
 mod child;
 mod compile;
 mod config_data;
-mod convert;
 mod context;
+mod convert;
 mod definitions;
 mod link;
 mod mirror;
 mod refusal_map;
-mod repair;
 mod registry;
+mod repair;
 mod results;
 mod runs;
 mod testing;

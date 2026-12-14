@@ -24,8 +24,13 @@ impl Task for SendWelcomeEmail {
         TaskDefinitionSpec::new(execution, Duration::from_secs(30), Retry::none(), retention)
     }
 
-    async fn run(_attempt: Attempt, input: WelcomeEmailInput) -> Result<WelcomeEmailReceipt, Infallible> {
-        let message_id = MAILER.send_welcome(&input.user_name, &input.email_address).await;
+    async fn run(
+        _attempt: Attempt,
+        input: WelcomeEmailInput,
+    ) -> Result<WelcomeEmailReceipt, Infallible> {
+        let message_id = MAILER
+            .send_welcome(&input.user_name, &input.email_address)
+            .await;
         Ok(WelcomeEmailReceipt { message_id })
     }
 }

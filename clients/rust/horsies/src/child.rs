@@ -5,8 +5,9 @@
 //! in a child process it serves the child host and ends the process; in any other process it returns.
 
 use horsies_core::host::{
-    child_mode, run_child_host, AppCode, BodyScope, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup, ChildMode,
-    ChildStartHook, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp, HostCoreWatch,
+    child_mode, run_child_host, AppCode, BodyScope, ChildApp, ChildArgs, ChildHostFacts,
+    ChildLogSetup, ChildMode, ChildStartHook, EndedSpanScope, EventHandlerSet, EventLoopWatch,
+    HandlerChildApp, HostCoreWatch,
 };
 use horsies_core::process_exit::ProcessExit;
 

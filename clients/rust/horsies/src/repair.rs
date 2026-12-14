@@ -8,7 +8,9 @@ use std::sync::Arc;
 use horsies_core::operations::repeat::{FirstCall, RepeatAnswer, RepeatedAnswer};
 
 use crate::results::CallName;
-use crate::runs::{CommandApplied, EndRequestRecorded, MaxOpenChanged, Repaired, VersionMoveRecorded};
+use crate::runs::{
+    CommandApplied, EndRequestRecorded, MaxOpenChanged, Repaired, VersionMoveRecorded,
+};
 
 /// The conversion of the answer of a repeat to the success value `S`.
 pub(crate) struct Repair<S>(Arc<dyn Fn(RepeatedAnswer) -> S + Send + Sync>);
@@ -26,12 +28,18 @@ impl<S> Repair<S> {
 
     /// The repaired value of the answer of a repeat.
     pub(crate) fn repaired(&self, answer: RepeatAnswer) -> Repaired<S> {
-        Repaired { answer: (self.0)(answer.answer), first_call_committed: matches!(answer.first_call, FirstCall::Committed) }
+        Repaired {
+            answer: (self.0)(answer.answer),
+            first_call_committed: matches!(answer.first_call, FirstCall::Committed),
+        }
     }
 }
 
 fn unexpected(call: CallName, answer: &RepeatedAnswer) -> ! {
-    crate::link::defect(format!("{call:?}"), format!("the repeat of the lost call answered another call: {answer:?}"))
+    crate::link::defect(
+        format!("{call:?}"),
+        format!("the repeat of the lost call answered another call: {answer:?}"),
+    )
 }
 
 /// A command that answers `CommandApplied`.
@@ -49,23 +57,28 @@ pub(crate) fn applied(call: CallName) -> Repair<CommandApplied> {
         | RepeatedAnswer::RemoveSchedule(applied)
         | RepeatedAnswer::PauseSchedule(applied)
         | RepeatedAnswer::ResumeSchedule(applied)
-        | RepeatedAnswer::DrainWorker(applied) => CommandApplied { applied_at: applied.applied_at },
+        | RepeatedAnswer::DrainWorker(applied) => CommandApplied {
+            applied_at: applied.applied_at,
+        },
         other => unexpected(call, &other),
     })
 }
 
 pub(crate) fn end_request(call: CallName) -> Repair<EndRequestRecorded> {
     Repair::new(move |answer| match answer {
-        RepeatedAnswer::RequestWorkflowEnd(recorded) => {
-            EndRequestRecorded { window_ends_at: recorded.window_ends_at, earlier_request_kept: recorded.earlier_request_kept }
-        }
+        RepeatedAnswer::RequestWorkflowEnd(recorded) => EndRequestRecorded {
+            window_ends_at: recorded.window_ends_at,
+            earlier_request_kept: recorded.earlier_request_kept,
+        },
         other => unexpected(call, &other),
     })
 }
 
 pub(crate) fn version_move(call: CallName) -> Repair<VersionMoveRecorded> {
     Repair::new(move |answer| match answer {
-        RepeatedAnswer::MoveWorkflowToVersion(recorded) => VersionMoveRecorded { version: recorded.version.get() },
+        RepeatedAnswer::MoveWorkflowToVersion(recorded) => VersionMoveRecorded {
+            version: recorded.version.get(),
+        },
         other => unexpected(call, &other),
     })
 }

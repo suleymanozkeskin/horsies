@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use horsies::{
-    BatchItem, CallName, CancelScope, Client, CommandError, Definitions, Once, QueueStateCode, RunFilter, SendError, Task, TaskRunStateCode,
-    TaskWaitError, TestRuntime,
+    BatchItem, CallName, CancelScope, Client, CommandError, Definitions, Once, QueueStateCode,
+    RunFilter, SendError, Task, TaskRunStateCode, TaskWaitError, TestRuntime,
 };
 use horsies_standard_programs::quick_start::domain::{WelcomeEmailInput, WelcomeEmailReceipt};
 use horsies_standard_programs::quick_start::tasks::{SendWelcomeEmail, EMAILS};
@@ -34,20 +34,32 @@ async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
         }));
     });
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
 }
 
 fn email(name: &str) -> WelcomeEmailInput {
-    WelcomeEmailInput { user_name: name.to_owned(), email_address: format!("{name}@example.com") }
+    WelcomeEmailInput {
+        user_name: name.to_owned(),
+        email_address: format!("{name}@example.com"),
+    }
 }
 
 async fn runtime() -> TestRuntime {
-    let runtime = match TestRuntime::create(Definitions::new().task::<SendWelcomeEmail>(), &database_url()).await {
+    let runtime = match TestRuntime::create(
+        Definitions::new().task::<SendWelcomeEmail>(),
+        &database_url(),
+    )
+    .await
+    {
         Ok(runtime) => runtime,
         Err(refused) => panic!("the test runtime does not start: {refused:?}"),
     };
     runtime.with_body::<SendWelcomeEmail, _, _>(|_attempt, input: WelcomeEmailInput| async move {
-        Ok(WelcomeEmailReceipt { message_id: format!("message-{}", input.user_name) })
+        Ok(WelcomeEmailReceipt {
+            message_id: format!("message-{}", input.user_name),
+        })
     });
     runtime
 }
@@ -68,7 +80,10 @@ async fn a_batch_of_sends_stores_every_item_and_each_run_ends_with_its_receipt()
     let runtime = runtime().await;
     let items = vec![
         BatchItem::new(SendWelcomeEmail::call(email("ada"))),
-        BatchItem::keyed(SendWelcomeEmail::call(email("grace")), Once::forever("grace-welcome")),
+        BatchItem::keyed(
+            SendWelcomeEmail::call(email("grace")),
+            Once::forever("grace-welcome"),
+        ),
         BatchItem::new(SendWelcomeEmail::call(email("edsger"))),
     ];
     let sent = match app(&runtime).send_batch(items).await {
@@ -90,11 +105,23 @@ async fn a_batch_of_sends_stores_every_item_and_each_run_ends_with_its_receipt()
 async fn a_send_with_a_used_key_answers_the_first_run_as_replayed() {
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;
-    let first = match app(&runtime).send_keyed(SendWelcomeEmail::call(email("ada")), Once::forever("ada-welcome")).await {
+    let first = match app(&runtime)
+        .send_keyed(
+            SendWelcomeEmail::call(email("ada")),
+            Once::forever("ada-welcome"),
+        )
+        .await
+    {
         Ok(sent) => sent,
         Err(refused) => panic!("the first send is refused: {refused}"),
     };
-    let second = match app(&runtime).send_keyed(SendWelcomeEmail::call(email("ada")), Once::forever("ada-welcome")).await {
+    let second = match app(&runtime)
+        .send_keyed(
+            SendWelcomeEmail::call(email("ada")),
+            Once::forever("ada-welcome"),
+        )
+        .await
+    {
         Ok(sent) => sent,
         Err(refused) => panic!("the second send is refused: {refused}"),
     };
@@ -109,7 +136,13 @@ async fn a_lost_reply_of_a_send_is_repaired_by_repeat_and_the_run_exists_once() 
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;
     runtime.lose_next_reply(CallName::Send);
-    let lost = match app(&runtime).send_keyed(SendWelcomeEmail::call(email("ada")), Once::forever("ada-welcome")).await {
+    let lost = match app(&runtime)
+        .send_keyed(
+            SendWelcomeEmail::call(email("ada")),
+            Once::forever("ada-welcome"),
+        )
+        .await
+    {
         Err(horsies::KeyedSendError::OutcomeUnknown(lost)) => lost,
         other => panic!("the send does not answer OutcomeUnknown: {other:?}"),
     };
@@ -130,7 +163,10 @@ async fn a_lost_reply_of_a_send_is_repaired_by_repeat_and_the_run_exists_once() 
 async fn a_paused_queue_shows_its_state_and_a_resume_claims_again() {
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;
-    let sent = match app(&runtime).send(SendWelcomeEmail::call(email("ada"))).await {
+    let sent = match app(&runtime)
+        .send(SendWelcomeEmail::call(email("ada")))
+        .await
+    {
         Ok(sent) => sent,
         Err(refused) => panic!("the send is refused: {refused}"),
     };
@@ -141,14 +177,22 @@ async fn a_paused_queue_shows_its_state_and_a_resume_claims_again() {
         }
         Err(refused) => panic!("the queue state is refused: {refused}"),
     }
-    if let Err(refused) = app(&runtime).queues().pause(EMAILS.name(), "a test pauses the queue").await {
+    if let Err(refused) = app(&runtime)
+        .queues()
+        .pause(EMAILS.name(), "a test pauses the queue")
+        .await
+    {
         panic!("the pause is refused: {refused}");
     }
     match app(&runtime).queues().state(EMAILS.name()).await {
         Ok(state) => assert_eq!(state.state, QueueStateCode::Paused),
         Err(refused) => panic!("the queue state is refused: {refused}"),
     }
-    if let Err(refused) = app(&runtime).queues().resume(EMAILS.name(), "a test resumes the queue").await {
+    if let Err(refused) = app(&runtime)
+        .queues()
+        .resume(EMAILS.name(), "a test resumes the queue")
+        .await
+    {
         panic!("the resume is refused: {refused}");
     }
     idle(&runtime).await;
@@ -163,11 +207,21 @@ async fn a_paused_queue_shows_its_state_and_a_resume_claims_again() {
 async fn a_cancelled_waiting_run_is_ended_cancelled_and_a_second_cancel_is_refused_as_ended() {
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;
-    let sent = match app(&runtime).send(SendWelcomeEmail::call(email("ada"))).await {
+    let sent = match app(&runtime)
+        .send(SendWelcomeEmail::call(email("ada")))
+        .await
+    {
         Ok(sent) => sent,
         Err(refused) => panic!("the send is refused: {refused}"),
     };
-    if let Err(refused) = app(&runtime).cancel(&sent.run, CancelScope::OnlyIfNotRunning, "a test cancels the run").await {
+    if let Err(refused) = app(&runtime)
+        .cancel(
+            &sent.run,
+            CancelScope::OnlyIfNotRunning,
+            "a test cancels the run",
+        )
+        .await
+    {
         panic!("the cancel is refused: {refused}");
     }
     match app(&runtime).state(&sent.run).await {
@@ -177,8 +231,17 @@ async fn a_cancelled_waiting_run_is_ended_cancelled_and_a_second_cancel_is_refus
         }
         Err(refused) => panic!("the state read is refused: {refused}"),
     }
-    match app(&runtime).cancel(&sent.run, CancelScope::OnlyIfNotRunning, "a test cancels again").await {
-        Err(CommandError::RunAlreadyEnded(ended)) => assert_eq!(ended.end, horsies::RunEndKind::Cancelled),
+    match app(&runtime)
+        .cancel(
+            &sent.run,
+            CancelScope::OnlyIfNotRunning,
+            "a test cancels again",
+        )
+        .await
+    {
+        Err(CommandError::RunAlreadyEnded(ended)) => {
+            assert_eq!(ended.end, horsies::RunEndKind::Cancelled)
+        }
         other => panic!("the second cancel is not refused as ended: {other:?}"),
     }
     runtime.close().await;
@@ -191,15 +254,28 @@ async fn a_cancelled_waiting_run_is_ended_cancelled_and_a_second_cancel_is_refus
 async fn the_wait_of_a_cancelled_waiting_run_gives_the_operator_cancel() {
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;
-    let sent = match app(&runtime).send(SendWelcomeEmail::call(email("ada"))).await {
+    let sent = match app(&runtime)
+        .send(SendWelcomeEmail::call(email("ada")))
+        .await
+    {
         Ok(sent) => sent,
         Err(refused) => panic!("the send is refused: {refused}"),
     };
-    if let Err(refused) = app(&runtime).cancel(&sent.run, CancelScope::OnlyIfNotRunning, "a test cancels the run").await {
+    if let Err(refused) = app(&runtime)
+        .cancel(
+            &sent.run,
+            CancelScope::OnlyIfNotRunning,
+            "a test cancels the run",
+        )
+        .await
+    {
         panic!("the cancel is refused: {refused}");
     }
     match app(&runtime).wait(&sent.run, WAIT).await {
-        Err(TaskWaitError::Cancelled(cancelled)) => assert_eq!(format!("{:?}", cancelled.cause), "TaskRunCancelledByOperator"),
+        Err(TaskWaitError::Cancelled(cancelled)) => assert_eq!(
+            format!("{:?}", cancelled.cause),
+            "TaskRunCancelledByOperator"
+        ),
         other => panic!("the wait does not give the cancel: {other:?}"),
     }
     runtime.close().await;
@@ -209,7 +285,10 @@ async fn the_wait_of_a_cancelled_waiting_run_gives_the_operator_cancel() {
 async fn the_input_of_a_run_and_the_run_lists_read_what_the_send_stored() {
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;
-    let sent = match app(&runtime).send(SendWelcomeEmail::call(email("ada"))).await {
+    let sent = match app(&runtime)
+        .send(SendWelcomeEmail::call(email("ada")))
+        .await
+    {
         Ok(sent) => sent,
         Err(refused) => panic!("the send is refused: {refused}"),
     };
@@ -221,7 +300,11 @@ async fn the_input_of_a_run_and_the_run_lists_read_what_the_send_stored() {
         Ok(state) => assert_eq!(state.state, TaskRunStateCode::Waiting),
         Err(refused) => panic!("the state read is refused: {refused}"),
     }
-    let page = match app(&runtime).ops().list_runs(RunFilter::task_runs(), horsies::PageRequest::first(10)).await {
+    let page = match app(&runtime)
+        .ops()
+        .list_runs(RunFilter::task_runs(), horsies::PageRequest::first(10))
+        .await
+    {
         Ok(page) => page,
         Err(refused) => panic!("the run list is refused: {refused}"),
     };
@@ -238,7 +321,10 @@ async fn the_input_of_a_run_and_the_run_lists_read_what_the_send_stored() {
 async fn a_send_with_an_unreadable_priority_is_refused_as_an_invalid_call() {
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;
-    match app(&runtime).send(SendWelcomeEmail::call(email("ada")).priority(0)).await {
+    match app(&runtime)
+        .send(SendWelcomeEmail::call(email("ada")).priority(0))
+        .await
+    {
         Err(SendError::InvalidCall(invalid)) => assert_eq!(invalid.field, "priority"),
         other => panic!("the send is not refused as an invalid call: {other:?}"),
     }

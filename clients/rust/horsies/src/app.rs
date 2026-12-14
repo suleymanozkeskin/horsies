@@ -15,8 +15,8 @@ use chrono_tz::Tz;
 
 use crate::context::{NodeOutcome, RecordedReadRefusal, RunEnd, SignaledOrStarted, StepError};
 use crate::definitions::{
-    Cap, DefinitionRef, Definitions, HorsiesError, Once, PublishedValue, Retention, SchedulePattern, ScheduleTarget,
-    SignalCall, TaskCall, Value, WorkflowCall,
+    Cap, DefinitionRef, Definitions, HorsiesError, Once, PublishedValue, Retention,
+    SchedulePattern, ScheduleTarget, SignalCall, TaskCall, Value, WorkflowCall,
 };
 use crate::results::*;
 use crate::runs::*;
@@ -41,8 +41,15 @@ pub enum ReadRefusal {
     TransientError(TransientError),
 }
 
-refusal_enum!(ReadRefusal { RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(ReadRefusal {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of a send or a start with no key (`send`, `start`). `S` is the success value.
 #[derive(Debug, Clone)]
@@ -55,7 +62,6 @@ pub enum SendError<S> {
 }
 
 refusal_enum!(SendError<S> { RunLimitFull, OutcomeUnknown, InvalidCall, DeployError, TransientError });
-
 
 /// The refusals of a send or a start with an idempotency key (`send_keyed`, `start_keyed`).
 #[derive(Debug, Clone)]
@@ -70,7 +76,6 @@ pub enum KeyedSendError<S> {
 
 refusal_enum!(KeyedSendError<S> { KeyConflict, RunLimitFull, OutcomeUnknown, InvalidCall, DeployError, TransientError });
 
-
 /// The refusals of `send_batch` and `start_batch`: every item is stored, or none is.
 #[derive(Debug, Clone)]
 pub enum BatchError<S> {
@@ -83,7 +88,6 @@ pub enum BatchError<S> {
 }
 
 refusal_enum!(BatchError<S> { BatchItemRefused, BatchItemRunLimitFull, OutcomeUnknown, InvalidCall, DeployError, TransientError });
-
 
 /// What `repeat` can meet when it applies a lost request now.
 #[derive(Debug, Clone)]
@@ -124,15 +128,40 @@ pub enum RepeatRefusal {
 }
 
 refusal_enum!(RepeatRefusal {
-    KeyConflict, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, BatchItemRefused, BatchItemRunLimitFull,
-    SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded,
-    RunAlreadyEnded, CommandOnOwnRun, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, CommandNotAllowedInState,
-    NotQuarantined, QuarantineNotCurrent, GraphRunRefusesEndRequest, VersionMoveOfGraphRun, VersionMoveChangesRunLimit,
-    VersionMoveDropsBufferedSignal, ScheduleNameTaken, ScheduleOwnedByCode, ScheduleWasRemoved,
-    FireTimeTakenByAnotherRun, IdRangeClosed, WorkerNotFound, WorkerAlreadyDeclaredDead, RerunRefusedSourceCompleted,
-    RerunRefusedSourceNotEnded, RerunSourceIsChild, Refused
+    KeyConflict,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    SignalRefusedWorkflowRunEnding,
+    SignalRefusedWorkflowRunEnded,
+    RunAlreadyEnded,
+    CommandOnOwnRun,
+    CancelRefusedTaskRunning,
+    TaskRunIsStepOfWorkflowRun,
+    CommandNotAllowedInState,
+    NotQuarantined,
+    QuarantineNotCurrent,
+    GraphRunRefusesEndRequest,
+    VersionMoveOfGraphRun,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal,
+    ScheduleNameTaken,
+    ScheduleOwnedByCode,
+    ScheduleWasRemoved,
+    FireTimeTakenByAnotherRun,
+    IdRangeClosed,
+    WorkerNotFound,
+    WorkerAlreadyDeclaredDead,
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    Refused
 });
-
 
 /// The refusals of `repeat`. `Refused` holds a refusal that applying the request now met.
 #[derive(Debug, Clone)]
@@ -146,7 +175,6 @@ pub enum RepeatError<S> {
 }
 
 refusal_enum!(RepeatError<S> { Refused, RepeatRefusedFirstCallNotCommitted, OutcomeUnknowable, OutcomeUnknown, DeployError, TransientError });
-
 
 /// The refusals of a signal (`S`: the `SignalSent`).
 #[derive(Debug, Clone)]
@@ -171,7 +199,6 @@ refusal_enum!(SignalError<S> {
     OutcomeUnknown, InvalidCall, DeployError, TransientError
 });
 
-
 /// The refusals of `signal_or_start` on `Client` and `NoWaitApp`.
 #[derive(Debug, Clone)]
 pub enum SignalOrStartError<S> {
@@ -194,7 +221,6 @@ refusal_enum!(SignalOrStartError<S> {
     OutcomeUnknown, InvalidCall, DeployError, TransientError
 });
 
-
 /// The refusals of an unkeyed rerun of a task run.
 #[derive(Debug, Clone)]
 pub enum TaskRerunError<S> {
@@ -206,7 +232,6 @@ pub enum TaskRerunError<S> {
 }
 
 refusal_enum!(TaskRerunError<S> { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunLimitFull, OutcomeUnknown, Refused });
-
 
 /// The refusals of a keyed rerun of a task run (`rerun_keyed`).
 #[derive(Debug, Clone)]
@@ -221,7 +246,6 @@ pub enum KeyedTaskRerunError<S> {
 
 refusal_enum!(KeyedTaskRerunError<S> { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, KeyConflict, RunLimitFull, OutcomeUnknown, Refused });
 
-
 /// The refusals of an unkeyed rerun of a workflow run.
 #[derive(Debug, Clone)]
 pub enum WorkflowRerunError<S> {
@@ -234,7 +258,6 @@ pub enum WorkflowRerunError<S> {
 }
 
 refusal_enum!(WorkflowRerunError<S> { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunLimitFull, OutcomeUnknown, Refused });
-
 
 /// The refusals of a keyed rerun of a workflow run (`rerun_keyed`).
 #[derive(Debug, Clone)]
@@ -249,7 +272,6 @@ pub enum KeyedWorkflowRerunError<S> {
 }
 
 refusal_enum!(KeyedWorkflowRerunError<S> { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, KeyConflict, RunLimitFull, OutcomeUnknown, Refused });
-
 
 /// Apply-time domain and validation refusals for a deferred call read through `call_answer`.
 #[derive(Debug, Clone)]
@@ -278,13 +300,28 @@ pub enum CallApplyRefusal {
 }
 
 refusal_enum!(CallApplyRefusal {
-    KeyConflict, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition,
-    SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded, SignalBufferFull, SignalDedupKeyConflict,
-    KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, BatchItemRefused, BatchItemRunLimitFull,
-    RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, IdRangeClosed, InvalidCall,
-    RunNotFoundMayStillCommit, ValueErased
+    KeyConflict,
+    RunLimitFull,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunOfAnotherDefinition,
+    SignalRefusedWorkflowRunEnding,
+    SignalRefusedWorkflowRunEnded,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    IdRangeClosed,
+    InvalidCall,
+    RunNotFoundMayStillCommit,
+    ValueErased
 });
-
 
 /// The refusals of `call_answer`. The states of the call are answers ([`CallAnswer`]).
 #[derive(Debug, Clone)]
@@ -296,8 +333,13 @@ pub enum CallAnswerError {
     TransientError(TransientError),
 }
 
-refusal_enum!(CallAnswerError { Refused, ApplyRefused, OutcomeUnknowable, DeployError, TransientError });
-
+refusal_enum!(CallAnswerError {
+    Refused,
+    ApplyRefused,
+    OutcomeUnknowable,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of a read of a stored value (an input, a published value).
 #[derive(Debug, Clone)]
@@ -308,7 +350,6 @@ pub enum ValueReadError<R = ReadRefusal> {
 
 refusal_enum!(ValueReadError<R: Refusal> { ValueErased, Refused });
 
-
 /// The refusals of `steps` (listing all steps of a workflow run).
 #[derive(Debug, Clone)]
 pub enum StepsReadError {
@@ -316,8 +357,10 @@ pub enum StepsReadError {
     Refused(ReadRefusal),
 }
 
-refusal_enum!(StepsReadError { GraphNotBuiltYet, Refused });
-
+refusal_enum!(StepsReadError {
+    GraphNotBuiltYet,
+    Refused
+});
 
 /// The refusals of `step` (`R = ValueReadError`: a step value can be erased) and of `step_end_hooks`
 /// (`R = ReadRefusal`: it reads no value).
@@ -331,7 +374,6 @@ pub enum StepReadError<R = ValueReadError> {
 
 refusal_enum!(StepReadError<R: Refusal> { StepNotInGraph, StepNotRecordedYet, GraphNotBuiltYet, Refused });
 
-
 /// The refusals of `wait_reply`.
 #[derive(Debug, Clone)]
 pub enum ReplyWaitRefusal {
@@ -341,8 +383,12 @@ pub enum ReplyWaitRefusal {
     TransientError(TransientError),
 }
 
-refusal_enum!(ReplyWaitRefusal { RunDroppedByRetention, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(ReplyWaitRefusal {
+    RunDroppedByRetention,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The command refusals of a task run cancel.
 #[derive(Debug, Clone)]
@@ -351,8 +397,10 @@ pub enum TaskCancelRefusal {
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
 }
 
-refusal_enum!(TaskCancelRefusal { CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun });
-
+refusal_enum!(TaskCancelRefusal {
+    CancelRefusedTaskRunning,
+    TaskRunIsStepOfWorkflowRun
+});
 
 /// The command refusals of `unblock`.
 #[derive(Debug, Clone)]
@@ -362,8 +410,11 @@ pub enum UnblockRefusal {
     QuarantineNotCurrent(QuarantineNotCurrent),
 }
 
-refusal_enum!(UnblockRefusal { CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent });
-
+refusal_enum!(UnblockRefusal {
+    CommandNotAllowedInState,
+    NotQuarantined,
+    QuarantineNotCurrent
+});
 
 /// The command refusals of `request_end`.
 #[derive(Debug, Clone)]
@@ -372,8 +423,10 @@ pub enum RequestEndRefusal {
     GraphRunRefusesEndRequest(GraphRunRefusesEndRequest),
 }
 
-refusal_enum!(RequestEndRefusal { CommandNotAllowedInState, GraphRunRefusesEndRequest });
-
+refusal_enum!(RequestEndRefusal {
+    CommandNotAllowedInState,
+    GraphRunRefusesEndRequest
+});
 
 /// The command refusals of `move_to_version`.
 #[derive(Debug, Clone)]
@@ -384,8 +437,12 @@ pub enum VersionMoveRefusal {
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
 }
 
-refusal_enum!(VersionMoveRefusal { CommandNotAllowedInState, VersionMoveOfGraphRun, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal });
-
+refusal_enum!(VersionMoveRefusal {
+    CommandNotAllowedInState,
+    VersionMoveOfGraphRun,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal
+});
 
 /// The refusals of a run command of the client: the run ended, the command's own refusal `R`, a lost reply, or a read refusal.
 #[derive(Debug, Clone)]
@@ -397,7 +454,6 @@ pub enum CommandError<A, R> {
 }
 
 refusal_enum!(CommandError<A, R: Refusal> { RunAlreadyEnded, Command, OutcomeUnknown, Refused });
-
 
 /// The refusals of a run command of a task body's no-wait app (also `CommandOnOwnRun`).
 #[derive(Debug, Clone)]
@@ -411,7 +467,6 @@ pub enum NoWaitCommandError<A, R> {
 
 refusal_enum!(NoWaitCommandError<A, R: Refusal> { RunAlreadyEnded, Command, CommandOnOwnRun, OutcomeUnknown, Refused });
 
-
 /// The refusals of a recorded run command of a durable function (recorded, so no lost reply).
 #[derive(Debug, Clone)]
 pub enum RecordedCommandError<R> {
@@ -422,7 +477,6 @@ pub enum RecordedCommandError<R> {
 }
 
 refusal_enum!(RecordedCommandError<R: Refusal> { RunAlreadyEnded, Command, CommandOnOwnRun, Refused });
-
 
 /// The refusals of a call in a caller's transaction.
 /// `TransientError` (retry `Later`): the lazy connect, or a short read on the client's own pool, failed before the
@@ -436,8 +490,12 @@ pub enum TransactionCallError {
     TransientError(TransientError),
 }
 
-refusal_enum!(TransactionCallError { CallerTransactionFailed, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(TransactionCallError {
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of a task run rerun in a caller's transaction.
 #[derive(Debug, Clone)]
@@ -454,8 +512,18 @@ pub enum TaskTransactionRerunError {
     TransientError(TransientError),
 }
 
-refusal_enum!(TaskTransactionRerunError { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(TaskTransactionRerunError {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of a workflow run rerun in a caller's transaction.
 #[derive(Debug, Clone)]
@@ -473,8 +541,19 @@ pub enum WorkflowTransactionRerunError {
     TransientError(TransientError),
 }
 
-refusal_enum!(WorkflowTransactionRerunError { RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition, CallerTransactionFailed, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(WorkflowTransactionRerunError {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of a batch in a caller's transaction (run-limit checks happen at arrival/apply, never inline).
 #[derive(Debug, Clone)]
@@ -486,8 +565,13 @@ pub enum TransactionBatchError {
     TransientError(TransientError),
 }
 
-refusal_enum!(TransactionBatchError { BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(TransactionBatchError {
+    BatchItemRefused,
+    CallerTransactionFailed,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of `schedules().create`.
 #[derive(Debug, Clone)]
@@ -499,8 +583,13 @@ pub enum ScheduleCreateError {
     TransientError(TransientError),
 }
 
-refusal_enum!(ScheduleCreateError { ScheduleNameTaken, OutcomeUnknown, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(ScheduleCreateError {
+    ScheduleNameTaken,
+    OutcomeUnknown,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of `schedules().change` and `remove`.
 #[derive(Debug, Clone)]
@@ -513,8 +602,14 @@ pub enum ScheduleChangeError {
     TransientError(TransientError),
 }
 
-refusal_enum!(ScheduleChangeError { ScheduleOwnedByCode, ScheduleWasRemoved, OutcomeUnknown, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(ScheduleChangeError {
+    ScheduleOwnedByCode,
+    ScheduleWasRemoved,
+    OutcomeUnknown,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of `schedules().pause` and `resume`.
 #[derive(Debug, Clone)]
@@ -526,8 +621,13 @@ pub enum SchedulePauseError {
     TransientError(TransientError),
 }
 
-refusal_enum!(SchedulePauseError { ScheduleWasRemoved, OutcomeUnknown, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(SchedulePauseError {
+    ScheduleWasRemoved,
+    OutcomeUnknown,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of `schedules().fire`.
 #[derive(Debug, Clone)]
@@ -542,8 +642,16 @@ pub enum ScheduleFireError {
     TransientError(TransientError),
 }
 
-refusal_enum!(ScheduleFireError { FireTimeTakenByAnotherRun, RunLimitFull, IdRangeClosed, ScheduleWasRemoved, OutcomeUnknown, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(ScheduleFireError {
+    FireTimeTakenByAnotherRun,
+    RunLimitFull,
+    IdRangeClosed,
+    ScheduleWasRemoved,
+    OutcomeUnknown,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of `schedules().state` and `fires`.
 #[derive(Debug, Clone)]
@@ -554,8 +662,12 @@ pub enum ScheduleReadError {
     TransientError(TransientError),
 }
 
-refusal_enum!(ScheduleReadError { ScheduleWasRemoved, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(ScheduleReadError {
+    ScheduleWasRemoved,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of a command whose only refusals are a lost reply and the three kinds (queue pause and resume, `set_max_open`).
 #[derive(Debug, Clone)]
@@ -568,7 +680,6 @@ pub enum OperatorCommandError<S> {
 
 refusal_enum!(OperatorCommandError<S> { OutcomeUnknown, InvalidCall, DeployError, TransientError });
 
-
 /// The refusals of a feed reader registration (a lost reply is repaired by the same call).
 #[derive(Debug, Clone)]
 pub enum FeedError {
@@ -578,8 +689,12 @@ pub enum FeedError {
     TransientError(TransientError),
 }
 
-refusal_enum!(FeedError { OutcomeUnknownCallAgain, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(FeedError {
+    OutcomeUnknownCallAgain,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of a feed read.
 #[derive(Debug, Clone)]
@@ -593,8 +708,15 @@ pub enum FeedReadError {
     TransientError(TransientError),
 }
 
-refusal_enum!(FeedReadError { FeedGap, FeedReaderNotRegistered, FeedPositionAheadOfReader, OutcomeUnknownCallAgain, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(FeedReadError {
+    FeedGap,
+    FeedReaderNotRegistered,
+    FeedPositionAheadOfReader,
+    OutcomeUnknownCallAgain,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// The refusals of `ops().drain_worker`.
 #[derive(Debug, Clone)]
@@ -607,8 +729,14 @@ pub enum DrainError {
     TransientError(TransientError),
 }
 
-refusal_enum!(DrainError { WorkerNotFound, WorkerAlreadyDeclaredDead, OutcomeUnknown, InvalidCall, DeployError, TransientError });
-
+refusal_enum!(DrainError {
+    WorkerNotFound,
+    WorkerAlreadyDeclaredDead,
+    OutcomeUnknown,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// A refusal of one of the three infrastructure kinds only.
 #[derive(Debug, Clone)]
@@ -618,8 +746,11 @@ pub enum InfrastructureRefusal {
     TransientError(TransientError),
 }
 
-refusal_enum!(InfrastructureRefusal { InvalidCall, DeployError, TransientError });
-
+refusal_enum!(InfrastructureRefusal {
+    InvalidCall,
+    DeployError,
+    TransientError
+});
 
 /// A refusal of the deployment or the database (calls with no validated input).
 #[derive(Debug, Clone)]
@@ -628,8 +759,10 @@ pub enum ServiceRefusal {
     TransientError(TransientError),
 }
 
-refusal_enum!(ServiceRefusal { DeployError, TransientError });
-
+refusal_enum!(ServiceRefusal {
+    DeployError,
+    TransientError
+});
 
 /// How a wait of a task run did not give its value: a run end, the bound, an erased value, or a refusal.
 #[derive(Debug, Clone)]
@@ -718,22 +851,41 @@ pub trait RunRef: sealed::Sealed {
     type TransactionRerunError: Refusal;
     /// `Client::wait` for this kind of run.
     #[doc(hidden)]
-    fn wait_run<'a>(&'a self, client: &'a Client, max_wait: Duration) -> BoxedCall<'a, Result<Self::Value, Self::WaitError>>;
+    fn wait_run<'a>(
+        &'a self,
+        client: &'a Client,
+        max_wait: Duration,
+    ) -> BoxedCall<'a, Result<Self::Value, Self::WaitError>>;
     /// `Client::state` for this kind of run.
     #[doc(hidden)]
-    fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<Self::State, ReadRefusal>>;
+    fn state_of_run<'a>(
+        &'a self,
+        client: &'a Client,
+    ) -> BoxedCall<'a, Result<Self::State, ReadRefusal>>;
     /// `Client::input` for this kind of run.
     #[doc(hidden)]
-    fn input_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<Self::Input, ValueReadError>>;
+    fn input_of_run<'a>(
+        &'a self,
+        client: &'a Client,
+    ) -> BoxedCall<'a, Result<Self::Input, ValueReadError>>;
     /// `Client::published` for this kind of run.
     #[doc(hidden)]
-    fn published_of_run<'a, V: Value>(&'a self, client: &'a Client, value: PublishedValue<V>) -> BoxedCall<'a, Result<Option<V>, ValueReadError>>;
+    fn published_of_run<'a, V: Value>(
+        &'a self,
+        client: &'a Client,
+        value: PublishedValue<V>,
+    ) -> BoxedCall<'a, Result<Option<V>, ValueReadError>>;
     /// The id of the run, of either kind.
     #[doc(hidden)]
     fn run_id(&self) -> RunId;
     /// `Client::cancel` for this kind of run.
     #[doc(hidden)]
-    fn cancel_run<'a>(&'a self, client: &'a Client, how: Self::CancelHow, reason: &'a str) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, Self::CancelRefusal>>>;
+    fn cancel_run<'a>(
+        &'a self,
+        client: &'a Client,
+        how: Self::CancelHow,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, Self::CancelRefusal>>>;
 }
 
 /// A call of a client that has not run yet.
@@ -757,21 +909,42 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     type KeyedRerunError = KeyedTaskRerunError<Sent<TaskRunRef<In, T, E>>>;
     type TransactionRerun = Sent<TaskRunRef<In, T, E>>;
     type TransactionRerunError = TaskTransactionRerunError;
-    fn wait_run<'a>(&'a self, client: &'a Client, max_wait: Duration) -> BoxedCall<'a, Result<T, TaskWaitError<E>>> {
+    fn wait_run<'a>(
+        &'a self,
+        client: &'a Client,
+        max_wait: Duration,
+    ) -> BoxedCall<'a, Result<T, TaskWaitError<E>>> {
         Box::pin(crate::calls::wait_task(client, self, max_wait))
     }
-    fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<TaskRunState, ReadRefusal>> {
+    fn state_of_run<'a>(
+        &'a self,
+        client: &'a Client,
+    ) -> BoxedCall<'a, Result<TaskRunState, ReadRefusal>> {
         Box::pin(crate::calls::state_task(client, self))
     }
     fn input_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<In, ValueReadError>> {
         Box::pin(crate::calls_reads::input_task(client, self))
     }
-    fn published_of_run<'a, V: Value>(&'a self, client: &'a Client, value: PublishedValue<V>) -> BoxedCall<'a, Result<Option<V>, ValueReadError>> {
+    fn published_of_run<'a, V: Value>(
+        &'a self,
+        client: &'a Client,
+        value: PublishedValue<V>,
+    ) -> BoxedCall<'a, Result<Option<V>, ValueReadError>> {
         Box::pin(crate::calls_reads::published_task(client, self, value))
     }
-    fn run_id(&self) -> RunId { RunId::Task(self.id().clone()) }
-    fn cancel_run<'a>(&'a self, client: &'a Client, how: CancelScope, reason: &'a str) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, TaskCancelRefusal>>> {
-        Box::pin(crate::calls_commands::cancel_task(client, self, how, reason))
+    fn run_id(&self) -> RunId {
+        RunId::Task(self.id().clone())
+    }
+    fn cancel_run<'a>(
+        &'a self,
+        client: &'a Client,
+        how: CancelScope,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, TaskCancelRefusal>>>
+    {
+        Box::pin(crate::calls_commands::cancel_task(
+            client, self, how, reason,
+        ))
     }
 }
 
@@ -792,21 +965,42 @@ impl<In, T, E> RunRef for WorkflowRunRef<In, T, E> {
     type KeyedRerunError = KeyedWorkflowRerunError<Started<WorkflowRunRef<In, T, E>>>;
     type TransactionRerun = Started<WorkflowRunRef<In, T, E>>;
     type TransactionRerunError = WorkflowTransactionRerunError;
-    fn wait_run<'a>(&'a self, client: &'a Client, max_wait: Duration) -> BoxedCall<'a, Result<T, WorkflowWaitError<E>>> {
+    fn wait_run<'a>(
+        &'a self,
+        client: &'a Client,
+        max_wait: Duration,
+    ) -> BoxedCall<'a, Result<T, WorkflowWaitError<E>>> {
         Box::pin(crate::calls_workflow::wait_workflow(client, self, max_wait))
     }
-    fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<WorkflowRunState, ReadRefusal>> {
+    fn state_of_run<'a>(
+        &'a self,
+        client: &'a Client,
+    ) -> BoxedCall<'a, Result<WorkflowRunState, ReadRefusal>> {
         Box::pin(crate::calls_workflow::state_workflow(client, self))
     }
     fn input_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<In, ValueReadError>> {
         Box::pin(crate::calls_reads::input_workflow(client, self))
     }
-    fn published_of_run<'a, V: Value>(&'a self, client: &'a Client, value: PublishedValue<V>) -> BoxedCall<'a, Result<Option<V>, ValueReadError>> {
+    fn published_of_run<'a, V: Value>(
+        &'a self,
+        client: &'a Client,
+        value: PublishedValue<V>,
+    ) -> BoxedCall<'a, Result<Option<V>, ValueReadError>> {
         Box::pin(crate::calls_reads::published_workflow(client, self, value))
     }
-    fn run_id(&self) -> RunId { RunId::Workflow(self.id().clone()) }
-    fn cancel_run<'a>(&'a self, client: &'a Client, how: RunningSteps, reason: &'a str) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>>> {
-        Box::pin(crate::calls_commands::cancel_workflow(client, self, how, reason))
+    fn run_id(&self) -> RunId {
+        RunId::Workflow(self.id().clone())
+    }
+    fn cancel_run<'a>(
+        &'a self,
+        client: &'a Client,
+        how: RunningSteps,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>>>
+    {
+        Box::pin(crate::calls_commands::cancel_workflow(
+            client, self, how, reason,
+        ))
     }
 }
 
@@ -822,7 +1016,10 @@ impl PageRequest {
         PageRequest { size, after: None }
     }
     pub fn after(cursor: PageCursor, size: u32) -> PageRequest {
-        PageRequest { size, after: Some(cursor) }
+        PageRequest {
+            size,
+            after: Some(cursor),
+        }
     }
 }
 
@@ -844,7 +1041,14 @@ pub struct Database {
 
 impl Database {
     pub fn new(url: impl Into<String>) -> Database {
-        Database { url: url.into(), pool_size: None, acquire_timeout: None, recycle_after: None, tcp_user_timeout: None, pooler_session_url: None }
+        Database {
+            url: url.into(),
+            pool_size: None,
+            acquire_timeout: None,
+            recycle_after: None,
+            tcp_user_timeout: None,
+            pooler_session_url: None,
+        }
     }
     pub fn pool_size(mut self, size: u32) -> Database {
         self.pool_size = Some(size);
@@ -882,8 +1086,17 @@ pub struct AppDatabase {
 
 impl AppDatabase {
     /// `relay_wake` is required. The outbox table lives in schema `public` unless [`AppDatabase::schema`] says otherwise.
-    pub fn new(name: impl Into<String>, url: impl Into<String>, relay_wake: RelayWake) -> AppDatabase {
-        AppDatabase { name: name.into(), url: url.into(), relay_wake, schema: None }
+    pub fn new(
+        name: impl Into<String>,
+        url: impl Into<String>,
+        relay_wake: RelayWake,
+    ) -> AppDatabase {
+        AppDatabase {
+            name: name.into(),
+            url: url.into(),
+            relay_wake,
+            schema: None,
+        }
     }
     /// The schema of the app database that holds the outbox table (1 to 63 bytes, the PostgreSQL name limit).
     pub fn schema(mut self, schema: impl Into<String>) -> AppDatabase {
@@ -931,17 +1144,40 @@ impl Cluster {
             cluster_cap: Cap::Unlimited,
         }
     }
-    pub fn stored_value_limit_bytes(mut self, bytes: u64) -> Cluster { self.stored_value_limit_bytes = bytes; self }
-    pub fn repeat_records(mut self, keep: Duration) -> Cluster { self.repeat_records = keep; self }
-    pub fn worker_snapshots(mut self, keep: Duration) -> Cluster { self.worker_snapshots = keep; self }
-    pub fn incident_records(mut self, keep: Duration) -> Cluster { self.incident_records = keep; self }
-    pub fn batches_at_once(mut self, count: u32) -> Cluster { self.batches_at_once = count; self }
-    pub fn lock_entries_for_other_apps(mut self, count: u32) -> Cluster { self.lock_entries_for_other_apps = count; self }
-    pub fn cluster_cap(mut self, cap: Cap) -> Cluster { self.cluster_cap = cap; self }
+    pub fn stored_value_limit_bytes(mut self, bytes: u64) -> Cluster {
+        self.stored_value_limit_bytes = bytes;
+        self
+    }
+    pub fn repeat_records(mut self, keep: Duration) -> Cluster {
+        self.repeat_records = keep;
+        self
+    }
+    pub fn worker_snapshots(mut self, keep: Duration) -> Cluster {
+        self.worker_snapshots = keep;
+        self
+    }
+    pub fn incident_records(mut self, keep: Duration) -> Cluster {
+        self.incident_records = keep;
+        self
+    }
+    pub fn batches_at_once(mut self, count: u32) -> Cluster {
+        self.batches_at_once = count;
+        self
+    }
+    pub fn lock_entries_for_other_apps(mut self, count: u32) -> Cluster {
+        self.lock_entries_for_other_apps = count;
+        self
+    }
+    pub fn cluster_cap(mut self, cap: Cap) -> Cluster {
+        self.cluster_cap = cap;
+        self
+    }
 }
 
 impl Default for Cluster {
-    fn default() -> Cluster { Cluster::new() }
+    fn default() -> Cluster {
+        Cluster::new()
+    }
 }
 
 /// The settings of a worker of an app with workflows. `wake_up_crash_limit` has no built-in value. Defaults:
@@ -964,9 +1200,18 @@ impl WorkflowPolicy {
             linger: Duration::from_secs(2),
         }
     }
-    pub fn wake_up_time_limit(mut self, limit: Duration) -> WorkflowPolicy { self.wake_up_time_limit = limit; self }
-    pub fn wake_up_time_slice(mut self, slice: Duration) -> WorkflowPolicy { self.wake_up_time_slice = slice; self }
-    pub fn linger(mut self, linger: Duration) -> WorkflowPolicy { self.linger = linger; self }
+    pub fn wake_up_time_limit(mut self, limit: Duration) -> WorkflowPolicy {
+        self.wake_up_time_limit = limit;
+        self
+    }
+    pub fn wake_up_time_slice(mut self, slice: Duration) -> WorkflowPolicy {
+        self.wake_up_time_slice = slice;
+        self
+    }
+    pub fn linger(mut self, linger: Duration) -> WorkflowPolicy {
+        self.linger = linger;
+        self
+    }
 }
 
 /// The required capacity and drain bound of a worker's shared child processes (no built-in defaults).
@@ -992,11 +1237,25 @@ pub struct SharedAsyncProcesses {
 
 impl SharedAsyncProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedAsyncProcesses {
-        SharedAsyncProcesses { spec, database_step_connections: 0, recycle_after_count: None, recycle_above_memory_bytes: None }
+        SharedAsyncProcesses {
+            spec,
+            database_step_connections: 0,
+            recycle_after_count: None,
+            recycle_above_memory_bytes: None,
+        }
     }
-    pub fn database_step_connections(mut self, per_process: u32) -> SharedAsyncProcesses { self.database_step_connections = per_process; self }
-    pub fn recycle_after_count(mut self, attempts: u32) -> SharedAsyncProcesses { self.recycle_after_count = Some(attempts); self }
-    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> SharedAsyncProcesses { self.recycle_above_memory_bytes = Some(bytes); self }
+    pub fn database_step_connections(mut self, per_process: u32) -> SharedAsyncProcesses {
+        self.database_step_connections = per_process;
+        self
+    }
+    pub fn recycle_after_count(mut self, attempts: u32) -> SharedAsyncProcesses {
+        self.recycle_after_count = Some(attempts);
+        self
+    }
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> SharedAsyncProcesses {
+        self.recycle_above_memory_bytes = Some(bytes);
+        self
+    }
 }
 
 /// The shared child processes of a worker with thread seats (blocking `fn` bodies). Defaults:
@@ -1011,11 +1270,25 @@ pub struct SharedThreadProcesses {
 
 impl SharedThreadProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedThreadProcesses {
-        SharedThreadProcesses { spec, database_step_connections: 0, recycle_after_count: None, recycle_above_memory_bytes: None }
+        SharedThreadProcesses {
+            spec,
+            database_step_connections: 0,
+            recycle_after_count: None,
+            recycle_above_memory_bytes: None,
+        }
     }
-    pub fn database_step_connections(mut self, per_process: u32) -> SharedThreadProcesses { self.database_step_connections = per_process; self }
-    pub fn recycle_after_count(mut self, attempts: u32) -> SharedThreadProcesses { self.recycle_after_count = Some(attempts); self }
-    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> SharedThreadProcesses { self.recycle_above_memory_bytes = Some(bytes); self }
+    pub fn database_step_connections(mut self, per_process: u32) -> SharedThreadProcesses {
+        self.database_step_connections = per_process;
+        self
+    }
+    pub fn recycle_after_count(mut self, attempts: u32) -> SharedThreadProcesses {
+        self.recycle_after_count = Some(attempts);
+        self
+    }
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> SharedThreadProcesses {
+        self.recycle_above_memory_bytes = Some(bytes);
+        self
+    }
 }
 
 /// The isolated child processes of a worker: one child process per attempt or wake-up. Default: no recycle.
@@ -1027,9 +1300,21 @@ pub struct IsolatedProcesses {
 }
 
 impl IsolatedProcesses {
-    pub fn new(count: u32) -> IsolatedProcesses { IsolatedProcesses { count, recycle_after_count: None, recycle_above_memory_bytes: None } }
-    pub fn recycle_after_count(mut self, attempts: u32) -> IsolatedProcesses { self.recycle_after_count = Some(attempts); self }
-    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> IsolatedProcesses { self.recycle_above_memory_bytes = Some(bytes); self }
+    pub fn new(count: u32) -> IsolatedProcesses {
+        IsolatedProcesses {
+            count,
+            recycle_after_count: None,
+            recycle_above_memory_bytes: None,
+        }
+    }
+    pub fn recycle_after_count(mut self, attempts: u32) -> IsolatedProcesses {
+        self.recycle_after_count = Some(attempts);
+        self
+    }
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> IsolatedProcesses {
+        self.recycle_above_memory_bytes = Some(bytes);
+        self
+    }
 }
 
 /// A function that runs once in each new child process before any work, within `max_duration` (a panic or timeout
@@ -1041,14 +1326,22 @@ pub struct ChildProcessStart {
 }
 
 impl ChildProcessStart {
-    pub fn new(function: impl Fn() + Send + Sync + 'static, max_duration: Duration) -> ChildProcessStart {
-        ChildProcessStart { function: std::sync::Arc::new(function), max_duration }
+    pub fn new(
+        function: impl Fn() + Send + Sync + 'static,
+        max_duration: Duration,
+    ) -> ChildProcessStart {
+        ChildProcessStart {
+            function: std::sync::Arc::new(function),
+            max_duration,
+        }
     }
 }
 
 impl std::fmt::Debug for ChildProcessStart {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChildProcessStart").field("max_duration", &self.max_duration).finish()
+        f.debug_struct("ChildProcessStart")
+            .field("max_duration", &self.max_duration)
+            .finish()
     }
 }
 
@@ -1091,19 +1384,55 @@ impl Worker {
             shutdown_wait_limit: Duration::from_secs(300),
         }
     }
-    pub fn shared_async(mut self, processes: SharedAsyncProcesses) -> Worker { self.shared_async = Some(processes); self }
-    pub fn shared_thread(mut self, processes: SharedThreadProcesses) -> Worker { self.shared_thread = Some(processes); self }
-    pub fn isolated(mut self, processes: IsolatedProcesses) -> Worker { self.isolated = Some(processes); self }
-    pub fn workflows(mut self, policy: WorkflowPolicy) -> Worker { self.workflows = Some(policy); self }
+    pub fn shared_async(mut self, processes: SharedAsyncProcesses) -> Worker {
+        self.shared_async = Some(processes);
+        self
+    }
+    pub fn shared_thread(mut self, processes: SharedThreadProcesses) -> Worker {
+        self.shared_thread = Some(processes);
+        self
+    }
+    pub fn isolated(mut self, processes: IsolatedProcesses) -> Worker {
+        self.isolated = Some(processes);
+        self
+    }
+    pub fn workflows(mut self, policy: WorkflowPolicy) -> Worker {
+        self.workflows = Some(policy);
+        self
+    }
     /// Attempts claimed ahead (never with a cluster cap).
-    pub fn prefetch_buffer(mut self, attempts: u32) -> Worker { self.prefetch_buffer = attempts; self }
-    pub fn child_process_start(mut self, start: ChildProcessStart) -> Worker { self.child_process_start = Some(start); self }
-    pub fn cluster(mut self, cluster: Cluster) -> Worker { self.cluster = cluster; self }
-    pub fn claim_lease(mut self, lease: Duration) -> Worker { self.claim_lease = lease; self }
-    pub fn beat_interval(mut self, interval: Duration) -> Worker { self.beat_interval = interval; self }
-    pub fn self_stop_after(mut self, after: Duration) -> Worker { self.self_stop_after = after; self }
-    pub fn liveness_margin(mut self, margin: Duration) -> Worker { self.liveness_margin = margin; self }
-    pub fn shutdown_wait_limit(mut self, limit: Duration) -> Worker { self.shutdown_wait_limit = limit; self }
+    pub fn prefetch_buffer(mut self, attempts: u32) -> Worker {
+        self.prefetch_buffer = attempts;
+        self
+    }
+    pub fn child_process_start(mut self, start: ChildProcessStart) -> Worker {
+        self.child_process_start = Some(start);
+        self
+    }
+    pub fn cluster(mut self, cluster: Cluster) -> Worker {
+        self.cluster = cluster;
+        self
+    }
+    pub fn claim_lease(mut self, lease: Duration) -> Worker {
+        self.claim_lease = lease;
+        self
+    }
+    pub fn beat_interval(mut self, interval: Duration) -> Worker {
+        self.beat_interval = interval;
+        self
+    }
+    pub fn self_stop_after(mut self, after: Duration) -> Worker {
+        self.self_stop_after = after;
+        self
+    }
+    pub fn liveness_margin(mut self, margin: Duration) -> Worker {
+        self.liveness_margin = margin;
+        self
+    }
+    pub fn shutdown_wait_limit(mut self, limit: Duration) -> Worker {
+        self.shutdown_wait_limit = limit;
+        self
+    }
 }
 
 /// The scheduler of this process. Several schedulers never fire a fire time twice. Default: `check_interval` 1 s.
@@ -1113,12 +1442,21 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    pub fn new() -> Scheduler { Scheduler { check_interval: Duration::from_secs(1) } }
-    pub fn check_interval(mut self, interval: Duration) -> Scheduler { self.check_interval = interval; self }
+    pub fn new() -> Scheduler {
+        Scheduler {
+            check_interval: Duration::from_secs(1),
+        }
+    }
+    pub fn check_interval(mut self, interval: Duration) -> Scheduler {
+        self.check_interval = interval;
+        self
+    }
 }
 
 impl Default for Scheduler {
-    fn default() -> Scheduler { Scheduler::new() }
+    fn default() -> Scheduler {
+        Scheduler::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1136,14 +1474,31 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
-    pub fn new() -> Telemetry { Telemetry { logs: LogFormat::Text, metrics_port: None, otlp_trace_endpoint: None } }
-    pub fn logs(mut self, format: LogFormat) -> Telemetry { self.logs = format; self }
-    pub fn metrics_port(mut self, port: u16) -> Telemetry { self.metrics_port = Some(port); self }
-    pub fn otlp_trace_endpoint(mut self, endpoint: impl Into<String>) -> Telemetry { self.otlp_trace_endpoint = Some(endpoint.into()); self }
+    pub fn new() -> Telemetry {
+        Telemetry {
+            logs: LogFormat::Text,
+            metrics_port: None,
+            otlp_trace_endpoint: None,
+        }
+    }
+    pub fn logs(mut self, format: LogFormat) -> Telemetry {
+        self.logs = format;
+        self
+    }
+    pub fn metrics_port(mut self, port: u16) -> Telemetry {
+        self.metrics_port = Some(port);
+        self
+    }
+    pub fn otlp_trace_endpoint(mut self, endpoint: impl Into<String>) -> Telemetry {
+        self.otlp_trace_endpoint = Some(endpoint.into());
+        self
+    }
 }
 
 impl Default for Telemetry {
-    fn default() -> Telemetry { Telemetry::new() }
+    fn default() -> Telemetry {
+        Telemetry::new()
+    }
 }
 
 /// What a stored value is, for the value codec.
@@ -1195,16 +1550,42 @@ pub struct Config {
 
 impl Config {
     pub fn new(database: Database) -> Config {
-        Config { database, worker: None, scheduler: None, app_databases: Vec::new(), telemetry: Telemetry::new(), value_codec: None, sends_and_starts_allowed: true }
+        Config {
+            database,
+            worker: None,
+            scheduler: None,
+            app_databases: Vec::new(),
+            telemetry: Telemetry::new(),
+            value_codec: None,
+            sends_and_starts_allowed: true,
+        }
     }
-    pub fn worker(mut self, worker: Worker) -> Config { self.worker = Some(worker); self }
-    pub fn scheduler(mut self, scheduler: Scheduler) -> Config { self.scheduler = Some(scheduler); self }
-    pub fn app_database(mut self, database: AppDatabase) -> Config { self.app_databases.push(database); self }
-    pub fn telemetry(mut self, telemetry: Telemetry) -> Config { self.telemetry = telemetry; self }
-    pub fn value_codec(mut self, codec: impl ValueCodec) -> Config { self.value_codec = Some(std::sync::Arc::new(codec)); self }
+    pub fn worker(mut self, worker: Worker) -> Config {
+        self.worker = Some(worker);
+        self
+    }
+    pub fn scheduler(mut self, scheduler: Scheduler) -> Config {
+        self.scheduler = Some(scheduler);
+        self
+    }
+    pub fn app_database(mut self, database: AppDatabase) -> Config {
+        self.app_databases.push(database);
+        self
+    }
+    pub fn telemetry(mut self, telemetry: Telemetry) -> Config {
+        self.telemetry = telemetry;
+        self
+    }
+    pub fn value_codec(mut self, codec: impl ValueCodec) -> Config {
+        self.value_codec = Some(std::sync::Arc::new(codec));
+        self
+    }
     /// Refuses `send`, `send_keyed`, `start`, `start_keyed`, `send_batch`, `start_batch`, `signal_or_start`, `rerun`,
     /// and `rerun_keyed` with `SendsAndStartsTurnedOff`, for a rolling deploy.
-    pub fn refuse_sends_and_starts(mut self) -> Config { self.sends_and_starts_allowed = false; self }
+    pub fn refuse_sends_and_starts(mut self) -> Config {
+        self.sends_and_starts_allowed = false;
+        self
+    }
 }
 
 /// Closed list of configuration, static-check, and live-check problem codes.
@@ -1367,7 +1748,11 @@ pub enum CheckProblemCode {
 
 impl CheckProblemCode {
     /// The stable UPPER_SNAKE_CASE code text.
-    pub fn as_text(self) -> &'static str { horsies_core::catalog::CodeEnum::wire_value(&crate::mirror::check_problem_code_to_core(self)) }
+    pub fn as_text(self) -> &'static str {
+        horsies_core::catalog::CodeEnum::wire_value(&crate::mirror::check_problem_code_to_core(
+            self,
+        ))
+    }
 }
 
 /// Severity of a configuration or live-check item.
@@ -1412,7 +1797,9 @@ pub enum LiveCheck {
 }
 
 /// The checks of `horsies check`, from code, with no worker and no database.
-pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> { todo!() }
+pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
+    todo!()
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Caller transactions
@@ -1428,9 +1815,17 @@ pub struct CallerStatementError {
 /// The caller's own async driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...` syntax.
 pub trait CallerConnection: Send {
     /// Executes a statement and returns the number of rows affected.
-    fn execute(&mut self, statement: &str, params: &[&str]) -> impl Future<Output = Result<u64, CallerStatementError>> + Send;
+    fn execute(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> impl Future<Output = Result<u64, CallerStatementError>> + Send;
     /// Runs a query and returns rows of column text values (`None` for SQL NULL).
-    fn query(&mut self, statement: &str, params: &[&str]) -> impl Future<Output = Result<Vec<Vec<Option<String>>>, CallerStatementError>> + Send;
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> impl Future<Output = Result<Vec<Vec<Option<String>>>, CallerStatementError>> + Send;
 }
 
 /// A deferred call written in a caller's transaction and applied after commit; `call_answer(&call)` reads its answer (`S`).
@@ -1441,12 +1836,16 @@ pub struct DeferredCall<S> {
 }
 
 impl<S> DeferredCall<S> {
-    pub fn to_text(&self) -> String { todo!() }
+    pub fn to_text(&self) -> String {
+        todo!()
+    }
 }
 
 impl DeferredCall<EncodedValue> {
     /// Reads a stored deferred call, its answer left encoded.
-    pub fn parse(text: &str) -> Result<DeferredCall<EncodedValue>, InvalidCall> { todo!() }
+    pub fn parse(text: &str) -> Result<DeferredCall<EncodedValue>, InvalidCall> {
+        todo!()
+    }
 }
 
 /// One item of a batch: a call, with an idempotency key or none.
@@ -1457,10 +1856,21 @@ pub struct BatchItem<C> {
 }
 
 impl<C> BatchItem<C> {
-    pub fn new(call: C) -> BatchItem<C> { BatchItem { call, key: None } }
-    pub fn keyed(call: C, key: Once) -> BatchItem<C> { BatchItem { call, key: Some(key) } }
-    pub(crate) fn call(&self) -> &C { &self.call }
-    pub(crate) fn key(&self) -> Option<&Once> { self.key.as_ref() }
+    pub fn new(call: C) -> BatchItem<C> {
+        BatchItem { call, key: None }
+    }
+    pub fn keyed(call: C, key: Once) -> BatchItem<C> {
+        BatchItem {
+            call,
+            key: Some(key),
+        }
+    }
+    pub(crate) fn call(&self) -> &C {
+        &self.call
+    }
+    pub(crate) fn key(&self) -> Option<&Once> {
+        self.key.as_ref()
+    }
 }
 
 /// A task batch in a horsies-database caller transaction: written inline (no keyed item), or deferred (any keyed item).
@@ -1482,21 +1892,91 @@ pub struct CallerTransaction<'c, C: CallerConnection> {
 
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     /// Mutable access to the underlying driver connection inside this open transaction.
-    pub fn connection(&mut self) -> &mut C { self.connection }
-    pub async fn send<In: Value, T: Value, E: HorsiesError>(&mut self, call: TaskCall<In, T, E>) -> Result<Sent<TaskRunRef<In, T, E>>, TransactionCallError> { todo!() }
-    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(&mut self, call: TaskCall<In, T, E>, key: Once) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub async fn start<In: Value, T: Value, E: HorsiesError>(&mut self, call: WorkflowCall<In, T, E>) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(&mut self, call: WorkflowCall<In, T, E>, key: Once) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub async fn signal<In, T, E, P: Value, R: Send + 'static>(&mut self, run: &WorkflowRunRef<In, T, E>, signal: SignalCall<P, R>) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> { todo!() }
-    pub async fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(&mut self, call: WorkflowCall<In, T, E>, key: Once, signal: SignalCall<P, R>) -> Result<DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>, TransactionCallError> { todo!() }
+    pub fn connection(&mut self) -> &mut C {
+        self.connection
+    }
+    pub async fn send<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn start<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+    ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+    ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn signal<In, T, E, P: Value, R: Send + 'static>(
+        &mut self,
+        run: &WorkflowRunRef<In, T, E>,
+        signal: SignalCall<P, R>,
+    ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn signal_or_start<
+        In: Value,
+        T: Value,
+        E: HorsiesError,
+        P: Value,
+        R: Send + 'static,
+    >(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+        signal: SignalCall<P, R>,
+    ) -> Result<
+        DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+        TransactionCallError,
+    > {
+        todo!()
+    }
     /// Unkeyed rerun of a task or workflow run (written inline on the horsies database).
-    pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<R::TransactionRerun, R::TransactionRerunError> { todo!() }
+    pub async fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<R::TransactionRerun, R::TransactionRerunError> {
+        todo!()
+    }
     /// Keyed rerun of a task or workflow run (deferred; check outcome with `call_answer`).
-    pub async fn rerun_keyed<R: RunRef>(&mut self, source: &R, key: Once, reason: &str) -> Result<DeferredCall<R::Rerun>, TransactionCallError> { todo!() }
+    pub async fn rerun_keyed<R: RunRef>(
+        &mut self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
+        todo!()
+    }
     /// Batch of 1 to 1,000 task sends (inline if no item has a key; deferred if any item is keyed).
-    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(&mut self, items: Vec<BatchItem<TaskCall<In, T, E>>>) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> { todo!() }
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<BatchItem<TaskCall<In, T, E>>>,
+    ) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
+        todo!()
+    }
     /// Batch of 1 to 1,000 workflow starts (always deferred).
-    pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(&mut self, items: Vec<BatchItem<WorkflowCall<In, T, E>>>) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError> { todo!() }
+    pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
+    ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
+    {
+        todo!()
+    }
 }
 
 /// The caller's own transaction on a separate [`AppDatabase`] (`transaction_in`). Every call writes to that database's
@@ -1508,17 +1988,87 @@ pub struct OutboxTransaction<'c, C: CallerConnection> {
 
 impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     /// Mutable access to the underlying driver connection inside this open transaction.
-    pub fn connection(&mut self) -> &mut C { self.connection }
-    pub async fn send<In: Value, T: Value, E: HorsiesError>(&mut self, call: TaskCall<In, T, E>) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(&mut self, call: TaskCall<In, T, E>, key: Once) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub async fn start<In: Value, T: Value, E: HorsiesError>(&mut self, call: WorkflowCall<In, T, E>) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(&mut self, call: WorkflowCall<In, T, E>, key: Once) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub async fn signal<In, T, E, P: Value, R: Send + 'static>(&mut self, run: &WorkflowRunRef<In, T, E>, signal: SignalCall<P, R>) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> { todo!() }
-    pub async fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(&mut self, call: WorkflowCall<In, T, E>, key: Once, signal: SignalCall<P, R>) -> Result<DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>, TransactionCallError> { todo!() }
-    pub async fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<DeferredCall<R::Rerun>, TransactionCallError> { todo!() }
-    pub async fn rerun_keyed<R: RunRef>(&mut self, source: &R, key: Once, reason: &str) -> Result<DeferredCall<R::Rerun>, TransactionCallError> { todo!() }
-    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(&mut self, items: Vec<BatchItem<TaskCall<In, T, E>>>) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> { todo!() }
-    pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(&mut self, items: Vec<BatchItem<WorkflowCall<In, T, E>>>) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError> { todo!() }
+    pub fn connection(&mut self) -> &mut C {
+        self.connection
+    }
+    pub async fn send<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn start<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+    ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+    ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn signal<In, T, E, P: Value, R: Send + 'static>(
+        &mut self,
+        run: &WorkflowRunRef<In, T, E>,
+        signal: SignalCall<P, R>,
+    ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn signal_or_start<
+        In: Value,
+        T: Value,
+        E: HorsiesError,
+        P: Value,
+        R: Send + 'static,
+    >(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+        signal: SignalCall<P, R>,
+    ) -> Result<
+        DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+        TransactionCallError,
+    > {
+        todo!()
+    }
+    pub async fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn rerun_keyed<R: RunRef>(
+        &mut self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
+        todo!()
+    }
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<BatchItem<TaskCall<In, T, E>>>,
+    ) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> {
+        todo!()
+    }
+    pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
+    ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
+    {
+        todo!()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1540,38 +2090,86 @@ pub struct RunFilter {
 
 impl RunFilter {
     fn of(list: crate::registry::ListKind) -> RunFilter {
-        RunFilter { list, name: None, definition: None, task_state: None, workflow_state: None, end: None, reasons: Vec::new(), before: None }
+        RunFilter {
+            list,
+            name: None,
+            definition: None,
+            task_state: None,
+            workflow_state: None,
+            end: None,
+            reasons: Vec::new(),
+            before: None,
+        }
     }
     /// Open and non-completed task runs (completed task runs are not indexed for listing; read them from the feed).
     /// Accepts `definition`, `name`, `task_state` (open states), `end` (non-completed ends), and `before`.
-    pub fn task_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::TaskRuns) }
+    pub fn task_runs() -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::TaskRuns)
+    }
     /// Workflow runs. Accepts `definition`, `name`, `workflow_state`, `end`, and `before`.
-    pub fn workflow_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::WorkflowRuns) }
+    pub fn workflow_runs() -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::WorkflowRuns)
+    }
     /// Quarantined workflow runs across all versions. Accepts `definition`, `name`, `reasons`, and `before`.
-    pub fn quarantined() -> RunFilter { RunFilter::of(crate::registry::ListKind::Quarantined) }
+    pub fn quarantined() -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::Quarantined)
+    }
     /// Non-completed, non-step task runs. Accepts `definition`, `name`, `end` (non-completed), and `before`.
-    pub fn not_completed_task_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::NotCompletedTaskRuns) }
+    pub fn not_completed_task_runs() -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::NotCompletedTaskRuns)
+    }
     /// Non-completed workflow runs. Accepts `definition`, `name`, `end` (non-completed), and `before`.
-    pub fn not_completed_workflow_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::NotCompletedWorkflowRuns) }
+    pub fn not_completed_workflow_runs() -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::NotCompletedWorkflowRuns)
+    }
     /// Claimed and running task runs (bounded scan of at most 10,000 open entries per page; check `RunPage::scan_limit_reached` and continue while `next_page` is `Some`).
-    pub fn live_task_runs() -> RunFilter { RunFilter::of(crate::registry::ListKind::LiveTaskRuns) }
-    pub fn children_of<In, T, E>(run: &WorkflowRunRef<In, T, E>) -> RunFilter { RunFilter::of(crate::registry::ListKind::ChildrenOf(run.id().clone())) }
-    pub fn steps_of<In, T, E>(run: &WorkflowRunRef<In, T, E>) -> RunFilter { RunFilter::of(crate::registry::ListKind::StepsOf(run.id().clone())) }
-    pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter { RunFilter::of(crate::registry::ListKind::RerunsOf(run.run_id())) }
+    pub fn live_task_runs() -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::LiveTaskRuns)
+    }
+    pub fn children_of<In, T, E>(run: &WorkflowRunRef<In, T, E>) -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::ChildrenOf(run.id().clone()))
+    }
+    pub fn steps_of<In, T, E>(run: &WorkflowRunRef<In, T, E>) -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::StepsOf(run.id().clone()))
+    }
+    pub fn reruns_of<R: RunRef>(run: &R) -> RunFilter {
+        RunFilter::of(crate::registry::ListKind::RerunsOf(run.run_id()))
+    }
     /// Only runs of this exact definition (for workflows, this version only).
-    pub fn definition<R>(mut self, definition: DefinitionRef<R>) -> RunFilter { self.definition = Some((definition.name(), definition.version())); self }
+    pub fn definition<R>(mut self, definition: DefinitionRef<R>) -> RunFilter {
+        self.definition = Some((definition.name(), definition.version()));
+        self
+    }
     /// Only runs of this registered task or workflow name (across all versions for workflows; refuses `InvalidCall(NameInvalid)` on bad text).
-    pub fn name(mut self, name: &str) -> RunFilter { self.name = Some(name.to_owned()); self }
+    pub fn name(mut self, name: &str) -> RunFilter {
+        self.name = Some(name.to_owned());
+        self
+    }
     /// Applies to `task_runs` (open states only).
-    pub fn task_state(mut self, state: TaskRunStateCode) -> RunFilter { self.task_state = Some(state); self }
+    pub fn task_state(mut self, state: TaskRunStateCode) -> RunFilter {
+        self.task_state = Some(state);
+        self
+    }
     /// Applies to `workflow_runs`.
-    pub fn workflow_state(mut self, state: WorkflowRunStateCode) -> RunFilter { self.workflow_state = Some(state); self }
+    pub fn workflow_state(mut self, state: WorkflowRunStateCode) -> RunFilter {
+        self.workflow_state = Some(state);
+        self
+    }
     /// Applies to `workflow_runs`, `not_completed_workflow_runs`, `task_runs` (non-completed ends only), and `not_completed_task_runs`.
-    pub fn end(mut self, end: RunEndKind) -> RunFilter { self.end = Some(end); self }
+    pub fn end(mut self, end: RunEndKind) -> RunFilter {
+        self.end = Some(end);
+        self
+    }
     /// Applies to `quarantined`.
-    pub fn reasons(mut self, reasons: &[QuarantineReason]) -> RunFilter { self.reasons = reasons.to_vec(); self }
+    pub fn reasons(mut self, reasons: &[QuarantineReason]) -> RunFilter {
+        self.reasons = reasons.to_vec();
+        self
+    }
     /// Only runs whose ordered timestamp is before `at` (a stable cutoff for pagination loops).
-    pub fn before(mut self, at: DateTime<Utc>) -> RunFilter { self.before = Some(at); self }
+    pub fn before(mut self, at: DateTime<Utc>) -> RunFilter {
+        self.before = Some(at);
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1589,17 +2187,102 @@ pub struct Schedules {
 
 impl Schedules {
     /// Creates a runtime-managed schedule. `catch_up`: >= 1. `deadline_after` (> 0, no maximum) and `priority` (1 to 100) apply to task targets only.
-    pub async fn create(&self, name: &str, target: impl ScheduleTarget, pattern: SchedulePattern, timezone: Tz, catch_up: u32, retention: Retention, deadline_after: Option<Duration>, priority: Option<u8>, reason: &str) -> Result<ScheduleCreated, ScheduleCreateError> { crate::calls_schedules::create(&self.shared.link, name, target, pattern, timezone, catch_up, retention, deadline_after, priority, reason).await }
+    pub async fn create(
+        &self,
+        name: &str,
+        target: impl ScheduleTarget,
+        pattern: SchedulePattern,
+        timezone: Tz,
+        catch_up: u32,
+        retention: Retention,
+        deadline_after: Option<Duration>,
+        priority: Option<u8>,
+        reason: &str,
+    ) -> Result<ScheduleCreated, ScheduleCreateError> {
+        crate::calls_schedules::create(
+            &self.shared.link,
+            name,
+            target,
+            pattern,
+            timezone,
+            catch_up,
+            retention,
+            deadline_after,
+            priority,
+            reason,
+        )
+        .await
+    }
     /// Updates a runtime-managed schedule (`ScheduleOwner::Data`).
-    pub async fn change(&self, name: &str, target: impl ScheduleTarget, pattern: SchedulePattern, timezone: Tz, catch_up: u32, retention: Retention, deadline_after: Option<Duration>, priority: Option<u8>, reason: &str) -> Result<CommandApplied, ScheduleChangeError> { crate::calls_schedules::change(&self.shared.link, name, target, pattern, timezone, catch_up, retention, deadline_after, priority, reason).await }
-    pub async fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, ScheduleChangeError> { crate::calls_schedules::remove(&self.shared.link, name, reason).await }
-    pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> { crate::calls_schedules::pause(&self.shared.link, name, reason).await }
-    pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> { crate::calls_schedules::resume(&self.shared.link, name, reason).await }
+    pub async fn change(
+        &self,
+        name: &str,
+        target: impl ScheduleTarget,
+        pattern: SchedulePattern,
+        timezone: Tz,
+        catch_up: u32,
+        retention: Retention,
+        deadline_after: Option<Duration>,
+        priority: Option<u8>,
+        reason: &str,
+    ) -> Result<CommandApplied, ScheduleChangeError> {
+        crate::calls_schedules::change(
+            &self.shared.link,
+            name,
+            target,
+            pattern,
+            timezone,
+            catch_up,
+            retention,
+            deadline_after,
+            priority,
+            reason,
+        )
+        .await
+    }
+    pub async fn remove(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> Result<CommandApplied, ScheduleChangeError> {
+        crate::calls_schedules::remove(&self.shared.link, name, reason).await
+    }
+    pub async fn pause(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> Result<CommandApplied, SchedulePauseError> {
+        crate::calls_schedules::pause(&self.shared.link, name, reason).await
+    }
+    pub async fn resume(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> Result<CommandApplied, SchedulePauseError> {
+        crate::calls_schedules::resume(&self.shared.link, name, reason).await
+    }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run (`already_fired: true` if already fired).
-    pub async fn fire(&self, name: &str, fire_time: DateTime<Utc>, reason: &str) -> Result<FiredRun, ScheduleFireError> { crate::calls_schedules::fire(&self.shared.link, name, fire_time, reason).await }
-    pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadError> { crate::calls_schedules::state(&self.shared.link, name).await }
+    pub async fn fire(
+        &self,
+        name: &str,
+        fire_time: DateTime<Utc>,
+        reason: &str,
+    ) -> Result<FiredRun, ScheduleFireError> {
+        crate::calls_schedules::fire(&self.shared.link, name, fire_time, reason).await
+    }
+    pub async fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadError> {
+        crate::calls_schedules::state(&self.shared.link, name).await
+    }
     /// Fire history of a schedule, optionally bounded to `[from, to]`.
-    pub async fn fires(&self, name: &str, from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>, page: PageRequest) -> Result<Page<Fire>, ScheduleReadError> { todo!() }
+    pub async fn fires(
+        &self,
+        name: &str,
+        from: Option<DateTime<Utc>>,
+        to: Option<DateTime<Utc>>,
+        page: PageRequest,
+    ) -> Result<Page<Fire>, ScheduleReadError> {
+        todo!()
+    }
 }
 
 /// Queues at run time.
@@ -1609,9 +2292,23 @@ pub struct Queues {
 }
 
 impl Queues {
-    pub async fn state(&self, name: &str) -> Result<QueueState, InfrastructureRefusal> { crate::calls_commands::queue_state(&self.shared.link, name).await }
-    pub async fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> { crate::calls_commands::queue_pause(&self.shared.link, name, reason).await }
-    pub async fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> { crate::calls_commands::queue_resume(&self.shared.link, name, reason).await }
+    pub async fn state(&self, name: &str) -> Result<QueueState, InfrastructureRefusal> {
+        crate::calls_commands::queue_state(&self.shared.link, name).await
+    }
+    pub async fn pause(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> {
+        crate::calls_commands::queue_pause(&self.shared.link, name, reason).await
+    }
+    pub async fn resume(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> {
+        crate::calls_commands::queue_resume(&self.shared.link, name, reason).await
+    }
 }
 
 /// Which key of a run limit to query in `limits().list_runs`.
@@ -1636,13 +2333,30 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub async fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> Result<MaxOpenChanged, OperatorCommandError<MaxOpenChanged>> { crate::calls_commands::limit_set_max_open(&self.shared.link, name, max_open, reason).await }
-    pub async fn state(&self, name: &str) -> Result<RunLimitState, InfrastructureRefusal> { crate::calls_commands::limit_state(&self.shared.link, name).await }
+    pub async fn set_max_open(
+        &self,
+        name: &str,
+        max_open: u32,
+        reason: &str,
+    ) -> Result<MaxOpenChanged, OperatorCommandError<MaxOpenChanged>> {
+        crate::calls_commands::limit_set_max_open(&self.shared.link, name, max_open, reason).await
+    }
+    pub async fn state(&self, name: &str) -> Result<RunLimitState, InfrastructureRefusal> {
+        crate::calls_commands::limit_state(&self.shared.link, name).await
+    }
     /// Runs holding or waiting for places of `name`, filtered by `key` and optional `role` (`HoldsPlace` / `WaitsForPlace`).
     /// Refuses `InvalidCall` (field `key`) with `RunLimitHasNoKeyField` for `Text` or `Int` on a limit that is not keyed
     /// by an input field, and with `RunLimitNotKeyedByCreatingRun` for `CreatingRun` or `CreatedByNoRun` on a limit that
     /// is not keyed by the creating run.
-    pub async fn list_runs(&self, name: &str, key: LimitKey<'_>, role: Option<LimitRole>, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> { crate::calls_commands::limit_list_runs(&self.shared.link, name, key, role, page).await }
+    pub async fn list_runs(
+        &self,
+        name: &str,
+        key: LimitKey<'_>,
+        role: Option<LimitRole>,
+        page: PageRequest,
+    ) -> Result<RunPage, InfrastructureRefusal> {
+        crate::calls_commands::limit_list_runs(&self.shared.link, name, key, role, page).await
+    }
 }
 
 /// The event feed: every run event in transaction order, for registered readers.
@@ -1654,13 +2368,31 @@ pub struct Feed {
 impl Feed {
     /// Registers a feed reader. A `FeedStart::At` position that is out of range refuses `InvalidCall`
     /// (`FeedStartPositionOutOfRange`). Retention keeps unread events up to `max_lag` (>= 1 minute, no maximum), after which retention may drop them and `read` returns `FeedGap`.
-    pub async fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> Result<FeedReaderRegistered, FeedError> { todo!() }
-    pub async fn unregister(&self, name: &str) -> Result<FeedReaderRemoved, FeedError> { todo!() }
+    pub async fn register(
+        &self,
+        name: &str,
+        start: FeedStart,
+        max_lag: Duration,
+    ) -> Result<FeedReaderRegistered, FeedError> {
+        todo!()
+    }
+    pub async fn unregister(&self, name: &str) -> Result<FeedReaderRemoved, FeedError> {
+        todo!()
+    }
     /// Reads at most 1,000 events after `after`, in feed order, advancing the reader's acknowledged position to `after`.
     /// Every event has its own position: a reader that saves the position of an event and crashes passes it as `after`
     /// and resumes at the next event, with no event lost or repeated.
-    pub async fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> Result<FeedRead, FeedReadError> { todo!() }
-    pub async fn current_position(&self) -> Result<FeedPosition, ServiceRefusal> { todo!() }
+    pub async fn read(
+        &self,
+        name: &str,
+        after: &FeedPosition,
+        max_wait: Duration,
+    ) -> Result<FeedRead, FeedReadError> {
+        todo!()
+    }
+    pub async fn current_position(&self) -> Result<FeedPosition, ServiceRefusal> {
+        todo!()
+    }
 }
 
 /// A mountable web UI: live state and history, and the commands when `allow_commands` is true.
@@ -1671,7 +2403,9 @@ pub struct WebUi {
 
 impl WebUi {
     /// Handles one HTTP request (`method`, `path`) and returns `(status_code, body)`.
-    pub async fn handle(&self, method: &str, path: &str) -> (u16, String) { todo!() }
+    pub async fn handle(&self, method: &str, path: &str) -> (u16, String) {
+        todo!()
+    }
 }
 
 /// Live runs of one version that the new code would quarantine at the same first difference.
@@ -1722,7 +2456,9 @@ pub struct ReplayReport {
 
 impl ReplayReport {
     /// `not_tested` is 0, and `groups` and `could_not_test` are empty.
-    pub fn clean(&self) -> bool { self.not_tested == 0 && self.groups.is_empty() && self.could_not_test.is_empty() }
+    pub fn clean(&self) -> bool {
+        self.not_tested == 0 && self.groups.is_empty() && self.could_not_test.is_empty()
+    }
 }
 
 /// Operator, monitoring and deploy calls.
@@ -1732,22 +2468,52 @@ pub struct Ops {
 }
 
 impl Ops {
-    pub async fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> { crate::calls_ops::list_runs(&self.shared.link, filter, page).await }
+    pub async fn list_runs(
+        &self,
+        filter: RunFilter,
+        page: PageRequest,
+    ) -> Result<RunPage, InfrastructureRefusal> {
+        crate::calls_ops::list_runs(&self.shared.link, filter, page).await
+    }
     /// Cluster health checks and live worker snapshots (bounded by registered workers and checks).
-    pub async fn health(&self) -> Result<HealthReport, ServiceRefusal> { todo!() }
+    pub async fn health(&self) -> Result<HealthReport, ServiceRefusal> {
+        todo!()
+    }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub async fn drain_worker(&self, worker: &WorkerId, reason: &str) -> Result<CommandApplied, DrainError> { crate::calls_ops::drain_worker(&self.shared.link, worker, reason).await }
+    pub async fn drain_worker(
+        &self,
+        worker: &WorkerId,
+        reason: &str,
+    ) -> Result<CommandApplied, DrainError> {
+        crate::calls_ops::drain_worker(&self.shared.link, worker, reason).await
+    }
     /// Registered metadata for workflow `name` (all versions when `version` is `None`, or one specific version).
-    pub async fn registered_workflow(&self, name: &str, version: Option<u16>) -> Result<RegisteredWorkflow, InfrastructureRefusal> { crate::calls_ops::registered_workflow(&self.shared.link, name, version).await }
-    pub async fn database_time(&self) -> Result<DateTime<Utc>, ServiceRefusal> { crate::calls_ops::database_time(&self.shared.link).await }
+    pub async fn registered_workflow(
+        &self,
+        name: &str,
+        version: Option<u16>,
+    ) -> Result<RegisteredWorkflow, InfrastructureRefusal> {
+        crate::calls_ops::registered_workflow(&self.shared.link, name, version).await
+    }
+    pub async fn database_time(&self) -> Result<DateTime<Utc>, ServiceRefusal> {
+        crate::calls_ops::database_time(&self.shared.link).await
+    }
     /// The checks of `horsies check --live`: this build against the live database.
-    pub async fn check_live(&self) -> Result<LiveCheck, ServiceRefusal> { todo!() }
+    pub async fn check_live(&self) -> Result<LiveCheck, ServiceRefusal> {
+        todo!()
+    }
     /// Runs this build's durable function code against the records of its live runs, with no side effect. `max_runs`: 1 to 1,000,000.
-    pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayReport, InfrastructureRefusal> { todo!() }
+    pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayReport, InfrastructureRefusal> {
+        todo!()
+    }
     /// Calls `handler` in this worker process for each event that this worker writes (best-effort local telemetry;
     /// requires a configured `Worker`; use `feed` for durable consumption).
-    pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) { todo!() }
-    pub fn web_ui(&self, allow_commands: bool) -> WebUi { todo!() }
+    pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
+        todo!()
+    }
+    pub fn web_ui(&self, allow_commands: bool) -> WebUi {
+        todo!()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1799,24 +2565,48 @@ impl Client {
     }
 
     /// The client of `definitions` and `config`, whose calls have the form `form`.
-    pub(crate) fn create_in_form(definitions: Definitions, config: Config, form: horsies_core::client::CallForm) -> Result<Client, InvalidConfig> {
-        let cluster = config.worker.as_ref().map(|worker| worker.cluster.clone()).unwrap_or_default();
+    pub(crate) fn create_in_form(
+        definitions: Definitions,
+        config: Config,
+        form: horsies_core::client::CallForm,
+    ) -> Result<Client, InvalidConfig> {
+        let cluster = config
+            .worker
+            .as_ref()
+            .map(|worker| worker.cluster.clone())
+            .unwrap_or_default();
         crate::child::enter_child_mode(definitions.registry(), &cluster);
         let checked = crate::checks::check_config(definitions.registry(), &config)?;
         let core = std::sync::Arc::new(horsies_core::client::ClientCore::create(checked));
         let link = crate::link::Link::new(core, form);
-        Ok(Client::over(link, std::sync::Arc::new(definitions.into_registry())))
+        Ok(Client::over(
+            link,
+            std::sync::Arc::new(definitions.into_registry()),
+        ))
     }
 
     /// The client over `link` and the definitions `registry`.
-    pub(crate) fn over(link: crate::link::Link, registry: std::sync::Arc<crate::registry::Registry>) -> Client {
+    pub(crate) fn over(
+        link: crate::link::Link,
+        registry: std::sync::Arc<crate::registry::Registry>,
+    ) -> Client {
         let shared = std::sync::Arc::new(ClientShared { link, registry });
         Client {
-            schedules: Schedules { shared: shared.clone() },
-            queues: Queues { shared: shared.clone() },
-            limits: Limits { shared: shared.clone() },
-            feed: Feed { shared: shared.clone() },
-            ops: Ops { shared: shared.clone() },
+            schedules: Schedules {
+                shared: shared.clone(),
+            },
+            queues: Queues {
+                shared: shared.clone(),
+            },
+            limits: Limits {
+                shared: shared.clone(),
+            },
+            feed: Feed {
+                shared: shared.clone(),
+            },
+            ops: Ops {
+                shared: shared.clone(),
+            },
             shared,
         }
     }
@@ -1824,96 +2614,336 @@ impl Client {
         let closed = crate::link::with_v9_defects(self.shared.link.core().close()).await;
         drop(closed);
     }
-    pub fn schedules(&self) -> &Schedules { &self.schedules }
-    pub fn queues(&self) -> &Queues { &self.queues }
-    pub fn limits(&self) -> &Limits { &self.limits }
-    pub fn feed(&self) -> &Feed { &self.feed }
-    pub fn ops(&self) -> &Ops { &self.ops }
+    pub fn schedules(&self) -> &Schedules {
+        &self.schedules
+    }
+    pub fn queues(&self) -> &Queues {
+        &self.queues
+    }
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+    pub fn feed(&self) -> &Feed {
+        &self.feed
+    }
+    pub fn ops(&self) -> &Ops {
+        &self.ops
+    }
     /// Sends one task run.
-    pub async fn send<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> {
+    pub async fn send<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> {
         crate::calls::send_task(self, call, None).await
     }
     /// Sends one task run guarded by an idempotency key.
-    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, key: Once) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> {
+    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> {
         crate::calls::send_task(self, call, Some(key)).await
     }
     /// Starts one workflow run.
-    pub async fn start<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>> { todo!() }
+    pub async fn start<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+    ) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>>
+    {
+        todo!()
+    }
     /// Starts one workflow run guarded by an idempotency key.
-    pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>, key: Once) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>> { todo!() }
+    pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+    ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>>
+    {
+        todo!()
+    }
     /// Sends a batch of 1 to 1,000 task runs atomically.
-    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(&self, items: Vec<BatchItem<TaskCall<In, T, E>>>) -> Result<BatchSent<Sent<TaskRunRef<In, T, E>>>, BatchError<BatchSent<Sent<TaskRunRef<In, T, E>>>>> { crate::calls::send_batch(self, items).await }
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        items: Vec<BatchItem<TaskCall<In, T, E>>>,
+    ) -> Result<
+        BatchSent<Sent<TaskRunRef<In, T, E>>>,
+        BatchError<BatchSent<Sent<TaskRunRef<In, T, E>>>>,
+    > {
+        crate::calls::send_batch(self, items).await
+    }
     /// Starts a batch of 1 to 1,000 workflow runs atomically.
-    pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(&self, items: Vec<BatchItem<WorkflowCall<In, T, E>>>) -> Result<BatchSent<Started<WorkflowRunRef<In, T, E>>>, BatchError<BatchSent<Started<WorkflowRunRef<In, T, E>>>>> { todo!() }
+    pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
+    ) -> Result<
+        BatchSent<Started<WorkflowRunRef<In, T, E>>>,
+        BatchError<BatchSent<Started<WorkflowRunRef<In, T, E>>>>,
+    > {
+        todo!()
+    }
     /// Sends a signal to an open workflow run.
-    pub async fn signal<In, T, E, P: Value, R: Send + 'static>(&self, run: &WorkflowRunRef<In, T, E>, signal: SignalCall<P, R>) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> { todo!() }
+    pub async fn signal<In, T, E, P: Value, R: Send + 'static>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        signal: SignalCall<P, R>,
+    ) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> {
+        todo!()
+    }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub async fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(&self, call: WorkflowCall<In, T, E>, key: Once, signal: SignalCall<P, R>) -> Result<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>, SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>> { todo!() }
+    pub async fn signal_or_start<
+        In: Value,
+        T: Value,
+        E: HorsiesError,
+        P: Value,
+        R: Send + 'static,
+    >(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+        signal: SignalCall<P, R>,
+    ) -> Result<
+        SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
+        SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+    > {
+        todo!()
+    }
     /// Starts a new run from the input of a failed, cancelled, or deadline-passed run (`Origin::RerunOf`). A task rerun keeps
     /// the run limit of the task: an input-field limit keeps the source run's key; a per-creating-run limit counts the
     /// rerun's issuer, so a rerun issued by an app or an operator is created by no run (`LimitKey::CreatedByNoRun`).
-    pub async fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> Result<R::Rerun, R::RerunError> { todo!() }
-    pub async fn rerun_keyed<R: RunRef>(&self, source: &R, key: Once, reason: &str) -> Result<R::Rerun, R::KeyedRerunError> { todo!() }
+    pub async fn rerun<R: RunRef>(
+        &self,
+        source: &R,
+        reason: &str,
+    ) -> Result<R::Rerun, R::RerunError> {
+        todo!()
+    }
+    pub async fn rerun_keyed<R: RunRef>(
+        &self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> Result<R::Rerun, R::KeyedRerunError> {
+        todo!()
+    }
     /// Repairs a lost reply: finds the record of the first call, or applies the exact request now.
-    pub async fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> { crate::calls::repeat(self, lost).await }
+    pub async fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> {
+        crate::calls::repeat(self, lost).await
+    }
     /// The run that an idempotency key of `definition` names now (`None`: no key row: never used, or expired).
-    pub async fn run_for_key<R>(&self, definition: DefinitionRef<R>, key: &str) -> Result<Option<KeyedRun<R>>, InfrastructureRefusal> { todo!() }
+    pub async fn run_for_key<R>(
+        &self,
+        definition: DefinitionRef<R>,
+        key: &str,
+    ) -> Result<Option<KeyedRun<R>>, InfrastructureRefusal> {
+        todo!()
+    }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
-    pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> { todo!() }
+    pub fn transaction<'c, C: CallerConnection>(
+        &self,
+        connection: &'c mut C,
+    ) -> CallerTransaction<'c, C> {
+        todo!()
+    }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is deferred in its outbox). No I/O.
-    pub fn transaction_in<'c, C: CallerConnection>(&self, connection: &'c mut C, app_database: &str) -> OutboxTransaction<'c, C> { todo!() }
+    pub fn transaction_in<'c, C: CallerConnection>(
+        &self,
+        connection: &'c mut C,
+        app_database: &str,
+    ) -> OutboxTransaction<'c, C> {
+        todo!()
+    }
     /// Reads the answer of a deferred call after the caller's commit.
-    pub async fn call_answer<S>(&self, call: &DeferredCall<S>) -> Result<CallAnswer<S>, CallAnswerError> { todo!() }
+    pub async fn call_answer<S>(
+        &self,
+        call: &DeferredCall<S>,
+    ) -> Result<CallAnswer<S>, CallAnswerError> {
+        todo!()
+    }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
-    pub async fn wait<R: RunRef>(&self, run: &R, max_wait: Duration) -> Result<R::Value, R::WaitError> {
+    pub async fn wait<R: RunRef>(
+        &self,
+        run: &R,
+        max_wait: Duration,
+    ) -> Result<R::Value, R::WaitError> {
         run.wait_run(self, max_wait).await
     }
     /// Returns a workflow run's current state immediately with its change token (for a subsequent `wait_change_after`).
     /// A task run has no state wait: wait for its end (`wait`), a published value or its output.
-    pub async fn wait_change<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, max_wait: Duration) -> Result<Seen<WorkflowRunState>, StateWaitError<WorkflowRunStateCode>> { todo!() }
+    pub async fn wait_change<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        max_wait: Duration,
+    ) -> Result<Seen<WorkflowRunState>, StateWaitError<WorkflowRunStateCode>> {
+        todo!()
+    }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
-    pub async fn wait_change_after<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, after: &ChangeToken, max_wait: Duration) -> Result<Seen<WorkflowRunState>, ChangeWaitError<WorkflowRunStateCode>> { todo!() }
+    pub async fn wait_change_after<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        after: &ChangeToken,
+        max_wait: Duration,
+    ) -> Result<Seen<WorkflowRunState>, ChangeWaitError<WorkflowRunStateCode>> {
+        todo!()
+    }
     /// Returns the latest published value immediately if one exists, or waits up to `max_wait` for the first publication.
     /// A run that has ended with no publish newer than the token answers `WaitTimedOut` with its ended state code at once.
-    pub async fn wait_published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>, max_wait: Duration) -> Result<Seen<V>, OutputWaitError<R::StateCode>> { todo!() }
+    pub async fn wait_published<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+        max_wait: Duration,
+    ) -> Result<Seen<V>, OutputWaitError<R::StateCode>> {
+        todo!()
+    }
     /// Waits up to `max_wait` for the next published value after `after`.
-    pub async fn wait_published_after<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>, after: &ChangeToken, max_wait: Duration) -> Result<Seen<V>, ChangeWaitError<R::StateCode, ValueReadError>> { todo!() }
+    pub async fn wait_published_after<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+        after: &ChangeToken,
+        max_wait: Duration,
+    ) -> Result<Seen<V>, ChangeWaitError<R::StateCode, ValueReadError>> {
+        todo!()
+    }
     /// Waits up to `max_wait` for the reply to a sent signal whose reply type crosses the wire.
-    pub async fn wait_reply<R: Value>(&self, sent: &SignalSent<R>, max_wait: Duration) -> Result<R, ReplyWaitError> { todo!() }
+    pub async fn wait_reply<R: Value>(
+        &self,
+        sent: &SignalSent<R>,
+        max_wait: Duration,
+    ) -> Result<R, ReplyWaitError> {
+        todo!()
+    }
     /// Waits for live output chunks after 1-based chunk number `after` (`0`: from the start). Chunk numbers continue
     /// increasing across retries of the task run.
-    pub async fn wait_output<In, T, E>(&self, run: &TaskRunRef<In, T, E>, after: u32, max_wait: Duration) -> Result<OutputRead, OutputWaitError> { todo!() }
+    pub async fn wait_output<In, T, E>(
+        &self,
+        run: &TaskRunRef<In, T, E>,
+        after: u32,
+        max_wait: Duration,
+    ) -> Result<OutputRead, OutputWaitError> {
+        todo!()
+    }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> {
         run.state_of_run(self).await
     }
-    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadError> { run.input_of_run(self).await }
+    pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadError> {
+        run.input_of_run(self).await
+    }
     /// The latest value that the run published under this name (`None`: none yet).
-    pub async fn published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError> { run.published_of_run(self, value).await }
+    pub async fn published<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+    ) -> Result<Option<V>, ValueReadError> {
+        run.published_of_run(self, value).await
+    }
     /// Attempts of a task run, in attempt order (1 to 32,767 attempts).
-    pub async fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadRefusal> { todo!() }
-    pub async fn steps<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, page: PageRequest) -> Result<Page<StepFacts>, StepsReadError> { todo!() }
+    pub async fn attempts<In, T, E>(
+        &self,
+        run: &TaskRunRef<In, T, E>,
+    ) -> Result<Vec<AttemptFacts>, ReadRefusal> {
+        todo!()
+    }
+    pub async fn steps<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        page: PageRequest,
+    ) -> Result<Page<StepFacts>, StepsReadError> {
+        todo!()
+    }
     /// One step read with the definition that it ran (`Task`, `BlockingTask`, `DatabaseStepTask`, `BlockingDatabaseStepTask`, `DurableFunction`, `BlockingDurableFunction`, or `Graph`).
-    pub async fn step<In, T, E, R: RunRef>(&self, run: &WorkflowRunRef<In, T, E>, step: impl Into<StepAddress>, definition: DefinitionRef<R>) -> Result<StepState<R::StepOutcome>, StepReadError> { todo!() }
+    pub async fn step<In, T, E, R: RunRef>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        step: impl Into<StepAddress>,
+        definition: DefinitionRef<R>,
+    ) -> Result<StepState<R::StepOutcome>, StepReadError> {
+        todo!()
+    }
     /// The runs that the run end hooks started.
-    pub async fn end_hooks<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>) -> Result<EndHooks, ReadRefusal> { todo!() }
+    pub async fn end_hooks<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+    ) -> Result<EndHooks, ReadRefusal> {
+        todo!()
+    }
     /// The runs that the end hooks of one step started (`step`: 1-based step number or graph node id).
-    pub async fn step_end_hooks<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, step: impl Into<StepAddress>) -> Result<EndHooks, StepReadError<ReadRefusal>> { todo!() }
+    pub async fn step_end_hooks<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        step: impl Into<StepAddress>,
+    ) -> Result<EndHooks, StepReadError<ReadRefusal>> {
+        todo!()
+    }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
-    pub async fn history<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, page: PageRequest) -> Result<Page<(DateTime<Utc>, WorkflowRunEvent)>, ReadRefusal> { todo!() }
+    pub async fn history<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        page: PageRequest,
+    ) -> Result<Page<(DateTime<Utc>, WorkflowRunEvent)>, ReadRefusal> {
+        todo!()
+    }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a workflow run that is
     /// quarantined while ending lifts the quarantine and keeps the run's intended end
     /// (`StateChangeCause::QuarantineLiftedByOperatorCancel`).
-    pub async fn cancel<R: RunRef>(&self, run: &R, how: R::CancelHow, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, R::CancelRefusal>> { run.cancel_run(self, how, reason).await }
-    pub async fn pause<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { crate::calls_commands::pause_workflow(self, run, reason).await }
-    pub async fn resume<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { crate::calls_commands::resume_workflow(self, run, reason).await }
+    pub async fn cancel<R: RunRef>(
+        &self,
+        run: &R,
+        how: R::CancelHow,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, R::CancelRefusal>> {
+        run.cancel_run(self, how, reason).await
+    }
+    pub async fn pause<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
+        crate::calls_commands::pause_workflow(self, run, reason).await
+    }
+    pub async fn resume<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
+        crate::calls_commands::resume_workflow(self, run, reason).await
+    }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
-    pub async fn unblock<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, quarantine: &QuarantineId, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, UnblockRefusal>> { crate::calls_commands::unblock_workflow(self, run, quarantine, reason).await }
+    pub async fn unblock<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        quarantine: &QuarantineId,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, UnblockRefusal>> {
+        crate::calls_commands::unblock_workflow(self, run, quarantine, reason).await
+    }
     /// Ends the workflow run as `Failed` (`FailedByOperator`) and cancels open steps; `running_steps` controls running steps.
-    pub async fn fail<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, running_steps: RunningSteps, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { crate::calls_commands::fail_workflow(self, run, running_steps, reason).await }
+    pub async fn fail<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        running_steps: RunningSteps,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
+        crate::calls_commands::fail_workflow(self, run, running_steps, reason).await
+    }
     /// Asks a durable function run to end (`window`: > 0, no maximum): its code decides; after `window` it ends cancelled. Graph runs refuse it.
-    pub async fn request_end<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, window: Duration, reason: &str) -> Result<EndRequestRecorded, CommandError<EndRequestRecorded, RequestEndRefusal>> { crate::calls_commands::request_end(self, run, window, reason).await }
+    pub async fn request_end<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        window: Duration,
+        reason: &str,
+    ) -> Result<EndRequestRecorded, CommandError<EndRequestRecorded, RequestEndRefusal>> {
+        crate::calls_commands::request_end(self, run, window, reason).await
+    }
     /// Moves an open durable function run to `version` (checked by replay); a refused move leaves the run unchanged, and existing refs stay valid for the same run id.
-    pub async fn move_to_version<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, version: u16, reason: &str) -> Result<VersionMoveRecorded, CommandError<VersionMoveRecorded, VersionMoveRefusal>> { crate::calls_commands::move_to_version(self, run, version, reason).await }
+    pub async fn move_to_version<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        version: u16,
+        reason: &str,
+    ) -> Result<VersionMoveRecorded, CommandError<VersionMoveRecorded, VersionMoveRefusal>> {
+        crate::calls_commands::move_to_version(self, run, version, reason).await
+    }
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or drain
     /// request. Refuses `InvalidCall(WorkerConfigMissing)` when no worker is configured. A start that the deployment
     /// cannot give is a `DeployError` whose code names the cause (the codes of the registry, the served queues, the

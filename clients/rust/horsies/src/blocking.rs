@@ -10,20 +10,21 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
 use crate::app::{
-    BatchError, BatchItem, CallAnswerError, CallerStatementError, ChangeWaitError, CommandError, Config, DeferredCall,
-    DrainError, FeedError, FeedReadError, InfrastructureRefusal, InvalidConfig, KeyedSendError, LimitKey, LiveCheck,
-    NoWaitCommandError, OperatorCommandError, OutputWaitError, PageRequest, ReadRefusal, RecordedCommandError,
-    RepeatError, ReplayReport, ReplyWaitError, RequestEndRefusal, RunFilter, RunRef, ScheduleChangeError,
-    ScheduleCreateError, ScheduleCreated, ScheduleFireError, SchedulePauseError, ScheduleReadError, SendError,
+    BatchError, BatchItem, CallAnswerError, CallerStatementError, ChangeWaitError, CommandError,
+    Config, DeferredCall, DrainError, FeedError, FeedReadError, InfrastructureRefusal,
+    InvalidConfig, KeyedSendError, LimitKey, LiveCheck, NoWaitCommandError, OperatorCommandError,
+    OutputWaitError, PageRequest, ReadRefusal, RecordedCommandError, RepeatError, ReplayReport,
+    ReplyWaitError, RequestEndRefusal, RunFilter, RunRef, ScheduleChangeError, ScheduleCreateError,
+    ScheduleCreated, ScheduleFireError, SchedulePauseError, ScheduleReadError, SendError,
     ServiceRefusal, SignalError, SignalOrStartError, StateWaitError, StepReadError, StepsReadError,
-    TransactionBatch, TransactionBatchError, TransactionCallError, UnblockRefusal, ValueReadError, VersionMoveRefusal,
-    WebUi, WorkerStopped,
+    TransactionBatch, TransactionBatchError, TransactionCallError, UnblockRefusal, ValueReadError,
+    VersionMoveRefusal, WebUi, WorkerStopped,
 };
 use crate::context::{
-    AttemptPublishError, ChildAtParentEnd, ChildError, FirstOf1, FirstOf2, KeyedRecordedCallError, NewSegment,
-    OutputWriteError, Pending, RecordedCallError, RecordedReadRefusal, RecordedSignalError, RecordedSignalOrStartError,
-    RunEnd, SignalReceived, SignaledOrStarted, StepEndHookInput, StepError, WaitAllMembers, WaitFirstMembers,
-    WaitMember,
+    AttemptPublishError, ChildAtParentEnd, ChildError, FirstOf1, FirstOf2, KeyedRecordedCallError,
+    NewSegment, OutputWriteError, Pending, RecordedCallError, RecordedReadRefusal,
+    RecordedSignalError, RecordedSignalOrStartError, RunEnd, SignalReceived, SignaledOrStarted,
+    StepEndHookInput, StepError, WaitAllMembers, WaitFirstMembers, WaitMember,
 };
 use crate::definitions::*;
 use crate::results::*;
@@ -34,7 +35,11 @@ pub trait CallerConnection: Send {
     /// Executes a statement and returns the number of rows affected.
     fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError>;
     /// Runs a query and returns rows of column text values (`None` for SQL NULL).
-    fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
 /// The caller's own transaction on the horsies database (blocking). The same inline/deferred rules as the async form.
@@ -45,19 +50,83 @@ pub struct CallerTransaction<'c, C: CallerConnection> {
 
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     /// Mutable access to the underlying driver connection inside this open transaction.
-    pub fn connection(&mut self) -> &mut C { self.connection }
-    pub fn send<In: Value, T: Value, E: HorsiesError>(&mut self, call: TaskCall<In, T, E>) -> Result<Sent<TaskRunRef<In, T, E>>, TransactionCallError> { todo!() }
-    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(&mut self, call: TaskCall<In, T, E>, key: Once) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub fn start<In: Value, T: Value, E: HorsiesError>(&mut self, call: WorkflowCall<In, T, E>) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(&mut self, call: WorkflowCall<In, T, E>, key: Once) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub fn signal<In, T, E, P: Value, R: Send + 'static>(&mut self, run: &WorkflowRunRef<In, T, E>, signal: SignalCall<P, R>) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> { todo!() }
-    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(&mut self, call: WorkflowCall<In, T, E>, key: Once, signal: SignalCall<P, R>) -> Result<DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>, TransactionCallError> { todo!() }
+    pub fn connection(&mut self) -> &mut C {
+        self.connection
+    }
+    pub fn send<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn start<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+    ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+    ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn signal<In, T, E, P: Value, R: Send + 'static>(
+        &mut self,
+        run: &WorkflowRunRef<In, T, E>,
+        signal: SignalCall<P, R>,
+    ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+        signal: SignalCall<P, R>,
+    ) -> Result<
+        DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+        TransactionCallError,
+    > {
+        todo!()
+    }
     /// Unkeyed rerun of a task or workflow run (written inline on the horsies database).
-    pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<R::TransactionRerun, R::TransactionRerunError> { todo!() }
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<R::TransactionRerun, R::TransactionRerunError> {
+        todo!()
+    }
     /// Keyed rerun of a task or workflow run (deferred; check outcome with `call_answer`).
-    pub fn rerun_keyed<R: RunRef>(&mut self, source: &R, key: Once, reason: &str) -> Result<DeferredCall<R::Rerun>, TransactionCallError> { todo!() }
-    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(&mut self, items: Vec<BatchItem<TaskCall<In, T, E>>>) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> { todo!() }
-    pub fn start_batch<In: Value, T: Value, E: HorsiesError>(&mut self, items: Vec<BatchItem<WorkflowCall<In, T, E>>>) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError> { todo!() }
+    pub fn rerun_keyed<R: RunRef>(
+        &mut self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
+        todo!()
+    }
+    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<BatchItem<TaskCall<In, T, E>>>,
+    ) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
+        todo!()
+    }
+    pub fn start_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
+    ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
+    {
+        todo!()
+    }
 }
 
 /// The caller's own transaction on a separate `AppDatabase` (`transaction_in`, blocking). Every call returns a [`DeferredCall`].
@@ -68,17 +137,81 @@ pub struct OutboxTransaction<'c, C: CallerConnection> {
 
 impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     /// Mutable access to the underlying driver connection inside this open transaction.
-    pub fn connection(&mut self) -> &mut C { self.connection }
-    pub fn send<In: Value, T: Value, E: HorsiesError>(&mut self, call: TaskCall<In, T, E>) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(&mut self, call: TaskCall<In, T, E>, key: Once) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub fn start<In: Value, T: Value, E: HorsiesError>(&mut self, call: WorkflowCall<In, T, E>) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(&mut self, call: WorkflowCall<In, T, E>, key: Once) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> { todo!() }
-    pub fn signal<In, T, E, P: Value, R: Send + 'static>(&mut self, run: &WorkflowRunRef<In, T, E>, signal: SignalCall<P, R>) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> { todo!() }
-    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(&mut self, call: WorkflowCall<In, T, E>, key: Once, signal: SignalCall<P, R>) -> Result<DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>, TransactionCallError> { todo!() }
-    pub fn rerun<R: RunRef>(&mut self, source: &R, reason: &str) -> Result<DeferredCall<R::Rerun>, TransactionCallError> { todo!() }
-    pub fn rerun_keyed<R: RunRef>(&mut self, source: &R, key: Once, reason: &str) -> Result<DeferredCall<R::Rerun>, TransactionCallError> { todo!() }
-    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(&mut self, items: Vec<BatchItem<TaskCall<In, T, E>>>) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> { todo!() }
-    pub fn start_batch<In: Value, T: Value, E: HorsiesError>(&mut self, items: Vec<BatchItem<WorkflowCall<In, T, E>>>) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError> { todo!() }
+    pub fn connection(&mut self) -> &mut C {
+        self.connection
+    }
+    pub fn send<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn start<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+    ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+    ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn signal<In, T, E, P: Value, R: Send + 'static>(
+        &mut self,
+        run: &WorkflowRunRef<In, T, E>,
+        signal: SignalCall<P, R>,
+    ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
+        todo!()
+    }
+    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
+        &mut self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+        signal: SignalCall<P, R>,
+    ) -> Result<
+        DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+        TransactionCallError,
+    > {
+        todo!()
+    }
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
+        todo!()
+    }
+    pub fn rerun_keyed<R: RunRef>(
+        &mut self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
+        todo!()
+    }
+    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<BatchItem<TaskCall<In, T, E>>>,
+    ) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> {
+        todo!()
+    }
+    pub fn start_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
+    ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
+    {
+        todo!()
+    }
 }
 
 /// Schedules at run time (blocking).
@@ -88,15 +221,80 @@ pub struct Schedules {
 }
 
 impl Schedules {
-    pub fn create(&self, name: &str, target: impl ScheduleTarget, pattern: SchedulePattern, timezone: Tz, catch_up: u32, retention: Retention, deadline_after: Option<Duration>, priority: Option<u8>, reason: &str) -> Result<ScheduleCreated, ScheduleCreateError> { todo!() }
-    pub fn change(&self, name: &str, target: impl ScheduleTarget, pattern: SchedulePattern, timezone: Tz, catch_up: u32, retention: Retention, deadline_after: Option<Duration>, priority: Option<u8>, reason: &str) -> Result<CommandApplied, ScheduleChangeError> { self.shared.block(self.shared.client.schedules().change(name, target, pattern, timezone, catch_up, retention, deadline_after, priority, reason)) }
-    pub fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, ScheduleChangeError> { self.shared.block(self.shared.client.schedules().remove(name, reason)) }
-    pub fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> { self.shared.block(self.shared.client.schedules().pause(name, reason)) }
-    pub fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> { self.shared.block(self.shared.client.schedules().resume(name, reason)) }
+    pub fn create(
+        &self,
+        name: &str,
+        target: impl ScheduleTarget,
+        pattern: SchedulePattern,
+        timezone: Tz,
+        catch_up: u32,
+        retention: Retention,
+        deadline_after: Option<Duration>,
+        priority: Option<u8>,
+        reason: &str,
+    ) -> Result<ScheduleCreated, ScheduleCreateError> {
+        todo!()
+    }
+    pub fn change(
+        &self,
+        name: &str,
+        target: impl ScheduleTarget,
+        pattern: SchedulePattern,
+        timezone: Tz,
+        catch_up: u32,
+        retention: Retention,
+        deadline_after: Option<Duration>,
+        priority: Option<u8>,
+        reason: &str,
+    ) -> Result<CommandApplied, ScheduleChangeError> {
+        self.shared.block(self.shared.client.schedules().change(
+            name,
+            target,
+            pattern,
+            timezone,
+            catch_up,
+            retention,
+            deadline_after,
+            priority,
+            reason,
+        ))
+    }
+    pub fn remove(&self, name: &str, reason: &str) -> Result<CommandApplied, ScheduleChangeError> {
+        self.shared
+            .block(self.shared.client.schedules().remove(name, reason))
+    }
+    pub fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> {
+        self.shared
+            .block(self.shared.client.schedules().pause(name, reason))
+    }
+    pub fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> {
+        self.shared
+            .block(self.shared.client.schedules().resume(name, reason))
+    }
     /// Fires one fire time by hand; the manual fire and the scheduled fire of that time are one run.
-    pub fn fire(&self, name: &str, fire_time: DateTime<Utc>, reason: &str) -> Result<FiredRun, ScheduleFireError> { self.shared.block(self.shared.client.schedules().fire(name, fire_time, reason)) }
-    pub fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadError> { self.shared.block(self.shared.client.schedules().state(name)) }
-    pub fn fires(&self, name: &str, from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>, page: PageRequest) -> Result<Page<Fire>, ScheduleReadError> { self.shared.block(self.shared.client.schedules().fires(name, from, to, page)) }
+    pub fn fire(
+        &self,
+        name: &str,
+        fire_time: DateTime<Utc>,
+        reason: &str,
+    ) -> Result<FiredRun, ScheduleFireError> {
+        self.shared
+            .block(self.shared.client.schedules().fire(name, fire_time, reason))
+    }
+    pub fn state(&self, name: &str) -> Result<ScheduleState, ScheduleReadError> {
+        self.shared
+            .block(self.shared.client.schedules().state(name))
+    }
+    pub fn fires(
+        &self,
+        name: &str,
+        from: Option<DateTime<Utc>>,
+        to: Option<DateTime<Utc>>,
+        page: PageRequest,
+    ) -> Result<Page<Fire>, ScheduleReadError> {
+        self.shared
+            .block(self.shared.client.schedules().fires(name, from, to, page))
+    }
 }
 
 /// Queues at run time (blocking).
@@ -106,9 +304,25 @@ pub struct Queues {
 }
 
 impl Queues {
-    pub fn state(&self, name: &str) -> Result<QueueState, InfrastructureRefusal> { self.shared.block(self.shared.client.queues().state(name)) }
-    pub fn pause(&self, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> { self.shared.block(self.shared.client.queues().pause(name, reason)) }
-    pub fn resume(&self, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> { self.shared.block(self.shared.client.queues().resume(name, reason)) }
+    pub fn state(&self, name: &str) -> Result<QueueState, InfrastructureRefusal> {
+        self.shared.block(self.shared.client.queues().state(name))
+    }
+    pub fn pause(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> {
+        self.shared
+            .block(self.shared.client.queues().pause(name, reason))
+    }
+    pub fn resume(
+        &self,
+        name: &str,
+        reason: &str,
+    ) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> {
+        self.shared
+            .block(self.shared.client.queues().resume(name, reason))
+    }
 }
 
 /// Run limits at run time (blocking).
@@ -118,10 +332,33 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub fn set_max_open(&self, name: &str, max_open: u32, reason: &str) -> Result<MaxOpenChanged, OperatorCommandError<MaxOpenChanged>> { self.shared.block(self.shared.client.limits().set_max_open(name, max_open, reason)) }
-    pub fn state(&self, name: &str) -> Result<RunLimitState, InfrastructureRefusal> { self.shared.block(self.shared.client.limits().state(name)) }
+    pub fn set_max_open(
+        &self,
+        name: &str,
+        max_open: u32,
+        reason: &str,
+    ) -> Result<MaxOpenChanged, OperatorCommandError<MaxOpenChanged>> {
+        self.shared.block(
+            self.shared
+                .client
+                .limits()
+                .set_max_open(name, max_open, reason),
+        )
+    }
+    pub fn state(&self, name: &str) -> Result<RunLimitState, InfrastructureRefusal> {
+        self.shared.block(self.shared.client.limits().state(name))
+    }
     /// Runs holding or waiting for places of `name`, filtered by `key` and optional `role`.
-    pub fn list_runs(&self, name: &str, key: LimitKey<'_>, role: Option<LimitRole>, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> { self.shared.block(self.shared.client.limits().list_runs(name, key, role, page)) }
+    pub fn list_runs(
+        &self,
+        name: &str,
+        key: LimitKey<'_>,
+        role: Option<LimitRole>,
+        page: PageRequest,
+    ) -> Result<RunPage, InfrastructureRefusal> {
+        self.shared
+            .block(self.shared.client.limits().list_runs(name, key, role, page))
+    }
 }
 
 /// The event feed (blocking).
@@ -132,10 +369,32 @@ pub struct Feed {
 
 impl Feed {
     /// Registers a feed reader (retention keeps unread events up to `max_lag`: >= 1 minute, no maximum).
-    pub fn register(&self, name: &str, start: FeedStart, max_lag: Duration) -> Result<FeedReaderRegistered, FeedError> { self.shared.block(self.shared.client.feed().register(name, start, max_lag)) }
-    pub fn unregister(&self, name: &str) -> Result<FeedReaderRemoved, FeedError> { self.shared.block(self.shared.client.feed().unregister(name)) }
-    pub fn read(&self, name: &str, after: &FeedPosition, max_wait: Duration) -> Result<FeedRead, FeedReadError> { self.shared.block(self.shared.client.feed().read(name, after, max_wait)) }
-    pub fn current_position(&self) -> Result<FeedPosition, ServiceRefusal> { self.shared.block(self.shared.client.feed().current_position()) }
+    pub fn register(
+        &self,
+        name: &str,
+        start: FeedStart,
+        max_lag: Duration,
+    ) -> Result<FeedReaderRegistered, FeedError> {
+        self.shared
+            .block(self.shared.client.feed().register(name, start, max_lag))
+    }
+    pub fn unregister(&self, name: &str) -> Result<FeedReaderRemoved, FeedError> {
+        self.shared
+            .block(self.shared.client.feed().unregister(name))
+    }
+    pub fn read(
+        &self,
+        name: &str,
+        after: &FeedPosition,
+        max_wait: Duration,
+    ) -> Result<FeedRead, FeedReadError> {
+        self.shared
+            .block(self.shared.client.feed().read(name, after, max_wait))
+    }
+    pub fn current_position(&self) -> Result<FeedPosition, ServiceRefusal> {
+        self.shared
+            .block(self.shared.client.feed().current_position())
+    }
 }
 
 /// Operator, monitoring and deploy calls (blocking).
@@ -145,19 +404,53 @@ pub struct Ops {
 }
 
 impl Ops {
-    pub fn list_runs(&self, filter: RunFilter, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> { self.shared.block(self.shared.client.ops().list_runs(filter, page)) }
-    pub fn health(&self) -> Result<HealthReport, ServiceRefusal> { self.shared.block(self.shared.client.ops().health()) }
+    pub fn list_runs(
+        &self,
+        filter: RunFilter,
+        page: PageRequest,
+    ) -> Result<RunPage, InfrastructureRefusal> {
+        self.shared
+            .block(self.shared.client.ops().list_runs(filter, page))
+    }
+    pub fn health(&self) -> Result<HealthReport, ServiceRefusal> {
+        self.shared.block(self.shared.client.ops().health())
+    }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
-    pub fn drain_worker(&self, worker: &WorkerId, reason: &str) -> Result<CommandApplied, DrainError> { self.shared.block(self.shared.client.ops().drain_worker(worker, reason)) }
-    pub fn registered_workflow(&self, name: &str, version: Option<u16>) -> Result<RegisteredWorkflow, InfrastructureRefusal> { self.shared.block(self.shared.client.ops().registered_workflow(name, version)) }
-    pub fn database_time(&self) -> Result<DateTime<Utc>, ServiceRefusal> { self.shared.block(self.shared.client.ops().database_time()) }
+    pub fn drain_worker(
+        &self,
+        worker: &WorkerId,
+        reason: &str,
+    ) -> Result<CommandApplied, DrainError> {
+        self.shared
+            .block(self.shared.client.ops().drain_worker(worker, reason))
+    }
+    pub fn registered_workflow(
+        &self,
+        name: &str,
+        version: Option<u16>,
+    ) -> Result<RegisteredWorkflow, InfrastructureRefusal> {
+        self.shared
+            .block(self.shared.client.ops().registered_workflow(name, version))
+    }
+    pub fn database_time(&self) -> Result<DateTime<Utc>, ServiceRefusal> {
+        self.shared.block(self.shared.client.ops().database_time())
+    }
     /// The checks of `horsies check --live`: this build against the live database.
-    pub fn check_live(&self) -> Result<LiveCheck, ServiceRefusal> { self.shared.block(self.shared.client.ops().check_live()) }
+    pub fn check_live(&self) -> Result<LiveCheck, ServiceRefusal> {
+        self.shared.block(self.shared.client.ops().check_live())
+    }
     /// Runs this build's durable function code against the records of its live runs, with no side effect. `max_runs`: 1 to 1,000,000.
-    pub fn replay_test(&self, max_runs: u32) -> Result<ReplayReport, InfrastructureRefusal> { self.shared.block(self.shared.client.ops().replay_test(max_runs)) }
+    pub fn replay_test(&self, max_runs: u32) -> Result<ReplayReport, InfrastructureRefusal> {
+        self.shared
+            .block(self.shared.client.ops().replay_test(max_runs))
+    }
     /// Calls `handler` in this worker process for each event that this worker writes (best-effort local telemetry; requires a configured `Worker`).
-    pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) { todo!() }
-    pub fn web_ui(&self, allow_commands: bool) -> WebUi { todo!() }
+    pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
+        todo!()
+    }
+    pub fn web_ui(&self, allow_commands: bool) -> WebUi {
+        todo!()
+    }
 }
 
 /// What the blocking client and its sub-surfaces share: the async client that does the work, and the runtime that a
@@ -179,7 +472,10 @@ impl Shared {
     /// runtime of the client takes the call.
     fn block<F: std::future::Future>(&self, call: F) -> F::Output {
         use horsies_core::client::{check_call_guards, CallForm, GuardFacts, HostLoopOnThread};
-        if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), CallForm::Blocking(HostLoopOnThread::NoLoop)) {
+        if let Err(cause) = check_call_guards(
+            GuardFacts::of_calling_thread(),
+            CallForm::Blocking(HostLoopOnThread::NoLoop),
+        ) {
             crate::link::defect("blocking client".to_owned(), cause.text());
         }
         self.runtime.block_on(call)
@@ -200,18 +496,38 @@ pub struct Client {
 impl Client {
     /// Checks the configuration and the definitions, with no I/O.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
-        let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
             Ok(runtime) => runtime,
-            Err(cause) => crate::link::defect("blocking client".to_owned(), format!("the runtime of the blocking client does not start: {cause}")),
+            Err(cause) => crate::link::defect(
+                "blocking client".to_owned(),
+                format!("the runtime of the blocking client does not start: {cause}"),
+            ),
         };
-        let client = crate::app::Client::create_in_form(definitions, config, horsies_core::client::CallForm::Async)?;
+        let client = crate::app::Client::create_in_form(
+            definitions,
+            config,
+            horsies_core::client::CallForm::Async,
+        )?;
         let shared = std::sync::Arc::new(Shared { client, runtime });
         Ok(Client {
-            schedules: Schedules { shared: shared.clone() },
-            queues: Queues { shared: shared.clone() },
-            limits: Limits { shared: shared.clone() },
-            feed: Feed { shared: shared.clone() },
-            ops: Ops { shared: shared.clone() },
+            schedules: Schedules {
+                shared: shared.clone(),
+            },
+            queues: Queues {
+                shared: shared.clone(),
+            },
+            limits: Limits {
+                shared: shared.clone(),
+            },
+            feed: Feed {
+                shared: shared.clone(),
+            },
+            ops: Ops {
+                shared: shared.clone(),
+            },
             shared,
         })
     }
@@ -223,58 +539,313 @@ impl Client {
                 let Shared { client, runtime } = shared;
                 runtime.block_on(client.close());
             }
-            Err(_still_shared) => crate::link::defect("blocking client".to_owned(), "close was called while a sub-surface of the client is still held".to_owned()),
+            Err(_still_shared) => crate::link::defect(
+                "blocking client".to_owned(),
+                "close was called while a sub-surface of the client is still held".to_owned(),
+            ),
         }
     }
-    pub fn schedules(&self) -> &Schedules { &self.schedules }
-    pub fn queues(&self) -> &Queues { &self.queues }
-    pub fn limits(&self) -> &Limits { &self.limits }
-    pub fn feed(&self) -> &Feed { &self.feed }
-    pub fn ops(&self) -> &Ops { &self.ops }
-    pub fn send<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> { self.shared.block(self.shared.client.send(call)) }
-    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, key: Once) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> { self.shared.block(self.shared.client.send_keyed(call, key)) }
-    pub fn start<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>> { self.shared.block(self.shared.client.start(call)) }
-    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>, key: Once) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>> { self.shared.block(self.shared.client.start_keyed(call, key)) }
-    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(&self, items: Vec<BatchItem<TaskCall<In, T, E>>>) -> Result<BatchSent<Sent<TaskRunRef<In, T, E>>>, BatchError<BatchSent<Sent<TaskRunRef<In, T, E>>>>> { self.shared.block(self.shared.client.send_batch(items)) }
-    pub fn start_batch<In: Value, T: Value, E: HorsiesError>(&self, items: Vec<BatchItem<WorkflowCall<In, T, E>>>) -> Result<BatchSent<Started<WorkflowRunRef<In, T, E>>>, BatchError<BatchSent<Started<WorkflowRunRef<In, T, E>>>>> { self.shared.block(self.shared.client.start_batch(items)) }
-    pub fn signal<In, T, E, P: Value, R: Send + 'static>(&self, run: &WorkflowRunRef<In, T, E>, signal: SignalCall<P, R>) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> { self.shared.block(self.shared.client.signal(run, signal)) }
+    pub fn schedules(&self) -> &Schedules {
+        &self.schedules
+    }
+    pub fn queues(&self) -> &Queues {
+        &self.queues
+    }
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+    pub fn feed(&self) -> &Feed {
+        &self.feed
+    }
+    pub fn ops(&self) -> &Ops {
+        &self.ops
+    }
+    pub fn send<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> {
+        self.shared.block(self.shared.client.send(call))
+    }
+    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> {
+        self.shared.block(self.shared.client.send_keyed(call, key))
+    }
+    pub fn start<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+    ) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>>
+    {
+        self.shared.block(self.shared.client.start(call))
+    }
+    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+    ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>>
+    {
+        self.shared.block(self.shared.client.start_keyed(call, key))
+    }
+    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        items: Vec<BatchItem<TaskCall<In, T, E>>>,
+    ) -> Result<
+        BatchSent<Sent<TaskRunRef<In, T, E>>>,
+        BatchError<BatchSent<Sent<TaskRunRef<In, T, E>>>>,
+    > {
+        self.shared.block(self.shared.client.send_batch(items))
+    }
+    pub fn start_batch<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
+    ) -> Result<
+        BatchSent<Started<WorkflowRunRef<In, T, E>>>,
+        BatchError<BatchSent<Started<WorkflowRunRef<In, T, E>>>>,
+    > {
+        self.shared.block(self.shared.client.start_batch(items))
+    }
+    pub fn signal<In, T, E, P: Value, R: Send + 'static>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        signal: SignalCall<P, R>,
+    ) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> {
+        self.shared.block(self.shared.client.signal(run, signal))
+    }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(&self, call: WorkflowCall<In, T, E>, key: Once, signal: SignalCall<P, R>) -> Result<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>, SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>> { self.shared.block(self.shared.client.signal_or_start(call, key, signal)) }
-    pub fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> Result<R::Rerun, R::RerunError> { self.shared.block(self.shared.client.rerun(source, reason)) }
-    pub fn rerun_keyed<R: RunRef>(&self, source: &R, key: Once, reason: &str) -> Result<R::Rerun, R::KeyedRerunError> { self.shared.block(self.shared.client.rerun_keyed(source, key, reason)) }
-    pub fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> { self.shared.block(self.shared.client.repeat(lost)) }
-    pub fn run_for_key<R>(&self, definition: DefinitionRef<R>, key: &str) -> Result<Option<KeyedRun<R>>, InfrastructureRefusal> { self.shared.block(self.shared.client.run_for_key(definition, key)) }
+    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+        signal: SignalCall<P, R>,
+    ) -> Result<
+        SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
+        SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+    > {
+        self.shared
+            .block(self.shared.client.signal_or_start(call, key, signal))
+    }
+    pub fn rerun<R: RunRef>(&self, source: &R, reason: &str) -> Result<R::Rerun, R::RerunError> {
+        self.shared.block(self.shared.client.rerun(source, reason))
+    }
+    pub fn rerun_keyed<R: RunRef>(
+        &self,
+        source: &R,
+        key: Once,
+        reason: &str,
+    ) -> Result<R::Rerun, R::KeyedRerunError> {
+        self.shared
+            .block(self.shared.client.rerun_keyed(source, key, reason))
+    }
+    pub fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> {
+        self.shared.block(self.shared.client.repeat(lost))
+    }
+    pub fn run_for_key<R>(
+        &self,
+        definition: DefinitionRef<R>,
+        key: &str,
+    ) -> Result<Option<KeyedRun<R>>, InfrastructureRefusal> {
+        self.shared
+            .block(self.shared.client.run_for_key(definition, key))
+    }
     /// Wraps the caller's blocking connection to the horsies database, in an open transaction. No I/O.
-    pub fn transaction<'c, C: CallerConnection>(&self, connection: &'c mut C) -> CallerTransaction<'c, C> { todo!() }
+    pub fn transaction<'c, C: CallerConnection>(
+        &self,
+        connection: &'c mut C,
+    ) -> CallerTransaction<'c, C> {
+        todo!()
+    }
     /// Wraps the caller's blocking connection to the separate app database `app_database` (every call is deferred in its outbox). No I/O.
-    pub fn transaction_in<'c, C: CallerConnection>(&self, connection: &'c mut C, app_database: &str) -> OutboxTransaction<'c, C> { todo!() }
-    pub fn call_answer<S>(&self, call: &DeferredCall<S>) -> Result<CallAnswer<S>, CallAnswerError> { self.shared.block(self.shared.client.call_answer(call)) }
-    pub fn wait<R: RunRef>(&self, run: &R, max_wait: Duration) -> Result<R::Value, R::WaitError> { self.shared.block(self.shared.client.wait(run, max_wait)) }
-    pub fn wait_change<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, max_wait: Duration) -> Result<Seen<WorkflowRunState>, StateWaitError<WorkflowRunStateCode>> { self.shared.block(self.shared.client.wait_change(run, max_wait)) }
-    pub fn wait_change_after<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, after: &ChangeToken, max_wait: Duration) -> Result<Seen<WorkflowRunState>, ChangeWaitError<WorkflowRunStateCode>> { self.shared.block(self.shared.client.wait_change_after(run, after, max_wait)) }
-    pub fn wait_published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>, max_wait: Duration) -> Result<Seen<V>, OutputWaitError<R::StateCode>> { self.shared.block(self.shared.client.wait_published(run, value, max_wait)) }
-    pub fn wait_published_after<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>, after: &ChangeToken, max_wait: Duration) -> Result<Seen<V>, ChangeWaitError<R::StateCode, ValueReadError>> { self.shared.block(self.shared.client.wait_published_after(run, value, after, max_wait)) }
-    pub fn wait_reply<R: Value>(&self, sent: &SignalSent<R>, max_wait: Duration) -> Result<R, ReplyWaitError> { self.shared.block(self.shared.client.wait_reply(sent, max_wait)) }
-    pub fn wait_output<In, T, E>(&self, run: &TaskRunRef<In, T, E>, after: u32, max_wait: Duration) -> Result<OutputRead, OutputWaitError> { self.shared.block(self.shared.client.wait_output(run, after, max_wait)) }
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> { self.shared.block(self.shared.client.state(run)) }
-    pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadError> { self.shared.block(self.shared.client.input(run)) }
-    pub fn published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError> { self.shared.block(self.shared.client.published(run, value)) }
-    pub fn attempts<In, T, E>(&self, run: &TaskRunRef<In, T, E>) -> Result<Vec<AttemptFacts>, ReadRefusal> { self.shared.block(self.shared.client.attempts(run)) }
-    pub fn steps<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, page: PageRequest) -> Result<Page<StepFacts>, StepsReadError> { self.shared.block(self.shared.client.steps(run, page)) }
-    pub fn step<In, T, E, R: RunRef>(&self, run: &WorkflowRunRef<In, T, E>, step: impl Into<StepAddress>, definition: DefinitionRef<R>) -> Result<StepState<R::StepOutcome>, StepReadError> { self.shared.block(self.shared.client.step(run, step, definition)) }
-    pub fn end_hooks<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>) -> Result<EndHooks, ReadRefusal> { self.shared.block(self.shared.client.end_hooks(run)) }
-    pub fn step_end_hooks<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, step: impl Into<StepAddress>) -> Result<EndHooks, StepReadError<ReadRefusal>> { self.shared.block(self.shared.client.step_end_hooks(run, step)) }
-    pub fn history<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, page: PageRequest) -> Result<Page<(DateTime<Utc>, WorkflowRunEvent)>, ReadRefusal> { self.shared.block(self.shared.client.history(run, page)) }
-    pub fn cancel<R: RunRef>(&self, run: &R, how: R::CancelHow, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, R::CancelRefusal>> { self.shared.block(self.shared.client.cancel(run, how, reason)) }
-    pub fn pause<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { self.shared.block(self.shared.client.pause(run, reason)) }
-    pub fn resume<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { self.shared.block(self.shared.client.resume(run, reason)) }
-    pub fn unblock<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, quarantine: &QuarantineId, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, UnblockRefusal>> { self.shared.block(self.shared.client.unblock(run, quarantine, reason)) }
+    pub fn transaction_in<'c, C: CallerConnection>(
+        &self,
+        connection: &'c mut C,
+        app_database: &str,
+    ) -> OutboxTransaction<'c, C> {
+        todo!()
+    }
+    pub fn call_answer<S>(&self, call: &DeferredCall<S>) -> Result<CallAnswer<S>, CallAnswerError> {
+        self.shared.block(self.shared.client.call_answer(call))
+    }
+    pub fn wait<R: RunRef>(&self, run: &R, max_wait: Duration) -> Result<R::Value, R::WaitError> {
+        self.shared.block(self.shared.client.wait(run, max_wait))
+    }
+    pub fn wait_change<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        max_wait: Duration,
+    ) -> Result<Seen<WorkflowRunState>, StateWaitError<WorkflowRunStateCode>> {
+        self.shared
+            .block(self.shared.client.wait_change(run, max_wait))
+    }
+    pub fn wait_change_after<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        after: &ChangeToken,
+        max_wait: Duration,
+    ) -> Result<Seen<WorkflowRunState>, ChangeWaitError<WorkflowRunStateCode>> {
+        self.shared
+            .block(self.shared.client.wait_change_after(run, after, max_wait))
+    }
+    pub fn wait_published<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+        max_wait: Duration,
+    ) -> Result<Seen<V>, OutputWaitError<R::StateCode>> {
+        self.shared
+            .block(self.shared.client.wait_published(run, value, max_wait))
+    }
+    pub fn wait_published_after<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+        after: &ChangeToken,
+        max_wait: Duration,
+    ) -> Result<Seen<V>, ChangeWaitError<R::StateCode, ValueReadError>> {
+        self.shared.block(
+            self.shared
+                .client
+                .wait_published_after(run, value, after, max_wait),
+        )
+    }
+    pub fn wait_reply<R: Value>(
+        &self,
+        sent: &SignalSent<R>,
+        max_wait: Duration,
+    ) -> Result<R, ReplyWaitError> {
+        self.shared
+            .block(self.shared.client.wait_reply(sent, max_wait))
+    }
+    pub fn wait_output<In, T, E>(
+        &self,
+        run: &TaskRunRef<In, T, E>,
+        after: u32,
+        max_wait: Duration,
+    ) -> Result<OutputRead, OutputWaitError> {
+        self.shared
+            .block(self.shared.client.wait_output(run, after, max_wait))
+    }
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> {
+        self.shared.block(self.shared.client.state(run))
+    }
+    pub fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadError> {
+        self.shared.block(self.shared.client.input(run))
+    }
+    pub fn published<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+    ) -> Result<Option<V>, ValueReadError> {
+        self.shared.block(self.shared.client.published(run, value))
+    }
+    pub fn attempts<In, T, E>(
+        &self,
+        run: &TaskRunRef<In, T, E>,
+    ) -> Result<Vec<AttemptFacts>, ReadRefusal> {
+        self.shared.block(self.shared.client.attempts(run))
+    }
+    pub fn steps<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        page: PageRequest,
+    ) -> Result<Page<StepFacts>, StepsReadError> {
+        self.shared.block(self.shared.client.steps(run, page))
+    }
+    pub fn step<In, T, E, R: RunRef>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        step: impl Into<StepAddress>,
+        definition: DefinitionRef<R>,
+    ) -> Result<StepState<R::StepOutcome>, StepReadError> {
+        self.shared
+            .block(self.shared.client.step(run, step, definition))
+    }
+    pub fn end_hooks<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+    ) -> Result<EndHooks, ReadRefusal> {
+        self.shared.block(self.shared.client.end_hooks(run))
+    }
+    pub fn step_end_hooks<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        step: impl Into<StepAddress>,
+    ) -> Result<EndHooks, StepReadError<ReadRefusal>> {
+        self.shared
+            .block(self.shared.client.step_end_hooks(run, step))
+    }
+    pub fn history<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        page: PageRequest,
+    ) -> Result<Page<(DateTime<Utc>, WorkflowRunEvent)>, ReadRefusal> {
+        self.shared.block(self.shared.client.history(run, page))
+    }
+    pub fn cancel<R: RunRef>(
+        &self,
+        run: &R,
+        how: R::CancelHow,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, R::CancelRefusal>> {
+        self.shared
+            .block(self.shared.client.cancel(run, how, reason))
+    }
+    pub fn pause<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
+        self.shared.block(self.shared.client.pause(run, reason))
+    }
+    pub fn resume<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
+        self.shared.block(self.shared.client.resume(run, reason))
+    }
+    pub fn unblock<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        quarantine: &QuarantineId,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, UnblockRefusal>> {
+        self.shared
+            .block(self.shared.client.unblock(run, quarantine, reason))
+    }
     /// Ends the workflow run as `Failed` (`FailedByOperator`) and cancels open steps; `running_steps` controls running steps.
-    pub fn fail<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, running_steps: RunningSteps, reason: &str) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> { self.shared.block(self.shared.client.fail(run, running_steps, reason)) }
-    pub fn request_end<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, window: Duration, reason: &str) -> Result<EndRequestRecorded, CommandError<EndRequestRecorded, RequestEndRefusal>> { self.shared.block(self.shared.client.request_end(run, window, reason)) }
-    pub fn move_to_version<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, version: u16, reason: &str) -> Result<VersionMoveRecorded, CommandError<VersionMoveRecorded, VersionMoveRefusal>> { self.shared.block(self.shared.client.move_to_version(run, version, reason)) }
+    pub fn fail<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        running_steps: RunningSteps,
+        reason: &str,
+    ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
+        self.shared
+            .block(self.shared.client.fail(run, running_steps, reason))
+    }
+    pub fn request_end<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        window: Duration,
+        reason: &str,
+    ) -> Result<EndRequestRecorded, CommandError<EndRequestRecorded, RequestEndRefusal>> {
+        self.shared
+            .block(self.shared.client.request_end(run, window, reason))
+    }
+    pub fn move_to_version<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        version: u16,
+        reason: &str,
+    ) -> Result<VersionMoveRecorded, CommandError<VersionMoveRecorded, VersionMoveRefusal>> {
+        self.shared
+            .block(self.shared.client.move_to_version(run, version, reason))
+    }
     /// Registers definitions and runs the worker (and scheduler, when configured) until stop or drain. Refuses `WorkerConfigMissing` if no worker is configured. A start that the deployment cannot give is a `DeployError` whose code names the cause.
-    pub fn serve(&self) -> Result<WorkerStopped, InfrastructureRefusal> { self.shared.block(self.shared.client.serve()) }
+    pub fn serve(&self) -> Result<WorkerStopped, InfrastructureRefusal> {
+        self.shared.block(self.shared.client.serve())
+    }
 }
 
 /// The live output of one attempt of a blocking body.
@@ -284,7 +855,9 @@ pub struct OutputWriter {
 }
 
 impl OutputWriter {
-    pub fn write(&self, chunk: &[u8]) -> Result<(), OutputWriteError> { todo!() }
+    pub fn write(&self, chunk: &[u8]) -> Result<(), OutputWriteError> {
+        todo!()
+    }
 }
 
 /// The no-wait app of a blocking body.
@@ -294,23 +867,121 @@ pub struct NoWaitApp {
 }
 
 impl NoWaitApp {
-    pub fn send<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> { todo!() }
-    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, key: Once) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> { todo!() }
-    pub fn start<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>> { todo!() }
-    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>, key: Once) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>> { todo!() }
-    pub fn signal<In, T, E, P: Value, R: Send + 'static>(&self, run: &WorkflowRunRef<In, T, E>, signal: SignalCall<P, R>) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> { todo!() }
+    pub fn send<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> {
+        todo!()
+    }
+    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> {
+        todo!()
+    }
+    pub fn start<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+    ) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>>
+    {
+        todo!()
+    }
+    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+    ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>>
+    {
+        todo!()
+    }
+    pub fn signal<In, T, E, P: Value, R: Send + 'static>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        signal: SignalCall<P, R>,
+    ) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> {
+        todo!()
+    }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(&self, call: WorkflowCall<In, T, E>, key: Once, signal: SignalCall<P, R>) -> Result<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>, SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>> { todo!() }
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> { todo!() }
-    pub fn published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError> { todo!() }
-    pub fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> { todo!() }
-    pub fn cancel<R: RunRef>(&self, run: &R, how: R::CancelHow, reason: &str) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, R::CancelRefusal>> { todo!() }
-    pub fn pause<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> { todo!() }
-    pub fn resume<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> { todo!() }
-    pub fn unblock<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, quarantine: &QuarantineId, reason: &str) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, UnblockRefusal>> { todo!() }
-    pub fn fail<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, running_steps: RunningSteps, reason: &str) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> { todo!() }
-    pub fn request_end<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, window: Duration, reason: &str) -> Result<EndRequestRecorded, NoWaitCommandError<EndRequestRecorded, RequestEndRefusal>> { todo!() }
-    pub fn move_to_version<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, version: u16, reason: &str) -> Result<VersionMoveRecorded, NoWaitCommandError<VersionMoveRecorded, VersionMoveRefusal>> { todo!() }
+    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+        signal: SignalCall<P, R>,
+    ) -> Result<
+        SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
+        SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+    > {
+        todo!()
+    }
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> {
+        todo!()
+    }
+    pub fn published<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+    ) -> Result<Option<V>, ValueReadError> {
+        todo!()
+    }
+    pub fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> {
+        todo!()
+    }
+    pub fn cancel<R: RunRef>(
+        &self,
+        run: &R,
+        how: R::CancelHow,
+        reason: &str,
+    ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, R::CancelRefusal>> {
+        todo!()
+    }
+    pub fn pause<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        reason: &str,
+    ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
+        todo!()
+    }
+    pub fn resume<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        reason: &str,
+    ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
+        todo!()
+    }
+    pub fn unblock<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        quarantine: &QuarantineId,
+        reason: &str,
+    ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, UnblockRefusal>> {
+        todo!()
+    }
+    pub fn fail<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        running_steps: RunningSteps,
+        reason: &str,
+    ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
+        todo!()
+    }
+    pub fn request_end<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        window: Duration,
+        reason: &str,
+    ) -> Result<EndRequestRecorded, NoWaitCommandError<EndRequestRecorded, RequestEndRefusal>> {
+        todo!()
+    }
+    pub fn move_to_version<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        version: u16,
+        reason: &str,
+    ) -> Result<VersionMoveRecorded, NoWaitCommandError<VersionMoveRecorded, VersionMoveRefusal>>
+    {
+        todo!()
+    }
 }
 
 /// One attempt of a task run, as its blocking body sees it.
@@ -329,28 +1000,63 @@ impl Attempt {
             Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
         };
         Attempt {
-            output: OutputWriter { handle: handle.clone() },
-            app: NoWaitApp { handle: handle.clone() },
+            output: OutputWriter {
+                handle: handle.clone(),
+            },
+            app: NoWaitApp {
+                handle: handle.clone(),
+            },
             handle,
         }
     }
 }
 
 impl Attempt {
-    pub fn output(&self) -> &OutputWriter { &self.output }
-    pub fn operation_key(&self) -> &str { todo!() }
-    pub fn fencing_token(&self) -> u64 { todo!() }
-    pub fn app(&self) -> &NoWaitApp { &self.app }
-    pub fn run(&self) -> &TaskRunId { todo!() }
+    pub fn output(&self) -> &OutputWriter {
+        &self.output
+    }
+    pub fn operation_key(&self) -> &str {
+        todo!()
+    }
+    pub fn fencing_token(&self) -> u64 {
+        todo!()
+    }
+    pub fn app(&self) -> &NoWaitApp {
+        &self.app
+    }
+    pub fn run(&self) -> &TaskRunId {
+        todo!()
+    }
     /// 1-based attempt number.
-    pub fn number(&self) -> u32 { todo!() }
-    pub fn worker(&self) -> &WorkerId { todo!() }
-    pub fn origin(&self) -> &Origin { todo!() }
-    pub fn root_origin(&self) -> &Origin { todo!() }
-    pub fn stop_request(&self) -> Option<StopRequested> { todo!() }
-    pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) -> Result<(), AttemptPublishError> { todo!() }
+    pub fn number(&self) -> u32 {
+        todo!()
+    }
+    pub fn worker(&self) -> &WorkerId {
+        todo!()
+    }
+    pub fn origin(&self) -> &Origin {
+        todo!()
+    }
+    pub fn root_origin(&self) -> &Origin {
+        todo!()
+    }
+    pub fn stop_request(&self) -> Option<StopRequested> {
+        todo!()
+    }
+    pub fn publish<V: Value>(
+        &self,
+        value: PublishedValue<V>,
+        current: V,
+    ) -> Result<(), AttemptPublishError> {
+        todo!()
+    }
     /// The latest value published under this name by this task run (from an earlier attempt or earlier in this attempt).
-    pub fn read_published<V: Value>(&self, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError<InfrastructureRefusal>> { todo!() }
+    pub fn read_published<V: Value>(
+        &self,
+        value: PublishedValue<V>,
+    ) -> Result<Option<V>, ValueReadError<InfrastructureRefusal>> {
+        todo!()
+    }
 }
 
 /// The context of a blocking durable function body: the same recorded calls as the async form.
@@ -360,54 +1066,284 @@ pub struct WorkflowContext {
 }
 
 impl WorkflowContext {
-    pub fn run_step<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Result<T, StepError<E>> { todo!() }
-    pub fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>) -> Result<T, StepError<E>> { todo!() }
-    pub fn start_step<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Pending<Result<T, StepError<E>>> { todo!() }
-    pub fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>) -> Pending<Result<T, StepError<E>>> { todo!() }
-    pub fn run_inline_step<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Result<T, StepError<E>> { todo!() }
-    pub fn run_inline_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>) -> Result<T, StepError<E>> { todo!() }
-    pub fn run_database_step<In: Value, T: Value, E: HorsiesError>(&self, call: DatabaseStepCall<In, T, E>) -> Result<T, StepError<E>> { todo!() }
-    pub fn run_database_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(&self, call: DatabaseStepCall<In, T, E>, hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>) -> Result<T, StepError<E>> { todo!() }
-    pub fn run_child<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>) -> RunEnd<T, E> { todo!() }
-    pub fn run_child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>, hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>) -> RunEnd<T, E> { todo!() }
-    pub fn start_child<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>, when_parent_ends: ChildAtParentEnd) -> Pending<RunEnd<T, E>> { todo!() }
-    pub fn start_child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>, when_parent_ends: ChildAtParentEnd, hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>) -> Pending<RunEnd<T, E>> { todo!() }
-    pub fn send<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedCallError> { todo!() }
-    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, key: Once) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedRecordedCallError> { todo!() }
-    pub fn start<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>) -> Result<Started<WorkflowRunRef<In, T, E>>, RecordedCallError> { todo!() }
-    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>, key: Once) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedRecordedCallError> { todo!() }
-    pub fn signal<In, T, E, P: Value, R: Send + 'static>(&self, run: &WorkflowRunRef<In, T, E>, signal: SignalCall<P, R>) -> Result<SignalSent<R>, RecordedSignalError> { todo!() }
+    pub fn run_step<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<T, StepError<E>> {
+        todo!()
+    }
+    pub fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+        hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
+    ) -> Result<T, StepError<E>> {
+        todo!()
+    }
+    pub fn start_step<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> Pending<Result<T, StepError<E>>> {
+        todo!()
+    }
+    pub fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+        hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
+    ) -> Pending<Result<T, StepError<E>>> {
+        todo!()
+    }
+    pub fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<T, StepError<E>> {
+        todo!()
+    }
+    pub fn run_inline_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+        hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
+    ) -> Result<T, StepError<E>> {
+        todo!()
+    }
+    pub fn run_database_step<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: DatabaseStepCall<In, T, E>,
+    ) -> Result<T, StepError<E>> {
+        todo!()
+    }
+    pub fn run_database_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: DatabaseStepCall<In, T, E>,
+        hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
+    ) -> Result<T, StepError<E>> {
+        todo!()
+    }
+    pub fn run_child<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+    ) -> RunEnd<T, E> {
+        todo!()
+    }
+    pub fn run_child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
+    ) -> RunEnd<T, E> {
+        todo!()
+    }
+    pub fn start_child<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        when_parent_ends: ChildAtParentEnd,
+    ) -> Pending<RunEnd<T, E>> {
+        todo!()
+    }
+    pub fn start_child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        when_parent_ends: ChildAtParentEnd,
+        hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
+    ) -> Pending<RunEnd<T, E>> {
+        todo!()
+    }
+    pub fn send<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedCallError> {
+        todo!()
+    }
+    pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: TaskCall<In, T, E>,
+        key: Once,
+    ) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedRecordedCallError> {
+        todo!()
+    }
+    pub fn start<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+    ) -> Result<Started<WorkflowRunRef<In, T, E>>, RecordedCallError> {
+        todo!()
+    }
+    pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+    ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedRecordedCallError> {
+        todo!()
+    }
+    pub fn signal<In, T, E, P: Value, R: Send + 'static>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        signal: SignalCall<P, R>,
+    ) -> Result<SignalSent<R>, RecordedSignalError> {
+        todo!()
+    }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
-    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(&self, call: WorkflowCall<In, T, E>, key: Once, signal: SignalCall<P, R>) -> Result<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>, RecordedSignalOrStartError> { todo!() }
-    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadRefusal> { todo!() }
-    pub fn published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError<RecordedReadRefusal>> { todo!() }
-    pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) -> Result<(), InvalidCall> { todo!() }
-    pub fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) -> Result<(), SignalAlreadyReplied> { todo!() }
-    pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer { todo!() }
-    pub fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers { todo!() }
-    pub fn wait_all_until<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> FirstOf1<M::AllAnswers> { todo!() }
-    pub fn wait_all_or_signal<M: WaitFirstMembers, S>(&self, members: M, early: WaitMember<S>, until: impl TimeBound) -> FirstOf2<M::AllAnswers, S> { todo!() }
-    pub fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> { todo!() }
-    pub fn wait_all_list_until<A>(&self, pending: Vec<Pending<A>>, until: impl TimeBound) -> FirstOf1<Vec<A>> { todo!() }
-    pub fn wait_all_list_or_signal<A, S>(&self, pending: Vec<Pending<A>>, early: WaitMember<S>, until: impl TimeBound) -> FirstOf2<Vec<A>, S> { todo!() }
-    pub fn stop_steps<M: WaitAllMembers>(&self, pending: M) { todo!() }
-    pub fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) { todo!() }
-    pub fn sleep(&self, until: impl TimeBound) { todo!() }
+    pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
+        &self,
+        call: WorkflowCall<In, T, E>,
+        key: Once,
+        signal: SignalCall<P, R>,
+    ) -> Result<
+        SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
+        RecordedSignalOrStartError,
+    > {
+        todo!()
+    }
+    pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadRefusal> {
+        todo!()
+    }
+    pub fn published<R: RunRef, V: Value>(
+        &self,
+        run: &R,
+        value: PublishedValue<V>,
+    ) -> Result<Option<V>, ValueReadError<RecordedReadRefusal>> {
+        todo!()
+    }
+    pub fn publish<V: Value>(
+        &self,
+        value: PublishedValue<V>,
+        current: V,
+    ) -> Result<(), InvalidCall> {
+        todo!()
+    }
+    pub fn reply<P, R: Value>(
+        &self,
+        received: &SignalReceived<P, R>,
+        value: R,
+    ) -> Result<(), SignalAlreadyReplied> {
+        todo!()
+    }
+    pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
+        todo!()
+    }
+    pub fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
+        todo!()
+    }
+    pub fn wait_all_until<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> FirstOf1<M::AllAnswers> {
+        todo!()
+    }
+    pub fn wait_all_or_signal<M: WaitFirstMembers, S>(
+        &self,
+        members: M,
+        early: WaitMember<S>,
+        until: impl TimeBound,
+    ) -> FirstOf2<M::AllAnswers, S> {
+        todo!()
+    }
+    pub fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
+        todo!()
+    }
+    pub fn wait_all_list_until<A>(
+        &self,
+        pending: Vec<Pending<A>>,
+        until: impl TimeBound,
+    ) -> FirstOf1<Vec<A>> {
+        todo!()
+    }
+    pub fn wait_all_list_or_signal<A, S>(
+        &self,
+        pending: Vec<Pending<A>>,
+        early: WaitMember<S>,
+        until: impl TimeBound,
+    ) -> FirstOf2<Vec<A>, S> {
+        todo!()
+    }
+    pub fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
+        todo!()
+    }
+    pub fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
+        todo!()
+    }
+    pub fn sleep(&self, until: impl TimeBound) {
+        todo!()
+    }
     /// Runs `compute` once and records its value; a replay returns the recorded value. Must not do I/O or call horsies.
-    pub fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall> { todo!() }
-    pub fn now(&self) -> DateTime<Utc> { todo!() }
-    pub fn new_id(&self) -> uuid::Uuid { todo!() }
-    pub fn patch_applies(&self, patch: Patch) -> bool { todo!() }
-    pub fn segment_steps_left(&self) -> u32 { todo!() }
+    pub fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall> {
+        todo!()
+    }
+    pub fn now(&self) -> DateTime<Utc> {
+        todo!()
+    }
+    pub fn new_id(&self) -> uuid::Uuid {
+        todo!()
+    }
+    pub fn patch_applies(&self, patch: Patch) -> bool {
+        todo!()
+    }
+    pub fn segment_steps_left(&self) -> u32 {
+        todo!()
+    }
     /// Rolls this run over into a fresh segment of blocking durable function `D` with `input`.
-    pub fn new_segment<D: BlockingDurableFunction>(&self, input: D::Input) -> Result<NewSegment, NewSegmentWithOpenSteps> { todo!() }
-    pub fn origin(&self) -> &Origin { todo!() }
-    pub fn root_origin(&self) -> &Origin { todo!() }
-    pub fn cancel<R: RunRef>(&self, run: &R, how: R::CancelHow, reason: &str) -> Result<CommandApplied, RecordedCommandError<R::CancelRefusal>> { todo!() }
-    pub fn pause<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> { todo!() }
-    pub fn resume<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, reason: &str) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> { todo!() }
-    pub fn unblock<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, quarantine: &QuarantineId, reason: &str) -> Result<CommandApplied, RecordedCommandError<UnblockRefusal>> { todo!() }
-    pub fn fail<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, running_steps: RunningSteps, reason: &str) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> { todo!() }
-    pub fn request_end<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, window: Duration, reason: &str) -> Result<EndRequestRecorded, RecordedCommandError<RequestEndRefusal>> { todo!() }
-    pub fn move_to_version<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, version: u16, reason: &str) -> Result<VersionMoveRecorded, RecordedCommandError<VersionMoveRefusal>> { todo!() }
+    pub fn new_segment<D: BlockingDurableFunction>(
+        &self,
+        input: D::Input,
+    ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
+        todo!()
+    }
+    pub fn origin(&self) -> &Origin {
+        todo!()
+    }
+    pub fn root_origin(&self) -> &Origin {
+        todo!()
+    }
+    pub fn cancel<R: RunRef>(
+        &self,
+        run: &R,
+        how: R::CancelHow,
+        reason: &str,
+    ) -> Result<CommandApplied, RecordedCommandError<R::CancelRefusal>> {
+        todo!()
+    }
+    pub fn pause<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        reason: &str,
+    ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
+        todo!()
+    }
+    pub fn resume<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        reason: &str,
+    ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
+        todo!()
+    }
+    pub fn unblock<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        quarantine: &QuarantineId,
+        reason: &str,
+    ) -> Result<CommandApplied, RecordedCommandError<UnblockRefusal>> {
+        todo!()
+    }
+    pub fn fail<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        running_steps: RunningSteps,
+        reason: &str,
+    ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
+        todo!()
+    }
+    pub fn request_end<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        window: Duration,
+        reason: &str,
+    ) -> Result<EndRequestRecorded, RecordedCommandError<RequestEndRefusal>> {
+        todo!()
+    }
+    pub fn move_to_version<In, T, E>(
+        &self,
+        run: &WorkflowRunRef<In, T, E>,
+        version: u16,
+        reason: &str,
+    ) -> Result<VersionMoveRecorded, RecordedCommandError<VersionMoveRefusal>> {
+        todo!()
+    }
 }

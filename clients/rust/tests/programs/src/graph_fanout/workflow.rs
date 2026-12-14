@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    outcomes_of, AllOf, Execution, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, Retention, Task,
+    outcomes_of, AllOf, Execution, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, Retention,
+    Task,
 };
 
 use crate::graph_fanout::domain::{BatchInput, BatchSummary, ProcessFileInput};
@@ -20,12 +21,19 @@ impl Graph for ProcessBatch {
 
     fn spec() -> GraphDefinitionSpec<Self> {
         let check_inputs = (
-            BatchInput { files: vec!["a.csv".to_string(), "b.csv".to_string()] },
+            BatchInput {
+                files: vec!["a.csv".to_string(), "b.csv".to_string()],
+            },
             vec![BatchInput { files: Vec::new() }],
         );
         let execution = Execution::shared_async(BATCH, Duration::from_secs(1));
         let retention = Retention::days(14);
-        GraphDefinitionSpec::new(execution, Some(Duration::from_secs(3_600)), retention, check_inputs)
+        GraphDefinitionSpec::new(
+            execution,
+            Some(Duration::from_secs(3_600)),
+            retention,
+            check_inputs,
+        )
     }
 
     fn build(g: &mut GraphBuilder, input: BatchInput) -> GraphEnd<BatchSummary> {
@@ -33,9 +41,16 @@ impl Graph for ProcessBatch {
             .files
             .into_iter()
             .enumerate()
-            .map(|(i, file_name)| g.task(format!("file_{i}"), ProcessFile::call(ProcessFileInput { file_name })))
+            .map(|(i, file_name)| {
+                g.task(
+                    format!("file_{i}"),
+                    ProcessFile::call(ProcessFileInput { file_name }),
+                )
+            })
             .collect();
-        let summarize_call = Summarize::call(SummarizeInput { outcomes: outcomes_of(&file_nodes) });
+        let summarize_call = Summarize::call(SummarizeInput {
+            outcomes: outcomes_of(&file_nodes),
+        });
         let summary = if file_nodes.is_empty() {
             g.task("summarize", summarize_call)
         } else {

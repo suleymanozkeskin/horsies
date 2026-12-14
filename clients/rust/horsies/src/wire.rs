@@ -7,10 +7,12 @@
 
 use std::any::Any;
 
-use horsies_core::operations::wire::families::sends::requests::{SendTaskRequest, TaskItem, TaskTarget};
+use horsies_core::operations::wire::families::sends::requests::{
+    SendTaskRequest, TaskItem, TaskTarget,
+};
 use horsies_core::operations::wire::families::sends::values::{
-    DeadlineScope, DueWire, OnceWire, RetentionWire, RunLimitWire, SendOnce, TaskDeadlineWire, TaskSendDeadline,
-    TaskSendDue,
+    DeadlineScope, DueWire, OnceWire, RetentionWire, RunLimitWire, SendOnce, TaskDeadlineWire,
+    TaskSendDeadline, TaskSendDue,
 };
 use horsies_core::operations::wire::scalars::{Int, Text, UserJson};
 use horsies_core::refusal::RegisteredName;
@@ -49,7 +51,10 @@ pub(crate) struct Args {
 
 impl Args {
     pub(crate) fn new() -> Args {
-        Args { members: serde_json::Map::new(), out: horsies_core::operations::wire::WireOut::new() }
+        Args {
+            members: serde_json::Map::new(),
+            out: horsies_core::operations::wire::WireOut::new(),
+        }
     }
 
     /// A member that is a plain JSON value (a text, a number, `null`).
@@ -59,7 +64,11 @@ impl Args {
     }
 
     /// A member that the core writes in its wire form.
-    pub(crate) fn typed<W: horsies_core::operations::wire::WriteWire>(mut self, name: &str, value: &W) -> Args {
+    pub(crate) fn typed<W: horsies_core::operations::wire::WriteWire>(
+        mut self,
+        name: &str,
+        value: &W,
+    ) -> Args {
         let written = value.write(&mut self.out);
         self.members.insert(name.to_owned(), written);
         self
@@ -75,19 +84,28 @@ impl Args {
     /// The member `key` of a run limit list: the value of the key field of the input (a JSON text or integer).
     pub(crate) fn limit_key_value(mut self, value: &serde_json::Value) -> Args {
         let slot = self.out.slot(value.to_string().as_bytes());
-        self.members.insert("key".to_owned(), serde_json::json!({"kind": "input_value", "value": slot}));
+        self.members.insert(
+            "key".to_owned(),
+            serde_json::json!({"kind": "input_value", "value": slot}),
+        );
         self
     }
 
     /// The member `key` of a run limit list: the runs that one run created.
     pub(crate) fn limit_key_run(mut self, run: &horsies_core::refusal::RunId) -> Args {
         let written = horsies_core::operations::wire::WriteWire::write(run, &mut self.out);
-        self.members.insert("key".to_owned(), serde_json::json!({"kind": "creating_run", "run": written}));
+        self.members.insert(
+            "key".to_owned(),
+            serde_json::json!({"kind": "creating_run", "run": written}),
+        );
         self
     }
 
     /// Reads the request record `R` of `call` from the members.
-    pub(crate) fn read<R: horsies_core::operations::wire::ReadWire>(self, call: CallName) -> Result<R, InvalidCall> {
+    pub(crate) fn read<R: horsies_core::operations::wire::ReadWire>(
+        self,
+        call: CallName,
+    ) -> Result<R, InvalidCall> {
         use horsies_core::operations::wire::{ReadFailure, Reader, ValueArea};
         let args = serde_json::Value::Object(self.members);
         let values = self.out.into_values();
@@ -95,13 +113,17 @@ impl Args {
             Ok(request) => Ok(request),
             Err(ReadFailure::Value(refused)) => Err(InvalidCall {
                 code: crate::mirror::invalid_call_code_of_core(refused.code),
-                field: refused.field.map_or_else(|| "request".to_owned(), |field| field.text(horsies_core::client::ClientFamily::Rust)),
+                field: refused.field.map_or_else(
+                    || "request".to_owned(),
+                    |field| field.text(horsies_core::client::ClientFamily::Rust),
+                ),
                 subject: RefusalSubject { call, target: None },
                 detail: refused.detail,
             }),
-            Err(ReadFailure::Shape(shape)) => {
-                crate::link::defect(format!("{call:?}"), format!("the request of the client does not read: {shape:?}"))
-            }
+            Err(ReadFailure::Shape(shape)) => crate::link::defect(
+                format!("{call:?}"),
+                format!("the request of the client does not read: {shape:?}"),
+            ),
         }
     }
 }
@@ -112,7 +134,9 @@ pub(crate) fn int_of<const MIN: i64, const MAX: i64>(value: i64) -> Int<MIN, MAX
 }
 
 /// The items of a batch request, in the bound of the wire. The core checks the count when it builds the operation.
-pub(crate) fn items<T, const MAX: usize>(items: Vec<T>) -> horsies_core::operations::wire::scalars::Items<T, MAX> {
+pub(crate) fn items<T, const MAX: usize>(
+    items: Vec<T>,
+) -> horsies_core::operations::wire::scalars::Items<T, MAX> {
     horsies_core::operations::wire::scalars::Items(items)
 }
 
@@ -144,16 +168,29 @@ pub(crate) fn duration_micros(duration: std::time::Duration) -> serde_json::Valu
 pub(crate) fn count_u32(call: CallName, field: &str, count: u64) -> u32 {
     match u32::try_from(count) {
         Ok(count) => count,
-        Err(_) => crate::link::defect(format!("{call:?}"), format!("{field} is {count}, above the 32 bits that v9 holds")),
+        Err(_) => crate::link::defect(
+            format!("{call:?}"),
+            format!("{field} is {count}, above the 32 bits that v9 holds"),
+        ),
     }
 }
 
 /// The operator reason of a command, checked by the core type.
-pub(crate) fn operator_reason(call: CallName, reason: &str) -> Result<horsies_core::operations::commands::types::OperatorReason, InvalidCall> {
-    horsies_core::operations::commands::types::OperatorReason::new(reason.to_owned()).map_err(|refused| {
-        let (code, field) = refused.invalid_call();
-        invalid_call(call, crate::mirror::invalid_call_code_of_core(code), &field.text(horsies_core::client::ClientFamily::Rust), refused.to_string())
-    })
+pub(crate) fn operator_reason(
+    call: CallName,
+    reason: &str,
+) -> Result<horsies_core::operations::commands::types::OperatorReason, InvalidCall> {
+    horsies_core::operations::commands::types::OperatorReason::new(reason.to_owned()).map_err(
+        |refused| {
+            let (code, field) = refused.invalid_call();
+            invalid_call(
+                call,
+                crate::mirror::invalid_call_code_of_core(code),
+                &field.text(horsies_core::client::ClientFamily::Rust),
+                refused.to_string(),
+            )
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -161,12 +198,33 @@ pub(crate) fn operator_reason(call: CallName, reason: &str) -> Result<horsies_co
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The `InvalidCall` of `call` for the argument `field`.
-pub(crate) fn invalid_call(call: CallName, code: InvalidCallCode, field: &str, detail: impl Into<String>) -> InvalidCall {
-    InvalidCall { code, field: field.to_owned(), subject: RefusalSubject { call, target: None }, detail: detail.into() }
+pub(crate) fn invalid_call(
+    call: CallName,
+    code: InvalidCallCode,
+    field: &str,
+    detail: impl Into<String>,
+) -> InvalidCall {
+    InvalidCall {
+        code,
+        field: field.to_owned(),
+        subject: RefusalSubject { call, target: None },
+        detail: detail.into(),
+    }
 }
 
-pub(crate) fn registered_name(call: CallName, field: &str, name: &str) -> Result<RegisteredName, InvalidCall> {
-    RegisteredName::new(name.to_owned()).map_err(|refused| invalid_call(call, InvalidCallCode::NameInvalid, field, refused.to_string()))
+pub(crate) fn registered_name(
+    call: CallName,
+    field: &str,
+    name: &str,
+) -> Result<RegisteredName, InvalidCall> {
+    RegisteredName::new(name.to_owned()).map_err(|refused| {
+        invalid_call(
+            call,
+            InvalidCallCode::NameInvalid,
+            field,
+            refused.to_string(),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -178,12 +236,22 @@ fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidCall> {
         None => SendOnce::forever(key.key()),
         Some(keep) if keep.subsec_nanos() == 0 => SendOnce::new(key.key(), keep.as_secs()),
         Some(_) => {
-            return Err(invalid_call(call, InvalidCallCode::DurationOutOfRange, "key.keep", "a key window is a whole number of seconds"))
+            return Err(invalid_call(
+                call,
+                InvalidCallCode::DurationOutOfRange,
+                "key.keep",
+                "a key window is a whole number of seconds",
+            ))
         }
     };
     match once {
         Ok(once) => Ok(OnceWire(once)),
-        Err(refused) => Err(invalid_call(call, InvalidCallCode::TextSizeOutOfRange, "key", refused.to_string())),
+        Err(refused) => Err(invalid_call(
+            call,
+            InvalidCallCode::TextSizeOutOfRange,
+            "key",
+            refused.to_string(),
+        )),
     }
 }
 
@@ -206,12 +274,21 @@ fn due_wire(delay: Option<Bound>) -> DueWire {
     })
 }
 
-fn run_limit_wire(call: CallName, entry: &TaskEntry, input: &dyn Any) -> Result<Option<RunLimitWire>, InvalidCall> {
-    let Some(limit) = &entry.spec.run_limit else { return Ok(None) };
+fn run_limit_wire(
+    call: CallName,
+    entry: &TaskEntry,
+    input: &dyn Any,
+) -> Result<Option<RunLimitWire>, InvalidCall> {
+    let Some(limit) = &entry.spec.run_limit else {
+        return Ok(None);
+    };
     let name = registered_name(call, "task", limit.name)?;
     Ok(Some(match limit.scope {
         ScopeData::WholeLimit => RunLimitWire::Whole { limit: name },
-        ScopeData::CreatingRun => RunLimitWire::CreatingRun { limit: name, creating_run: None },
+        ScopeData::CreatingRun => RunLimitWire::CreatingRun {
+            limit: name,
+            creating_run: None,
+        },
         ScopeData::InputField { field, key } => {
             let value = match key {
                 KeyFn::Text(key) => key(input).map(|text| serde_json::to_vec(&text)),
@@ -219,10 +296,28 @@ fn run_limit_wire(call: CallName, entry: &TaskEntry, input: &dyn Any) -> Result<
             };
             let bytes = match value {
                 Some(Ok(bytes)) => bytes,
-                Some(Err(cause)) => return Err(invalid_call(call, InvalidCallCode::InputRefused, "input", cause.to_string())),
-                None => return Err(invalid_call(call, InvalidCallCode::InputRefused, "input", "the run limit key reads another input type")),
+                Some(Err(cause)) => {
+                    return Err(invalid_call(
+                        call,
+                        InvalidCallCode::InputRefused,
+                        "input",
+                        cause.to_string(),
+                    ))
+                }
+                None => {
+                    return Err(invalid_call(
+                        call,
+                        InvalidCallCode::InputRefused,
+                        "input",
+                        "the run limit key reads another input type",
+                    ))
+                }
             };
-            RunLimitWire::InputField { limit: name, field: text(field), value: user_json(bytes) }
+            RunLimitWire::InputField {
+                limit: name,
+                field: text(field),
+                value: user_json(bytes),
+            }
         }
     }))
 }
@@ -246,16 +341,32 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
     let options = call.options();
     let input = match call.encoded_input() {
         Ok(bytes) => user_json(bytes.clone()),
-        Err(cause) => return Err(invalid_call(name_of_call, InvalidCallCode::InputRefused, "input", cause.clone())),
+        Err(cause) => {
+            return Err(invalid_call(
+                name_of_call,
+                InvalidCallCode::InputRefused,
+                "input",
+                cause.clone(),
+            ))
+        }
     };
     let (max_attempts, priority, retention, run_limit) = match entry {
         Some(entry) => (
             i64::from(entry.spec.retry.max_attempts()),
-            options.priority.map_or_else(|| queue_priority(options.queue, entry), i64::from),
+            options
+                .priority
+                .map_or_else(|| queue_priority(options.queue, entry), i64::from),
             options.retention.unwrap_or(entry.spec.retention),
             run_limit_wire(name_of_call, entry, call.input() as &dyn Any)?,
         ),
-        None => (1, options.priority.map_or(50, i64::from), options.retention.unwrap_or(crate::definitions::Retention::forever()), None),
+        None => (
+            1,
+            options.priority.map_or(50, i64::from),
+            options
+                .retention
+                .unwrap_or(crate::definitions::Retention::forever()),
+            None,
+        ),
     };
     let retention = match retention.period_days() {
         None => RetentionWire::Forever,
@@ -288,7 +399,11 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
     name_of_call: CallName,
 ) -> Result<SendTaskRequest, InvalidCall> {
     let (task, item) = task_target_and_item(registry, call, key, name_of_call)?;
-    Ok(SendTaskRequest { task, trace: None, item })
+    Ok(SendTaskRequest {
+        task,
+        trace: None,
+        item,
+    })
 }
 
 /// The request of the core for the send of a batch of `calls`, each with its key. Every item names the task of the
@@ -299,14 +414,22 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
 pub(crate) fn send_task_batch_request<In: 'static, T, E>(
     registry: &Registry,
     calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
-) -> Result<horsies_core::operations::wire::families::sends::requests::SendTaskBatchRequest, InvalidCall> {
+) -> Result<
+    horsies_core::operations::wire::families::sends::requests::SendTaskBatchRequest,
+    InvalidCall,
+> {
     let call_name = CallName::SendBatch;
     let mut target = None;
     let mut items = Vec::with_capacity(calls.len());
     for (call, key) in calls {
         if let Some(first) = calls.first() {
             if first.0.task_name() != call.task_name() {
-                return Err(invalid_call(call_name, InvalidCallCode::BatchItemOfAnotherDefinition, "items", "every item of a batch is a call of one task"));
+                return Err(invalid_call(
+                    call_name,
+                    InvalidCallCode::BatchItemOfAnotherDefinition,
+                    "items",
+                    "every item of a batch is a call of one task",
+                ));
             }
         }
         let (item_target, item) = task_target_and_item(registry, call, *key, call_name)?;
@@ -314,7 +437,18 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
         items.push(item);
     }
     match target {
-        Some(task) => Ok(horsies_core::operations::wire::families::sends::requests::SendTaskBatchRequest { task, trace: None, items: crate::wire::items(items) }),
-        None => Err(invalid_call(call_name, InvalidCallCode::CountOutOfRange, "items", "a batch holds 1 to 1,000 items")),
+        Some(task) => Ok(
+            horsies_core::operations::wire::families::sends::requests::SendTaskBatchRequest {
+                task,
+                trace: None,
+                items: crate::wire::items(items),
+            },
+        ),
+        None => Err(invalid_call(
+            call_name,
+            InvalidCallCode::CountOutOfRange,
+            "items",
+            "a batch holds 1 to 1,000 items",
+        )),
     }
 }

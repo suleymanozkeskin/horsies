@@ -3,22 +3,26 @@
 
 use std::time::Duration;
 
-use horsies_core::operations::commands::{
-    CancelTaskRun, CancelWorkflowRun, EndRequestRecorded as CoreEndRequestRecorded, FailWorkflowRun, ListLimitRuns,
-    MoveWorkflowToVersion, PauseQueue, PauseWorkflowRun, QueueClaiming, ReadLimitState, ReadQueueState, RequestWorkflowEnd,
-    ResumeQueue, ResumeWorkflowRun, SetMaxOpen, UnblockWorkflowRun, VersionMoveRecorded as CoreVersionMoveRecorded,
-};
 use horsies_core::operations::commands::types::CommandApplied as CoreCommandApplied;
+use horsies_core::operations::commands::{
+    CancelTaskRun, CancelWorkflowRun, EndRequestRecorded as CoreEndRequestRecorded,
+    FailWorkflowRun, ListLimitRuns, MoveWorkflowToVersion, PauseQueue, PauseWorkflowRun,
+    QueueClaiming, ReadLimitState, ReadQueueState, RequestWorkflowEnd, ResumeQueue,
+    ResumeWorkflowRun, SetMaxOpen, UnblockWorkflowRun,
+    VersionMoveRecorded as CoreVersionMoveRecorded,
+};
 use horsies_core::operations::wire::families::commands::{
-    CancelTaskRunArgs, EndingArgs, LimitRunsArgs, MoveToVersionArgs, NameArgs, NamedCommandArgs, RequestEndArgs,
-    SetMaxOpenArgs, UnblockArgs, WorkflowRunArgs,
+    CancelTaskRunArgs, EndingArgs, LimitRunsArgs, MoveToVersionArgs, NameArgs, NamedCommandArgs,
+    RequestEndArgs, SetMaxOpenArgs, UnblockArgs, WorkflowRunArgs,
 };
 use serde_json::{json, Value};
 
 use crate::app::*;
 use crate::convert;
 use crate::link::Link;
-use crate::refusal_map::{any_refusal_of_struct, refusal_of, refusal_of_repairable, FromAnyRefusal};
+use crate::refusal_map::{
+    any_refusal_of_struct, refusal_of, refusal_of_repairable, FromAnyRefusal,
+};
 use crate::repair;
 use crate::results::*;
 use crate::runs::*;
@@ -29,7 +33,9 @@ fn invalid<R: FromAnyRefusal>(invalid: InvalidCall) -> R {
 }
 
 fn applied_of(answer: CoreCommandApplied) -> CommandApplied {
-    CommandApplied { applied_at: answer.applied_at }
+    CommandApplied {
+        applied_at: answer.applied_at,
+    }
 }
 
 /// The request record of `call` or the refusal of its first value outside its bound.
@@ -41,8 +47,12 @@ fn request_of<R, E: FromAnyRefusal>(read: Result<R, InvalidCall>) -> Result<R, E
 // queues
 // ---------------------------------------------------------------------------------------------------------------------
 
-pub(crate) async fn queue_state(link: &Link, name: &str) -> Result<QueueState, InfrastructureRefusal> {
-    let name = wire::registered_name(CallName::QueueState, "name", name).map_err(invalid::<InfrastructureRefusal>)?;
+pub(crate) async fn queue_state(
+    link: &Link,
+    name: &str,
+) -> Result<QueueState, InfrastructureRefusal> {
+    let name = wire::registered_name(CallName::QueueState, "name", name)
+        .map_err(invalid::<InfrastructureRefusal>)?;
     match link.run::<ReadQueueState>(NameArgs { name }).await {
         Ok(state) => Ok(QueueState {
             state: match state.claiming {
@@ -63,21 +73,34 @@ async fn queue_command<O>(
     reason: &str,
 ) -> Result<CommandApplied, OperatorCommandError<CommandApplied>>
 where
-    O: horsies_core::operations::wire::operation::WireOperation<Request = NamedCommandArgs, Answer = CoreCommandApplied>,
+    O: horsies_core::operations::wire::operation::WireOperation<
+        Request = NamedCommandArgs,
+        Answer = CoreCommandApplied,
+    >,
 {
-    let name = wire::registered_name(call, "name", name).map_err(invalid::<OperatorCommandError<CommandApplied>>)?;
-    let reason = wire::operator_reason(call, reason).map_err(invalid::<OperatorCommandError<CommandApplied>>)?;
+    let name = wire::registered_name(call, "name", name)
+        .map_err(invalid::<OperatorCommandError<CommandApplied>>)?;
+    let reason = wire::operator_reason(call, reason)
+        .map_err(invalid::<OperatorCommandError<CommandApplied>>)?;
     match link.run::<O>(NamedCommandArgs { name, reason }).await {
         Ok(answer) => Ok(applied_of(answer)),
         Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(call))),
     }
 }
 
-pub(crate) async fn queue_pause(link: &Link, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> {
+pub(crate) async fn queue_pause(
+    link: &Link,
+    name: &str,
+    reason: &str,
+) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> {
     queue_command::<PauseQueue>(link, CallName::PauseQueue, name, reason).await
 }
 
-pub(crate) async fn queue_resume(link: &Link, name: &str, reason: &str) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> {
+pub(crate) async fn queue_resume(
+    link: &Link,
+    name: &str,
+    reason: &str,
+) -> Result<CommandApplied, OperatorCommandError<CommandApplied>> {
     queue_command::<ResumeQueue>(link, CallName::ResumeQueue, name, reason).await
 }
 
@@ -103,12 +126,19 @@ pub(crate) async fn limit_set_max_open(
             max_open: changed.max_open.get(),
             holders_above: wire::count_u32(call, "holders_above", changed.holders_above),
         }),
-        Err(refusal) => Err(refusal_of_repairable(refusal, &repair::max_open_changed(call))),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &repair::max_open_changed(call),
+        )),
     }
 }
 
-pub(crate) async fn limit_state(link: &Link, name: &str) -> Result<RunLimitState, InfrastructureRefusal> {
-    let name = wire::registered_name(CallName::LimitState, "name", name).map_err(invalid::<InfrastructureRefusal>)?;
+pub(crate) async fn limit_state(
+    link: &Link,
+    name: &str,
+) -> Result<RunLimitState, InfrastructureRefusal> {
+    let name = wire::registered_name(CallName::LimitState, "name", name)
+        .map_err(invalid::<InfrastructureRefusal>)?;
     match link.run::<ReadLimitState>(NameArgs { name }).await {
         Ok(state) => Ok(RunLimitState {
             max_open: state.max_open.get(),
@@ -148,12 +178,23 @@ pub(crate) async fn limit_list_runs(
             },
         )
         .plain("page_size", json!(page.size))
-        .plain("after", page.after.as_ref().map_or(Value::Null, |cursor| json!(cursor.as_text())));
+        .plain(
+            "after",
+            page.after
+                .as_ref()
+                .map_or(Value::Null, |cursor| json!(cursor.as_text())),
+        );
     let request = request_of::<_, InfrastructureRefusal>(args.read::<LimitRunsArgs>(call))?;
     match link.run::<ListLimitRuns>(request).await {
         Ok(page) => Ok(RunPage {
-            items: page.runs.iter().map(|limited| convert::run_summary_of(&limited.summary)).collect(),
-            next_page: page.next.map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
+            items: page
+                .runs
+                .iter()
+                .map(|limited| convert::run_summary_of(&limited.summary))
+                .collect(),
+            next_page: page
+                .next
+                .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
             position: FeedPosition::of_core(page.position),
             scan_limit_reached: false,
         }),
@@ -212,10 +253,15 @@ pub(crate) async fn cancel_workflow<In, T, E>(
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
     let args = workflow_args(run, reason).plain("running_steps", json!(running_steps_text(how)));
-    let request = request_of::<_, CommandError<CommandApplied, CommandNotAllowedInState>>(args.read::<EndingArgs>(CallName::CancelRun))?;
+    let request = request_of::<_, CommandError<CommandApplied, CommandNotAllowedInState>>(
+        args.read::<EndingArgs>(CallName::CancelRun),
+    )?;
     match client.shared.link.run::<CancelWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
-        Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(CallName::CancelRun))),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &repair::applied(CallName::CancelRun),
+        )),
     }
 }
 
@@ -226,11 +272,17 @@ pub(crate) async fn fail_workflow<In, T, E>(
     running_steps: RunningSteps,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
-    let args = workflow_args(run, reason).plain("running_steps", json!(running_steps_text(running_steps)));
-    let request = request_of::<_, CommandError<CommandApplied, CommandNotAllowedInState>>(args.read::<EndingArgs>(CallName::FailWorkflowRun))?;
+    let args =
+        workflow_args(run, reason).plain("running_steps", json!(running_steps_text(running_steps)));
+    let request = request_of::<_, CommandError<CommandApplied, CommandNotAllowedInState>>(
+        args.read::<EndingArgs>(CallName::FailWorkflowRun),
+    )?;
     match client.shared.link.run::<FailWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
-        Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(CallName::FailWorkflowRun))),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &repair::applied(CallName::FailWorkflowRun),
+        )),
     }
 }
 
@@ -245,7 +297,10 @@ pub(crate) async fn pause_workflow<In, T, E>(
     )?;
     match client.shared.link.run::<PauseWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
-        Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(CallName::PauseWorkflowRun))),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &repair::applied(CallName::PauseWorkflowRun),
+        )),
     }
 }
 
@@ -260,7 +315,10 @@ pub(crate) async fn resume_workflow<In, T, E>(
     )?;
     match client.shared.link.run::<ResumeWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
-        Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(CallName::ResumeWorkflowRun))),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &repair::applied(CallName::ResumeWorkflowRun),
+        )),
     }
 }
 
@@ -272,10 +330,15 @@ pub(crate) async fn unblock_workflow<In, T, E>(
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, UnblockRefusal>> {
     let args = workflow_args(run, reason).typed("quarantine", &quarantine.to_core());
-    let request = request_of::<_, CommandError<CommandApplied, UnblockRefusal>>(args.read::<UnblockArgs>(CallName::UnblockWorkflowRun))?;
+    let request = request_of::<_, CommandError<CommandApplied, UnblockRefusal>>(
+        args.read::<UnblockArgs>(CallName::UnblockWorkflowRun),
+    )?;
     match client.shared.link.run::<UnblockWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
-        Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(CallName::UnblockWorkflowRun))),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &repair::applied(CallName::UnblockWorkflowRun),
+        )),
     }
 }
 
@@ -288,9 +351,18 @@ pub(crate) async fn request_end<In, T, E>(
 ) -> Result<EndRequestRecorded, CommandError<EndRequestRecorded, RequestEndRefusal>> {
     let call = CallName::RequestWorkflowEnd;
     let args = workflow_args(run, reason).plain("window", wire::duration_micros(window));
-    let request = request_of::<_, CommandError<EndRequestRecorded, RequestEndRefusal>>(args.read::<RequestEndArgs>(call))?;
+    let request = request_of::<_, CommandError<EndRequestRecorded, RequestEndRefusal>>(
+        args.read::<RequestEndArgs>(call),
+    )?;
     match client.shared.link.run::<RequestWorkflowEnd>(request).await {
-        Ok(CoreEndRequestRecorded { window_ends_at, earlier_request_kept, .. }) => Ok(EndRequestRecorded { window_ends_at, earlier_request_kept }),
+        Ok(CoreEndRequestRecorded {
+            window_ends_at,
+            earlier_request_kept,
+            ..
+        }) => Ok(EndRequestRecorded {
+            window_ends_at,
+            earlier_request_kept,
+        }),
         Err(refusal) => Err(refusal_of_repairable(refusal, &repair::end_request(call))),
     }
 }
@@ -303,9 +375,21 @@ pub(crate) async fn move_to_version<In, T, E>(
     reason: &str,
 ) -> Result<VersionMoveRecorded, CommandError<VersionMoveRecorded, VersionMoveRefusal>> {
     let args = workflow_args(run, reason).plain("version", json!(version));
-    let request = request_of::<_, CommandError<VersionMoveRecorded, VersionMoveRefusal>>(args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion))?;
-    match client.shared.link.run::<MoveWorkflowToVersion>(request).await {
-        Ok(CoreVersionMoveRecorded { version, .. }) => Ok(VersionMoveRecorded { version: version.get() }),
-        Err(refusal) => Err(refusal_of_repairable(refusal, &repair::version_move(CallName::MoveWorkflowToVersion))),
+    let request = request_of::<_, CommandError<VersionMoveRecorded, VersionMoveRefusal>>(
+        args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion),
+    )?;
+    match client
+        .shared
+        .link
+        .run::<MoveWorkflowToVersion>(request)
+        .await
+    {
+        Ok(CoreVersionMoveRecorded { version, .. }) => Ok(VersionMoveRecorded {
+            version: version.get(),
+        }),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &repair::version_move(CallName::MoveWorkflowToVersion),
+        )),
     }
 }

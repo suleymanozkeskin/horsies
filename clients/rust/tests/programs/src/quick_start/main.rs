@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, SendError, SharedAsyncProcesses, SharedProcessSpec, Task, TaskWaitError,
-    Worker,
+    Client, Config, Database, Definitions, SendError, SharedAsyncProcesses, SharedProcessSpec,
+    Task, TaskWaitError, Worker,
 };
 
 use crate::quick_start::domain::WelcomeEmailInput;
@@ -43,7 +43,10 @@ pub fn build_app() -> Client {
 
 pub async fn run(user_name: String, email_address: String) {
     let app = build_app();
-    let call = SendWelcomeEmail::call(WelcomeEmailInput { user_name, email_address });
+    let call = SendWelcomeEmail::call(WelcomeEmailInput {
+        user_name,
+        email_address,
+    });
     let run = match app.send(call).await {
         Ok(sent) => sent.run,
         Err(SendError::RunLimitFull(r)) => {
@@ -54,7 +57,11 @@ pub async fn run(user_name: String, email_address: String) {
             app.close().await;
             exit_with(format!("send outcome unknown ({lost})"));
         }
-        Err(other @ (SendError::InvalidCall(_) | SendError::DeployError(_) | SendError::TransientError(_))) => {
+        Err(
+            other @ (SendError::InvalidCall(_)
+            | SendError::DeployError(_)
+            | SendError::TransientError(_)),
+        ) => {
             app.close().await;
             exit_with(format!("send refused: {other}"));
         }
@@ -66,18 +73,29 @@ pub async fn run(user_name: String, email_address: String) {
         Ok(receipt) => println!("welcome email sent: {}", receipt.message_id),
         Err(TaskWaitError::Failed(never)) => match never {},
         Err(TaskWaitError::SystemFailure(failure)) => {
-            exit_with(format!("welcome email failed ({:?}): {}", failure.code, failure.detail));
+            exit_with(format!(
+                "welcome email failed ({:?}): {}",
+                failure.code, failure.detail
+            ));
         }
         Err(TaskWaitError::Cancelled(cancelled)) => {
             exit_with(format!("welcome email cancelled ({:?})", cancelled.cause));
         }
         Err(TaskWaitError::DeadlinePassed(deadline)) => {
-            exit_with(format!("welcome email deadline passed ({:?})", deadline.cause));
+            exit_with(format!(
+                "welcome email deadline passed ({:?})",
+                deadline.cause
+            ));
         }
         Err(TaskWaitError::WaitTimedOut(timed_out)) => {
-            exit_with(format!("wait timed out after 10s (state: {})", timed_out.state));
+            exit_with(format!(
+                "wait timed out after 10s (state: {})",
+                timed_out.state
+            ));
         }
-        Err(TaskWaitError::ValueErased(erased)) => exit_with(format!("welcome email output erased: {erased}")),
+        Err(TaskWaitError::ValueErased(erased)) => {
+            exit_with(format!("welcome email output erased: {erased}"))
+        }
         Err(TaskWaitError::Refused(refusal)) => exit_with(format!("wait refused: {refusal}")),
     }
 }

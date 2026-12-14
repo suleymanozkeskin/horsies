@@ -38,33 +38,55 @@ pub(crate) struct RefCodec<In, T, E> {
 }
 
 impl<In, T, E> Clone for RefCodec<In, T, E> {
-    fn clone(&self) -> Self { *self }
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 impl<In, T, E> Copy for RefCodec<In, T, E> {}
 
 impl<In, T, E> std::fmt::Debug for RefCodec<In, T, E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("RefCodec") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RefCodec")
+    }
 }
 
 fn read_json<V: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<V, String> {
     serde_json::from_slice(bytes).map_err(|cause| cause.to_string())
 }
 
-impl<In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: crate::definitions::HorsiesError> RefCodec<In, T, E> {
+impl<
+        In: serde::de::DeserializeOwned,
+        T: serde::de::DeserializeOwned,
+        E: crate::definitions::HorsiesError,
+    > RefCodec<In, T, E>
+{
     /// The readers of the typed run.
     pub(crate) fn typed() -> RefCodec<In, T, E> {
-        RefCodec { input: read_json::<In>, value: read_json::<T>, error: E::decode_error }
+        RefCodec {
+            input: read_json::<In>,
+            value: read_json::<T>,
+            error: E::decode_error,
+        }
     }
 }
 
 fn keep_encoded_value(bytes: &[u8]) -> Result<EncodedValue, String> {
-    Ok(EncodedValue { text: String::from_utf8_lossy(bytes).into_owned(), size_bytes: bytes.len() as u64 })
+    Ok(EncodedValue {
+        text: String::from_utf8_lossy(bytes).into_owned(),
+        size_bytes: bytes.len() as u64,
+    })
 }
 
 fn keep_encoded_error(text: &str) -> Result<EncodedError, String> {
     match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(_) => Ok(EncodedError { code: String::new(), data: EncodedValue { text: text.to_owned(), size_bytes: text.len() as u64 } }),
+        Ok(_) => Ok(EncodedError {
+            code: String::new(),
+            data: EncodedValue {
+                text: text.to_owned(),
+                size_bytes: text.len() as u64,
+            },
+        }),
         Err(cause) => Err(cause.to_string()),
     }
 }
@@ -72,7 +94,11 @@ fn keep_encoded_error(text: &str) -> Result<EncodedError, String> {
 impl RefCodec<EncodedValue, EncodedValue, EncodedError> {
     /// The readers of a ref that left its values encoded.
     pub(crate) fn encoded() -> RefCodec<EncodedValue, EncodedValue, EncodedError> {
-        RefCodec { input: keep_encoded_value, value: keep_encoded_value, error: keep_encoded_error }
+        RefCodec {
+            input: keep_encoded_value,
+            value: keep_encoded_value,
+            error: keep_encoded_error,
+        }
     }
 }
 
@@ -83,13 +109,21 @@ pub struct TaskRunId {
 }
 
 impl TaskRunId {
-    pub(crate) fn of_core(id: horsies_core::refusal::TaskRunId) -> TaskRunId { TaskRunId { id } }
-    pub(crate) fn to_core(&self) -> horsies_core::refusal::TaskRunId { self.id }
-    pub fn to_text(&self) -> String { crate::link::text_of(horsies_core::text_forms::TaskRunIdText(self.id.uuid()).to_text()) }
+    pub(crate) fn of_core(id: horsies_core::refusal::TaskRunId) -> TaskRunId {
+        TaskRunId { id }
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::refusal::TaskRunId {
+        self.id
+    }
+    pub fn to_text(&self) -> String {
+        crate::link::text_of(horsies_core::text_forms::TaskRunIdText(self.id.uuid()).to_text())
+    }
     /// Refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`.
     pub fn parse(text: &str) -> Result<TaskRunId, InvalidCall> {
         match horsies_core::text_forms::TaskRunIdText::parse(text) {
-            Ok(parsed) => Ok(TaskRunId { id: horsies_core::refusal::TaskRunId::new(parsed.0) }),
+            Ok(parsed) => Ok(TaskRunId {
+                id: horsies_core::refusal::TaskRunId::new(parsed.0),
+            }),
             Err(error) => Err(crate::link::invalid_text(&error)),
         }
     }
@@ -102,12 +136,20 @@ pub struct WorkflowRunId {
 }
 
 impl WorkflowRunId {
-    pub(crate) fn of_core(id: horsies_core::refusal::WorkflowRunId) -> WorkflowRunId { WorkflowRunId { id } }
-    pub(crate) fn to_core(&self) -> horsies_core::refusal::WorkflowRunId { self.id }
-    pub fn to_text(&self) -> String { crate::link::text_of(horsies_core::text_forms::WorkflowRunIdText(self.id.uuid()).to_text()) }
+    pub(crate) fn of_core(id: horsies_core::refusal::WorkflowRunId) -> WorkflowRunId {
+        WorkflowRunId { id }
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::refusal::WorkflowRunId {
+        self.id
+    }
+    pub fn to_text(&self) -> String {
+        crate::link::text_of(horsies_core::text_forms::WorkflowRunIdText(self.id.uuid()).to_text())
+    }
     pub fn parse(text: &str) -> Result<WorkflowRunId, InvalidCall> {
         match horsies_core::text_forms::WorkflowRunIdText::parse(text) {
-            Ok(parsed) => Ok(WorkflowRunId { id: horsies_core::refusal::WorkflowRunId::new(parsed.0) }),
+            Ok(parsed) => Ok(WorkflowRunId {
+                id: horsies_core::refusal::WorkflowRunId::new(parsed.0),
+            }),
             Err(error) => Err(crate::link::invalid_text(&error)),
         }
     }
@@ -125,24 +167,48 @@ pub struct TaskRunRef<In, T, E> {
 
 impl<In, T, E> TaskRunRef<In, T, E> {
     /// A ref of the task `task_name` for the run `id`.
-    pub(crate) fn of_parts(id: TaskRunId, task_name: String, codec: RefCodec<In, T, E>) -> TaskRunRef<In, T, E> {
-        TaskRunRef { id, task_name, codec, types: PhantomData }
+    pub(crate) fn of_parts(
+        id: TaskRunId,
+        task_name: String,
+        codec: RefCodec<In, T, E>,
+    ) -> TaskRunRef<In, T, E> {
+        TaskRunRef {
+            id,
+            task_name,
+            codec,
+            types: PhantomData,
+        }
     }
 
     /// How this ref reads the stored values of its run.
-    pub(crate) fn codec(&self) -> RefCodec<In, T, E> { self.codec }
+    pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
+        self.codec
+    }
 
-    pub fn id(&self) -> &TaskRunId { &self.id }
-    pub fn task_name(&self) -> &str { &self.task_name }
+    pub fn id(&self) -> &TaskRunId {
+        &self.id
+    }
+    pub fn task_name(&self) -> &str {
+        &self.task_name
+    }
 }
 
 impl TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone: no definition check, values left encoded.
-    pub fn of_id(id: TaskRunId) -> TaskRunRef<EncodedValue, EncodedValue, EncodedError> { TaskRunRef::of_parts(id, String::new(), RefCodec::encoded()) }
+    pub fn of_id(id: TaskRunId) -> TaskRunRef<EncodedValue, EncodedValue, EncodedError> {
+        TaskRunRef::of_parts(id, String::new(), RefCodec::encoded())
+    }
 }
 
 impl<In, T, E> Clone for TaskRunRef<In, T, E> {
-    fn clone(&self) -> Self { TaskRunRef { id: self.id.clone(), task_name: self.task_name.clone(), codec: self.codec, types: PhantomData } }
+    fn clone(&self) -> Self {
+        TaskRunRef {
+            id: self.id.clone(),
+            task_name: self.task_name.clone(),
+            codec: self.codec,
+            types: PhantomData,
+        }
+    }
 }
 
 /// A workflow run of one workflow name + version (a graph or a durable function). A graph declares no error (`E` is
@@ -158,25 +224,54 @@ pub struct WorkflowRunRef<In, T, E> {
 
 impl<In, T, E> WorkflowRunRef<In, T, E> {
     /// A ref of the workflow version `workflow_name` / `workflow_version` for the run `id`.
-    pub(crate) fn of_parts(id: WorkflowRunId, workflow_name: String, workflow_version: u16, codec: RefCodec<In, T, E>) -> WorkflowRunRef<In, T, E> {
-        WorkflowRunRef { id, workflow_name, workflow_version, codec, types: PhantomData }
+    pub(crate) fn of_parts(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: u16,
+        codec: RefCodec<In, T, E>,
+    ) -> WorkflowRunRef<In, T, E> {
+        WorkflowRunRef {
+            id,
+            workflow_name,
+            workflow_version,
+            codec,
+            types: PhantomData,
+        }
     }
 
     /// How this ref reads the stored values of its run.
-    pub(crate) fn codec(&self) -> RefCodec<In, T, E> { self.codec }
+    pub(crate) fn codec(&self) -> RefCodec<In, T, E> {
+        self.codec
+    }
 
-    pub fn id(&self) -> &WorkflowRunId { &self.id }
-    pub fn workflow_name(&self) -> &str { &self.workflow_name }
-    pub fn workflow_version(&self) -> u16 { self.workflow_version }
+    pub fn id(&self) -> &WorkflowRunId {
+        &self.id
+    }
+    pub fn workflow_name(&self) -> &str {
+        &self.workflow_name
+    }
+    pub fn workflow_version(&self) -> u16 {
+        self.workflow_version
+    }
 }
 
 impl WorkflowRunRef<EncodedValue, EncodedValue, EncodedError> {
     /// A ref from the id alone: no definition check, values left encoded.
-    pub fn of_id(id: WorkflowRunId) -> WorkflowRunRef<EncodedValue, EncodedValue, EncodedError> { WorkflowRunRef::of_parts(id, String::new(), 0, RefCodec::encoded()) }
+    pub fn of_id(id: WorkflowRunId) -> WorkflowRunRef<EncodedValue, EncodedValue, EncodedError> {
+        WorkflowRunRef::of_parts(id, String::new(), 0, RefCodec::encoded())
+    }
 }
 
 impl<In, T, E> Clone for WorkflowRunRef<In, T, E> {
-    fn clone(&self) -> Self { WorkflowRunRef { id: self.id.clone(), workflow_name: self.workflow_name.clone(), workflow_version: self.workflow_version, codec: self.codec, types: PhantomData } }
+    fn clone(&self) -> Self {
+        WorkflowRunRef {
+            id: self.id.clone(),
+            workflow_name: self.workflow_name.clone(),
+            workflow_version: self.workflow_version,
+            codec: self.codec,
+            types: PhantomData,
+        }
+    }
 }
 
 /// A stored value left encoded (from a read by id via `of_id`, or from parsing a stored `OutcomeUnknown` or `DeferredCall`).
@@ -422,13 +517,22 @@ pub enum Origin {
     /// A caller outside every run sent or started it.
     SentByCaller,
     /// A schedule fired it.
-    ScheduledFire { schedule: String, fire_time: DateTime<Utc> },
+    ScheduledFire {
+        schedule: String,
+        fire_time: DateTime<Utc>,
+    },
     /// A run's code sent or started it (`step`: the step that made it, when it is a step).
-    SentByRun { run: crate::results::RunId, step: Option<u32> },
+    SentByRun {
+        run: crate::results::RunId,
+        step: Option<u32>,
+    },
     /// A rerun of `source`.
     RerunOf { source: crate::results::RunId },
     /// An end hook of `run` (`step`: the step whose end started it; `None`: the run's end).
-    EndHookOf { run: WorkflowRunId, step: Option<u32> },
+    EndHookOf {
+        run: WorkflowRunId,
+        step: Option<u32>,
+    },
 }
 
 /// Where a task run is in its life, with its facts. `end`: its end kind (`None`: it has not ended).
@@ -487,14 +591,31 @@ pub struct QuarantineId {
 
 impl QuarantineId {
     pub(crate) fn of_core(id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
-        QuarantineId { core: horsies_core::text_forms::QuarantineIdText { event_seq: id.event_seq(), workflow_run_id: None } }
+        QuarantineId {
+            core: horsies_core::text_forms::QuarantineIdText {
+                event_seq: id.event_seq(),
+                workflow_run_id: None,
+            },
+        }
     }
     /// The id of a quarantine of the workflow run `run`: its text form names the run.
-    pub(crate) fn of_core_in(run: &WorkflowRunId, id: horsies_core::operations::reads::QuarantineId) -> QuarantineId {
-        QuarantineId { core: horsies_core::text_forms::QuarantineIdText { event_seq: id.event_seq(), workflow_run_id: Some(run.to_core().uuid()) } }
+    pub(crate) fn of_core_in(
+        run: &WorkflowRunId,
+        id: horsies_core::operations::reads::QuarantineId,
+    ) -> QuarantineId {
+        QuarantineId {
+            core: horsies_core::text_forms::QuarantineIdText {
+                event_seq: id.event_seq(),
+                workflow_run_id: Some(run.to_core().uuid()),
+            },
+        }
     }
-    pub(crate) fn to_core(&self) -> horsies_core::operations::reads::QuarantineId { horsies_core::operations::reads::QuarantineId::from_event_seq(self.core.event_seq) }
-    pub fn to_text(&self) -> String { crate::link::text_of(self.core.to_text()) }
+    pub(crate) fn to_core(&self) -> horsies_core::operations::reads::QuarantineId {
+        horsies_core::operations::reads::QuarantineId::from_event_seq(self.core.event_seq)
+    }
+    pub fn to_text(&self) -> String {
+        crate::link::text_of(self.core.to_text())
+    }
     pub fn parse(text: &str) -> Result<QuarantineId, InvalidCall> {
         match horsies_core::text_forms::QuarantineIdText::parse(text) {
             Ok(core) => Ok(QuarantineId { core }),
@@ -567,9 +688,15 @@ pub struct WorkerId {
 }
 
 impl WorkerId {
-    pub(crate) fn of_core(core: horsies_core::text_forms::WorkerIdText) -> WorkerId { WorkerId { core } }
-    pub(crate) fn to_core(&self) -> horsies_core::text_forms::WorkerIdText { self.core }
-    pub fn to_text(&self) -> String { crate::link::text_of(self.core.to_text()) }
+    pub(crate) fn of_core(core: horsies_core::text_forms::WorkerIdText) -> WorkerId {
+        WorkerId { core }
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::text_forms::WorkerIdText {
+        self.core
+    }
+    pub fn to_text(&self) -> String {
+        crate::link::text_of(self.core.to_text())
+    }
     pub fn parse(text: &str) -> Result<WorkerId, InvalidCall> {
         match horsies_core::text_forms::WorkerIdText::parse(text) {
             Ok(core) => Ok(WorkerId { core }),
@@ -591,9 +718,18 @@ pub enum ChildProcessExitKind {
 /// How an attempt ended.
 #[derive(Debug, Clone)]
 pub enum AttemptEnd {
-    Completed { ended_at: DateTime<Utc> },
-    Failed { error: EncodedError, ended_at: DateTime<Utc> },
-    EndedByHorsies { code: BuiltInCode, ended_by: EndedBy, ended_at: DateTime<Utc> },
+    Completed {
+        ended_at: DateTime<Utc>,
+    },
+    Failed {
+        error: EncodedError,
+        ended_at: DateTime<Utc>,
+    },
+    EndedByHorsies {
+        code: BuiltInCode,
+        ended_by: EndedBy,
+        ended_at: DateTime<Utc>,
+    },
     Cancelled {
         cause: CancelCause,
         ended_at: DateTime<Utc>,
@@ -685,7 +821,10 @@ pub enum StepOutcome<T, E> {
     DeadlinePassed(DeadlinePassed),
     EndJoinNotMet(EndJoinNotMet),
     NodeSkipped(NodeSkipped),
-    ChildStepReleased { child: WorkflowRunId, released_at: DateTime<Utc> },
+    ChildStepReleased {
+        child: WorkflowRunId,
+        released_at: DateTime<Utc>,
+    },
 }
 
 /// One step read with its definition: its facts and its typed outcome (`None`: not ended).
@@ -704,11 +843,15 @@ pub enum StepAddress {
 }
 
 impl From<&str> for StepAddress {
-    fn from(node: &str) -> StepAddress { StepAddress::Node(node.to_owned()) }
+    fn from(node: &str) -> StepAddress {
+        StepAddress::Node(node.to_owned())
+    }
 }
 
 impl From<u32> for StepAddress {
-    fn from(number: u32) -> StepAddress { StepAddress::Number(number) }
+    fn from(number: u32) -> StepAddress {
+        StepAddress::Number(number)
+    }
 }
 
 /// The runs that the end hooks of a run or a step started; or no hook started yet, because the subject has not ended.
@@ -866,9 +1009,15 @@ pub struct FeedPosition {
 }
 
 impl FeedPosition {
-    pub(crate) fn of_core(core: horsies_core::text_forms::FeedPositionText) -> FeedPosition { FeedPosition { core } }
-    pub(crate) fn to_core(&self) -> horsies_core::text_forms::FeedPositionText { self.core }
-    pub fn to_text(&self) -> String { crate::link::text_of(self.core.to_text()) }
+    pub(crate) fn of_core(core: horsies_core::text_forms::FeedPositionText) -> FeedPosition {
+        FeedPosition { core }
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::text_forms::FeedPositionText {
+        self.core
+    }
+    pub fn to_text(&self) -> String {
+        crate::link::text_of(self.core.to_text())
+    }
     pub fn parse(text: &str) -> Result<FeedPosition, InvalidCall> {
         match horsies_core::text_forms::FeedPositionText::parse(text) {
             Ok(core) => Ok(FeedPosition { core }),
@@ -878,7 +1027,9 @@ impl FeedPosition {
 }
 
 impl PartialOrd for FeedPosition {
-    fn partial_cmp(&self, other: &FeedPosition) -> Option<std::cmp::Ordering> { Some(self.cmp(other)) }
+    fn partial_cmp(&self, other: &FeedPosition) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Ord for FeedPosition {
@@ -894,9 +1045,15 @@ pub struct ChangeToken {
 }
 
 impl ChangeToken {
-    pub(crate) fn of_core(core: horsies_core::text_forms::ChangeTokenText) -> ChangeToken { ChangeToken { core } }
-    pub(crate) fn to_core(&self) -> horsies_core::text_forms::ChangeTokenText { self.core.clone() }
-    pub fn to_text(&self) -> String { crate::link::text_of(self.core.to_text()) }
+    pub(crate) fn of_core(core: horsies_core::text_forms::ChangeTokenText) -> ChangeToken {
+        ChangeToken { core }
+    }
+    pub(crate) fn to_core(&self) -> horsies_core::text_forms::ChangeTokenText {
+        self.core.clone()
+    }
+    pub fn to_text(&self) -> String {
+        crate::link::text_of(self.core.to_text())
+    }
     pub fn parse(text: &str) -> Result<ChangeToken, InvalidCall> {
         match horsies_core::text_forms::ChangeTokenText::parse(text) {
             Ok(core) => Ok(ChangeToken { core }),
@@ -922,22 +1079,40 @@ pub struct PageCursor {
 
 impl PageCursor {
     /// The cursor of a core cursor text form.
-    pub(crate) fn of_text(text: String) -> PageCursor { PageCursor { text } }
+    pub(crate) fn of_text(text: String) -> PageCursor {
+        PageCursor { text }
+    }
     pub(crate) fn of_core(core: horsies_core::text_forms::PageCursorText) -> PageCursor {
-        PageCursor { text: crate::link::text_of(core.to_text()) }
+        PageCursor {
+            text: crate::link::text_of(core.to_text()),
+        }
     }
     /// The text of the cursor, which each list of the core reads with its own cursor type.
-    pub(crate) fn as_text(&self) -> &str { &self.text }
-    pub fn to_text(&self) -> String { self.text.clone() }
+    pub(crate) fn as_text(&self) -> &str {
+        &self.text
+    }
+    pub fn to_text(&self) -> String {
+        self.text.clone()
+    }
     pub fn parse(text: &str) -> Result<PageCursor, InvalidCall> {
         match horsies_core::text_forms::PageCursorText::parse(text) {
-            Ok(_) => Ok(PageCursor { text: text.to_owned() }),
+            Ok(_) => Ok(PageCursor {
+                text: text.to_owned(),
+            }),
             Err(error) => Err(crate::link::invalid_text(&error)),
         }
     }
 }
 
-impl_display_text!(TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor);
+impl_display_text!(
+    TaskRunId,
+    WorkflowRunId,
+    QuarantineId,
+    WorkerId,
+    FeedPosition,
+    ChangeToken,
+    PageCursor
+);
 
 /// One page of a list (at most the page size asked; 1 to 1,000). `next_page`: `None` at the end.
 #[derive(Debug, Clone)]
@@ -972,8 +1147,13 @@ pub struct OutputChunk {
 /// requested position were read.
 #[derive(Debug, Clone)]
 pub enum OutputRead {
-    Chunks { chunks: Vec<OutputChunk>, end_marker: Option<u32> },
-    Done { end: RunEndKind },
+    Chunks {
+        chunks: Vec<OutputChunk>,
+        end_marker: Option<u32>,
+    },
+    Done {
+        end: RunEndKind,
+    },
 }
 
 /// Why a running body is asked to stop.
@@ -1317,9 +1497,21 @@ pub enum WorkflowRunEndCause {
 /// An event of a task run.
 #[derive(Debug, Clone)]
 pub enum TaskRunEvent {
-    Sent { run: TaskRunId, task_name: String, origin: Origin },
-    Ended { run: TaskRunId, end: RunEndKind, cause: Option<TaskRunEndCause> },
-    AttemptSuperseded { run: TaskRunId, attempt: u32, code: AttemptFailureCode },
+    Sent {
+        run: TaskRunId,
+        task_name: String,
+        origin: Origin,
+    },
+    Ended {
+        run: TaskRunId,
+        end: RunEndKind,
+        cause: Option<TaskRunEndCause>,
+    },
+    AttemptSuperseded {
+        run: TaskRunId,
+        attempt: u32,
+        code: AttemptFailureCode,
+    },
 }
 
 /// Why an end hook did not start a run.
@@ -1356,12 +1548,32 @@ pub struct SuspectGroup {
 /// An event of a workflow run (its history; the feed holds the same events).
 #[derive(Debug, Clone)]
 pub enum WorkflowRunEvent {
-    Started { run: WorkflowRunId, workflow_name: String, workflow_version: u16, origin: Origin },
+    Started {
+        run: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: u16,
+        origin: Origin,
+    },
     /// `cause` is `None` when `end == RunEndKind::Completed`.
-    Ended { run: WorkflowRunId, end: RunEndKind, cause: Option<WorkflowRunEndCause> },
-    SignalAccepted { run: WorkflowRunId, signal: String, delivery: SignalDelivery },
-    SignalConsumed { run: WorkflowRunId, signal: String, step: u32 },
-    SignalNotConsumedAtEnd { run: WorkflowRunId, signal: String },
+    Ended {
+        run: WorkflowRunId,
+        end: RunEndKind,
+        cause: Option<WorkflowRunEndCause>,
+    },
+    SignalAccepted {
+        run: WorkflowRunId,
+        signal: String,
+        delivery: SignalDelivery,
+    },
+    SignalConsumed {
+        run: WorkflowRunId,
+        signal: String,
+        step: u32,
+    },
+    SignalNotConsumedAtEnd {
+        run: WorkflowRunId,
+        signal: String,
+    },
     WakeUpEnded {
         run: WorkflowRunId,
         began_at: DateTime<Utc>,
@@ -1373,9 +1585,18 @@ pub enum WorkflowRunEvent {
         generation: u64,
         worker: WorkerId,
     },
-    StateChanged { run: WorkflowRunId, state: WorkflowRunStateCode, cause: StateChangeCause },
+    StateChanged {
+        run: WorkflowRunId,
+        state: WorkflowRunStateCode,
+        cause: StateChangeCause,
+    },
     /// No `detail` (it can hold user exception text); read the run's [`Quarantine`] for it.
-    Quarantined { run: WorkflowRunId, quarantine_id: QuarantineId, reason: QuarantineReason, since: DateTime<Utc> },
+    Quarantined {
+        run: WorkflowRunId,
+        quarantine_id: QuarantineId,
+        reason: QuarantineReason,
+        since: DateTime<Utc>,
+    },
     /// `command` is `None` for a task-run cancel; `issued_by` is `None` for an operator command.
     CommandApplied {
         run: crate::results::RunId,
@@ -1383,16 +1604,44 @@ pub enum WorkflowRunEvent {
         reason: String,
         issued_by: Option<crate::results::RunId>,
     },
-    EndRequested { run: WorkflowRunId, window_ends_at: DateTime<Utc>, reason: String },
+    EndRequested {
+        run: WorkflowRunId,
+        window_ends_at: DateTime<Utc>,
+        reason: String,
+    },
     /// `step` is `Some` for a step end hook and `None` for a run end hook; `step` and `hook` are 1-based.
-    EndHookNotStarted { run: WorkflowRunId, step: Option<u32>, hook: u32, code: EndHookNotStartedCause },
+    EndHookNotStarted {
+        run: WorkflowRunId,
+        step: Option<u32>,
+        hook: u32,
+        code: EndHookNotStartedCause,
+    },
     /// A parent workflow ended and released a child started with `ChildAtParentEnd::KeepRunning`.
-    ChildStepReleased { run: WorkflowRunId, step: u32, child: WorkflowRunId, at: DateTime<Utc> },
-    StepRecorded { run: WorkflowRunId, step: u32, kind: StepKind },
+    ChildStepReleased {
+        run: WorkflowRunId,
+        step: u32,
+        child: WorkflowRunId,
+        at: DateTime<Utc>,
+    },
+    StepRecorded {
+        run: WorkflowRunId,
+        step: u32,
+        kind: StepKind,
+    },
     /// A duplicate inbox item (matching an already-recorded delivery) was dropped.
-    DuplicateInboxItemDropped { run: WorkflowRunId, item_kind: InboxItemKind },
-    VersionMoved { run: WorkflowRunId, version: u16 },
-    VersionMoveRefused { run: WorkflowRunId, version: u16, detail: String },
+    DuplicateInboxItemDropped {
+        run: WorkflowRunId,
+        item_kind: InboxItemKind,
+    },
+    VersionMoved {
+        run: WorkflowRunId,
+        version: u16,
+    },
+    VersionMoveRefused {
+        run: WorkflowRunId,
+        version: u16,
+        detail: String,
+    },
 }
 
 /// The suspects of a child process incident: the groups, or `DroppedByRetention` after the incident record window.
@@ -1417,7 +1666,10 @@ pub enum FeedEvent {
         suspect_count: u16,
         suspects: IncidentSuspects,
     },
-    ScheduleFireRefused { schedule: String, fire: FireRefused },
+    ScheduleFireRefused {
+        schedule: String,
+        fire: FireRefused,
+    },
 }
 
 /// An event with its own feed position and commit time. Pass `position` as `after` to resume at the next event.
@@ -1433,7 +1685,11 @@ pub struct EventAtPosition<E> {
 /// that saves the position of an event and crashes passes it as `after` and resumes at the next event.
 #[derive(Debug, Clone)]
 pub enum FeedRead {
-    Window { events: Vec<EventAtPosition<FeedEvent>>, last_position: FeedPosition },
-    Empty { position: FeedPosition },
+    Window {
+        events: Vec<EventAtPosition<FeedEvent>>,
+        last_position: FeedPosition,
+    },
+    Empty {
+        position: FeedPosition,
+    },
 }
-

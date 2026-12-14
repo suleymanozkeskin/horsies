@@ -1,6 +1,8 @@
 //! Operator commands with exhaustive result matching and one lost-reply repair.
 
-use horsies::{Client, CommandError, QuarantineId, RepeatError, RepeatRefusal, WorkflowRunId, WorkflowRunRef};
+use horsies::{
+    Client, CommandError, QuarantineId, RepeatError, RepeatRefusal, WorkflowRunId, WorkflowRunRef,
+};
 
 use crate::operator_repair::domain::RepairAction;
 
@@ -9,7 +11,9 @@ fn describe_repeat_error<S>(command: &'static str, error: RepeatError<S>) -> Rep
         RepeatError::Refused(RepeatRefusal::RunAlreadyEnded(ended)) => {
             format!("run already ended ({:?} at {})", ended.end, ended.ended_at)
         }
-        RepeatError::OutcomeUnknowable(r) => format!("outcome unknowable (runs {:?}): {r}", r.run_ids),
+        RepeatError::OutcomeUnknowable(r) => {
+            format!("outcome unknowable (runs {:?}): {r}", r.run_ids)
+        }
         other => other.to_string(),
     };
     RepairAction::CommandRefused { command, detail }
@@ -32,7 +36,10 @@ pub async fn unblock_run(
             command: "unblock",
             detail: format!("run already ended ({:?} at {})", ended.end, ended.ended_at),
         },
-        Err(other) => RepairAction::CommandRefused { command: "unblock", detail: other.to_string() },
+        Err(other) => RepairAction::CommandRefused {
+            command: "unblock",
+            detail: other.to_string(),
+        },
     }
 }
 
@@ -53,6 +60,9 @@ pub async fn move_run_to_version(
             command: "move_to_version",
             detail: format!("run already ended ({:?} at {})", ended.end, ended.ended_at),
         },
-        Err(other) => RepairAction::CommandRefused { command: "move_to_version", detail: other.to_string() },
+        Err(other) => RepairAction::CommandRefused {
+            command: "move_to_version",
+            detail: other.to_string(),
+        },
     }
 }

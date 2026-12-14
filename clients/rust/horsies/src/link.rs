@@ -37,7 +37,10 @@ pub(crate) fn invalid_text(error: &TextFormError) -> InvalidCall {
     InvalidCall {
         code: crate::mirror::invalid_call_code_of_core(error.invalid_call_code()),
         field: "text".to_owned(),
-        subject: RefusalSubject { call: CallName::Parse, target: None },
+        subject: RefusalSubject {
+            call: CallName::Parse,
+            target: None,
+        },
         detail: error.to_string(),
     }
 }
@@ -45,7 +48,10 @@ pub(crate) fn invalid_text(error: &TextFormError) -> InvalidCall {
 /// The v9 defect of a core defect payload. A payload of another kind goes on as it is.
 fn v9_defect_of(payload: Box<dyn std::any::Any + Send>) -> Box<dyn std::any::Any + Send> {
     match payload.downcast::<horsies_core::refusal::HorsiesDefect>() {
-        Ok(core) => Box::new(HorsiesDefect { subject: core.subject.text(), cause: core.cause.text() }),
+        Ok(core) => Box::new(HorsiesDefect {
+            subject: core.subject.text(),
+            cause: core.cause.text(),
+        }),
         Err(other) => other,
     }
 }
@@ -68,7 +74,9 @@ impl<F: Future> Future for DefectsAsV9<F> {
 
 /// Runs `future` so that a core defect panic leaves it as a v9 defect panic.
 pub(crate) fn with_v9_defects<F: Future>(future: F) -> impl Future<Output = F::Output> {
-    DefectsAsV9 { inner: Box::pin(future) }
+    DefectsAsV9 {
+        inner: Box::pin(future),
+    }
 }
 
 /// Runs `body` so that a core defect panic leaves it as a v9 defect panic.
@@ -115,11 +123,20 @@ impl std::fmt::Debug for Link {
 
 impl Link {
     pub(crate) fn new(core: Arc<ClientCore>, form: CallForm) -> Link {
-        Link { core: CoreOwner::Own(core), form }
+        Link {
+            core: CoreOwner::Own(core),
+            form,
+        }
     }
 
-    pub(crate) fn of_runtime(runtime: Arc<horsies_core::testing::TestRuntime>, form: CallForm) -> Link {
-        Link { core: CoreOwner::Runtime(runtime), form }
+    pub(crate) fn of_runtime(
+        runtime: Arc<horsies_core::testing::TestRuntime>,
+        form: CallForm,
+    ) -> Link {
+        Link {
+            core: CoreOwner::Runtime(runtime),
+            form,
+        }
     }
 
     pub(crate) fn core(&self) -> &ClientCore {
@@ -131,7 +148,10 @@ impl Link {
     }
 
     /// Builds the operation `O` from its request and runs it. The refusal is the core refusal of the call.
-    pub(crate) async fn run<O: WireOperation>(&self, request: O::Request) -> Result<O::Answer, CoreRefusal> {
+    pub(crate) async fn run<O: WireOperation>(
+        &self,
+        request: O::Request,
+    ) -> Result<O::Answer, CoreRefusal> {
         with_v9_defects(async {
             let operation = self.core().build::<O>(request, self.form).await?;
             self.core().run(operation, self.form).await

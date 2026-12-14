@@ -96,7 +96,66 @@ macro_rules! struct_from_any {
     )*};
 }
 
-struct_from_any!(TransientError, DeployError, InvalidCall, KeyConflict, RunOfAnotherDefinition, TaskRunIsStepOfWorkflowRun, GraphRunRefusesEndRequest, SignalDedupKeyConflict, ScheduleNameTaken, StepLimitReached, RerunSourceIsChild, TokenOfAnotherRun, WaitTargetRunsInsideWakeUp, CommandOnOwnRun, NewSegmentWithOpenSteps, VersionMoveOfGraphRun, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, FireTimeTakenByAnotherRun, FeedPositionAheadOfReader, ScheduleOwnedByCode, BatchItemRefused, RunNotFound, RunDroppedByRetention, RunAlreadyEnded, SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded, AttemptLostClaim, OutputAfterLimit, SignalAlreadyReplied, ScheduleWasRemoved, RepeatRefusedFirstCallNotCommitted, NotQuarantined, QuarantineNotCurrent, RerunRefusedSourceCompleted, StepNotInGraph, FeedGap, IdRangeClosed, WorkerNotFound, WorkerAlreadyDeclaredDead, ValueErased, RunLimitFull, RunNotFoundMayStillCommit, CommandNotAllowedInState, CancelRefusedTaskRunning, SignalBufferFull, BatchItemRunLimitFull, RerunRefusedSourceNotEnded, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, StepNotRecordedYet, GraphNotBuiltYet, FeedReaderNotRegistered, ApplyRefused, OutcomeUnknownCallAgain, OutcomeUnknowable, CallerTransactionFailed);
+struct_from_any!(
+    TransientError,
+    DeployError,
+    InvalidCall,
+    KeyConflict,
+    RunOfAnotherDefinition,
+    TaskRunIsStepOfWorkflowRun,
+    GraphRunRefusesEndRequest,
+    SignalDedupKeyConflict,
+    ScheduleNameTaken,
+    StepLimitReached,
+    RerunSourceIsChild,
+    TokenOfAnotherRun,
+    WaitTargetRunsInsideWakeUp,
+    CommandOnOwnRun,
+    NewSegmentWithOpenSteps,
+    VersionMoveOfGraphRun,
+    VersionMoveChangesRunLimit,
+    VersionMoveDropsBufferedSignal,
+    FireTimeTakenByAnotherRun,
+    FeedPositionAheadOfReader,
+    ScheduleOwnedByCode,
+    BatchItemRefused,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalRefusedWorkflowRunEnded,
+    AttemptLostClaim,
+    OutputAfterLimit,
+    SignalAlreadyReplied,
+    ScheduleWasRemoved,
+    RepeatRefusedFirstCallNotCommitted,
+    NotQuarantined,
+    QuarantineNotCurrent,
+    RerunRefusedSourceCompleted,
+    StepNotInGraph,
+    FeedGap,
+    IdRangeClosed,
+    WorkerNotFound,
+    WorkerAlreadyDeclaredDead,
+    ValueErased,
+    RunLimitFull,
+    RunNotFoundMayStillCommit,
+    CommandNotAllowedInState,
+    CancelRefusedTaskRunning,
+    SignalBufferFull,
+    BatchItemRunLimitFull,
+    RerunRefusedSourceNotEnded,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    StepNotRecordedYet,
+    GraphNotBuiltYet,
+    FeedReaderNotRegistered,
+    ApplyRefused,
+    OutcomeUnknownCallAgain,
+    OutcomeUnknowable,
+    CallerTransactionFailed
+);
 
 impl<S: 'static> FromAnyRefusal for OutcomeUnknown<S> {
     fn from_any(any: AnyRefusal, repairs: &Repairs<'_>) -> Result<Self, AnyRefusal> {
@@ -120,11 +179,15 @@ impl<'a> Repairs<'a> {
     }
 
     pub(crate) fn of<S: 'static>(repair: &'a crate::repair::Repair<S>) -> Repairs<'a> {
-        Repairs { erased: Some(repair) }
+        Repairs {
+            erased: Some(repair),
+        }
     }
 
     fn of_type<S: 'static>(&self) -> Option<crate::repair::Repair<S>> {
-        self.erased.and_then(|erased| erased.downcast_ref::<crate::repair::Repair<S>>()).cloned()
+        self.erased
+            .and_then(|erased| erased.downcast_ref::<crate::repair::Repair<S>>())
+            .cloned()
     }
 }
 
@@ -133,65 +196,278 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
     let subject = subject_of(&refusal.subject);
     let detail = refusal.detail.as_str().to_owned();
     match refusal.kind {
-        RefusalKind::Transient(code) => AnyRefusal::TransientError(TransientError { code: mirror::transient_code_of_core(code), subject, detail }),
-        RefusalKind::Deploy(code) => AnyRefusal::DeployError(DeployError { code: mirror::deploy_code_of_core(code), subject, detail }),
-        RefusalKind::InvalidCall { code, field } => AnyRefusal::InvalidCall(invalid_call(code, field, subject, detail)),
-        RefusalKind::KeyConflict { existing } => AnyRefusal::KeyConflict(KeyConflict { existing: run_id_of(existing), subject, detail }),
-        RefusalKind::RunOfAnotherDefinition { found } => AnyRefusal::RunOfAnotherDefinition(RunOfAnotherDefinition { found: named_target_of(found), subject, detail }),
-        RefusalKind::TaskRunIsStepOfWorkflowRun { workflow_run } => AnyRefusal::TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun { workflow_run: WorkflowRunId::of_core(workflow_run), subject, detail }),
-        RefusalKind::GraphRunRefusesEndRequest => AnyRefusal::GraphRunRefusesEndRequest(GraphRunRefusesEndRequest { subject, detail }),
-        RefusalKind::SignalDedupKeyConflict { first_sent_at } => AnyRefusal::SignalDedupKeyConflict(SignalDedupKeyConflict { first_sent_at, subject, detail }),
-        RefusalKind::ScheduleNameTaken => AnyRefusal::ScheduleNameTaken(ScheduleNameTaken { subject, detail }),
+        RefusalKind::Transient(code) => AnyRefusal::TransientError(TransientError {
+            code: mirror::transient_code_of_core(code),
+            subject,
+            detail,
+        }),
+        RefusalKind::Deploy(code) => AnyRefusal::DeployError(DeployError {
+            code: mirror::deploy_code_of_core(code),
+            subject,
+            detail,
+        }),
+        RefusalKind::InvalidCall { code, field } => {
+            AnyRefusal::InvalidCall(invalid_call(code, field, subject, detail))
+        }
+        RefusalKind::KeyConflict { existing } => AnyRefusal::KeyConflict(KeyConflict {
+            existing: run_id_of(existing),
+            subject,
+            detail,
+        }),
+        RefusalKind::RunOfAnotherDefinition { found } => {
+            AnyRefusal::RunOfAnotherDefinition(RunOfAnotherDefinition {
+                found: named_target_of(found),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::TaskRunIsStepOfWorkflowRun { workflow_run } => {
+            AnyRefusal::TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun {
+                workflow_run: WorkflowRunId::of_core(workflow_run),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::GraphRunRefusesEndRequest => {
+            AnyRefusal::GraphRunRefusesEndRequest(GraphRunRefusesEndRequest { subject, detail })
+        }
+        RefusalKind::SignalDedupKeyConflict { first_sent_at } => {
+            AnyRefusal::SignalDedupKeyConflict(SignalDedupKeyConflict {
+                first_sent_at,
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::ScheduleNameTaken => {
+            AnyRefusal::ScheduleNameTaken(ScheduleNameTaken { subject, detail })
+        }
         RefusalKind::RunNotFound => AnyRefusal::RunNotFound(RunNotFound { subject, detail }),
-        RefusalKind::RunDroppedByRetention => AnyRefusal::RunDroppedByRetention(RunDroppedByRetention { subject, detail }),
-        RefusalKind::RunAlreadyEnded { end, ended_at } => AnyRefusal::RunAlreadyEnded(RunAlreadyEnded { end: mirror::run_end_kind_of_core(end), ended_at, subject, detail }),
-        RefusalKind::SignalRefusedWorkflowRunEnding => AnyRefusal::SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding { subject, detail }),
-        RefusalKind::SignalRefusedWorkflowRunEnded { run_key } => AnyRefusal::SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded { run_key: run_key_of(run_key), subject, detail }),
-        RefusalKind::AttemptLostClaim => AnyRefusal::AttemptLostClaim(AttemptLostClaim { subject, detail }),
-        RefusalKind::OutputAfterLimit => AnyRefusal::OutputAfterLimit(OutputAfterLimit { subject, detail }),
-        RefusalKind::SignalAlreadyReplied => AnyRefusal::SignalAlreadyReplied(SignalAlreadyReplied { replied_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH, subject, detail }),
-        RefusalKind::ScheduleWasRemoved => AnyRefusal::ScheduleWasRemoved(ScheduleWasRemoved { subject, detail }),
-        RefusalKind::RepeatRefusedFirstCallNotCommitted => AnyRefusal::RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted { subject, detail }),
-        RefusalKind::RunLimitFull { limit, max_open } => AnyRefusal::RunLimitFull(RunLimitFull { limit: limit.as_str().to_owned(), max_open, subject, detail }),
-        RefusalKind::RunNotFoundMayStillCommit => AnyRefusal::RunNotFoundMayStillCommit(RunNotFoundMayStillCommit { subject, detail }),
-        RefusalKind::CommandNotAllowedInState { state } => AnyRefusal::CommandNotAllowedInState(CommandNotAllowedInState { state: run_state_code_of(state), subject, detail }),
-        RefusalKind::CancelRefusedTaskRunning => AnyRefusal::CancelRefusedTaskRunning(CancelRefusedTaskRunning { subject, detail }),
-        RefusalKind::SignalBufferFull { buffer_limit } => AnyRefusal::SignalBufferFull(SignalBufferFull { buffer_limit, subject, detail }),
-        RefusalKind::StepLimitReached { steps } => AnyRefusal::StepLimitReached(StepLimitReached { steps, subject, detail }),
-        RefusalKind::ApplyRefused { cause } => AnyRefusal::ApplyRefused(apply_refused(cause, subject, detail)),
-        RefusalKind::OutcomeUnknown { lost_call } => AnyRefusal::OutcomeUnknown(outcome_unknown(&lost_call, subject, detail)),
-        RefusalKind::OutcomeUnknownCallAgain => AnyRefusal::OutcomeUnknownCallAgain(OutcomeUnknownCallAgain { subject, detail }),
-        RefusalKind::OutcomeUnknowable { run_ids } => AnyRefusal::OutcomeUnknowable(OutcomeUnknowable { run_ids: run_ids.ids().iter().copied().map(run_id_of).collect(), subject, detail }),
-        RefusalKind::CallerTransactionFailed { cause } => AnyRefusal::CallerTransactionFailed(CallerTransactionFailed { cause: caller_cause_of(cause), subject, detail }),
-        RefusalKind::RerunSourceIsChild { root } => AnyRefusal::RerunSourceIsChild(RerunSourceIsChild { root: WorkflowRunId::of_core(root), subject, detail }),
-        RefusalKind::TokenOfAnotherRun => AnyRefusal::TokenOfAnotherRun(TokenOfAnotherRun { subject, detail }),
-        RefusalKind::WaitTargetRunsInsideWakeUp => AnyRefusal::WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp { subject, detail }),
-        RefusalKind::CommandOnOwnRun => AnyRefusal::CommandOnOwnRun(CommandOnOwnRun { subject, detail }),
-        RefusalKind::NewSegmentWithOpenSteps { open_steps } => AnyRefusal::NewSegmentWithOpenSteps(NewSegmentWithOpenSteps { open_steps, subject, detail }),
-        RefusalKind::VersionMoveOfGraphRun => AnyRefusal::VersionMoveOfGraphRun(VersionMoveOfGraphRun { subject, detail }),
-        RefusalKind::VersionMoveChangesRunLimit => AnyRefusal::VersionMoveChangesRunLimit(VersionMoveChangesRunLimit { subject, detail }),
-        RefusalKind::VersionMoveDropsBufferedSignal { signal } => AnyRefusal::VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal { signal: signal.as_str().to_owned(), subject, detail }),
-        RefusalKind::FireTimeTakenByAnotherRun { run } => AnyRefusal::FireTimeTakenByAnotherRun(FireTimeTakenByAnotherRun { run: run_id_of(run), subject, detail }),
-        RefusalKind::FeedPositionAheadOfReader => AnyRefusal::FeedPositionAheadOfReader(FeedPositionAheadOfReader { subject, detail }),
-        RefusalKind::ScheduleOwnedByCode => AnyRefusal::ScheduleOwnedByCode(ScheduleOwnedByCode { subject, detail }),
-        RefusalKind::BatchItemRefused { item, cause } => AnyRefusal::BatchItemRefused(batch_item_refused(item.get(), cause, subject, detail)),
-        RefusalKind::BatchItemRunLimitFull { item, limit } => AnyRefusal::BatchItemRunLimitFull(BatchItemRunLimitFull { item: u32::from(item.get()), limit: limit.as_str().to_owned(), subject, detail }),
-        RefusalKind::NotQuarantined => AnyRefusal::NotQuarantined(NotQuarantined { subject, detail }),
-        RefusalKind::QuarantineNotCurrent { current } => AnyRefusal::QuarantineNotCurrent(QuarantineNotCurrent { current: current_quarantine_of(current), subject, detail }),
-        RefusalKind::RerunRefusedSourceCompleted => AnyRefusal::RerunRefusedSourceCompleted(RerunRefusedSourceCompleted { subject, detail }),
-        RefusalKind::StepNotInGraph => AnyRefusal::StepNotInGraph(StepNotInGraph { subject, detail }),
-        RefusalKind::FeedGap { lowest_position } => AnyRefusal::FeedGap(FeedGap { lowest_position: FeedPosition::of_core(lowest_position), subject, detail }),
+        RefusalKind::RunDroppedByRetention => {
+            AnyRefusal::RunDroppedByRetention(RunDroppedByRetention { subject, detail })
+        }
+        RefusalKind::RunAlreadyEnded { end, ended_at } => {
+            AnyRefusal::RunAlreadyEnded(RunAlreadyEnded {
+                end: mirror::run_end_kind_of_core(end),
+                ended_at,
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::SignalRefusedWorkflowRunEnding => {
+            AnyRefusal::SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding {
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::SignalRefusedWorkflowRunEnded { run_key } => {
+            AnyRefusal::SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded {
+                run_key: run_key_of(run_key),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::AttemptLostClaim => {
+            AnyRefusal::AttemptLostClaim(AttemptLostClaim { subject, detail })
+        }
+        RefusalKind::OutputAfterLimit => {
+            AnyRefusal::OutputAfterLimit(OutputAfterLimit { subject, detail })
+        }
+        RefusalKind::SignalAlreadyReplied => {
+            AnyRefusal::SignalAlreadyReplied(SignalAlreadyReplied {
+                replied_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::ScheduleWasRemoved => {
+            AnyRefusal::ScheduleWasRemoved(ScheduleWasRemoved { subject, detail })
+        }
+        RefusalKind::RepeatRefusedFirstCallNotCommitted => {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted {
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::RunLimitFull { limit, max_open } => AnyRefusal::RunLimitFull(RunLimitFull {
+            limit: limit.as_str().to_owned(),
+            max_open,
+            subject,
+            detail,
+        }),
+        RefusalKind::RunNotFoundMayStillCommit => {
+            AnyRefusal::RunNotFoundMayStillCommit(RunNotFoundMayStillCommit { subject, detail })
+        }
+        RefusalKind::CommandNotAllowedInState { state } => {
+            AnyRefusal::CommandNotAllowedInState(CommandNotAllowedInState {
+                state: run_state_code_of(state),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::CancelRefusedTaskRunning => {
+            AnyRefusal::CancelRefusedTaskRunning(CancelRefusedTaskRunning { subject, detail })
+        }
+        RefusalKind::SignalBufferFull { buffer_limit } => {
+            AnyRefusal::SignalBufferFull(SignalBufferFull {
+                buffer_limit,
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::StepLimitReached { steps } => AnyRefusal::StepLimitReached(StepLimitReached {
+            steps,
+            subject,
+            detail,
+        }),
+        RefusalKind::ApplyRefused { cause } => {
+            AnyRefusal::ApplyRefused(apply_refused(cause, subject, detail))
+        }
+        RefusalKind::OutcomeUnknown { lost_call } => {
+            AnyRefusal::OutcomeUnknown(outcome_unknown(&lost_call, subject, detail))
+        }
+        RefusalKind::OutcomeUnknownCallAgain => {
+            AnyRefusal::OutcomeUnknownCallAgain(OutcomeUnknownCallAgain { subject, detail })
+        }
+        RefusalKind::OutcomeUnknowable { run_ids } => {
+            AnyRefusal::OutcomeUnknowable(OutcomeUnknowable {
+                run_ids: run_ids.ids().iter().copied().map(run_id_of).collect(),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::CallerTransactionFailed { cause } => {
+            AnyRefusal::CallerTransactionFailed(CallerTransactionFailed {
+                cause: caller_cause_of(cause),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::RerunSourceIsChild { root } => {
+            AnyRefusal::RerunSourceIsChild(RerunSourceIsChild {
+                root: WorkflowRunId::of_core(root),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::TokenOfAnotherRun => {
+            AnyRefusal::TokenOfAnotherRun(TokenOfAnotherRun { subject, detail })
+        }
+        RefusalKind::WaitTargetRunsInsideWakeUp => {
+            AnyRefusal::WaitTargetRunsInsideWakeUp(WaitTargetRunsInsideWakeUp { subject, detail })
+        }
+        RefusalKind::CommandOnOwnRun => {
+            AnyRefusal::CommandOnOwnRun(CommandOnOwnRun { subject, detail })
+        }
+        RefusalKind::NewSegmentWithOpenSteps { open_steps } => {
+            AnyRefusal::NewSegmentWithOpenSteps(NewSegmentWithOpenSteps {
+                open_steps,
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::VersionMoveOfGraphRun => {
+            AnyRefusal::VersionMoveOfGraphRun(VersionMoveOfGraphRun { subject, detail })
+        }
+        RefusalKind::VersionMoveChangesRunLimit => {
+            AnyRefusal::VersionMoveChangesRunLimit(VersionMoveChangesRunLimit { subject, detail })
+        }
+        RefusalKind::VersionMoveDropsBufferedSignal { signal } => {
+            AnyRefusal::VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal {
+                signal: signal.as_str().to_owned(),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::FireTimeTakenByAnotherRun { run } => {
+            AnyRefusal::FireTimeTakenByAnotherRun(FireTimeTakenByAnotherRun {
+                run: run_id_of(run),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::FeedPositionAheadOfReader => {
+            AnyRefusal::FeedPositionAheadOfReader(FeedPositionAheadOfReader { subject, detail })
+        }
+        RefusalKind::ScheduleOwnedByCode => {
+            AnyRefusal::ScheduleOwnedByCode(ScheduleOwnedByCode { subject, detail })
+        }
+        RefusalKind::BatchItemRefused { item, cause } => {
+            AnyRefusal::BatchItemRefused(batch_item_refused(item.get(), cause, subject, detail))
+        }
+        RefusalKind::BatchItemRunLimitFull { item, limit } => {
+            AnyRefusal::BatchItemRunLimitFull(BatchItemRunLimitFull {
+                item: u32::from(item.get()),
+                limit: limit.as_str().to_owned(),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::NotQuarantined => {
+            AnyRefusal::NotQuarantined(NotQuarantined { subject, detail })
+        }
+        RefusalKind::QuarantineNotCurrent { current } => {
+            AnyRefusal::QuarantineNotCurrent(QuarantineNotCurrent {
+                current: current_quarantine_of(current),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::RerunRefusedSourceCompleted => {
+            AnyRefusal::RerunRefusedSourceCompleted(RerunRefusedSourceCompleted { subject, detail })
+        }
+        RefusalKind::StepNotInGraph => {
+            AnyRefusal::StepNotInGraph(StepNotInGraph { subject, detail })
+        }
+        RefusalKind::FeedGap { lowest_position } => AnyRefusal::FeedGap(FeedGap {
+            lowest_position: FeedPosition::of_core(lowest_position),
+            subject,
+            detail,
+        }),
         RefusalKind::IdRangeClosed => AnyRefusal::IdRangeClosed(IdRangeClosed { subject, detail }),
-        RefusalKind::WorkerNotFound => AnyRefusal::WorkerNotFound(WorkerNotFound { subject, detail }),
-        RefusalKind::WorkerAlreadyDeclaredDead { dead_at } => AnyRefusal::WorkerAlreadyDeclaredDead(WorkerAlreadyDeclaredDead { dead_at, subject, detail }),
+        RefusalKind::WorkerNotFound => {
+            AnyRefusal::WorkerNotFound(WorkerNotFound { subject, detail })
+        }
+        RefusalKind::WorkerAlreadyDeclaredDead { dead_at } => {
+            AnyRefusal::WorkerAlreadyDeclaredDead(WorkerAlreadyDeclaredDead {
+                dead_at,
+                subject,
+                detail,
+            })
+        }
         RefusalKind::ValueErased => AnyRefusal::ValueErased(ValueErased { subject, detail }),
-        RefusalKind::RerunRefusedSourceNotEnded => AnyRefusal::RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded { subject, detail }),
-        RefusalKind::KeyRunEnding { run } => AnyRefusal::KeyRunEnding(KeyRunEnding { run: WorkflowRunId::of_core(run), subject, detail }),
-        RefusalKind::KeyRunEndedInsideWindow { ended_run, window_ends_at } => AnyRefusal::KeyRunEndedInsideWindow(KeyRunEndedInsideWindow { ended_run: WorkflowRunId::of_core(ended_run), window_ends_at, subject, detail }),
-        RefusalKind::KeyRunEndedKeyKeptForever { ended_run } => AnyRefusal::KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever { ended_run: WorkflowRunId::of_core(ended_run), subject, detail }),
-        RefusalKind::StepNotRecordedYet => AnyRefusal::StepNotRecordedYet(StepNotRecordedYet { subject, detail }),
-        RefusalKind::GraphNotBuiltYet => AnyRefusal::GraphNotBuiltYet(GraphNotBuiltYet { subject, detail }),
-        RefusalKind::FeedReaderNotRegistered => AnyRefusal::FeedReaderNotRegistered(FeedReaderNotRegistered { subject, detail }),
+        RefusalKind::RerunRefusedSourceNotEnded => {
+            AnyRefusal::RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded { subject, detail })
+        }
+        RefusalKind::KeyRunEnding { run } => AnyRefusal::KeyRunEnding(KeyRunEnding {
+            run: WorkflowRunId::of_core(run),
+            subject,
+            detail,
+        }),
+        RefusalKind::KeyRunEndedInsideWindow {
+            ended_run,
+            window_ends_at,
+        } => AnyRefusal::KeyRunEndedInsideWindow(KeyRunEndedInsideWindow {
+            ended_run: WorkflowRunId::of_core(ended_run),
+            window_ends_at,
+            subject,
+            detail,
+        }),
+        RefusalKind::KeyRunEndedKeyKeptForever { ended_run } => {
+            AnyRefusal::KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever {
+                ended_run: WorkflowRunId::of_core(ended_run),
+                subject,
+                detail,
+            })
+        }
+        RefusalKind::StepNotRecordedYet => {
+            AnyRefusal::StepNotRecordedYet(StepNotRecordedYet { subject, detail })
+        }
+        RefusalKind::GraphNotBuiltYet => {
+            AnyRefusal::GraphNotBuiltYet(GraphNotBuiltYet { subject, detail })
+        }
+        RefusalKind::FeedReaderNotRegistered => {
+            AnyRefusal::FeedReaderNotRegistered(FeedReaderNotRegistered { subject, detail })
+        }
     }
 }
 
@@ -203,7 +479,10 @@ pub(crate) fn refusal_of<E: FromAnyRefusal>(refusal: core_refusal::Refusal) -> E
 
 /// The refusal that a call answers when it may answer an `OutcomeUnknown` whose success value is `S`: the lost call is
 /// repaired by `repair`.
-pub(crate) fn refusal_of_repairable<E: FromAnyRefusal, S: 'static>(refusal: core_refusal::Refusal, repair: &crate::repair::Repair<S>) -> E {
+pub(crate) fn refusal_of_repairable<E: FromAnyRefusal, S: 'static>(
+    refusal: core_refusal::Refusal,
+    repair: &crate::repair::Repair<S>,
+) -> E {
     refusal_of_with(refusal, &Repairs::of(repair))
 }
 
@@ -225,7 +504,9 @@ fn subject_of(subject: &core_refusal::RefusalSubject) -> RefusalSubject {
         target: match &subject.target {
             SubjectTarget::NoTarget => None,
             SubjectTarget::Run(run) => Some(RefusalTarget::Run(run_id_of(*run))),
-            SubjectTarget::Named(named) => Some(RefusalTarget::Named(named_target_of(named.clone()))),
+            SubjectTarget::Named(named) => {
+                Some(RefusalTarget::Named(named_target_of(named.clone())))
+            }
         },
     }
 }
@@ -259,8 +540,12 @@ fn run_key_of(key: core_refusal::RunKey) -> Option<String> {
 
 fn run_state_code_of(state: core_refusal::RunStateCode) -> RunStateCode {
     match state {
-        core_refusal::RunStateCode::Task(code) => RunStateCode::Task(mirror::task_run_state_code_of_core(code)),
-        core_refusal::RunStateCode::Workflow(code) => RunStateCode::Workflow(mirror::workflow_run_state_code_of_core(code)),
+        core_refusal::RunStateCode::Task(code) => {
+            RunStateCode::Task(mirror::task_run_state_code_of_core(code))
+        }
+        core_refusal::RunStateCode::Workflow(code) => {
+            RunStateCode::Workflow(mirror::workflow_run_state_code_of_core(code))
+        }
     }
 }
 
@@ -273,12 +558,21 @@ fn current_quarantine_of(current: core_refusal::CurrentQuarantine) -> Option<Qua
 
 fn caller_cause_of(cause: core_refusal::CallerStatementCause) -> CallerStatementCause {
     match cause {
-        core_refusal::CallerStatementCause::Transient(code) => CallerStatementCause::Transient(mirror::transient_code_of_core(code)),
-        core_refusal::CallerStatementCause::Deploy(code) => CallerStatementCause::Deploy(mirror::deploy_code_of_core(code)),
+        core_refusal::CallerStatementCause::Transient(code) => {
+            CallerStatementCause::Transient(mirror::transient_code_of_core(code))
+        }
+        core_refusal::CallerStatementCause::Deploy(code) => {
+            CallerStatementCause::Deploy(mirror::deploy_code_of_core(code))
+        }
     }
 }
 
-fn invalid_call(code: horsies_core::catalog::InvalidCallCode, field: core_refusal::CallField, subject: RefusalSubject, detail: String) -> InvalidCall {
+fn invalid_call(
+    code: horsies_core::catalog::InvalidCallCode,
+    field: core_refusal::CallField,
+    subject: RefusalSubject,
+    detail: String,
+) -> InvalidCall {
     InvalidCall {
         code: mirror::invalid_call_code_of_core(code),
         field: field.text(horsies_core::client::ClientFamily::Rust),
@@ -287,25 +581,73 @@ fn invalid_call(code: horsies_core::catalog::InvalidCallCode, field: core_refusa
     }
 }
 
-fn apply_refused(cause: core_refusal::ApplyRefusedCause, subject: RefusalSubject, detail: String) -> ApplyRefused {
+fn apply_refused(
+    cause: core_refusal::ApplyRefusedCause,
+    subject: RefusalSubject,
+    detail: String,
+) -> ApplyRefused {
     let cause = match cause {
-        core_refusal::ApplyRefusedCause::Deploy(code) => ApplyRefusedCause::DeployError(DeployError { code: mirror::deploy_code_of_core(code), subject: subject.clone(), detail: detail.clone() }),
-        core_refusal::ApplyRefusedCause::InvalidCall { code, field } => ApplyRefusedCause::InvalidCall(invalid_call(code, field, subject.clone(), detail.clone())),
+        core_refusal::ApplyRefusedCause::Deploy(code) => {
+            ApplyRefusedCause::DeployError(DeployError {
+                code: mirror::deploy_code_of_core(code),
+                subject: subject.clone(),
+                detail: detail.clone(),
+            })
+        }
+        core_refusal::ApplyRefusedCause::InvalidCall { code, field } => {
+            ApplyRefusedCause::InvalidCall(invalid_call(
+                code,
+                field,
+                subject.clone(),
+                detail.clone(),
+            ))
+        }
     };
-    ApplyRefused { cause, subject, detail }
+    ApplyRefused {
+        cause,
+        subject,
+        detail,
+    }
 }
 
-fn batch_item_refused(item: u16, cause: core_refusal::BatchItemCause, subject: RefusalSubject, detail: String) -> BatchItemRefused {
+fn batch_item_refused(
+    item: u16,
+    cause: core_refusal::BatchItemCause,
+    subject: RefusalSubject,
+    detail: String,
+) -> BatchItemRefused {
     let cause = match cause {
-        core_refusal::BatchItemCause::KeyConflict { existing } => BatchItemCause::KeyConflict(KeyConflict { existing: run_id_of(existing), subject: subject.clone(), detail: detail.clone() }),
-        core_refusal::BatchItemCause::InvalidCall { code, field } => BatchItemCause::InvalidCall(invalid_call(code, field, subject.clone(), detail.clone())),
+        core_refusal::BatchItemCause::KeyConflict { existing } => {
+            BatchItemCause::KeyConflict(KeyConflict {
+                existing: run_id_of(existing),
+                subject: subject.clone(),
+                detail: detail.clone(),
+            })
+        }
+        core_refusal::BatchItemCause::InvalidCall { code, field } => {
+            BatchItemCause::InvalidCall(invalid_call(code, field, subject.clone(), detail.clone()))
+        }
     };
-    BatchItemRefused { item: u32::from(item), cause, subject, detail }
+    BatchItemRefused {
+        item: u32::from(item),
+        cause,
+        subject,
+        detail,
+    }
 }
 
-fn outcome_unknown(lost: &horsies_core::operations::LostCallRecord, subject: RefusalSubject, detail: String) -> OutcomeUnknown<EncodedValue> {
+fn outcome_unknown(
+    lost: &horsies_core::operations::LostCallRecord,
+    subject: RefusalSubject,
+    detail: String,
+) -> OutcomeUnknown<EncodedValue> {
     OutcomeUnknown::of_lost_call(
-        lost.new_runs().ids().iter().copied().map(run_id_of).collect(),
+        lost.new_runs()
+            .ids()
+            .iter()
+            .copied()
+            .map(run_id_of)
+            .collect(),
         subject,
         detail,
         lost.text().as_str().to_owned(),
@@ -316,6 +658,9 @@ fn outcome_unknown(lost: &horsies_core::operations::LostCallRecord, subject: Ref
 pub(crate) fn any_refusal_of_struct<E: FromAnyRefusal>(any: AnyRefusal) -> E {
     match E::from_any(any, &Repairs::none()) {
         Ok(found) => found,
-        Err(rest) => crate::link::defect("call".to_owned(), format!("the refusal {rest:?} is outside the refusals of its call")),
+        Err(rest) => crate::link::defect(
+            "call".to_owned(),
+            format!("the refusal {rest:?} is outside the refusals of its call"),
+        ),
     }
 }

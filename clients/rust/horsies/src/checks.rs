@@ -1,7 +1,8 @@
 //! The check of a config and its definitions, and the conversion of its problems to the v9 types.
 
 use horsies_core::check::{
-    check_client, CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs, InvalidConfig as CoreInvalidConfig,
+    check_client, CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs,
+    InvalidConfig as CoreInvalidConfig,
 };
 use horsies_core::client::ClientFamily;
 use horsies_core::host::{AppCode, AppCodec, ChildCommand};
@@ -17,7 +18,13 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
     let detail = problem.detail.as_str();
     let (code, detail) = match crate::mirror::check_problem_code_of_core(problem.code) {
         Some(code) => (code, detail.to_owned()),
-        None => (CheckProblemCodeFallback::CODE, format!("[{}] {detail}", horsies_core::catalog::CodeEnum::wire_value(&problem.code))),
+        None => (
+            CheckProblemCodeFallback::CODE,
+            format!(
+                "[{}] {detail}",
+                horsies_core::catalog::CodeEnum::wire_value(&problem.code)
+            ),
+        ),
     };
     ConfigProblem {
         code,
@@ -31,7 +38,9 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
 }
 
 pub(crate) fn invalid_config_of(problems: &[CheckProblem]) -> InvalidConfig {
-    InvalidConfig { problems: problems.iter().map(config_problem_of).collect() }
+    InvalidConfig {
+        problems: problems.iter().map(config_problem_of).collect(),
+    }
 }
 
 fn invalid_config_of_core(core: &CoreInvalidConfig) -> InvalidConfig {
@@ -53,8 +62,15 @@ fn child_command() -> Result<ChildCommand, InvalidConfig> {
 /// Checks `config` and the definitions of `registry`: the core's check over what this client declares.
 ///
 /// Errors: every problem of the check, at once.
-pub(crate) fn check_config(registry: &Registry, config: &Config) -> Result<CheckedClient, InvalidConfig> {
-    let cluster = config.worker.as_ref().map(|worker| worker.cluster.clone()).unwrap_or_default();
+pub(crate) fn check_config(
+    registry: &Registry,
+    config: &Config,
+) -> Result<CheckedClient, InvalidConfig> {
+    let cluster = config
+        .worker
+        .as_ref()
+        .map(|worker| worker.cluster.clone())
+        .unwrap_or_default();
     let compiled = compile(registry, &cluster);
     let child = child_command()?;
     let data = match client_config_data(config, registry, AppCodec::PlainValues, &child) {

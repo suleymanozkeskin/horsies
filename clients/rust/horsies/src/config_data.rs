@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies_core::client::{
-    AppDatabasesManifest, ClientConfigData, DatabaseSettings, LogFormat as CoreLogFormat, MetricsPort, OtlpEndpoint,
-    OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings, WorkerChoice,
+    AppDatabasesManifest, ClientConfigData, DatabaseSettings, LogFormat as CoreLogFormat,
+    MetricsPort, OtlpEndpoint, OtlpEndpointText, SendsAndStarts, SessionConnection,
+    TelemetrySettings, WorkerChoice,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -27,7 +28,10 @@ pub(crate) struct ConfigRefusal {
 
 impl ConfigRefusal {
     pub(crate) fn new(subject: &str, detail: impl Into<String>) -> ConfigRefusal {
-        ConfigRefusal { subject: subject.to_owned(), detail: detail.into() }
+        ConfigRefusal {
+            subject: subject.to_owned(),
+            detail: detail.into(),
+        }
     }
 }
 
@@ -66,7 +70,12 @@ fn telemetry_settings(config: &Config) -> Result<TelemetrySettings, ConfigRefusa
         None => OtlpEndpoint::Off,
         Some(text) => match OtlpEndpointText::new(text.clone()) {
             Ok(endpoint) => OtlpEndpoint::Endpoint(endpoint),
-            Err(refused) => return Err(ConfigRefusal::new("telemetry.otlp_trace_endpoint", refused.to_string())),
+            Err(refused) => {
+                return Err(ConfigRefusal::new(
+                    "telemetry.otlp_trace_endpoint",
+                    refused.to_string(),
+                ))
+            }
         },
     };
     Ok(TelemetrySettings {
@@ -88,7 +97,9 @@ pub(crate) fn client_config_data(
 ) -> Result<ClientConfigData, ConfigRefusal> {
     let worker = match &config.worker {
         None => WorkerChoice::NoWorker,
-        Some(worker) => WorkerChoice::Worker(Box::new(worker_manifest(config, worker, registry, child)?)),
+        Some(worker) => {
+            WorkerChoice::Worker(Box::new(worker_manifest(config, worker, registry, child)?))
+        }
     };
     let app_databases = AppDatabasesManifest::try_from(BTreeMap::new())
         .map_err(|refused| ConfigRefusal::new("app_database", refused.to_string()))?;
@@ -112,8 +123,12 @@ pub(crate) fn client_config_data(
 fn whole_days(subject: &str, duration: Duration) -> Result<u32, ConfigRefusal> {
     const DAY: u64 = 24 * 60 * 60;
     match duration.subsec_nanos() == 0 && duration.as_secs() % DAY == 0 {
-        true => u32::try_from(duration.as_secs() / DAY).map_err(|_| ConfigRefusal::new(subject, "above 32 bits of days")),
-        false => Err(ConfigRefusal::new(subject, "a whole number of days is required")),
+        true => u32::try_from(duration.as_secs() / DAY)
+            .map_err(|_| ConfigRefusal::new(subject, "above 32 bits of days")),
+        false => Err(ConfigRefusal::new(
+            subject,
+            "a whole number of days is required",
+        )),
     }
 }
 
@@ -169,8 +184,14 @@ fn profile_json(worker: &Worker) -> Json {
         }),
     };
     let seats = worker.isolated.as_ref().map_or(0, |group| group.count)
-        + worker.shared_async.as_ref().map_or(0, |group| group.spec.count * group.spec.seats_per_process)
-        + worker.shared_thread.as_ref().map_or(0, |group| group.spec.count * group.spec.seats_per_process);
+        + worker
+            .shared_async
+            .as_ref()
+            .map_or(0, |group| group.spec.count * group.spec.seats_per_process)
+        + worker
+            .shared_thread
+            .as_ref()
+            .map_or(0, |group| group.spec.count * group.spec.seats_per_process);
     json!({
         "isolated": isolated,
         "shared_async": shared_async,
@@ -229,7 +250,10 @@ fn worker_manifest_json(
 ) -> Result<Json, ConfigRefusal> {
     let database = &config.database;
     let periods = registry.retention_periods();
-    let crash_limit = worker.workflows.as_ref().map(|policy| policy.wake_up_crash_limit);
+    let crash_limit = worker
+        .workflows
+        .as_ref()
+        .map(|policy| policy.wake_up_crash_limit);
     let policy = worker.workflows.as_ref();
     Ok(json!({
         "manifest_version": 1,
@@ -307,5 +331,6 @@ fn worker_manifest(
     child: &ChildCommand,
 ) -> Result<horsies_core::worker_manifest::WorkerManifest, ConfigRefusal> {
     let document = worker_manifest_json(config, worker, registry, child)?;
-    parse_worker_manifest(&document.to_string()).map_err(|refused| ConfigRefusal::new("worker", refused.to_string()))
+    parse_worker_manifest(&document.to_string())
+        .map_err(|refused| ConfigRefusal::new("worker", refused.to_string()))
 }

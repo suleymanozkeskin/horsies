@@ -13,7 +13,8 @@ use std::marker::PhantomData;
 use chrono::{DateTime, Utc};
 
 use crate::runs::{
-    EncodedValue, FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode, WorkflowRunId, WorkflowRunStateCode,
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode,
+    WorkflowRunId, WorkflowRunStateCode,
 };
 
 /// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a call of the
@@ -28,7 +29,9 @@ pub struct HorsiesDefect {
 }
 
 impl std::fmt::Display for HorsiesDefect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}: {}", self.subject, self.cause) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.subject, self.cause)
+    }
 }
 
 /// When the same call can succeed after a refusal, and what to do. Each value has one meaning.
@@ -56,11 +59,15 @@ pub enum RetryCondition {
 
 impl RetryCondition {
     /// The stable text (`"LATER"`).
-    pub fn as_text(&self) -> &'static str { crate::mirror::retry_condition_to_core(*self).as_str() }
+    pub fn as_text(&self) -> &'static str {
+        crate::mirror::retry_condition_to_core(*self).as_str()
+    }
 }
 
 impl std::fmt::Display for RetryCondition {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.as_text()) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_text())
+    }
 }
 
 /// The causes of a [`TransientError`].
@@ -296,11 +303,15 @@ pub enum RefusalCode {
 
 impl RefusalCode {
     /// The stable code text (`"KEY_CONFLICT"`, `"DATABASE_UNREACHABLE"`).
-    pub fn as_text(&self) -> &'static str { horsies_core::catalog::CodeEnum::wire_value(&crate::mirror::refusal_code_to_core(*self)) }
+    pub fn as_text(&self) -> &'static str {
+        horsies_core::catalog::CodeEnum::wire_value(&crate::mirror::refusal_code_to_core(*self))
+    }
 }
 
 impl std::fmt::Display for RefusalCode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.as_text()) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_text())
+    }
 }
 
 /// The call that a refusal names, and the call whose next reply a test runtime loses.
@@ -403,7 +414,9 @@ impl RunId {
 }
 
 impl std::fmt::Display for RunId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.to_text()) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.to_text())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -989,30 +1002,62 @@ pub struct OutcomeUnknown<S> {
 
 impl<S> Clone for OutcomeUnknown<S> {
     fn clone(&self) -> Self {
-        OutcomeUnknown { new_runs: self.new_runs.clone(), subject: self.subject.clone(), detail: self.detail.clone(), repair: self.repair.clone(), lost_text: self.lost_text.clone() }
+        OutcomeUnknown {
+            new_runs: self.new_runs.clone(),
+            subject: self.subject.clone(),
+            detail: self.detail.clone(),
+            repair: self.repair.clone(),
+            lost_text: self.lost_text.clone(),
+        }
     }
 }
 
 impl<S> std::fmt::Debug for OutcomeUnknown<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OutcomeUnknown").field("new_runs", &self.new_runs).field("subject", &self.subject).field("detail", &self.detail).finish_non_exhaustive()
+        f.debug_struct("OutcomeUnknown")
+            .field("new_runs", &self.new_runs)
+            .field("subject", &self.subject)
+            .field("detail", &self.detail)
+            .finish_non_exhaustive()
     }
 }
 
 impl<S> OutcomeUnknown<S> {
     /// The refusal of a lost call: the runs it may have created and the text that repairs it.
-    pub(crate) fn of_lost_call(new_runs: Vec<RunId>, subject: RefusalSubject, detail: String, lost_text: String) -> OutcomeUnknown<S> {
-        OutcomeUnknown { new_runs, subject, detail, repair: None, lost_text }
+    pub(crate) fn of_lost_call(
+        new_runs: Vec<RunId>,
+        subject: RefusalSubject,
+        detail: String,
+        lost_text: String,
+    ) -> OutcomeUnknown<S> {
+        OutcomeUnknown {
+            new_runs,
+            subject,
+            detail,
+            repair: None,
+            lost_text,
+        }
     }
 
     /// The same lost call with the repair of the call that answered it.
-    pub(crate) fn repairable_by<T>(self, repair: Option<crate::repair::Repair<T>>) -> OutcomeUnknown<T> {
-        OutcomeUnknown { new_runs: self.new_runs, subject: self.subject, detail: self.detail, repair, lost_text: self.lost_text }
+    pub(crate) fn repairable_by<T>(
+        self,
+        repair: Option<crate::repair::Repair<T>>,
+    ) -> OutcomeUnknown<T> {
+        OutcomeUnknown {
+            new_runs: self.new_runs,
+            subject: self.subject,
+            detail: self.detail,
+            repair,
+            lost_text: self.lost_text,
+        }
     }
 
     pub const CODE: RefusalCode = RefusalCode::OutcomeUnknown;
     pub const RETRY: RetryCondition = RetryCondition::OnlyAsRepeat;
-    pub fn to_text(&self) -> String { self.lost_text.clone() }
+    pub fn to_text(&self) -> String {
+        self.lost_text.clone()
+    }
 }
 
 impl OutcomeUnknown<EncodedValue> {
@@ -1024,14 +1069,24 @@ impl OutcomeUnknown<EncodedValue> {
 }
 
 impl<S> Refusal for OutcomeUnknown<S> {
-    fn code(&self) -> RefusalCode { Self::CODE }
-    fn retry(&self) -> RetryCondition { Self::RETRY }
-    fn subject(&self) -> &RefusalSubject { &self.subject }
-    fn detail(&self) -> &str { &self.detail }
+    fn code(&self) -> RefusalCode {
+        Self::CODE
+    }
+    fn retry(&self) -> RetryCondition {
+        Self::RETRY
+    }
+    fn subject(&self) -> &RefusalSubject {
+        &self.subject
+    }
+    fn detail(&self) -> &str {
+        &self.detail
+    }
 }
 
 impl<S> std::fmt::Display for OutcomeUnknown<S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}: {}", Self::CODE.as_text(), self.detail) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", Self::CODE.as_text(), self.detail)
+    }
 }
 
 impl<S> std::error::Error for OutcomeUnknown<S> where Self: std::fmt::Debug {}
@@ -1171,13 +1226,20 @@ macro_rules! refusal_enum {
 
 pub(crate) use refusal_enum;
 
-refusal_enum!(BatchItemCause { KeyConflict, InvalidCall });
-refusal_enum!(ApplyRefusedCause { DeployError, InvalidCall });
+refusal_enum!(BatchItemCause {
+    KeyConflict,
+    InvalidCall
+});
+refusal_enum!(ApplyRefusedCause {
+    DeployError,
+    InvalidCall
+});
 
 /// The code under which a core check problem that the Rust client does not list is reported (its own text stays in
 /// the detail).
 pub(crate) struct CheckProblemCodeFallback;
 
 impl CheckProblemCodeFallback {
-    pub(crate) const CODE: crate::app::CheckProblemCode = crate::app::CheckProblemCode::DefinitionNotListed;
+    pub(crate) const CODE: crate::app::CheckProblemCode =
+        crate::app::CheckProblemCode::DefinitionNotListed;
 }

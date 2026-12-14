@@ -5,15 +5,20 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies_core::operations::commands::{
-    ChangeSchedule, CreateSchedule, FireSchedule, PauseSchedule, ReadScheduleState, RemoveSchedule, ResumeSchedule,
+    ChangeSchedule, CreateSchedule, FireSchedule, PauseSchedule, ReadScheduleState, RemoveSchedule,
+    ResumeSchedule,
 };
-use horsies_core::operations::wire::families::commands::{DefinitionArgs, FireArgs, NameArgs, NamedCommandArgs};
+use horsies_core::operations::wire::families::commands::{
+    DefinitionArgs, FireArgs, NameArgs, NamedCommandArgs,
+};
 use serde_json::{json, Value};
 
 use crate::app::*;
-use crate::definitions::{Retention, ScheduleTarget, SchedulePattern};
+use crate::definitions::{Retention, SchedulePattern, ScheduleTarget};
 use crate::link::Link;
-use crate::refusal_map::{any_refusal_of_struct, refusal_of, refusal_of_repairable, AnyRefusal, FromAnyRefusal};
+use crate::refusal_map::{
+    any_refusal_of_struct, refusal_of, refusal_of_repairable, AnyRefusal, FromAnyRefusal,
+};
 use crate::registry::{PatternData, ScheduleTargetKind};
 use crate::repair;
 use crate::results::*;
@@ -32,7 +37,10 @@ fn retention_member(retention: Retention) -> Value {
 }
 
 /// The request of a create or a change of a schedule.
-#[allow(clippy::too_many_arguments, reason = "the arguments of the v9 calls create and change")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments of the v9 calls create and change"
+)]
 fn definition_request(
     call: CallName,
     name: &str,
@@ -46,11 +54,21 @@ fn definition_request(
     reason: &str,
 ) -> Result<DefinitionArgs, InvalidCall> {
     let Some(target) = crate::definitions::sealed::Sealed::schedule_target(target) else {
-        crate::link::defect(format!("{call:?}"), "a schedule target that is neither a task call nor a workflow call".to_owned())
+        crate::link::defect(
+            format!("{call:?}"),
+            "a schedule target that is neither a task call nor a workflow call".to_owned(),
+        )
     };
     let input = match &target.input {
         Ok(bytes) => bytes.clone(),
-        Err(cause) => return Err(wire::invalid_call(call, InvalidCallCode::InputRefused, "target", cause.clone())),
+        Err(cause) => {
+            return Err(wire::invalid_call(
+                call,
+                InvalidCallCode::InputRefused,
+                "target",
+                cause.clone(),
+            ))
+        }
     };
     let target_member = match target.kind {
         ScheduleTargetKind::Task => {
@@ -67,7 +85,11 @@ fn definition_request(
         }
         ScheduleTargetKind::Workflow => {
             if deadline_after.is_some() || priority.is_some() {
-                crate::link::defect(format!("{call:?}"), "deadline_after and priority are task target options; the target is a workflow".to_owned())
+                crate::link::defect(
+                    format!("{call:?}"),
+                    "deadline_after and priority are task target options; the target is a workflow"
+                        .to_owned(),
+                )
             }
             json!({"kind": "workflow", "name": target.name})
         }
@@ -75,7 +97,12 @@ fn definition_request(
     let pattern_member = match pattern.data() {
         PatternData::Document(text) => Value::String(text.clone()),
         PatternData::Invalid(reason) => {
-            return Err(wire::invalid_call(call, InvalidCallCode::TextFormMalformed, "pattern", reason.clone()))
+            return Err(wire::invalid_call(
+                call,
+                InvalidCallCode::TextFormMalformed,
+                "pattern",
+                reason.clone(),
+            ))
         }
     };
     Args::new()
@@ -92,12 +119,22 @@ fn definition_request(
 
 fn created_repair(call: CallName) -> repair::Repair<ScheduleCreated> {
     repair::Repair::new(move |answer| match answer {
-        horsies_core::operations::repeat::RepeatedAnswer::CreateSchedule(created) => ScheduleCreated { first_fire_at: created.first_fire_at },
-        other => crate::link::defect(format!("{call:?}"), format!("the repeat of the lost call answered another call: {other:?}")),
+        horsies_core::operations::repeat::RepeatedAnswer::CreateSchedule(created) => {
+            ScheduleCreated {
+                first_fire_at: created.first_fire_at,
+            }
+        }
+        other => crate::link::defect(
+            format!("{call:?}"),
+            format!("the repeat of the lost call answered another call: {other:?}"),
+        ),
     })
 }
 
-#[allow(clippy::too_many_arguments, reason = "the arguments of the v9 call create")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments of the v9 call create"
+)]
 pub(crate) async fn create(
     link: &Link,
     name: &str,
@@ -111,17 +148,33 @@ pub(crate) async fn create(
     reason: &str,
 ) -> Result<ScheduleCreated, ScheduleCreateError> {
     let call = CallName::CreateSchedule;
-    let request = match definition_request(call, name, &target, &pattern, timezone, catch_up, retention, deadline_after, priority, reason) {
+    let request = match definition_request(
+        call,
+        name,
+        &target,
+        &pattern,
+        timezone,
+        catch_up,
+        retention,
+        deadline_after,
+        priority,
+        reason,
+    ) {
         Ok(request) => request,
         Err(refused) => return Err(invalid(refused)),
     };
     match link.run::<CreateSchedule>(request).await {
-        Ok(created) => Ok(ScheduleCreated { first_fire_at: created.first_fire_at }),
+        Ok(created) => Ok(ScheduleCreated {
+            first_fire_at: created.first_fire_at,
+        }),
         Err(refusal) => Err(refusal_of_repairable(refusal, &created_repair(call))),
     }
 }
 
-#[allow(clippy::too_many_arguments, reason = "the arguments of the v9 call change")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments of the v9 call change"
+)]
 pub(crate) async fn change(
     link: &Link,
     name: &str,
@@ -135,39 +188,87 @@ pub(crate) async fn change(
     reason: &str,
 ) -> Result<CommandApplied, ScheduleChangeError> {
     let call = CallName::ChangeSchedule;
-    let request = match definition_request(call, name, &target, &pattern, timezone, catch_up, retention, deadline_after, priority, reason) {
+    let request = match definition_request(
+        call,
+        name,
+        &target,
+        &pattern,
+        timezone,
+        catch_up,
+        retention,
+        deadline_after,
+        priority,
+        reason,
+    ) {
         Ok(request) => request,
         Err(refused) => return Err(invalid(refused)),
     };
     match link.run::<ChangeSchedule>(request).await {
-        Ok(applied) => Ok(CommandApplied { applied_at: applied.applied_at }),
+        Ok(applied) => Ok(CommandApplied {
+            applied_at: applied.applied_at,
+        }),
         Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(call))),
     }
 }
 
-async fn named_command<O, E>(link: &Link, call: CallName, name: &str, reason: &str) -> Result<CommandApplied, E>
+async fn named_command<O, E>(
+    link: &Link,
+    call: CallName,
+    name: &str,
+    reason: &str,
+) -> Result<CommandApplied, E>
 where
-    O: horsies_core::operations::wire::operation::WireOperation<Request = NamedCommandArgs, Answer = horsies_core::operations::commands::types::CommandApplied>,
+    O: horsies_core::operations::wire::operation::WireOperation<
+        Request = NamedCommandArgs,
+        Answer = horsies_core::operations::commands::types::CommandApplied,
+    >,
     E: FromAnyRefusal,
 {
     let name = wire::registered_name(call, "name", name).map_err(invalid::<E>)?;
     let reason = wire::operator_reason(call, reason).map_err(invalid::<E>)?;
     match link.run::<O>(NamedCommandArgs { name, reason }).await {
-        Ok(applied) => Ok(CommandApplied { applied_at: applied.applied_at }),
+        Ok(applied) => Ok(CommandApplied {
+            applied_at: applied.applied_at,
+        }),
         Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(call))),
     }
 }
 
-pub(crate) async fn remove(link: &Link, name: &str, reason: &str) -> Result<CommandApplied, ScheduleChangeError> {
-    named_command::<RemoveSchedule, ScheduleChangeError>(link, CallName::RemoveSchedule, name, reason).await
+pub(crate) async fn remove(
+    link: &Link,
+    name: &str,
+    reason: &str,
+) -> Result<CommandApplied, ScheduleChangeError> {
+    named_command::<RemoveSchedule, ScheduleChangeError>(
+        link,
+        CallName::RemoveSchedule,
+        name,
+        reason,
+    )
+    .await
 }
 
-pub(crate) async fn pause(link: &Link, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> {
-    named_command::<PauseSchedule, SchedulePauseError>(link, CallName::PauseSchedule, name, reason).await
+pub(crate) async fn pause(
+    link: &Link,
+    name: &str,
+    reason: &str,
+) -> Result<CommandApplied, SchedulePauseError> {
+    named_command::<PauseSchedule, SchedulePauseError>(link, CallName::PauseSchedule, name, reason)
+        .await
 }
 
-pub(crate) async fn resume(link: &Link, name: &str, reason: &str) -> Result<CommandApplied, SchedulePauseError> {
-    named_command::<ResumeSchedule, SchedulePauseError>(link, CallName::ResumeSchedule, name, reason).await
+pub(crate) async fn resume(
+    link: &Link,
+    name: &str,
+    reason: &str,
+) -> Result<CommandApplied, SchedulePauseError> {
+    named_command::<ResumeSchedule, SchedulePauseError>(
+        link,
+        CallName::ResumeSchedule,
+        name,
+        reason,
+    )
+    .await
 }
 
 fn fired_of(fired: horsies_core::operations::commands::ScheduleFired) -> FiredRun {
@@ -179,7 +280,12 @@ fn fired_of(fired: horsies_core::operations::commands::ScheduleFired) -> FiredRu
     }
 }
 
-pub(crate) async fn fire(link: &Link, name: &str, fire_time: DateTime<Utc>, reason: &str) -> Result<FiredRun, ScheduleFireError> {
+pub(crate) async fn fire(
+    link: &Link,
+    name: &str,
+    fire_time: DateTime<Utc>,
+    reason: &str,
+) -> Result<FiredRun, ScheduleFireError> {
     let call = CallName::FireSchedule;
     let request = Args::new()
         .plain("name", json!(name))
@@ -189,7 +295,10 @@ pub(crate) async fn fire(link: &Link, name: &str, fire_time: DateTime<Utc>, reas
         .map_err(invalid::<ScheduleFireError>)?;
     let repair = repair::Repair::new(move |answer| match answer {
         horsies_core::operations::repeat::RepeatedAnswer::FireSchedule(fired) => fired_of(fired),
-        other => crate::link::defect(format!("{call:?}"), format!("the repeat of the lost call answered another call: {other:?}")),
+        other => crate::link::defect(
+            format!("{call:?}"),
+            format!("the repeat of the lost call answered another call: {other:?}"),
+        ),
     });
     match link.run::<FireSchedule>(request).await {
         Ok(fired) => Ok(fired_of(fired)),
@@ -198,12 +307,17 @@ pub(crate) async fn fire(link: &Link, name: &str, fire_time: DateTime<Utc>, reas
 }
 
 pub(crate) async fn state(link: &Link, name: &str) -> Result<ScheduleState, ScheduleReadError> {
-    let name = wire::registered_name(CallName::ScheduleState, "name", name).map_err(invalid::<ScheduleReadError>)?;
+    let name = wire::registered_name(CallName::ScheduleState, "name", name)
+        .map_err(invalid::<ScheduleReadError>)?;
     match link.run::<ReadScheduleState>(NameArgs { name }).await {
         Ok(read) => Ok(ScheduleState {
             state: match read.firing {
-                horsies_core::operations::commands::ScheduleFiringState::Firing => ScheduleStateCode::Firing,
-                horsies_core::operations::commands::ScheduleFiringState::Paused => ScheduleStateCode::Paused,
+                horsies_core::operations::commands::ScheduleFiringState::Firing => {
+                    ScheduleStateCode::Firing
+                }
+                horsies_core::operations::commands::ScheduleFiringState::Paused => {
+                    ScheduleStateCode::Paused
+                }
             },
             owner: match read.owner {
                 horsies_core::operations::commands::ScheduleOwner::Code => ScheduleOwner::Code,

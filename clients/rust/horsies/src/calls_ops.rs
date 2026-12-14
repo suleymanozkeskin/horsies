@@ -1,15 +1,20 @@
 //! The operator calls: run lists, workers, registered workflows and the database time.
 
-use horsies_core::operations::ops::{
-    DrainWorker, ListRuns, NotCompletedEnd, OpenTaskState, ReadDatabaseTime, ReadRegisteredWorkflow, RunFilter as CoreRunFilter,
-    RunListCursor, RunPageScan, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
-};
-use horsies_core::operations::wire::families::feed_ops::{DrainWorkerRequest, ListRunsRequest, ReasonWire, RegisteredWorkflowRequest, VersionWire};
 use horsies_core::operations::commands::types::VersionNumber;
+use horsies_core::operations::ops::{
+    DrainWorker, ListRuns, NotCompletedEnd, OpenTaskState, ReadDatabaseTime,
+    ReadRegisteredWorkflow, RunFilter as CoreRunFilter, RunListCursor, RunPageScan, RunsBefore,
+    TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
+};
+use horsies_core::operations::wire::families::feed_ops::{
+    DrainWorkerRequest, ListRunsRequest, ReasonWire, RegisteredWorkflowRequest, VersionWire,
+};
 
 use crate::app::*;
 use crate::link::Link;
-use crate::refusal_map::{any_refusal_of_struct, refusal_of, refusal_of_repairable, AnyRefusal, FromAnyRefusal};
+use crate::refusal_map::{
+    any_refusal_of_struct, refusal_of, refusal_of_repairable, AnyRefusal, FromAnyRefusal,
+};
 use crate::registry::ListKind;
 use crate::results::*;
 use crate::runs::*;
@@ -21,7 +26,10 @@ fn invalid<R: FromAnyRefusal>(invalid: InvalidCall) -> R {
 
 /// A filter whose builders do not fit its list is a defect of the caller's program: it panics with the builder named.
 fn misused(builder: &str, list: &ListKind) -> ! {
-    crate::link::defect("list_runs".to_owned(), format!("the builder {builder} does not apply to the list {list:?}"))
+    crate::link::defect(
+        "list_runs".to_owned(),
+        format!("the builder {builder} does not apply to the list {list:?}"),
+    )
 }
 
 fn not_completed_end(end: RunEndKind, list: &ListKind) -> NotCompletedEnd {
@@ -48,7 +56,9 @@ fn task_target(filter: &RunFilter) -> TaskTarget {
     match (&filter.name, &filter.definition) {
         (None, None) => TaskTarget::EveryTask,
         (Some(name), None) => TaskTarget::Task { name: name.clone() },
-        (None, Some((name, None))) => TaskTarget::Task { name: (*name).to_owned() },
+        (None, Some((name, None))) => TaskTarget::Task {
+            name: (*name).to_owned(),
+        },
         (None, Some((_, Some(_)))) => misused("definition (a workflow)", &filter.list),
         (Some(_), Some(_)) => misused("name together with definition", &filter.list),
     }
@@ -59,7 +69,10 @@ fn workflow_target(filter: &RunFilter) -> WorkflowTarget {
         (None, None) => WorkflowTarget::EveryWorkflow,
         (Some(name), None) => WorkflowTarget::AllVersions { name: name.clone() },
         (None, Some((name, Some(version)))) => match i16::try_from(*version) {
-            Ok(version) => WorkflowTarget::OneVersion { name: (*name).to_owned(), version },
+            Ok(version) => WorkflowTarget::OneVersion {
+                name: (*name).to_owned(),
+                version,
+            },
             Err(_) => misused("definition (a version above 15 bits)", &filter.list),
         },
         (None, Some((_, None))) => misused("definition (a task)", &filter.list),
@@ -85,7 +98,9 @@ fn forbid(filter: &RunFilter, task_state: bool, workflow_state: bool, end: bool,
 
 /// The filter of the core for `filter`.
 fn core_filter_of(filter: &RunFilter) -> CoreRunFilter {
-    let before = filter.before.map_or(RunsBefore::NoBound, RunsBefore::Before);
+    let before = filter
+        .before
+        .map_or(RunsBefore::NoBound, RunsBefore::Before);
     let list = &filter.list;
     match list {
         ListKind::TaskRuns => {
@@ -96,29 +111,46 @@ fn core_filter_of(filter: &RunFilter) -> CoreRunFilter {
                 (None, Some(end)) => TaskRunScope::NotCompleted(Some(not_completed_end(end, list))),
                 (Some(_), Some(_)) => misused("task_state together with end", list),
             };
-            CoreRunFilter::TaskRuns { target: task_target(filter), scope, before }
+            CoreRunFilter::TaskRuns {
+                target: task_target(filter),
+                scope,
+                before,
+            }
         }
         ListKind::NotCompletedTaskRuns => {
             forbid(filter, false, false, true, false);
             CoreRunFilter::TaskRuns {
                 target: task_target(filter),
-                scope: TaskRunScope::NotCompleted(filter.end.map(|end| not_completed_end(end, list))),
+                scope: TaskRunScope::NotCompleted(
+                    filter.end.map(|end| not_completed_end(end, list)),
+                ),
                 before,
             }
         }
         ListKind::LiveTaskRuns => {
             forbid(filter, false, false, false, false);
-            CoreRunFilter::LiveTaskRuns { target: task_target(filter), before }
+            CoreRunFilter::LiveTaskRuns {
+                target: task_target(filter),
+                before,
+            }
         }
         ListKind::WorkflowRuns => {
             forbid(filter, false, true, true, false);
             let scope = match (filter.workflow_state, filter.end) {
                 (None, None) => WorkflowRunScope::EveryRun,
-                (Some(state), None) => WorkflowRunScope::InState(crate::mirror::workflow_run_state_code_to_core(state)),
-                (None, Some(end)) => WorkflowRunScope::EndedAs(crate::mirror::run_end_kind_to_core(end)),
+                (Some(state), None) => {
+                    WorkflowRunScope::InState(crate::mirror::workflow_run_state_code_to_core(state))
+                }
+                (None, Some(end)) => {
+                    WorkflowRunScope::EndedAs(crate::mirror::run_end_kind_to_core(end))
+                }
                 (Some(_), Some(_)) => misused("workflow_state together with end", list),
             };
-            CoreRunFilter::WorkflowRuns { target: workflow_target(filter), scope, before }
+            CoreRunFilter::WorkflowRuns {
+                target: workflow_target(filter),
+                scope,
+                before,
+            }
         }
         ListKind::NotCompletedWorkflowRuns => {
             forbid(filter, false, false, true, false);
@@ -132,22 +164,39 @@ fn core_filter_of(filter: &RunFilter) -> CoreRunFilter {
             forbid(filter, false, false, false, true);
             CoreRunFilter::Quarantined {
                 target: workflow_target(filter),
-                reasons: filter.reasons.iter().copied().map(crate::mirror::quarantine_reason_to_core).collect(),
+                reasons: filter
+                    .reasons
+                    .iter()
+                    .copied()
+                    .map(crate::mirror::quarantine_reason_to_core)
+                    .collect(),
                 before,
             }
         }
-        ListKind::ChildrenOf(run) => CoreRunFilter::ChildrenOf { parent: run.to_core().uuid() },
-        ListKind::StepsOf(run) => CoreRunFilter::StepsOf { run: run.to_core().uuid() },
+        ListKind::ChildrenOf(run) => CoreRunFilter::ChildrenOf {
+            parent: run.to_core().uuid(),
+        },
+        ListKind::StepsOf(run) => CoreRunFilter::StepsOf {
+            run: run.to_core().uuid(),
+        },
         ListKind::RerunsOf(run) => CoreRunFilter::RerunsOf {
             source: match run {
-                RunId::Task(id) => horsies_core::operations::ops::RunSubject::TaskRun(id.to_core().uuid()),
-                RunId::Workflow(id) => horsies_core::operations::ops::RunSubject::WorkflowRun(id.to_core().uuid()),
+                RunId::Task(id) => {
+                    horsies_core::operations::ops::RunSubject::TaskRun(id.to_core().uuid())
+                }
+                RunId::Workflow(id) => {
+                    horsies_core::operations::ops::RunSubject::WorkflowRun(id.to_core().uuid())
+                }
             },
         },
     }
 }
 
-pub(crate) async fn list_runs(link: &Link, filter: RunFilter, page: PageRequest) -> Result<RunPage, InfrastructureRefusal> {
+pub(crate) async fn list_runs(
+    link: &Link,
+    filter: RunFilter,
+    page: PageRequest,
+) -> Result<RunPage, InfrastructureRefusal> {
     let after = match &page.after {
         None => None,
         Some(cursor) => match RunListCursor::parse(cursor.as_text()) {
@@ -162,10 +211,18 @@ pub(crate) async fn list_runs(link: &Link, filter: RunFilter, page: PageRequest)
             }
         },
     };
-    let request = ListRunsRequest { filter: core_filter_of(&filter), page_size: wire::int_of(i64::from(page.size)), after };
+    let request = ListRunsRequest {
+        filter: core_filter_of(&filter),
+        page_size: wire::int_of(i64::from(page.size)),
+        after,
+    };
     match link.run::<ListRuns>(request).await {
         Ok(answer) => Ok(RunPage {
-            items: answer.items.iter().map(crate::convert::run_summary_of).collect(),
+            items: answer
+                .items
+                .iter()
+                .map(crate::convert::run_summary_of)
+                .collect(),
             next_page: match answer.next_after {
                 None => None,
                 Some(cursor) => Some(PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
@@ -177,31 +234,59 @@ pub(crate) async fn list_runs(link: &Link, filter: RunFilter, page: PageRequest)
     }
 }
 
-pub(crate) async fn drain_worker(link: &Link, worker: &WorkerId, reason: &str) -> Result<CommandApplied, DrainError> {
+pub(crate) async fn drain_worker(
+    link: &Link,
+    worker: &WorkerId,
+    reason: &str,
+) -> Result<CommandApplied, DrainError> {
     let reason = match wire::operator_reason(CallName::DrainWorker, reason) {
         Ok(reason) => reason,
         Err(refused) => return Err(invalid(refused)),
     };
-    match link.run::<DrainWorker>(DrainWorkerRequest { worker: worker.to_core(), reason: ReasonWire(reason) }).await {
-        Ok(applied) => Ok(CommandApplied { applied_at: applied.applied_at }),
-        Err(refusal) => Err(refusal_of_repairable(refusal, &crate::repair::applied(CallName::DrainWorker))),
+    match link
+        .run::<DrainWorker>(DrainWorkerRequest {
+            worker: worker.to_core(),
+            reason: ReasonWire(reason),
+        })
+        .await
+    {
+        Ok(applied) => Ok(CommandApplied {
+            applied_at: applied.applied_at,
+        }),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &crate::repair::applied(CallName::DrainWorker),
+        )),
     }
 }
 
-pub(crate) async fn registered_workflow(link: &Link, name: &str, version: Option<u16>) -> Result<RegisteredWorkflow, InfrastructureRefusal> {
+pub(crate) async fn registered_workflow(
+    link: &Link,
+    name: &str,
+    version: Option<u16>,
+) -> Result<RegisteredWorkflow, InfrastructureRefusal> {
     let call = CallName::RegisteredWorkflow;
-    let name = wire::registered_name(call, "name", name).map_err(invalid::<InfrastructureRefusal>)?;
+    let name =
+        wire::registered_name(call, "name", name).map_err(invalid::<InfrastructureRefusal>)?;
     let version = match version {
         None => None,
         Some(number) => match VersionNumber::new(number) {
             Ok(number) => Some(VersionWire(number)),
             Err(refused) => {
                 let (code, field) = refused.invalid_call();
-                return Err(invalid(wire::invalid_call(call, crate::mirror::invalid_call_code_of_core(code), &field.text(horsies_core::client::ClientFamily::Rust), refused.to_string())));
+                return Err(invalid(wire::invalid_call(
+                    call,
+                    crate::mirror::invalid_call_code_of_core(code),
+                    &field.text(horsies_core::client::ClientFamily::Rust),
+                    refused.to_string(),
+                )));
             }
         },
     };
-    match link.run::<ReadRegisteredWorkflow>(RegisteredWorkflowRequest { name, version }).await {
+    match link
+        .run::<ReadRegisteredWorkflow>(RegisteredWorkflowRequest { name, version })
+        .await
+    {
         Ok(found) => Ok(RegisteredWorkflow {
             name: found.name,
             versions: found
@@ -210,7 +295,10 @@ pub(crate) async fn registered_workflow(link: &Link, name: &str, version: Option
                 .map(|version| RegisteredVersion {
                     version: match u16::try_from(version.version) {
                         Ok(number) => number,
-                        Err(_) => crate::link::defect("registered_workflow".to_owned(), format!("a stored version {} is below zero", version.version)),
+                        Err(_) => crate::link::defect(
+                            "registered_workflow".to_owned(),
+                            format!("a stored version {} is below zero", version.version),
+                        ),
                     },
                     queue: version.queue,
                     execution: crate::convert::execution_kind_of_mode(version.execution),
@@ -222,7 +310,9 @@ pub(crate) async fn registered_workflow(link: &Link, name: &str, version: Option
     }
 }
 
-pub(crate) async fn database_time(link: &Link) -> Result<chrono::DateTime<chrono::Utc>, ServiceRefusal> {
+pub(crate) async fn database_time(
+    link: &Link,
+) -> Result<chrono::DateTime<chrono::Utc>, ServiceRefusal> {
     match link.run::<ReadDatabaseTime>(ReadDatabaseTime).await {
         Ok(time) => Ok(time),
         Err(refusal) => Err(refusal_of(refusal)),

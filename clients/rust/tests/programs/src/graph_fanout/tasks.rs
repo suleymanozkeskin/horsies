@@ -3,7 +3,9 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{Attempt, Execution, NodeOutcome, Retention, Retry, Task, TaskDefinitionSpec, PROCESS_LOSS_CODES};
+use horsies::{
+    Attempt, Execution, NodeOutcome, Retention, Retry, Task, TaskDefinitionSpec, PROCESS_LOSS_CODES,
+};
 
 use crate::graph_fanout::clients::FILE_PROCESSOR;
 use crate::graph_fanout::domain::{BatchSummary, FileProcessed, ProcessFileInput};
@@ -27,9 +29,14 @@ impl Task for ProcessFile {
     async fn run(_attempt: Attempt, input: ProcessFileInput) -> Result<FileProcessed, FileError> {
         let outcome = FILE_PROCESSOR.process(&input.file_name).await;
         if outcome.corrupt {
-            return Err(FileError::FileCorrupt { file_name: input.file_name, reason: outcome.reason });
+            return Err(FileError::FileCorrupt {
+                file_name: input.file_name,
+                reason: outcome.reason,
+            });
         }
-        Ok(FileProcessed { byte_count: outcome.byte_count })
+        Ok(FileProcessed {
+            byte_count: outcome.byte_count,
+        })
     }
 }
 
@@ -70,6 +77,11 @@ impl Task for Summarize {
                 }
             }
         }
-        Ok(BatchSummary { good_files, corrupt_files, unfinished_files, total_bytes })
+        Ok(BatchSummary {
+            good_files,
+            corrupt_files,
+            unfinished_files,
+            total_bytes,
+        })
     }
 }

@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use horsies::{Attempt, Execution, HorsiesError, Queue, Retention, Retry, Task, TaskDefinitionSpec, PROCESS_LOSS_CODES};
+use horsies::{
+    Attempt, Execution, HorsiesError, Queue, Retention, Retry, Task, TaskDefinitionSpec,
+    PROCESS_LOSS_CODES,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::keyed_send::clients::REPORT_GENERATOR;
@@ -35,10 +38,16 @@ impl Task for GenerateReport {
     }
 
     async fn run(attempt: Attempt, input: ReportInput) -> Result<ReportOutput, ReportError> {
-        let outcome = REPORT_GENERATOR.generate(&input.report_id, input.format, attempt.operation_key()).await;
+        let outcome = REPORT_GENERATOR
+            .generate(&input.report_id, input.format, attempt.operation_key())
+            .await;
         if outcome.unavailable {
-            return Err(ReportError::SourceUnavailable { source: outcome.source_name });
+            return Err(ReportError::SourceUnavailable {
+                source: outcome.source_name,
+            });
         }
-        Ok(ReportOutput { download_url: outcome.download_url })
+        Ok(ReportOutput {
+            download_url: outcome.download_url,
+        })
     }
 }

@@ -17,14 +17,28 @@ fn database_url() -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_welcome_email_is_sent_and_its_receipt_is_waited_for() {
-    let runtime = match TestRuntime::create(Definitions::new().task::<SendWelcomeEmail>(), &database_url()).await {
+    let runtime = match TestRuntime::create(
+        Definitions::new().task::<SendWelcomeEmail>(),
+        &database_url(),
+    )
+    .await
+    {
         Ok(runtime) => runtime,
         Err(refused) => panic!("the test runtime does not start: {refused:?}"),
     };
     runtime.with_body::<SendWelcomeEmail, _, _>(|_attempt, input: WelcomeEmailInput| async move {
-        Ok(WelcomeEmailReceipt { message_id: format!("message-{}", input.user_name) })
+        Ok(WelcomeEmailReceipt {
+            message_id: format!("message-{}", input.user_name),
+        })
     });
-    let sent = match runtime.app().send(SendWelcomeEmail::call(WelcomeEmailInput { user_name: "ada".to_owned(), email_address: "ada@example.com".to_owned() })).await {
+    let sent = match runtime
+        .app()
+        .send(SendWelcomeEmail::call(WelcomeEmailInput {
+            user_name: "ada".to_owned(),
+            email_address: "ada@example.com".to_owned(),
+        }))
+        .await
+    {
         Ok(sent) => sent,
         Err(refused) => panic!("the send is refused: {refused}"),
     };
