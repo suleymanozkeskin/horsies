@@ -203,3 +203,24 @@ fn a_page_orders_newest_fire_time_first_fired_runs_before_refusals_and_a_task_ru
     assert!(!last.has_more);
     assert_eq!(last.next_cursor, None);
 }
+
+#[test]
+fn a_from_inside_a_millisecond_bounds_fired_runs_and_refused_fires_from_the_next_millisecond() {
+    let inside = at(5) + chrono::Duration::microseconds(400);
+    let next_millisecond = at(5) + chrono::Duration::milliseconds(1);
+    let mut windowed = request(None);
+    windowed.from = Some(inside);
+    let window = PageWindow::of(&windowed);
+    assert_eq!(window.refusals.from, Some(next_millisecond));
+    assert_eq!(window.from_id, Some(first_fire_id_at(next_millisecond)));
+}
+
+#[test]
+fn a_from_on_a_whole_millisecond_is_kept() {
+    let whole = at(5) + chrono::Duration::milliseconds(3);
+    let mut windowed = request(None);
+    windowed.from = Some(whole);
+    let window = PageWindow::of(&windowed);
+    assert_eq!(window.refusals.from, Some(whole));
+    assert_eq!(window.from_id, Some(first_fire_id_at(whole)));
+}
