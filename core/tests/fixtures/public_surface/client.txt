@@ -63,6 +63,7 @@ use OtlpEndpointRefused
 use OtlpEndpointText
 use OutboxSchema
 use OutboxSchemaRefused
+use ParentCpu
 use PoolProfile
 use PoolsCloseOutcome
 use PostgresConfigError

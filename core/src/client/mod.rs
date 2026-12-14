@@ -40,10 +40,10 @@ pub use config::{
 // The v9 `Worker` of a client, with the queues it serves and how its child
 // processes start: the check builds the worker manifest of it.
 pub use worker_settings::{
-    ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, PreloadImports,
-    PreloadSettings, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, SchedulerSettings, SharedProcessSettings, SharedProcessesSettings,
-    WorkerSettings, WorkflowPolicySettings,
+    ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, ParentCpu,
+    PreloadImports, PreloadSettings, QueueCapSettings, QueueSettings, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, SchedulerSettings, SharedProcessSettings,
+    SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
 };
 // The family of a client, the pool profile of its settings and the causes
 // of a refused database config.
