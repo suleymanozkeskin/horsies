@@ -12,6 +12,7 @@ use MAX_RESPONSE_BYTES
 use MAX_TRACE_LINK_TEMPLATE_BYTES
 use Method
 use RequestParts
+use ResponseParts
 use RouteAccess
 use StatusCode
 use TRACE_ID_PLACEHOLDER

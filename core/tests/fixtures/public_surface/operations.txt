@@ -13,6 +13,9 @@ mod repeat
 mod sends
 mod site
 mod wire
+use AttemptFence
+use AttemptFenceError
+use AttemptOwnOperation
 use CallCopy
 use CallMode
 use CallName
@@ -28,4 +31,7 @@ use LostReplyRepair
 use NoWaitOperation
 use OperationFuture
 use QueuedAttempt
+use RelayAnswerReader
+use RelayedCall
 use StatementAccess
+use WakeUpFence
