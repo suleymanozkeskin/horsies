@@ -583,3 +583,40 @@ async fn a_claim_error_that_can_clear_is_logged_and_the_loop_claims_again() {
     assert_stopped_clean(&stopped);
     database.drop().await;
 }
+
+/// When a 1-seat worker finishes an attempt and drops its held end,
+/// `settle_attempt` wakes the claim wait via `freed` so a second waiting task
+/// starts immediately, well before `CLAIM_POLL_INTERVAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_attempt_wakes_the_claim_wait_before_the_poll_interval() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let worker = RunningWorker::start(
+        parsed(&worker_document_on(database.url(), &command)),
+        definitions(),
+    );
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+
+    // Send two tasks before the first finishes: the 1-seat worker takes the
+    // first, consumes its send doorbell, and must wake via `freed` once the
+    // first attempt ends and drops its held end.
+    let first = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    let second = send_when_open(&pool, class, br#"{"n":2}"#).await;
+    let _r1 = ended_run(&pool, first).await;
+    let after_first = std::time::Instant::now();
+    let r2 = ended_run(&pool, second).await;
+    let gap = after_first.elapsed();
+    pool.close();
+
+    assert_eq!(r2.outcome, RunEndKind::Completed);
+    assert!(
+        gap < crate::worker::config::CLAIM_POLL_INTERVAL,
+        "second task waited {gap:?}, past CLAIM_POLL_INTERVAL"
+    );
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    database.drop().await;
+}

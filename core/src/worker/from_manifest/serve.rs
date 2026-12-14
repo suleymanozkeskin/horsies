@@ -932,6 +932,7 @@ async fn settle_attempt(
         }
     };
     drop(placement);
+    paths.freed.notify_one();
     paths.dispatched.attempts.forget(task.task_id);
     log_settlement(&task, settlement);
 }
