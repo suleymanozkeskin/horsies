@@ -992,24 +992,17 @@ async fn held_starts_signals_and_signal_or_start_calls_from_a_separate_app_datab
     );
     let signal_id = calls[2].command_id;
     let calls_seen = codec.take_calls();
-    assert!(calls_seen.contains(&CodecCall::Decode(
-        CodecRole::SignalPayload,
-        CodecRoot::HeldCall(signal_id)
-    )));
-    assert!(calls_seen.contains(&CodecCall::Encode(
-        CodecRole::SignalPayload,
-        CodecRoot::workflow_run(run)
-    )));
+    let decoded_held = CodecCall::Decode(CodecRole::SignalPayload, CodecRoot::HeldCall(signal_id));
+    let encoded_run = CodecCall::Encode(CodecRole::SignalPayload, CodecRoot::workflow_run(run));
+    assert!(calls_seen.contains(&decoded_held));
+    assert!(calls_seen.contains(&encoded_run));
     let client = crate::test_support::connect(app_db.url()).await;
     let left: i64 = client
         .query_one("SELECT count(*) FROM horsies_app_outbox", &[])
         .await
         .expect("outbox")
         .get(0);
-    assert_eq!(
-        left, 0,
-        "every outbox row is deleted after its horsies commit"
-    );
+    assert_eq!(left, 0, "every outbox row is deleted after commit");
 }
 
 // ---------------------------------------------------------------------------

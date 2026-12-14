@@ -1072,6 +1072,22 @@ fn inbox_item_kind(event: &PackedEvent) -> Result<InboxItemKind, EventDecodeErro
     }
 }
 
+fn released_child_id(event: &PackedEvent) -> Result<Uuid, EventDecodeError> {
+    uuid_at(&event.data, 0).ok_or(EventDecodeError::DataShape {
+        kind: event.kind,
+        expected: "16 bytes: released child workflow run id",
+        bytes: event.data.len(),
+    })
+}
+
+fn require_trailer_step(event: &PackedEvent, step: Option<u32>) -> Result<u32, EventDecodeError> {
+    step.ok_or(EventDecodeError::DataShape {
+        kind: event.kind,
+        expected: "1-based step number in workflow event trailer",
+        bytes: event.data.len(),
+    })
+}
+
 fn decode_workflow_event(
     event: &PackedEvent,
     facts: &DecodeFacts,
@@ -1095,15 +1111,8 @@ fn decode_workflow_event(
     };
     let step = trailer
         .step
-        .and_then(|step| u32::try_from(step).ok().filter(|&s| s >= 1));
+        .and_then(|s| u32::try_from(s).ok().filter(|&n| n >= 1));
     let event = &body_event;
-    let require_step = || -> Result<u32, EventDecodeError> {
-        step.ok_or(EventDecodeError::DataShape {
-            kind: event.kind,
-            expected: "1-based step number in workflow event trailer",
-            bytes: event.data.len(),
-        })
-    };
     let seq = event.number;
     let decoded = match stored_kind {
         WorkflowEventKind::StateChange => match ended_state_of(trailer) {
@@ -1111,7 +1120,9 @@ fn decode_workflow_event(
             None => state_changed(event, run, trailer)?,
         },
         WorkflowEventKind::Quarantined => quarantined(event, run)?,
-        WorkflowEventKind::NonTaskStepChange => step_recorded(event, run, require_step()?)?,
+        WorkflowEventKind::NonTaskStepChange => {
+            step_recorded(event, run, require_trailer_step(event, step)?)?
+        }
         WorkflowEventKind::UnconsumedSignalAtEnd => WorkflowRunEvent::SignalNotConsumedAtEnd {
             run,
             event_seq: seq,
@@ -1124,12 +1135,8 @@ fn decode_workflow_event(
         WorkflowEventKind::ReleasedChildStep => WorkflowRunEvent::ChildStepReleased {
             run,
             event_seq: seq,
-            step: require_step()?,
-            child: uuid_at(&event.data, 0).ok_or(EventDecodeError::DataShape {
-                kind: event.kind,
-                expected: "16 bytes: released child workflow run id",
-                bytes: event.data.len(),
-            })?,
+            step: require_trailer_step(event, step)?,
+            child: released_child_id(event)?,
         },
         WorkflowEventKind::NoStateChangeCommand => WorkflowRunEvent::CommandApplied {
             run,
@@ -1150,7 +1157,9 @@ fn decode_workflow_event(
             version: version_of(event, facts)?,
         },
         WorkflowEventKind::EndHookNotStarted => end_hook_not_started(event, run, trailer)?,
-        WorkflowEventKind::SignalConsumed => signal_consumed(event, run, facts, require_step()?)?,
+        WorkflowEventKind::SignalConsumed => {
+            signal_consumed(event, run, facts, require_trailer_step(event, step)?)?
+        }
     };
     Ok(FeedEvent::WorkflowRun(decoded))
 }

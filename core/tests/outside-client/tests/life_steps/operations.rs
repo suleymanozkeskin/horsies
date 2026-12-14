@@ -225,7 +225,9 @@ pub(super) async fn wait_completed(
         .map_err(refused)?;
     match client.run(wait, ASYNC).await.map_err(refused)? {
         WorkflowWaitAnswer::Ended(state) => match state.end {
-            Some(PublicWorkflowRunEnd::Completed { value, .. }) => decoded("a workflow wait", value),
+            Some(PublicWorkflowRunEnd::Completed { value, .. }) => {
+                decoded("a workflow wait", value)
+            }
             _ => Err(LifeFailure::unexpected("a workflow wait", &state)),
         },
         other @ WorkflowWaitAnswer::TimedOut { .. } => {

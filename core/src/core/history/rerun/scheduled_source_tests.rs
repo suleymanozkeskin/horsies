@@ -176,21 +176,16 @@ async fn the_rerun_of_a_scheduled_task_run_decodes_its_source_input_under_the_sc
     else {
         panic!("expected a new task run, got {answer:?}");
     };
+    let decoded_under = codec.decoded_under();
     let schedule_input = CodecContext::new(
         CodecRole::StoredScheduleInput,
         schedule_codec_root(SCHEDULE),
     );
-    let decoded_under = codec.decoded_under();
-    assert!(
-        decoded_under.contains(&schedule_input),
-        "the source's input is decoded under the schedule's synthetic root: {decoded_under:?}"
-    );
-    assert!(
-        decoded_under
-            .iter()
-            .all(|context| context.root != CodecRoot::task_run(source)),
-        "nothing is decoded under the source's own root: {decoded_under:?}"
-    );
+    assert!(decoded_under.contains(&schedule_input), "{decoded_under:?}");
+    let used_source_root = decoded_under
+        .iter()
+        .any(|context| context.root == CodecRoot::task_run(source));
+    assert!(!used_source_root, "{decoded_under:?}");
 
     let read = read_task_run_input(
         &fx.core,

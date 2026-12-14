@@ -383,7 +383,7 @@ impl RunFrame {
     /// run.
     pub const fn codec_root(&self) -> CodecRoot {
         match self.origin {
-            4 | 5 | 6 => CodecRoot::workflow_run(self.tree_root),
+            4..=6 => CodecRoot::workflow_run(self.tree_root),
             _ => CodecRoot::task_run(self.tree_root),
         }
     }
@@ -428,7 +428,7 @@ impl SharedRunFrame {
     /// The typed codec root of this run's tree: as [`RunFrame::codec_root`].
     pub const fn codec_root(&self) -> CodecRoot {
         match self.origin {
-            4 | 5 | 6 => CodecRoot::workflow_run(self.tree_root),
+            4..=6 => CodecRoot::workflow_run(self.tree_root),
             _ => CodecRoot::task_run(self.tree_root),
         }
     }

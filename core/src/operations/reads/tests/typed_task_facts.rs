@@ -138,6 +138,28 @@ fn an_inline_or_database_step_run_has_no_queue_and_a_queued_run_needs_one() {
     assert!(RunQueue::of(InvocationKind::Queued, None).is_err());
 }
 
+fn assert_scheduled_fire(
+    origin: PublicRunOrigin,
+    expected_schedule: &str,
+    expected_at: chrono::DateTime<chrono::Utc>,
+) {
+    match origin {
+        PublicRunOrigin::ScheduledFire {
+            schedule,
+            fire_time,
+        } => {
+            assert_eq!(schedule, expected_schedule);
+            assert_eq!(fire_time.timestamp_millis(), expected_at.timestamp_millis());
+        }
+        other @ (PublicRunOrigin::SentByCaller
+        | PublicRunOrigin::SentByRun { .. }
+        | PublicRunOrigin::RerunOf { .. }
+        | PublicRunOrigin::EndHookOf { .. }) => {
+            panic!("expected ScheduledFire origin, got {other:?}")
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_scheduled_fire_reads_back_its_schedule_its_fire_time_and_its_source() {
     let fx = TaskSendFixture::new().await;
@@ -193,19 +215,7 @@ async fn a_scheduled_fire_reads_back_its_schedule_its_fire_time_and_its_source()
     let detail = run(&on, state_of(TaskRunId::new(task_run_id)))
         .await
         .expect("the fired run");
-    match detail.run.origin {
-        PublicRunOrigin::ScheduledFire {
-            schedule,
-            fire_time,
-        } => {
-            assert_eq!(schedule, "typed.sched");
-            assert_eq!(
-                fire_time.timestamp_millis(),
-                next_fire_at.timestamp_millis()
-            );
-        }
-        other => panic!("expected ScheduledFire origin, got {other:?}"),
-    }
+    assert_scheduled_fire(detail.run.origin, "typed.sched", next_fire_at);
 }
 
 #[tokio::test]

@@ -278,6 +278,23 @@ async fn a_durable_function_schedule_fires_one_root_run_per_fire_time_that_decod
     h.teardown().await;
 }
 
+async fn fire_graph_now_id(h: &GraphTestHarness, request: &FireScheduleNowRequest) -> Uuid {
+    match fire_schedule_now(&h.pool, StatementLog::Off, None, request)
+        .await
+        .expect("fire")
+    {
+        FireScheduleNowOutcome::Fired {
+            run: FiredRun::Workflow { workflow_run_id },
+            ..
+        } => workflow_run_id,
+        other @ (FireScheduleNowOutcome::Fired { .. }
+        | FireScheduleNowOutcome::AlreadyApplied { .. }
+        | FireScheduleNowOutcome::AlreadyFired { .. }) => {
+            panic!("expected a fired workflow run, got {other:?}")
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_builds_with_the_scheduled_input(
 ) {
@@ -307,34 +324,20 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "fire by hand".to_owned(),
     };
-    let run = match fire_schedule_now(&h.pool, StatementLog::Off, None, &request)
-        .await
-        .expect("fire")
-    {
-        FireScheduleNowOutcome::Fired {
-            run: FiredRun::Workflow { workflow_run_id },
-            ..
-        } => workflow_run_id,
-        other @ (FireScheduleNowOutcome::Fired { .. }
-        | FireScheduleNowOutcome::AlreadyApplied { .. }
-        | FireScheduleNowOutcome::AlreadyFired { .. }) => {
-            panic!("expected a fired workflow run, got {other:?}")
-        }
-    };
-    assert_eq!(
-        fire_facts(&h, run).await,
-        (
-            2,
-            Some(schedule),
-            Some(2),
-            Some(request.command_id),
-            Some(0)
-        )
+    let run = fire_graph_now_id(&h, &request).await;
+    let expected_facts = (
+        2,
+        Some(schedule),
+        Some(2),
+        Some(request.command_id),
+        Some(0),
     );
+    assert_eq!(fire_facts(&h, run).await, expected_facts);
+    let repeat = fire_schedule_now(&h.pool, StatementLog::Off, None, &request)
+        .await
+        .expect("repeat");
     assert!(matches!(
-        fire_schedule_now(&h.pool, StatementLog::Off, None, &request)
-            .await
-            .expect("repeat"),
+        repeat,
         FireScheduleNowOutcome::AlreadyApplied {
             run: FiredRun::Workflow { workflow_run_id },
             ..
@@ -343,19 +346,18 @@ async fn a_manual_fire_of_a_graph_schedule_starts_a_run_that_its_first_wake_up_b
 
     let built = h.pump_one_wake_up(Some(&ContextKeyedCodec)).await;
     assert!(matches!(built, Some((id, _)) if id == run));
+    let fire_time =
+        chrono::DateTime::from_timestamp_millis(next_fire_at.timestamp_millis()).expect("time");
     let expected_origin = crate::workflow_engine::graph_runtime::WorkflowRunOrigin::ScheduledFire {
         schedule: "hourly.graph".to_owned(),
-        fire_time: chrono::DateTime::from_timestamp_millis(next_fire_at.timestamp_millis())
-            .expect("fire time"),
+        fire_time,
     };
-    assert_eq!(
-        seen.lock().expect("seen").as_slice(),
-        [(
-            expected_origin.clone(),
-            expected_origin,
-            Some(PLAIN_INPUT.to_vec())
-        )]
-    );
+    let expected_seen = [(
+        expected_origin.clone(),
+        expected_origin,
+        Some(PLAIN_INPUT.to_vec()),
+    )];
+    assert_eq!(seen.lock().expect("seen").as_slice(), expected_seen);
     h.teardown().await;
 }
 
