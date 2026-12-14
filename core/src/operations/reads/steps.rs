@@ -32,6 +32,7 @@ use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{
     check_workflow_definition, task_detail, workflow_detail, ExpectedDefinition,
 };
+use crate::operations::wire::families::reads::{StepAddress, StepDefinition};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -54,8 +55,8 @@ pub struct ReadSteps {
 pub struct ReadStep {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
-    pub step: StepSelector,
-    pub definition: NamedTarget,
+    pub step: StepAddress,
+    pub definition: StepDefinition,
 }
 
 /// The refusals of `steps`.
@@ -207,7 +208,7 @@ async fn read_step(on: &Connected, op: ReadStep) -> Result<PublicWorkflowStep, F
         ctx.pool(),
         ctx.log(),
         op.run.uuid(),
-        &op.step,
+        op.step.selector(),
         None,
         codec_of(on),
     )
@@ -216,7 +217,7 @@ async fn read_step(on: &Connected, op: ReadStep) -> Result<PublicWorkflowStep, F
     match read {
         WorkflowStepReadOutcome::Found(record) => {
             step_value_present(&record)?;
-            check_step_definition(on, &ctx, &record, &op.definition).await?;
+            check_step_definition(on, &ctx, &record, op.definition.target()).await?;
             Ok(PublicWorkflowStep::from(&record))
         }
         WorkflowStepReadOutcome::StepNotRecordedYet => Err(Failure::refused(

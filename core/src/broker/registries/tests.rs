@@ -797,7 +797,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     assert_eq!(task_row.get::<_, i16>(2), *ids3.queues.get("q2").unwrap());
     assert_eq!(
         task_row.get::<_, i16>(3),
-        ExecutionMode::SharedThread.as_i16()
+        ExecutionMode::SharedThread.to_db_code()
     );
 
     // Attempt routes for (q2, SharedThread) and (q2, Isolated) created.
@@ -1837,7 +1837,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
         .unwrap();
     assert_eq!(row.get::<_, i32>(0), expected_worker);
     assert_eq!(row.get::<_, i16>(1), expected_qid);
-    assert_eq!(row.get::<_, i16>(2), expected_mode.as_i16());
+    assert_eq!(row.get::<_, i16>(2), expected_mode.to_db_code());
 
     // Confirm the winning attempt route (and Isolated route when shared) exists in horsies_claim_routes.
     let declared_route_exists: bool = admin
@@ -1846,7 +1846,7 @@ async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_reg
                  SELECT 1 FROM horsies.horsies_claim_routes \
                  WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2 \
              )",
-            &[&expected_qid, &expected_mode.as_i16()],
+            &[&expected_qid, &expected_mode.to_db_code()],
         )
         .await
         .unwrap()
@@ -3071,7 +3071,7 @@ fn shared_async_options(
     DeclaredTaskOptions {
         task_name: "t.shared".to_owned(),
         queue: "default".to_owned(),
-        execution: crate::core::task::Execution::SharedAsync,
+        execution: crate::core::task::ExecutionMode::SharedAsync,
         timeout_ms,
         cancel_grace_ms: DeclaredMilliseconds::NotSet,
         retry: DeclaredRetry::NoRetry,
@@ -3105,7 +3105,7 @@ fn declared_task_options_that_break_a_rule_give_every_refusal() {
         matches!(
             refused.as_slice(),
             [DeclaredOptionRefusal::SharedClassWithoutTimeout {
-                execution: crate::core::task::Execution::SharedAsync
+                execution: crate::core::task::ExecutionMode::SharedAsync
             }]
         ),
         "{refused:?}"

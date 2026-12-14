@@ -42,6 +42,7 @@ use crate::operations::reads::public_state::PublicTaskRunEnd;
 use crate::operations::reads::published::value_not_declared;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{task_detail, ExpectedDefinition};
+use crate::operations::wire::families::reads::{MaxWait, OutputPosition};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -55,7 +56,7 @@ use crate::refusal::{
 pub struct WaitTaskRun {
     pub run: TaskRunId,
     pub expected: ExpectedDefinition,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// `wait_published` of a task run with no token: the value `value` if it is
@@ -65,7 +66,7 @@ pub struct WaitTaskPublished {
     pub run: TaskRunId,
     pub expected: ExpectedDefinition,
     pub value: RegisteredName,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// `wait_published` of a task run after a token: a newer publish of the value
@@ -76,7 +77,7 @@ pub struct WaitTaskPublishedAfter {
     pub expected: ExpectedDefinition,
     pub value: RegisteredName,
     pub after: ChangeToken,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// What one published-value wait of a task run asks, with or without a token.
@@ -95,7 +96,7 @@ impl From<WaitTaskPublished> for PublishedTaskWait {
             expected: op.expected,
             value: op.value,
             after: ChangeAfter::NotSeenYet,
-            max_wait: op.max_wait,
+            max_wait: op.max_wait.get(),
         }
     }
 }
@@ -107,7 +108,7 @@ impl From<WaitTaskPublishedAfter> for PublishedTaskWait {
             expected: op.expected,
             value: op.value,
             after: ChangeAfter::Token(op.after),
-            max_wait: op.max_wait,
+            max_wait: op.max_wait.get(),
         }
     }
 }
@@ -118,8 +119,8 @@ impl From<WaitTaskPublishedAfter> for PublishedTaskWait {
 pub struct WaitOutput {
     pub run: TaskRunId,
     pub expected: ExpectedDefinition,
-    pub after: i32,
-    pub max_wait: Duration,
+    pub after: OutputPosition,
+    pub max_wait: MaxWait,
 }
 
 /// The refusals of `wait` of a task run.
@@ -187,7 +188,7 @@ async fn wait_task_run(on: &Connected, op: WaitTaskRun) -> Result<TaskWaitAnswer
             TaskWaitOptions::default().with_expected_task_name(name.as_str())
         }
     }
-    .with_timeout(Some(op.max_wait));
+    .with_timeout(Some(op.max_wait.get()));
     let waited = wait_task_run_end(
         ctx.pool(),
         listener_of(on),
@@ -374,7 +375,7 @@ async fn wait_output_once(
             TaskRunLifecycleState::Live(_) => Err(read_contract_broken()),
         };
     };
-    let request = ReadOutputChunksRequest::new(op.run.uuid(), class, attempt, op.after);
+    let request = ReadOutputChunksRequest::new(op.run.uuid(), class, attempt, op.after.get());
     let options = TaskWaitOptions::default()
         .with_timeout(Some(remaining))
         .with_retention_class(class);
@@ -439,17 +440,17 @@ async fn run_end_after_attempt(
 async fn wait_output(on: &Connected, op: WaitOutput) -> Result<OutputWaitAnswer, Failure> {
     let ctx = ReadContext::open(on, CallName::WaitOutput)?;
     let started = Instant::now();
-    let mut remaining = op.max_wait;
+    let mut remaining = op.max_wait.get();
     loop {
         match wait_output_once(on, &ctx, &op, remaining).await? {
             OutputStep::Answered(answer) => return Ok(answer),
             OutputStep::AttemptEndedRunOpen => {
-                remaining = op.max_wait.saturating_sub(started.elapsed());
+                remaining = op.max_wait.get().saturating_sub(started.elapsed());
                 if remaining.is_zero() {
                     return timed_out_in_state(on, &ctx, &op).await;
                 }
                 tokio::time::sleep(OUTPUT_RETRY_PAUSE.min(remaining)).await;
-                remaining = op.max_wait.saturating_sub(started.elapsed());
+                remaining = op.max_wait.get().saturating_sub(started.elapsed());
                 if remaining.is_zero() {
                     return timed_out_in_state(on, &ctx, &op).await;
                 }

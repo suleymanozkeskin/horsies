@@ -37,7 +37,7 @@ use uuid::Uuid;
 use super::body_scope::{BodyCarrier, RunWorkflow};
 use super::panic::catch_body_panic;
 use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::events::AttemptNumber;
 use crate::worker::executor::protocol::{TaskOrigin, WorkerEndedSpanFrame};
 
@@ -84,7 +84,7 @@ pub struct EndedAttempt<'a> {
     /// The worker that claimed the task and ended the attempt.
     pub worker_id: &'a str,
     /// The execution class of the child that ran the attempt.
-    pub execution: Execution,
+    pub execution: ExecutionMode,
     /// The workflow node of the task.
     pub workflow: EndedWorkflow,
     /// The trace carrier that the send stored on the task row.

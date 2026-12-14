@@ -31,9 +31,9 @@
 //!   its size leaves the last `children` value, as for the parent.
 
 use super::{TelemetryOn, WorkerTelemetry};
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::telemetry::labels::MemoryProcess;
-use crate::worker::worker_state::{ChildMode, ChildrenRss, ClassCounts, ParentRss};
+use crate::worker::worker_state::{ChildrenRss, ClassCounts, ParentRss};
 
 /// The seats that the held rows of the worker occupy, by class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,15 +42,6 @@ pub(crate) enum SeatsInUse {
     Counted(ClassCounts),
     /// The count failed; no value of an earlier snapshot stands for it.
     NotCounted,
-}
-
-/// The child mode of the execution class `class`. Pure.
-fn child_mode_of(class: Execution) -> ChildMode {
-    match class {
-        Execution::Isolated => ChildMode::Isolated,
-        Execution::SharedAsync => ChildMode::SharedAsync,
-        Execution::SharedThread => ChildMode::SharedThread,
-    }
 }
 
 impl WorkerTelemetry {
@@ -101,10 +92,10 @@ impl WorkerTelemetry {
 }
 
 /// One series per class of `counts`, 0 included.
-fn class_series(counts: ClassCounts) -> impl Iterator<Item = ((Execution,), f64)> {
-    Execution::ALL
+fn class_series(counts: ClassCounts) -> impl Iterator<Item = ((ExecutionMode,), f64)> {
+    ExecutionMode::ALL
         .into_iter()
-        .map(move |class| ((class,), f64::from(counts.of(child_mode_of(class)))))
+        .map(move |class| ((class,), f64::from(counts.of(class))))
 }
 
 impl TelemetryOn {

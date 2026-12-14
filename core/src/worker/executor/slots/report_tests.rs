@@ -42,7 +42,7 @@ const OK_ENVELOPE: &str = r#"{"__h_task_result__":true,"ok":{"n":7},"err":null}"
 const ERROR_ENVELOPE: &str = r#"{"__h_task_result__":true,"ok":null,"err":{"exception":null,"error_code":"CUSTOM_ERR","data":{"after":7},"message":"slow down"}}"#;
 
 fn claimed_plain() -> ClaimedTask {
-    task(0xc1, ExecutionClass::Isolated)
+    task(0xc1, ExecutionMode::Isolated)
 }
 
 fn read(claimed: &ClaimedTask, end: AttemptEnd) -> ReadEnd {

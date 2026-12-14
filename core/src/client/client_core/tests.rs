@@ -18,7 +18,7 @@ use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::client::{
     ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread,
-    LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings,
+    LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::rerun::{CallerResult, CallerStatement, SqlStateOf};
@@ -89,7 +89,7 @@ pub(crate) fn app_code() -> AppCode {
 pub(crate) fn checked_on(
     config: PostgresConfig,
     sends: SendsAndStarts,
-    worker: WorkerChoice,
+    worker: CheckedWorker,
 ) -> CheckedClient {
     checked_with_definitions(config, sends, worker, empty_definitions())
 }
@@ -98,7 +98,7 @@ pub(crate) fn checked_on(
 pub(crate) fn checked_with_definitions(
     config: PostgresConfig,
     sends: SendsAndStarts,
-    worker: WorkerChoice,
+    worker: CheckedWorker,
     definitions: AppDefinitions,
 ) -> CheckedClient {
     let data = ClientConfigData {
@@ -107,7 +107,9 @@ pub(crate) fn checked_with_definitions(
         ),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
-        worker,
+        // The check builds the worker of the settings; this test helper
+        // gives the checked worker itself.
+        worker: WorkerChoice::NoWorker,
         scheduler: SchedulerChoice::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
@@ -121,7 +123,7 @@ pub(crate) fn checked_with_definitions(
         .expect("the settings of the test parse");
     CheckedClient::for_test(
         ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect),
+        ClientConfig::of_checked(data, connect, worker),
         definitions,
         app_code(),
     )
@@ -131,7 +133,7 @@ fn client_on(url: &str) -> ClientCore {
     ClientCore::create(checked_on(
         small_config(url),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ))
 }
 
@@ -445,7 +447,7 @@ async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_
     let client = Arc::new(ClientCore::create(checked_on(
         config,
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     )));
 
     let answers = join_all((0..3).map(|_| {
@@ -924,7 +926,7 @@ async fn each_creating_call_is_refused_through_run_when_sends_and_starts_are_tur
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::TurnedOff,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
 
     turned_off_through_run!(
@@ -951,7 +953,7 @@ fn an_attempt_of_a_client_that_turned_off_sends_and_starts_is_refused_a_creating
     let client = ClientCore::create(checked_on(
         small_config("postgresql://postgres@127.0.0.1:55433/never_connected"),
         SendsAndStarts::TurnedOff,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
     let crate::client::AttemptApp::OfClient(facts) = client.attempt_app() else {
         panic!("a client gives the facts of its attempts");
@@ -977,7 +979,7 @@ async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::TurnedOff,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
 
     turned_off_through_run_caller!(
@@ -1035,7 +1037,7 @@ async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
 
 // ---- The notice handlers ----
 
-fn worker_choice() -> WorkerChoice {
+fn worker_choice() -> CheckedWorker {
     use crate::worker_manifest::tests::{manifest, named, parsed};
     let profile = serde_json::json!({
         "shared_async": {"kind": "NO_CHILDREN"},
@@ -1051,7 +1053,7 @@ fn worker_choice() -> WorkerChoice {
         "parent_cpu": "SHARED"
     });
     let document = manifest(&serde_json::json!({ "only": profile }), &named("only"));
-    WorkerChoice::Worker(Box::new(parsed(&document)))
+    CheckedWorker::Worker(Box::new(parsed(&document)))
 }
 
 #[tokio::test]

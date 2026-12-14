@@ -640,7 +640,7 @@ async fn a_wake_up_lost_in_a_reused_child_waits_on_its_isolated_route_and_runs_i
     let input = json!({ "crash_flag": flag }).to_string();
     let run = start_when_open(&pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
     let waiting_isolated = (
-        Some((1, ExecutionMode::Isolated.as_i16())),
+        Some((1, ExecutionMode::Isolated.to_db_code())),
         vec![SeatEndCode::LostInReusedChildProcess],
     );
     until("the run waits on its ISOLATED route", END_WAIT, || async {
@@ -1862,7 +1862,7 @@ async fn attempt_route_of(database: &TestDatabase, run: Uuid) -> ClaimRouteInput
         route_id: row.get(0),
         queue_id: row.get(1),
         queue_priority: row.get(2),
-        execution_mode: ExecutionMode::from_i16(row.get(3)).expect("a stored mode"),
+        execution_mode: ExecutionMode::from_db_code(row.get(3)).expect("a stored mode"),
     }
 }
 
@@ -2144,7 +2144,7 @@ async fn lose_a_wake_up_in_a_reused_child(database: &TestDatabase, pool: &CorePo
     let input = json!({ "crash_flag": flag }).to_string();
     let run = start_when_open(pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
     let waiting_isolated = (
-        Some((1, ExecutionMode::Isolated.as_i16())),
+        Some((1, ExecutionMode::Isolated.to_db_code())),
         vec![SeatEndCode::LostInReusedChildProcess],
     );
     until("the run waits on its ISOLATED route", END_WAIT, || async {
@@ -2175,7 +2175,7 @@ async fn wake_up_route_of(database: &TestDatabase, run: Uuid) -> WakeUpClaimRout
         workflow_version_id: row.get(1),
         queue_id: row.get(2),
         queue_priority: row.get(3),
-        execution_mode: ExecutionMode::from_i16(row.get(4)).expect("a stored mode"),
+        execution_mode: ExecutionMode::from_db_code(row.get(4)).expect("a stored mode"),
     }
 }
 
@@ -2238,7 +2238,7 @@ async fn a_wake_up_confirmation_begun_by_a_lost_worker_runs_later_on_a_fresh_chi
     assert_eq!(
         entry_and_records(&database, run).await,
         (
-            Some((1, ExecutionMode::Isolated.as_i16())),
+            Some((1, ExecutionMode::Isolated.to_db_code())),
             lost_twice.to_vec()
         ),
         "the run waits on its ISOLATED route after the worker loss"

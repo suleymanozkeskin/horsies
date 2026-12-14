@@ -19,7 +19,7 @@ use crate::telemetry::registry::{
     MAX_SERIES_PER_METRIC,
 };
 use crate::test_support::LogCapture;
-use crate::{DeclaredErrorCodes, Execution, UNDECLARED_LABEL};
+use crate::{DeclaredErrorCodes, ExecutionMode, UNDECLARED_LABEL};
 
 /// The labels of `horsies.task.retries`.
 type RetryLabels = (
@@ -29,7 +29,11 @@ type RetryLabels = (
 );
 
 /// The labels of `horsies.task.attempts.end_not_known`.
-type EndNotKnownLabels = (DeclaredValue<TaskName>, DeclaredValue<QueueName>, Execution);
+type EndNotKnownLabels = (
+    DeclaredValue<TaskName>,
+    DeclaredValue<QueueName>,
+    ExecutionMode,
+);
 
 /// The labels of a worker with the task names `tasks`, the queue `default`,
 /// and the codes that `codes` declares.
@@ -330,14 +334,14 @@ fn a_new_series_past_the_series_bound_is_dropped_and_counted() {
     for name in &names[..MAX_SERIES_PER_METRIC] {
         let task = labels.tasks.value_of(name);
         assert_eq!(
-            ended.add((task, default, Execution::Isolated), 1),
+            ended.add((task, default, ExecutionMode::Isolated), 1),
             Recorded::Added
         );
     }
     let last = labels.tasks.value_of(&names[MAX_SERIES_PER_METRIC]);
     for _ in 0..2 {
         assert_eq!(
-            ended.add((last, default, Execution::Isolated), 1),
+            ended.add((last, default, ExecutionMode::Isolated), 1),
             Recorded::DroppedAtSeriesBound
         );
     }
@@ -347,7 +351,7 @@ fn a_new_series_past_the_series_bound_is_dropped_and_counted() {
     );
     let first = labels.tasks.value_of(&names[0]);
     assert_eq!(
-        ended.add((first, default, Execution::Isolated), 1),
+        ended.add((first, default, ExecutionMode::Isolated), 1),
         Recorded::Added
     );
     assert_eq!(
@@ -376,7 +380,7 @@ fn a_value_of_another_registry_s_names_is_outside_the_label_set() {
     // "c" is at position 2; the task label of the registry has "a" and the
     // fallback.
     assert_eq!(
-        ended.add((other.value_of("c"), default, Execution::Isolated), 1),
+        ended.add((other.value_of("c"), default, ExecutionMode::Isolated), 1),
         Recorded::OutsideLabelSet {
             label: LabelName::Task
         }
@@ -398,7 +402,7 @@ fn a_duration_counts_in_the_first_bucket_whose_bound_holds_it() {
     )
     .expect("the registry builds");
     let record = registry
-        .histogram::<(Execution,)>(MetricId::TaskRecordDuration)
+        .histogram::<(ExecutionMode,)>(MetricId::TaskRecordDuration)
         .expect("the handle of the metric");
     let last_bound = Duration::from_secs(60);
     for duration in [
@@ -408,7 +412,7 @@ fn a_duration_counts_in_the_first_bucket_whose_bound_holds_it() {
         last_bound + Duration::from_nanos(1),
     ] {
         assert_eq!(
-            record.observe((Execution::Isolated,), duration),
+            record.observe((ExecutionMode::Isolated,), duration),
             Recorded::Added
         );
     }
@@ -437,10 +441,16 @@ fn a_gauge_holds_the_last_value_set() {
     )
     .expect("the registry builds");
     let seats = registry
-        .gauge::<(Execution,)>(MetricId::Seats)
+        .gauge::<(ExecutionMode,)>(MetricId::Seats)
         .expect("the handle of the metric");
-    assert_eq!(seats.set((Execution::SharedAsync,), 16.0), Recorded::Added);
-    assert_eq!(seats.set((Execution::SharedAsync,), 8.0), Recorded::Added);
+    assert_eq!(
+        seats.set((ExecutionMode::SharedAsync,), 16.0),
+        Recorded::Added
+    );
+    assert_eq!(
+        seats.set((ExecutionMode::SharedAsync,), 8.0),
+        Recorded::Added
+    );
     assert_eq!(
         family(&registry, MetricId::Seats).series[0].value,
         SampleValue::Gauge(8.0)
@@ -461,13 +471,13 @@ fn a_handle_needs_the_metric_its_kind_and_its_label_sets() {
         })
     ));
     assert!(matches!(
-        registry.counter::<(Execution,)>(MetricId::Seats),
+        registry.counter::<(ExecutionMode,)>(MetricId::Seats),
         Err(HandleRefused::KindDiffers {
             metric: MetricId::Seats
         })
     ));
     assert!(matches!(
-        registry.counter::<(Execution,)>(MetricId::ClaimPasses),
+        registry.counter::<(ExecutionMode,)>(MetricId::ClaimPasses),
         Err(HandleRefused::LabelsDiffer {
             metric: MetricId::ClaimPasses
         })
@@ -537,7 +547,7 @@ fn concurrent_samples_are_counted_exactly() {
         .counter::<EndNotKnownLabels>(MetricId::TaskAttemptsEndNotKnown)
         .expect("the handle of the metric");
     let slot_wait = registry
-        .histogram::<(Execution,)>(MetricId::TaskSlotWaitDuration)
+        .histogram::<(ExecutionMode,)>(MetricId::TaskSlotWaitDuration)
         .expect("the handle of the metric");
     let labels = registry.labels();
     let default = labels.queues.value_of("default");
@@ -550,15 +560,15 @@ fn concurrent_samples_are_counted_exactly() {
             let _thread = scope.spawn(move || {
                 for _ in 0..SAMPLES_PER_THREAD {
                     assert_eq!(
-                        ended.add((own, default, Execution::Isolated), 1),
+                        ended.add((own, default, ExecutionMode::Isolated), 1),
                         Recorded::Added
                     );
                     assert_eq!(
-                        ended.add((shared, default, Execution::SharedThread), 1),
+                        ended.add((shared, default, ExecutionMode::SharedThread), 1),
                         Recorded::Added
                     );
                     assert_eq!(
-                        slot_wait.observe((Execution::Isolated,), Duration::from_millis(1)),
+                        slot_wait.observe((ExecutionMode::Isolated,), Duration::from_millis(1)),
                         Recorded::Added
                     );
                 }
@@ -669,10 +679,10 @@ fn golden_registry() -> Registry {
         .counter::<RetryLabels>(MetricId::TaskRetries)
         .expect("the handle of the metric");
     let slot_wait = registry
-        .histogram::<(Execution,)>(MetricId::TaskSlotWaitDuration)
+        .histogram::<(ExecutionMode,)>(MetricId::TaskSlotWaitDuration)
         .expect("the handle of the metric");
     let seats = registry
-        .gauge::<(Execution,)>(MetricId::Seats)
+        .gauge::<(ExecutionMode,)>(MetricId::Seats)
         .expect("the handle of the metric");
     let labels = registry.labels();
     let default = labels.queues.value_of("default");
@@ -698,12 +708,15 @@ fn golden_registry() -> Registry {
             (labels.tasks.value_of("ghost"), default, cause(undeclared)),
             1,
         ),
-        slot_wait.observe((Execution::Isolated,), Duration::from_millis(3)),
-        slot_wait.observe((Execution::Isolated,), Duration::from_millis(7)),
-        slot_wait.observe((Execution::Isolated,), Duration::from_secs(2)),
-        slot_wait.observe((Execution::SharedAsync,), Duration::from_secs(2 * 86_400)),
-        seats.set((Execution::Isolated,), 4.0),
-        seats.set((Execution::SharedAsync,), 16.0),
+        slot_wait.observe((ExecutionMode::Isolated,), Duration::from_millis(3)),
+        slot_wait.observe((ExecutionMode::Isolated,), Duration::from_millis(7)),
+        slot_wait.observe((ExecutionMode::Isolated,), Duration::from_secs(2)),
+        slot_wait.observe(
+            (ExecutionMode::SharedAsync,),
+            Duration::from_secs(2 * 86_400),
+        ),
+        seats.set((ExecutionMode::Isolated,), 4.0),
+        seats.set((ExecutionMode::SharedAsync,), 16.0),
     ];
     assert!(
         samples.iter().all(|recorded| *recorded == Recorded::Added),
@@ -738,7 +751,11 @@ fn the_same_values_give_the_same_text_in_any_order() {
         for name in order {
             assert_eq!(
                 ended.add(
-                    (labels.tasks.value_of(name), default, Execution::Isolated),
+                    (
+                        labels.tasks.value_of(name),
+                        default,
+                        ExecutionMode::Isolated
+                    ),
                     1
                 ),
                 Recorded::Added
@@ -772,7 +789,7 @@ fn label_values_and_help_texts_are_escaped() {
     let task = labels.tasks.value_of("say \"hi\"\\\n");
     let default = labels.queues.value_of("default");
     assert_eq!(
-        ended.add((task, default, Execution::Isolated), 1),
+        ended.add((task, default, ExecutionMode::Isolated), 1),
         Recorded::Added
     );
     assert!(render(&registry).contains(
@@ -807,13 +824,13 @@ fn a_gauge_replacement_holds_only_the_new_series_and_no_series_clears_it() {
     let registry =
         Registry::new(&[MetricId::FleetSeats], collector_labels(&[])).expect("the registry builds");
     let seats = registry
-        .gauge::<(Execution,)>(MetricId::FleetSeats)
+        .gauge::<(ExecutionMode,)>(MetricId::FleetSeats)
         .expect("the handle of the metric");
-    assert_eq!(seats.set((Execution::Isolated,), 4.0), Recorded::Added);
+    assert_eq!(seats.set((ExecutionMode::Isolated,), 4.0), Recorded::Added);
     let replaced = seats.replace_all([
-        ((Execution::SharedAsync,), 2.0),
-        ((Execution::SharedThread,), 1.0),
-        ((Execution::SharedThread,), 3.0),
+        ((ExecutionMode::SharedAsync,), 2.0),
+        ((ExecutionMode::SharedThread,), 1.0),
+        ((ExecutionMode::SharedThread,), 3.0),
     ]);
     assert_eq!(
         replaced,
@@ -841,13 +858,13 @@ fn a_gauge_replacement_past_the_series_bound_drops_and_counts_the_rest() {
     let registry = Registry::new(&[MetricId::FleetUnservedClasses], collector_labels(&names))
         .expect("the registry builds");
     let unserved = registry
-        .gauge::<(DeclaredValue<QueueName>, Execution)>(MetricId::FleetUnservedClasses)
+        .gauge::<(DeclaredValue<QueueName>, ExecutionMode)>(MetricId::FleetUnservedClasses)
         .expect("the handle of the metric");
     let queues = &registry.labels().queues;
     let replaced = unserved.replace_all(
         names
             .iter()
-            .map(|name| ((queues.value_of(name), Execution::Isolated), 1.0)),
+            .map(|name| ((queues.value_of(name), ExecutionMode::Isolated), 1.0)),
     );
     assert_eq!(
         replaced,
@@ -868,11 +885,11 @@ fn a_gauge_replacement_drops_a_value_of_the_declared_names_of_another_registry()
         .expect("the registry builds");
     let other = DeclaredNames::<QueueName>::new(three).declared;
     let unserved = registry
-        .gauge::<(DeclaredValue<QueueName>, Execution)>(MetricId::FleetUnservedClasses)
+        .gauge::<(DeclaredValue<QueueName>, ExecutionMode)>(MetricId::FleetUnservedClasses)
         .expect("the handle of the metric");
     let replaced = unserved.replace_all([
-        ((other.value_of("a"), Execution::Isolated), 1.0),
-        ((other.value_of("c"), Execution::Isolated), 1.0),
+        ((other.value_of("a"), ExecutionMode::Isolated), 1.0),
+        ((other.value_of("c"), ExecutionMode::Isolated), 1.0),
     ]);
     assert_eq!(
         replaced,

@@ -13,7 +13,7 @@ use crate::broker::migrations::BASELINE_MIGRATION_VERSION;
 use crate::catalog::InvalidCallCode;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
-use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts};
+use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts, WorkerChoice};
 use crate::events::FeedNotice;
 use crate::refusal::RefusalCode;
 use crate::test_support::TestDatabase;
@@ -92,7 +92,9 @@ pub(super) fn client_from(
             BTreeMap::new(),
         )
         .expect("no app database is a valid set"),
-        worker: WorkerChoice::Worker(Box::new(manifest)),
+        // The check builds the worker of the settings; this test gives the
+        // manifest of the checked worker itself.
+        worker: WorkerChoice::NoWorker,
         scheduler: crate::worker_manifest::SchedulerChoice::NoScheduler,
         telemetry: crate::client::TelemetrySettings {
             logs: crate::client::LogFormat::Text,
@@ -106,7 +108,7 @@ pub(super) fn client_from(
         .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
         crate::broker::client_family::ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect),
+        ClientConfig::of_checked(data, connect, CheckedWorker::Worker(Box::new(manifest))),
         definitions,
         app_code(),
     ))
@@ -117,7 +119,7 @@ async fn a_client_with_no_worker_is_refused_with_worker_config_missing() {
     let client = ClientCore::create(checked_on(
         small_config("postgresql://u@127.0.0.1:1/none"),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
 
     let refused = client
@@ -167,7 +169,7 @@ async fn serve_on_a_closed_client_is_the_client_used_after_close_defect() {
     let client = ClientCore::create(checked_on(
         small_config("postgresql://u@127.0.0.1:1/none"),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
     let _closed = client.close().await;
 

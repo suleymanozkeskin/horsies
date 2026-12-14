@@ -36,6 +36,7 @@ use crate::feed::reader::{
 pub use crate::feed::reader::{FeedMaxLag, FeedMaxLagError, FeedReaderName, FeedReaderNameError};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES, SERVICE_CODES};
 use crate::operations::commands::support::{call_again_site, invalid_call, open_pools, read_site};
+use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{
     sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
     StatementAccess,
@@ -202,8 +203,9 @@ pub enum FeedReadAnswer {
 pub struct ReadFeed {
     pub name: FeedReaderName,
     pub after: FeedPositionText,
-    /// The longest wait for a first event. No maximum: the caller's choice.
-    pub max_wait: Duration,
+    /// The longest wait for a first event: above zero, no maximum but the
+    /// JSON integer range of its microseconds.
+    pub max_wait: MaxWait,
 }
 
 impl sealed::Sealed for ReadFeed {}
@@ -247,7 +249,7 @@ impl ReadFeed {
         let request = FeedReadRequest {
             name: &self.name,
             after,
-            max_wait: self.max_wait,
+            max_wait: self.max_wait.get(),
         };
         let read = tokio::select! {
             () = on.calls().cancelled() => return Err(closed_during_call()),

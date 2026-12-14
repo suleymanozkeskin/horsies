@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::catalog::{AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::task::execution::ExecutionClass;
+use crate::core::task::execution::ReportedExecution;
 use crate::core::types::status::TaskAttemptOutcome;
 use crate::core::types::TaskStatus;
 
@@ -302,8 +302,8 @@ pub struct TaskInfo<R> {
     pub attempts: Option<Vec<TaskAttemptInfo>>,
 
     /// How a worker runs the task: the stored class of a live task, or
-    /// [`ExecutionClass::NotKeptInHistory`] for a task read from history.
-    pub execution: ExecutionClass,
+    /// [`ReportedExecution::NotKeptInHistory`] for a task read from history.
+    pub execution: ReportedExecution,
 }
 
 impl<R> TaskInfo<R> {
@@ -373,7 +373,7 @@ pub struct TaskAttemptInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::execution::Execution;
+    use crate::core::task::execution::ExecutionMode;
     use crate::core::task::result::TaskResult;
 
     /// A task info with its result read as a task result.
@@ -403,7 +403,7 @@ mod tests {
             failed_reason: None,
             result,
             attempts: None,
-            execution: ExecutionClass::Live(Execution::Isolated),
+            execution: ReportedExecution::Live(ExecutionMode::Isolated),
         }
     }
 
@@ -510,8 +510,8 @@ mod tests {
     #[test]
     fn round_trip_preserves_execution_class() {
         for execution in [
-            ExecutionClass::Live(Execution::SharedThread),
-            ExecutionClass::NotKeptInHistory,
+            ReportedExecution::Live(ExecutionMode::SharedThread),
+            ReportedExecution::NotKeptInHistory,
         ] {
             let mut info: ReadInfo = make_task_info(ResultSlot::NotRequested);
             info.execution = execution;
@@ -541,14 +541,14 @@ mod tests {
     #[test]
     fn try_map_result_reads_the_stored_result_and_keeps_the_other_fields() {
         let mut info = make_task_info(ResultSlot::Stored("7".to_owned()));
-        info.execution = ExecutionClass::NotKeptInHistory;
+        info.execution = ReportedExecution::NotKeptInHistory;
         let read = info
             .try_map_result(|text| text.parse::<u8>())
             .expect("the result reads");
         assert_eq!(read.result, ResultSlot::Stored(7));
         assert_eq!(read.task_name, "my_task");
         assert_eq!(read.max_retries, 3);
-        assert_eq!(read.execution, ExecutionClass::NotKeptInHistory);
+        assert_eq!(read.execution, ReportedExecution::NotKeptInHistory);
     }
 
     #[test]

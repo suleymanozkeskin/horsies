@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::board::{ChildLayout, DrainingChild, PoolBoard, SlotPhase};
-use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionClass, RetryFacts, TaskOrigin};
+use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionMode, RetryFacts, TaskOrigin};
 use super::pool::{IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
@@ -76,7 +76,7 @@ pub(super) fn started_at() -> DateTime<Utc> {
 
 /// A claimed task with id `number`. Every id has the same length, so the
 /// run frames of two scripted tasks have the same length.
-pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
+pub(super) fn task(number: u128, execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::from_u128(number),
         tree_root: Uuid::from_u128(number),
@@ -101,7 +101,7 @@ pub(super) fn task(number: u128, execution: ExecutionClass) -> ClaimedTask {
 }
 
 /// A claimed task with id `number`, for the tests of other modules.
-pub(crate) fn claimed_task_for_tests(number: u128, execution: ExecutionClass) -> ClaimedTask {
+pub(crate) fn claimed_task_for_tests(number: u128, execution: ExecutionMode) -> ClaimedTask {
     task(number, execution)
 }
 
@@ -683,7 +683,7 @@ pub(crate) fn child_answering_every_run_after(
     value: u32,
     hold_seconds: u32,
 ) -> ChildCommand {
-    let bytes = encode_child_frame(&result_frame(&task(0, ExecutionClass::Isolated), value))
+    let bytes = encode_child_frame(&result_frame(&task(0, ExecutionMode::Isolated), value))
         .unwrap()
         .to_bytes();
     let at = bytes
@@ -748,7 +748,7 @@ pub(crate) fn answered_cancels_log(pid_file: &Path) -> PathBuf {
 /// [`ANSWERING_CHILD_FRAMES`] frames.
 pub(crate) fn child_ending_its_run_at_a_cancel(pid_file: &Path) -> ChildCommand {
     let cancelled = run_cancelled(
-        &task(0, ExecutionClass::Isolated),
+        &task(0, ExecutionMode::Isolated),
         CancelledBody::Ran,
         CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop),
     );
@@ -835,7 +835,7 @@ pub(crate) fn isolated_child_dying_at_its_run_or_slow_to_ready(
 /// The steps of a child of [`isolated_child_dying_at_its_run`] after it
 /// recorded its pid: the boot, then the runs.
 fn dying_at_run_steps(pid_file: &Path, dying_run: usize) -> String {
-    let format = frame_format_for_any_task(&result_frame(&task(0, ExecutionClass::Isolated), 7));
+    let format = frame_format_for_any_task(&result_frame(&task(0, ExecutionMode::Isolated), 7));
     format!(
         "{boot}n=0; for f in {{1..{ANSWERING_CHILD_FRAMES}}}; do {next}case $meta in \
          *'\"kind\":\"run_lease\"'*) ;; \
@@ -884,7 +884,7 @@ pub(crate) fn stuck_run_log(pid_file: &Path) -> PathBuf {
 /// exits 0 at the stop frame; 3 at any other frame or after
 /// [`ANSWERING_CHILD_FRAMES`] frames.
 pub(crate) fn shared_child_with_a_stuck_run(pid_file: &Path) -> ChildCommand {
-    let run = run_ref(&task(0, ExecutionClass::SharedAsync), 1);
+    let run = run_ref(&task(0, ExecutionMode::SharedAsync), 1);
     let format: String = [
         ChildFrame::DeadlineFired(run),
         ChildFrame::SecondCancel(run),

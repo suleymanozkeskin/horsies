@@ -67,7 +67,7 @@ use crate::worker::executor::slots::scripted::{
     answered_cancels_log, child_answering_every_run, child_ending_its_run_at_a_cancel,
     idle_child_recording_pid, process_ended, taken_runs_log, TestDir,
 };
-use crate::worker::executor::slots::{ChildOfRun, ExecutionClass, PoolStopReport};
+use crate::worker::executor::slots::{ChildOfRun, PoolStopReport};
 use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
 use crate::worker::worker::EndsAtStop;
 use crate::workflow_engine::lifecycle::CommandIssuer;

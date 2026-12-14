@@ -45,7 +45,7 @@ fn limits(
     }
 }
 
-fn baseline(class: ExecutionClass, rss: RssReading) -> ChildBaseline {
+fn baseline(class: ExecutionMode, rss: RssReading) -> ChildBaseline {
     ChildBaseline {
         slot: 0,
         class,
@@ -88,7 +88,7 @@ async fn the_start_reports_one_baseline_per_child() {
     );
     assert!(baselines
         .iter()
-        .all(|item| item.class == ExecutionClass::Isolated));
+        .all(|item| item.class == ExecutionMode::Isolated));
     assert_ne!(baselines[0].pid, baselines[1].pid);
     assert_eq!(Some(baselines[0].pid), serving_pid(&board, 0));
     let _ = pool.stop(Duration::from_secs(5)).await;
@@ -128,7 +128,7 @@ async fn the_start_of_the_children_gives_the_first_generation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_start_is_degraded_when_one_slot_boots() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {}{};; *) {};; esac",
@@ -257,13 +257,13 @@ async fn the_first_ready_child_of_a_kind_down_at_the_first_start_reports_its_bas
     let baselines = first_generation(&board).await.unwrap();
     assert_eq!(
         baselines.iter().map(|item| item.class).collect::<Vec<_>>(),
-        vec![ExecutionClass::Isolated]
+        vec![ExecutionMode::Isolated]
     );
 
     let late = tokio::time::timeout(START_WAIT, board.wait_new_kind_baseline())
         .await
         .expect("the thread kind reports its baseline");
-    assert_eq!(late.class, ExecutionClass::SharedThread);
+    assert_eq!(late.class, ExecutionMode::SharedThread);
     assert_eq!(late.slot, 1);
     let first_thread = serving(&board, 1).await;
     let first_isolated = serving(&board, 0).await;
@@ -303,12 +303,12 @@ async fn the_first_ready_child_of_a_kind_down_at_the_first_start_reports_its_bas
 #[test]
 fn a_shared_async_baseline_at_its_limit_is_refused() {
     let checked = check_memory_baselines(
-        &[baseline(ExecutionClass::SharedAsync, mb(100.0))],
+        &[baseline(ExecutionMode::SharedAsync, mb(100.0))],
         &limits(MemoryLimit::Off, limit(100), MemoryLimit::Off),
     );
 
     let over = checked.expect_err("a baseline at the limit is refused");
-    assert_eq!(over.class, ExecutionClass::SharedAsync);
+    assert_eq!(over.class, ExecutionMode::SharedAsync);
     assert!(over.to_string().contains("shared async"), "{over}");
 }
 
@@ -316,7 +316,7 @@ fn a_shared_async_baseline_at_its_limit_is_refused() {
 #[test]
 fn the_shared_limit_does_not_apply_to_isolated_children() {
     let checked = check_memory_baselines(
-        &[baseline(ExecutionClass::Isolated, mb(500.0))],
+        &[baseline(ExecutionMode::Isolated, mb(500.0))],
         &limits(MemoryLimit::Off, limit(100), MemoryLimit::Off),
     );
 
@@ -327,7 +327,7 @@ fn the_shared_limit_does_not_apply_to_isolated_children() {
 #[test]
 fn the_isolated_limit_does_not_apply_to_shared_children() {
     let checked = check_memory_baselines(
-        &[baseline(ExecutionClass::SharedAsync, mb(500.0))],
+        &[baseline(ExecutionMode::SharedAsync, mb(500.0))],
         &limits(limit(100), MemoryLimit::Off, MemoryLimit::Off),
     );
 
@@ -338,19 +338,19 @@ fn the_isolated_limit_does_not_apply_to_shared_children() {
 #[test]
 fn a_thread_baseline_at_its_limit_is_refused() {
     let checked = check_memory_baselines(
-        &[baseline(ExecutionClass::SharedThread, mb(100.0))],
+        &[baseline(ExecutionMode::SharedThread, mb(100.0))],
         &limits(MemoryLimit::Off, MemoryLimit::Off, limit(100)),
     );
 
     let over = checked.expect_err("a baseline at the limit is refused");
-    assert_eq!(over.class, ExecutionClass::SharedThread);
+    assert_eq!(over.class, ExecutionMode::SharedThread);
     assert!(over.to_string().contains("shared thread"), "{over}");
 }
 
 /// Python `TestThreadMemoryBaseline::test_the_thread_limit_applies_to_thread_children_only`.
 #[test]
 fn the_thread_limit_applies_to_thread_children_only() {
-    for class in [ExecutionClass::Isolated, ExecutionClass::SharedAsync] {
+    for class in [ExecutionMode::Isolated, ExecutionMode::SharedAsync] {
         let checked = check_memory_baselines(
             &[baseline(class, mb(500.0))],
             &limits(MemoryLimit::Off, MemoryLimit::Off, limit(100)),
@@ -364,7 +364,7 @@ fn the_thread_limit_applies_to_thread_children_only() {
 #[test]
 fn an_unreadable_baseline_skips_the_guard() {
     let checked = check_memory_baselines(
-        &[baseline(ExecutionClass::Isolated, RssReading::Unreadable)],
+        &[baseline(ExecutionMode::Isolated, RssReading::Unreadable)],
         &limits(limit(1), MemoryLimit::Off, MemoryLimit::Off),
     );
 
@@ -393,7 +393,7 @@ async fn a_first_generation_baseline_at_its_limit_fails_the_start() {
 
     match started {
         Err(ChildrenStartFailed::BaselineOverLimit(over)) => {
-            assert_eq!(over.class, ExecutionClass::Isolated);
+            assert_eq!(over.class, ExecutionMode::Isolated);
             assert_eq!(over.baseline_mb, 120.0);
         }
         other => panic!("expected a baseline over its limit, got {other:?}"),
@@ -439,7 +439,7 @@ async fn a_late_baseline_at_its_limit_ends_the_guard_with_the_breach() {
     .await
     .expect("the guard ends at the breach");
 
-    assert_eq!(over.class, ExecutionClass::SharedAsync);
+    assert_eq!(over.class, ExecutionMode::SharedAsync);
     assert!(over.to_string().contains("shared async"), "{over}");
 }
 

@@ -451,12 +451,12 @@ mod tests {
     fn banner_shows_tasks_sorted() {
         use crate::core::config::broker::PostgresConfig;
         use crate::core::config::recovery::RecoveryConfig;
-        use crate::core::task::Execution;
+        use crate::core::task::ExecutionMode;
 
         let registry = RegisteredClasses::new(
             [
-                ("zeta_task".to_owned(), Execution::Isolated),
-                ("alpha_task".to_owned(), Execution::SharedAsync),
+                ("zeta_task".to_owned(), ExecutionMode::Isolated),
+                ("alpha_task".to_owned(), ExecutionMode::SharedAsync),
             ]
             .into_iter()
             .collect(),

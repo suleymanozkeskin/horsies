@@ -609,7 +609,7 @@ mod unit_tests {
         FailureDetail, ResultEnvelopeText, TaskOrigin, TaskTimeoutMs,
     };
     use crate::worker::executor::slots::dispatch::{
-        ExecutionClass, RetryFacts, TimeoutCancel, TimeoutSeen,
+        ExecutionMode, RetryFacts, TimeoutCancel, TimeoutSeen,
     };
 
     fn sample_task() -> ClaimedTask {
@@ -624,7 +624,7 @@ mod unit_tests {
             begun_at: Utc::now(),
             retention_class_id: 1,
             origin: 1,
-            execution: ExecutionClass::Isolated,
+            execution: ExecutionMode::Isolated,
             task_origin: TaskOrigin::Plain,
             retry: RetryFacts {
                 retry_count: 0,

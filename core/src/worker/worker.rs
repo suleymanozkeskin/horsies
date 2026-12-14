@@ -1512,7 +1512,7 @@ mod tests {
                     begun_at: attempt.begun_at,
                     retention_class_id: attempt.retention_class_id,
                     origin: attempt.origin,
-                    execution: crate::core::task::Execution::SharedAsync,
+                    execution: crate::core::task::ExecutionMode::SharedAsync,
                     task_origin: crate::worker::executor::slots::TaskOrigin::Plain,
                     retry: crate::worker::executor::slots::RetryFacts {
                         retry_count: 0,
@@ -1802,7 +1802,7 @@ mod tests {
         let held_0 = coord
             .live_wake_ups
             .hold(
-                crate::worker::executor::slots::ExecutionClass::Isolated,
+                crate::worker::executor::slots::ExecutionMode::Isolated,
                 WakeUpFenceKey::new(run_ids[0], by_id[&run_ids[0]].claim_generation),
                 CancelBell::default(),
                 None,

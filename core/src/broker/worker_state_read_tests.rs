@@ -16,10 +16,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::worker_facts::{
     read_worker_facts, WorkerFacts, WorkerFactsRead, WorkerStateOfRow,
 };
+use crate::core::task::ExecutionMode;
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::worker::worker_state::{
-    ChildMode, ChildState, HandlerChildSnapshotState, TelemetryState,
-};
+use crate::worker::worker_state::{ChildState, HandlerChildSnapshotState, TelemetryState};
 
 /// The columns of one snapshot that a test sets.
 pub(crate) struct Snapshot<'a> {
@@ -238,12 +237,12 @@ async fn a_worker_that_reported_reads_its_typed_facts() {
             serving.occupants,
             serving.stuck_occupants
         ),
-        (7001, ChildMode::SharedAsync, ChildState::Serving, 2, 0)
+        (7001, ExecutionMode::SharedAsync, ChildState::Serving, 2, 0)
     );
     let draining = &snapshot.child_processes[1];
     assert_eq!(
         (draining.mode, draining.state, draining.stuck_occupants),
-        (ChildMode::SharedThread, ChildState::Draining, 1)
+        (ExecutionMode::SharedThread, ChildState::Draining, 1)
     );
     assert_eq!(snapshot.hostname, "snapshot-host");
     assert_eq!(snapshot.pid, 4242);

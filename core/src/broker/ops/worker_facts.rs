@@ -19,13 +19,14 @@
     clippy::unused_result_ok
 )]
 
+use crate::core::task::ExecutionMode;
 use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::worker::worker_state::{
-    ChildMode, ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
+    stored_child_mode, ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
 };
 
 /// The most workers one read lists. A fleet of this size is beyond what a
@@ -45,7 +46,7 @@ pub enum WorkerStateOfRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildProcessFacts {
     pub pid: i32,
-    pub mode: ChildMode,
+    pub mode: ExecutionMode,
     pub state: ChildState,
     pub occupants: i16,
     pub stuck_occupants: i16,
@@ -316,7 +317,7 @@ fn decode_children(row: &Row, worker_id: i32) -> Result<Vec<ChildProcessFacts>, 
     for index in 0..pids.len() {
         children.push(ChildProcessFacts {
             pid: pids[index],
-            mode: ChildMode::from_i16(modes[index]).map_err(stored)?,
+            mode: stored_child_mode(modes[index]).map_err(stored)?,
             state: ChildState::from_i16(states[index]).map_err(stored)?,
             occupants: occupants[index],
             stuck_occupants: stuck[index],

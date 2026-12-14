@@ -81,7 +81,7 @@ fn unreachable_writer(state: &LivenessState) -> (OutcomeWriter, HeldEnds) {
 fn claimed_now() -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::new_v4(),
-        ..task(ExecutionClass::Isolated, "{}")
+        ..task(ExecutionMode::Isolated, "{}")
     }
 }
 

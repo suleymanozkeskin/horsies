@@ -234,7 +234,7 @@ fn count_of(bytes: u64) -> isize {
 ///   [`AFTER_COMMIT_BOUND_BYTES`] above the reading before the end.
 #[tokio::test(start_paused = true)]
 async fn a_held_result_keeps_one_copy_from_its_read_to_its_commit() {
-    let measured = task(1, ExecutionClass::Isolated);
+    let measured = task(1, ExecutionMode::Isolated);
     let readings = Arc::new(SendReadings::with_room());
     let (batcher, ends) = path_on(ScriptedSends {
         measured: measured.task_id,
@@ -242,7 +242,7 @@ async fn a_held_result_keeps_one_copy_from_its_read_to_its_commit() {
     });
     // One small end first: the one-time allocations of the path (the
     // batcher's queue and its flusher) come before the readings.
-    let warm_up = task(2, ExecutionClass::Isolated);
+    let warm_up = task(2, ExecutionMode::Isolated);
     let warm_item = read_item(&warm_up, reported(ok_envelope(3)));
     assert!(matches!(
         write_held_end(&batcher, &ends, warm_item).await,

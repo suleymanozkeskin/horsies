@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::serve::{offer_killed_span, offer_lost_span};
 use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::worker::executor::handler_child::{span_link, WorkerEndedSpans};
 use crate::worker::executor::protocol::{BoundedText, ProcessId};
 use crate::worker::executor::slots::outcome::ReadEnd;
@@ -20,7 +20,7 @@ use crate::worker::executor::slots::{ChildPlacement, ExitDecision, Placed, Retry
 fn placed() -> ChildPlacement {
     ChildPlacement::Placed(Placed {
         child_pid: ProcessId::new(4242).unwrap(),
-        child_execution: Execution::Isolated,
+        child_execution: ExecutionMode::Isolated,
         at: Instant::now(),
         wall: Utc::now(),
     })
@@ -53,7 +53,7 @@ fn to_handler_child() -> (
 #[test]
 fn a_task_killed_at_its_deadline_gets_a_span_frame_with_the_code_of_its_attempt_row() {
     let (spans, queue) = to_handler_child();
-    let task = claimed_task_for_tests(11, Execution::Isolated);
+    let task = claimed_task_for_tests(11, ExecutionMode::Isolated);
 
     offer_killed_span(&spans, &task, &placed(), &timed_out());
 
@@ -62,13 +62,13 @@ fn a_task_killed_at_its_deadline_gets_a_span_frame_with_the_code_of_its_attempt_
     assert_eq!(frames[0].task_id, task.task_id);
     assert_eq!(frames[0].error_code, BuiltInCode::TaskTimeout);
     assert_eq!(frames[0].seat_end, SeatEndCode::TimeLimitAloneInOwnCode);
-    assert_eq!(frames[0].child_execution, Execution::Isolated);
+    assert_eq!(frames[0].child_execution, ExecutionMode::Isolated);
     assert_eq!(frames[0].worker_id.as_str(), "worker-3");
 }
 
 #[test]
 fn a_worker_with_no_handler_child_offers_no_span_frame() {
-    let task = claimed_task_for_tests(11, Execution::Isolated);
+    let task = claimed_task_for_tests(11, ExecutionMode::Isolated);
     let (_spans, queue) = to_handler_child();
 
     offer_killed_span(&WorkerEndedSpans::NoSpans, &task, &placed(), &timed_out());
@@ -79,7 +79,7 @@ fn a_worker_with_no_handler_child_offers_no_span_frame() {
 #[test]
 fn an_attempt_that_no_child_took_or_that_did_not_fail_offers_no_span_frame() {
     let (spans, queue) = to_handler_child();
-    let task = claimed_task_for_tests(11, Execution::Isolated);
+    let task = claimed_task_for_tests(11, ExecutionMode::Isolated);
 
     offer_killed_span(&spans, &task, &ChildPlacement::NotPlaced, &timed_out());
     offer_killed_span(&spans, &task, &placed(), &ReadEnd::EndUnknown);
@@ -97,7 +97,7 @@ fn lost_with_its_child() -> ExitDecision {
 #[test]
 fn an_attempt_lost_with_its_child_gets_a_span_frame_with_the_end_that_the_coordinator_decided() {
     let (spans, queue) = to_handler_child();
-    let task = claimed_task_for_tests(12, Execution::Isolated);
+    let task = claimed_task_for_tests(12, ExecutionMode::Isolated);
 
     offer_lost_span(&spans, &task, &placed(), lost_with_its_child());
 
@@ -109,13 +109,13 @@ fn an_attempt_lost_with_its_child_gets_a_span_frame_with_the_end_that_the_coordi
         frames[0].error_code,
         BuiltInCode::AttemptLostWhenReusedChildProcessDied
     );
-    assert_eq!(frames[0].child_execution, Execution::Isolated);
+    assert_eq!(frames[0].child_execution, ExecutionMode::Isolated);
 }
 
 #[test]
 fn an_attempt_lost_with_its_child_offers_no_span_frame_without_a_handler_child_or_a_placement() {
     let (spans, queue) = to_handler_child();
-    let task = claimed_task_for_tests(12, Execution::Isolated);
+    let task = claimed_task_for_tests(12, ExecutionMode::Isolated);
 
     offer_lost_span(
         &WorkerEndedSpans::NoSpans,

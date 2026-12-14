@@ -11,7 +11,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use super::board::{ChildBaseline, PoolBoard, PoolFailure, StartEnd};
-use super::dispatch::ExecutionClass;
+use super::dispatch::ExecutionMode;
 use super::pool::MemoryLimit;
 use crate::worker::executor::placement::{
     place_worker_threads, CpuPlacement, WorkerNotPlaced, WorkerThreads,
@@ -32,21 +32,21 @@ pub struct BaselineLimits {
 }
 
 impl BaselineLimits {
-    fn of(&self, class: ExecutionClass) -> MemoryLimit {
+    fn of(&self, class: ExecutionMode) -> MemoryLimit {
         match class {
-            ExecutionClass::Isolated => self.isolated,
-            ExecutionClass::SharedAsync => self.shared_async,
-            ExecutionClass::SharedThread => self.shared_thread,
+            ExecutionMode::Isolated => self.isolated,
+            ExecutionMode::SharedAsync => self.shared_async,
+            ExecutionMode::SharedThread => self.shared_thread,
         }
     }
 }
 
 /// The name of the memory limit of a kind, as the messages give it.
-fn limit_name(class: ExecutionClass) -> &'static str {
+fn limit_name(class: ExecutionMode) -> &'static str {
     match class {
-        ExecutionClass::Isolated => "max_memory_per_child_mb",
-        ExecutionClass::SharedAsync => "the shared async memory limit",
-        ExecutionClass::SharedThread => "the shared thread memory limit",
+        ExecutionMode::Isolated => "max_memory_per_child_mb",
+        ExecutionMode::SharedAsync => "the shared async memory limit",
+        ExecutionMode::SharedThread => "the shared thread memory limit",
     }
 }
 
@@ -55,7 +55,7 @@ fn limit_name(class: ExecutionClass) -> &'static str {
 /// follow every task.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BaselineOverLimit {
-    pub class: ExecutionClass,
+    pub class: ExecutionMode,
     /// The largest baseline of the kind, in MiB.
     pub baseline_mb: f64,
     pub limit_mb: NonZeroU64,
@@ -84,7 +84,7 @@ pub fn check_memory_baselines(
     baselines: &[ChildBaseline],
     limits: &BaselineLimits,
 ) -> Result<(), BaselineOverLimit> {
-    for class in ExecutionClass::ALL {
+    for class in ExecutionMode::ALL {
         check_kind(class, baselines, limits.of(class))?;
     }
     Ok(())
@@ -93,7 +93,7 @@ pub fn check_memory_baselines(
 /// Check the baselines of `class` against `limit` (Python
 /// `_check_baseline_against`).
 fn check_kind(
-    class: ExecutionClass,
+    class: ExecutionMode,
     baselines: &[ChildBaseline],
     limit: MemoryLimit,
 ) -> Result<(), BaselineOverLimit> {

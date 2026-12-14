@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::ops::worker_facts as ops;
 use crate::broker::BrokerError;
+use crate::core::task::ExecutionMode;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::worker::worker_state as stored;
 
@@ -82,25 +83,6 @@ impl From<stored::ChildState> for ChildState {
     }
 }
 
-/// How the seats of a child process run attempts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum ChildMode {
-    Isolated,
-    SharedAsync,
-    SharedThread,
-}
-
-impl From<stored::ChildMode> for ChildMode {
-    fn from(mode: stored::ChildMode) -> Self {
-        match mode {
-            stored::ChildMode::Isolated => Self::Isolated,
-            stored::ChildMode::SharedAsync => Self::SharedAsync,
-            stored::ChildMode::SharedThread => Self::SharedThread,
-        }
-    }
-}
-
 /// The state of the worker's metrics endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -125,7 +107,7 @@ impl From<stored::TelemetryState> for TelemetryState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ChildFacts {
     pub pid: i32,
-    pub mode: ChildMode,
+    pub mode: ExecutionMode,
     pub state: ChildState,
     pub occupants: i16,
     pub stuck: i16,
@@ -216,7 +198,7 @@ fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
             .iter()
             .map(|child| ChildFacts {
                 pid: child.pid,
-                mode: child.mode.into(),
+                mode: child.mode,
                 state: child.state.into(),
                 occupants: child.occupants,
                 stuck: child.stuck_occupants,
@@ -372,7 +354,7 @@ mod tests {
             tasks_without_body_count: 9,
             child_processes: vec![ops::ChildProcessFacts {
                 pid: 77,
-                mode: stored::ChildMode::SharedAsync,
+                mode: ExecutionMode::SharedAsync,
                 state: stored::ChildState::Draining,
                 occupants: 2,
                 stuck_occupants: 1,

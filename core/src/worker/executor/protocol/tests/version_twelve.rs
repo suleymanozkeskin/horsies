@@ -9,7 +9,7 @@ use super::version_three::{carrier_trace, handler_init};
 use super::*;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::config::bounded::BoundedU32;
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::events::RunTrace;
 use crate::feed::packed::{decode_group, encode_event, FeedEventKind, PackedEvent};
 use crate::worker::executor::protocol::{
@@ -128,7 +128,7 @@ fn span_frame() -> WorkerEndedSpanFrame {
         queue_name: BoundedText::new("default".to_owned()).unwrap(),
         attempt: BoundedU32::try_from(2).unwrap(),
         worker_id: BoundedText::new("worker-7".to_owned()).unwrap(),
-        child_execution: Execution::Isolated,
+        child_execution: ExecutionMode::Isolated,
         seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
         error_code: BuiltInCode::TaskTimeout,
         started_at: chrono::DateTime::from_timestamp_nanos(1_700_000_000_000_123_456),

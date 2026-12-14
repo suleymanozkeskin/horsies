@@ -28,7 +28,9 @@ use crate::catalog::InvalidCallCode;
 use crate::core::defaults::PAGE_MAXIMUM;
 use crate::operations::reads::PageAsked;
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Int, Span, Text};
+use crate::operations::wire::scalars::{
+    DurationAboveBound, Int, IntegerOutsideRange, Span, Text, TextAboveBound,
+};
 use crate::operations::wire::shape::{
     Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
@@ -48,10 +50,49 @@ use super::codes::{StoredInteger, StoredSmallint};
 pub const WAIT_MICROS_MAXIMUM: i64 = JSON_INTEGER_MAXIMUM;
 
 /// The bound of a wait: above zero, at most [`WAIT_MICROS_MAXIMUM`]
-/// microseconds. Zero is refused here, with `DurationOutOfRange`, so the
-/// connect of a wait never runs with a bound of zero.
+/// microseconds. Zero is refused, with `DurationOutOfRange`, so the connect
+/// of a wait never runs with a bound of zero. Only [`MaxWait::new`] and the
+/// reader of the wire make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MaxWait(pub Duration);
+pub struct MaxWait(pub(crate) Duration);
+
+/// Why a length of time is not the bound of a wait. The reader of the wire
+/// refuses it with `DURATION_OUT_OF_RANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MaxWaitRefused {
+    /// The bound is zero.
+    #[error("max_wait must be above 0")]
+    NotAboveZero,
+    /// The bound is above [`WAIT_MICROS_MAXIMUM`] microseconds.
+    #[error(transparent)]
+    AboveBound(DurationAboveBound),
+}
+
+impl MaxWaitRefused {
+    /// The `InvalidCall` code of the refusal.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        InvalidCallCode::DurationOutOfRange
+    }
+}
+
+impl MaxWait {
+    /// The bound `wait`.
+    ///
+    /// Errors: [`MaxWaitRefused`] for zero and for a bound above
+    /// [`WAIT_MICROS_MAXIMUM`] microseconds.
+    pub fn new(wait: Duration) -> Result<Self, MaxWaitRefused> {
+        let span = Span::<WAIT_MICROS_MAXIMUM>::new(wait).map_err(MaxWaitRefused::AboveBound)?;
+        match span.get().is_zero() {
+            true => Err(MaxWaitRefused::NotAboveZero),
+            false => Ok(Self(wait)),
+        }
+    }
+
+    /// The bound.
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+}
 
 impl WireShape for MaxWait {
     const SHAPE: WireType = WireType::Micros {
@@ -62,20 +103,9 @@ impl WireShape for MaxWait {
 
 impl ReadWire for MaxWait {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let Span(length) = Span::<WAIT_MICROS_MAXIMUM>::read(from)?;
-        match length.is_zero() {
-            true => Err(from.refuse(
-                InvalidCallCode::DurationOutOfRange,
-                "max_wait must be above 0",
-            )),
-            false => Ok(Self(length)),
-        }
-    }
-}
-
-impl From<Duration> for MaxWait {
-    fn from(wait: Duration) -> Self {
-        Self(wait)
+        let length = Span::<WAIT_MICROS_MAXIMUM>::read(from)?;
+        Self::new(length.get())
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 
@@ -96,10 +126,24 @@ impl From<MaxWait> for Duration {
 type OutputPositionNumber = Int<0, { i32::MAX as i64 }>;
 
 /// The chunk after which an output wait reads (0: from the first chunk). A
-/// negative position, or one past the stored chunk numbers, is refused with
-/// `CountOutOfRange`.
+/// negative position is refused with `CountOutOfRange`. Only
+/// [`OutputPosition::new`] and the reader of the wire make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutputPosition(pub i32);
+pub struct OutputPosition(pub(crate) i32);
+
+impl OutputPosition {
+    /// The position `after`.
+    ///
+    /// Errors: [`IntegerOutsideRange`] for a negative position.
+    pub fn new(after: i32) -> Result<Self, IntegerOutsideRange> {
+        OutputPositionNumber::new(i64::from(after)).map(|_| Self(after))
+    }
+
+    /// The chunk number.
+    pub const fn get(self) -> i32 {
+        self.0
+    }
+}
 
 impl WireShape for OutputPosition {
     const SHAPE: WireType = <OutputPositionNumber as WireShape>::SHAPE;
@@ -107,8 +151,8 @@ impl WireShape for OutputPosition {
 
 impl ReadWire for OutputPosition {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let Int(number) = OutputPositionNumber::read(from)?;
-        i32::try_from(number)
+        let number = OutputPositionNumber::read(from)?;
+        i32::try_from(number.get())
             .map(Self)
             .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
     }
@@ -123,12 +167,6 @@ impl WriteWire for OutputPosition {
 impl From<OutputPosition> for i32 {
     fn from(position: OutputPosition) -> Self {
         position.0
-    }
-}
-
-impl From<i32> for OutputPosition {
-    fn from(position: i32) -> Self {
-        Self(position)
     }
 }
 
@@ -236,9 +274,25 @@ impl WriteWire for PageCursorWire {
 }
 
 /// The number of items of a page: 1 to `PAGE_MAXIMUM`. Another number is
-/// refused with `CountOutOfRange`.
+/// refused with `CountOutOfRange`. Only [`PageSize::new`] and the reader of
+/// the wire make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PageSize(pub usize);
+pub struct PageSize(pub(crate) usize);
+
+impl PageSize {
+    /// The page size `size`.
+    ///
+    /// Errors: [`IntegerOutsideRange`] for a size outside 1 to
+    /// `PAGE_MAXIMUM`.
+    pub fn new(size: usize) -> Result<Self, IntegerOutsideRange> {
+        PageSizeNumber::new(i64::try_from(size).unwrap_or(i64::MAX)).map(|_| Self(size))
+    }
+
+    /// The number of items.
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
 
 /// The range of a page size on the wire.
 type PageSizeNumber = Int<1, { PAGE_MAXIMUM as i64 }>;
@@ -249,8 +303,8 @@ impl WireShape for PageSize {
 
 impl ReadWire for PageSize {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let Int(size) = PageSizeNumber::read(from)?;
-        usize::try_from(size)
+        let size = PageSizeNumber::read(from)?;
+        usize::try_from(size.get())
             .map(Self)
             .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
     }
@@ -272,7 +326,7 @@ wire_request!(PageArguments {
 impl From<PageArguments> for PageAsked {
     fn from(page: PageArguments) -> Self {
         PageAsked {
-            size: page.size.0,
+            size: page.size,
             after: page.after.map(|cursor| cursor.0),
         }
     }
@@ -290,7 +344,7 @@ impl WriteWire for PageSize {
 impl From<PageAsked> for PageArguments {
     fn from(page: PageAsked) -> Self {
         PageArguments {
-            size: PageSize(page.size),
+            size: page.size,
             after: page.after.map(PageCursorWire),
         }
     }
@@ -304,10 +358,32 @@ const STEP_NUMBER: &str = "number";
 /// A graph node id on the wire.
 type NodeIdText = Text<GRAPH_NODE_ID_MAX_BYTES>;
 
-/// The step that a read names: a graph node id, or the step number that the
-/// run stores (`StepSelector`).
+/// The step that a read names: a graph node id of at most
+/// `GRAPH_NODE_ID_MAX_BYTES` bytes, or the step number that the run stores
+/// (`StepSelector`). Only [`StepAddress::node`], [`StepAddress::number`] and
+/// the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepAddress(pub StepSelector);
+pub struct StepAddress(pub(crate) StepSelector);
+
+impl StepAddress {
+    /// The step of the graph node `node`.
+    ///
+    /// Errors: [`TextAboveBound`] for a node id above
+    /// `GRAPH_NODE_ID_MAX_BYTES` bytes.
+    pub fn node(node: String) -> Result<Self, TextAboveBound> {
+        NodeIdText::new(node).map(|node| Self(StepSelector::ByNodeId(node.into())))
+    }
+
+    /// The step of the stored step number `number`.
+    pub const fn number(number: i32) -> Self {
+        Self(StepSelector::BySeq(number))
+    }
+
+    /// The step, as the reads of the core select it.
+    pub fn selector(&self) -> &StepSelector {
+        &self.0
+    }
+}
 
 impl WireShape for StepAddress {
     const SHAPE: WireType = WireType::Tagged {
@@ -339,13 +415,13 @@ impl ReadWire for StepAddress {
         match kind.text()? {
             STEP_NODE => {
                 from.only_members(&["kind", STEP_NODE])?;
-                let Text(node) = read_member::<NodeIdText>(from, STEP_NODE, CallField::Step)?;
-                Ok(Self(StepSelector::ByNodeId(node)))
+                let node = read_member::<NodeIdText>(from, STEP_NODE, CallField::Step)?;
+                Ok(Self(StepSelector::ByNodeId(node.into())))
             }
             STEP_NUMBER => {
                 from.only_members(&["kind", STEP_NUMBER])?;
-                let Int(number) = read_member::<StoredInteger>(from, STEP_NUMBER, CallField::Step)?;
-                i32::try_from(number)
+                let number = read_member::<StoredInteger>(from, STEP_NUMBER, CallField::Step)?;
+                i32::try_from(number.get())
                     .map(|number| Self(StepSelector::BySeq(number)))
                     .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
             }
@@ -374,12 +450,6 @@ impl WriteWire for StepAddress {
     }
 }
 
-impl From<StepSelector> for StepAddress {
-    fn from(selector: StepSelector) -> Self {
-        Self(selector)
-    }
-}
-
 impl From<StepAddress> for StepSelector {
     fn from(address: StepAddress) -> Self {
         address.0
@@ -392,9 +462,34 @@ const DEFINITION_TASK: &str = "task";
 const DEFINITION_WORKFLOW: &str = "workflow";
 
 /// The definition that a step read expects of its step: a task (or a
-/// database step task) or a workflow, by name.
+/// database step task) or a workflow, by name. Only
+/// [`StepDefinition::task`], [`StepDefinition::workflow`] and the reader of
+/// the wire make one, so it never names a definition of another kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepDefinition(pub NamedTarget);
+pub struct StepDefinition(pub(crate) NamedTarget);
+
+impl StepDefinition {
+    /// A step of the task (or database step task) `name`.
+    pub fn task(name: RegisteredName) -> Self {
+        Self(NamedTarget {
+            kind: NameKind::Task,
+            name,
+        })
+    }
+
+    /// A step of the workflow `name`.
+    pub fn workflow(name: RegisteredName) -> Self {
+        Self(NamedTarget {
+            kind: NameKind::Workflow,
+            name,
+        })
+    }
+
+    /// The definition, as a named target.
+    pub fn target(&self) -> &NamedTarget {
+        &self.0
+    }
+}
 
 impl WireShape for StepDefinition {
     const SHAPE: WireType = WireType::Record(&[
@@ -439,12 +534,6 @@ impl WriteWire for StepDefinition {
     }
 }
 
-impl From<NamedTarget> for StepDefinition {
-    fn from(target: NamedTarget) -> Self {
-        Self(target)
-    }
-}
-
 impl From<StepDefinition> for NamedTarget {
     fn from(definition: StepDefinition) -> Self {
         definition.0
@@ -461,8 +550,8 @@ impl WireShape for RetentionClassNumber {
 
 impl ReadWire for RetentionClassNumber {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let Int(class) = StoredSmallint::read(from)?;
-        i16::try_from(class)
+        let class = StoredSmallint::read(from)?;
+        i16::try_from(class.get())
             .map(Self)
             .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
     }

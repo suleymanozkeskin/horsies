@@ -75,7 +75,7 @@ fn one_per_child() -> TaskLimit {
 /// Python `TestChildFaults::test_zero_length_header_kills_the_child`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_header_of_zero_length_kills_the_child() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         r#"{}{}printf '{}' >&"$0"; exec sleep 60"#,
         boot(&isolated_init()),
@@ -96,7 +96,7 @@ async fn a_header_of_zero_length_kills_the_child() {
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
         task_name: "x".repeat(2 << 20),
-        ..task(number, ExecutionClass::Isolated)
+        ..task(number, ExecutionMode::Isolated)
     }
 }
 
@@ -107,7 +107,7 @@ fn unsendable(number: u128) -> ClaimedTask {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_frame_that_cannot_be_sent_costs_only_its_task() {
     let dir = TestDir::new();
-    let next = task(2, ExecutionClass::Isolated);
+    let next = task(2, ExecutionMode::Isolated);
     let script = format!(
         "{}{}{}",
         ticket(&dir),
@@ -141,7 +141,7 @@ async fn a_frame_that_cannot_be_sent_costs_only_its_task() {
 /// failure names the slot and the last defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn three_send_defects_in_a_row_fail_the_pool() {
-    let finished = task(100, ExecutionClass::Isolated);
+    let finished = task(100, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -203,8 +203,8 @@ async fn three_send_defects_in_a_row_fail_the_pool() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_kills_of_a_replacement_do_not_stop_the_pool() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let init = isolated_init();
     let kills = CHILD_BOOT_ATTEMPTS + 2;
     let killed_boots: Vec<String> = (3..3 + kills).map(|n| n.to_string()).collect();
@@ -241,7 +241,7 @@ async fn outside_kills_of_a_replacement_do_not_stop_the_pool() {
         || {
             tickets(&dir) == all_boots
                 && board
-                    .phases_of(ExecutionClass::Isolated)
+                    .phases_of(ExecutionMode::Isolated)
                     .iter()
                     .all(|phase| matches!(phase, SlotPhase::Serving { .. }))
         },
@@ -264,7 +264,7 @@ async fn outside_kills_of_a_replacement_do_not_stop_the_pool() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outside_kill_counts_when_no_other_child_serves() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}case $n in 1) {}{};; *) {}kill -9 $$;; esac",
         ticket(&dir),
@@ -306,7 +306,7 @@ async fn an_outside_kill_during_the_first_start_counts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replacement_that_cannot_boot_counts_while_another_child_serves() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!(
         "{}case $n in 1|2) {}{};; *) {}exit 1;; esac",
         ticket(&dir),
@@ -403,8 +403,8 @@ fn a_replaced_child_does_not_count_as_another_slot_in_the_first_generation() {
 /// ends with its result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_stop_releases_waiting_tasks_at_once() {
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -440,9 +440,9 @@ async fn the_stop_releases_waiting_tasks_at_once() {
 /// Python `TestStop::test_queue_past_its_limit_refuses_the_task`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queue_at_its_pending_limit_refuses_the_next_task() {
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
-    let third = task(3, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
+    let third = task(3, ExecutionMode::Isolated);
     let script = format!(
         "{}{}",
         boot(&isolated_init()),
@@ -499,7 +499,7 @@ async fn a_task_after_the_stop_began_is_not_dispatched() {
 
     board.begin_stop();
     let refused = pool.submit(
-        &task(1, ExecutionClass::Isolated),
+        &task(1, ExecutionMode::Isolated),
         input(),
         IsolatedWork::Run,
         IsolatedDeadline::NoDeadline,
@@ -547,8 +547,8 @@ async fn the_stop_leaves_no_child_running() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_replacement_fails_the_pool_and_releases_waiting_tasks() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let program = dir.path().join("sh");
     std::os::unix::fs::symlink(crate::test_support::SCRIPT_SHELL, &program).unwrap();
     let script = format!(
@@ -584,7 +584,7 @@ async fn a_failed_replacement_fails_the_pool_and_releases_waiting_tasks() {
     );
     assert!(matches!(
         pool.submit(
-            &task(3, ExecutionClass::Isolated),
+            &task(3, ExecutionMode::Isolated),
             input(),
             IsolatedWork::Run,
             IsolatedDeadline::NoDeadline,
@@ -627,7 +627,7 @@ async fn every_task_gets_its_predicted_end_in_a_mixed_run() {
         Fate::Result,
     ];
     let tasks: Vec<ClaimedTask> = (1..=12)
-        .map(|number| task(number, ExecutionClass::Isolated))
+        .map(|number| task(number, ExecutionMode::Isolated))
         .collect();
     let actions: Vec<(&ClaimedTask, String)> = tasks
         .iter()

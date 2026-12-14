@@ -26,7 +26,7 @@
 
 use std::time::Duration;
 
-use super::dispatch::ExecutionClass;
+use super::dispatch::ExecutionMode;
 use crate::worker::executor::protocol::{
     CancelGraceMs, IsolatedWork, RefusalReason, SharedWork, StoredOptionsRefusal, TaskTimeoutMs,
 };
@@ -54,7 +54,7 @@ impl ChildrenOfClass {
 /// The budget that claims rows of a class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimRoute {
-    ServedBy(ExecutionClass),
+    ServedBy(ExecutionMode),
     NotServed,
 }
 
@@ -78,44 +78,44 @@ impl ClaimPlan {
         }
     }
 
-    fn children_of(self, class: ExecutionClass) -> ChildrenOfClass {
+    fn children_of(self, class: ExecutionMode) -> ChildrenOfClass {
         match class {
-            ExecutionClass::Isolated => self.isolated,
-            ExecutionClass::SharedAsync => self.shared_async,
-            ExecutionClass::SharedThread => self.shared_thread,
+            ExecutionMode::Isolated => self.isolated,
+            ExecutionMode::SharedAsync => self.shared_async,
+            ExecutionMode::SharedThread => self.shared_thread,
         }
     }
 
     /// The budget that claims rows of `class`.
-    pub fn route(self, class: ExecutionClass) -> ClaimRoute {
+    pub fn route(self, class: ExecutionMode) -> ClaimRoute {
         match (self.children_of(class), class, self.isolated) {
             (ChildrenOfClass::Runs, _, _) => ClaimRoute::ServedBy(class),
-            (ChildrenOfClass::None, ExecutionClass::Isolated, _) => ClaimRoute::NotServed,
+            (ChildrenOfClass::None, ExecutionMode::Isolated, _) => ClaimRoute::NotServed,
             (
                 ChildrenOfClass::None,
-                ExecutionClass::SharedAsync | ExecutionClass::SharedThread,
+                ExecutionMode::SharedAsync | ExecutionMode::SharedThread,
                 ChildrenOfClass::Runs,
-            ) => ClaimRoute::ServedBy(ExecutionClass::Isolated),
+            ) => ClaimRoute::ServedBy(ExecutionMode::Isolated),
             (
                 ChildrenOfClass::None,
-                ExecutionClass::SharedAsync | ExecutionClass::SharedThread,
+                ExecutionMode::SharedAsync | ExecutionMode::SharedThread,
                 ChildrenOfClass::None,
             ) => ClaimRoute::NotServed,
         }
     }
 
-    /// The budget classes, in the order of [`ExecutionClass::ALL`].
-    pub fn budgets(self) -> Vec<ExecutionClass> {
-        ExecutionClass::ALL
+    /// The budget classes, in the order of [`ExecutionMode::ALL`].
+    pub fn budgets(self) -> Vec<ExecutionMode> {
+        ExecutionMode::ALL
             .into_iter()
             .filter(|class| self.children_of(*class) == ChildrenOfClass::Runs)
             .collect()
     }
 
     /// The classes whose rows the worker claims into some budget, in the
-    /// order of [`ExecutionClass::ALL`]: the classes of its capability.
-    pub fn served_classes(self) -> Vec<ExecutionClass> {
-        ExecutionClass::ALL
+    /// order of [`ExecutionMode::ALL`]: the classes of its capability.
+    pub fn served_classes(self) -> Vec<ExecutionMode> {
+        ExecutionMode::ALL
             .into_iter()
             .filter(|class| match self.route(*class) {
                 ClaimRoute::ServedBy(_) => true,
@@ -125,8 +125,8 @@ impl ClaimPlan {
     }
 
     /// The classes whose rows the budget of `budget` claims.
-    pub fn served_by(self, budget: ExecutionClass) -> Vec<ExecutionClass> {
-        ExecutionClass::ALL
+    pub fn served_by(self, budget: ExecutionMode) -> Vec<ExecutionMode> {
+        ExecutionMode::ALL
             .into_iter()
             .filter(|class| self.route(*class) == ClaimRoute::ServedBy(budget))
             .collect()
@@ -138,7 +138,7 @@ impl ClaimPlan {
 /// `describe_claim_plan`): `ISOLATED -> ISOLATED budget, SHARED_ASYNC -> not
 /// served, ...`. Pure.
 pub fn describe_claim_plan(plan: ClaimPlan) -> String {
-    ExecutionClass::ALL
+    ExecutionMode::ALL
         .into_iter()
         .map(|class| match plan.route(class) {
             ClaimRoute::ServedBy(budget) => format!("{class} -> {budget} budget"),
@@ -153,10 +153,10 @@ pub fn describe_claim_plan(plan: ClaimPlan) -> String {
 /// none when it serves every class (Python `_log_claim_plan`). A worker is
 /// not refused for them. Pure.
 pub fn unserved_classes_line(plan: ClaimPlan) -> Option<String> {
-    let unserved: Vec<&'static str> = ExecutionClass::ALL
+    let unserved: Vec<&'static str> = ExecutionMode::ALL
         .into_iter()
         .filter(|class| plan.route(*class) == ClaimRoute::NotServed)
-        .map(ExecutionClass::as_str)
+        .map(ExecutionMode::as_str)
         .collect();
     match unserved.is_empty() {
         true => None,
@@ -236,18 +236,18 @@ pub enum DispatchRoute {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a {class} row was claimed by a worker that does not serve that class")]
 pub struct UnservedClass {
-    pub class: ExecutionClass,
+    pub class: ExecutionMode,
 }
 
 /// The route of a claimed row of class `class`.
 pub fn dispatch_route(
-    class: ExecutionClass,
+    class: ExecutionMode,
     plan: ClaimPlan,
     options: &StoredOptions,
 ) -> Result<DispatchRoute, UnservedClass> {
     match plan.route(class) {
         ClaimRoute::NotServed => Err(UnservedClass { class }),
-        ClaimRoute::ServedBy(ExecutionClass::SharedAsync) => Ok(DispatchRoute::SharedAsync(
+        ClaimRoute::ServedBy(ExecutionMode::SharedAsync) => Ok(DispatchRoute::SharedAsync(
             match shared_async_work(options) {
                 Ok((timeout_ms, cancel_grace_ms)) => SharedWork::AsyncTask {
                     timeout_ms,
@@ -256,13 +256,13 @@ pub fn dispatch_route(
                 Err(refusal) => SharedWork::Refusal(refusal),
             },
         )),
-        ClaimRoute::ServedBy(ExecutionClass::SharedThread) => Ok(DispatchRoute::SharedThread(
+        ClaimRoute::ServedBy(ExecutionMode::SharedThread) => Ok(DispatchRoute::SharedThread(
             match shared_thread_work(options) {
                 Ok(timeout_ms) => SharedWork::ThreadTask { timeout_ms },
                 Err(refusal) => SharedWork::Refusal(refusal),
             },
         )),
-        ClaimRoute::ServedBy(ExecutionClass::Isolated) => Ok(isolated_route(class, options)),
+        ClaimRoute::ServedBy(ExecutionMode::Isolated) => Ok(isolated_route(class, options)),
     }
 }
 
@@ -381,16 +381,16 @@ fn isolated_bounds(
 
 /// The route of a row on the `ISOLATED` budget. A shared row gets the
 /// timeout or the refusal of its seat work.
-fn isolated_route(class: ExecutionClass, options: &StoredOptions) -> DispatchRoute {
+fn isolated_route(class: ExecutionMode, options: &StoredOptions) -> DispatchRoute {
     let bounds = match class {
-        ExecutionClass::Isolated => isolated_bounds(options),
-        ExecutionClass::SharedAsync => shared_async_work(options).map(|(timeout, grace)| {
+        ExecutionMode::Isolated => isolated_bounds(options),
+        ExecutionMode::SharedAsync => shared_async_work(options).map(|(timeout, grace)| {
             (
                 IsolatedDeadline::After(timeout),
                 IsolatedCancelStop::KillAfterGrace(grace),
             )
         }),
-        ExecutionClass::SharedThread => shared_thread_work(options).map(|timeout| {
+        ExecutionMode::SharedThread => shared_thread_work(options).map(|timeout| {
             (
                 IsolatedDeadline::After(timeout),
                 IsolatedCancelStop::CooperativeOnly,

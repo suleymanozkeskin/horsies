@@ -17,14 +17,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use super::claimed::{execution_of, QueueNames};
+use super::claimed::QueueNames;
 use super::{AppDefinitions, WakeUpPolicyRefused};
 use crate::broker::claims::WakeUpClaimRouteInput;
 use crate::broker::registries::{ExecutionMode, RegisteredIds};
 use crate::core::config::recovery::RecoveryConfig;
 use crate::worker::claim_pass::RegisteredWorkflowVersions;
 use crate::worker::executor::slots::route::ClaimPlan;
-use crate::worker::executor::slots::ExecutionClass;
 use crate::workflow_engine::wake_up::{WakeUpPolicy, DEFAULT_WAKE_UP_CANCEL_GRACE_MS};
 
 /// The wake-up policy of a worker of `definitions` with the recovery
@@ -110,9 +109,7 @@ pub(super) fn wake_up_claim_setup_of(
             .queue_names
             .get(queue_id)
             .and_then(|name| inputs.priorities.get(name));
-        if let (true, Some(&queue_priority)) =
-            (served_classes.contains(&execution_of(mode)), priority)
-        {
+        if let (true, Some(&queue_priority)) = (served_classes.contains(&mode), priority) {
             setup.routes.push(WakeUpClaimRouteInput {
                 route_id,
                 workflow_version_id: version_id,
@@ -139,17 +136,4 @@ fn served_versions(
                 .map(|&version_id| (version_id, version.execution_mode))
         },
     ))
-}
-
-/// The execution modes whose routes the budget `budget` of `plan` claims,
-/// in the order of [`ExecutionClass::ALL`]. Pure.
-pub(super) fn modes_of_budget(plan: ClaimPlan, budget: ExecutionClass) -> Vec<ExecutionMode> {
-    plan.served_by(budget)
-        .into_iter()
-        .map(|class| match class {
-            ExecutionClass::Isolated => ExecutionMode::Isolated,
-            ExecutionClass::SharedAsync => ExecutionMode::SharedAsync,
-            ExecutionClass::SharedThread => ExecutionMode::SharedThread,
-        })
-        .collect()
 }

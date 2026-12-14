@@ -51,7 +51,7 @@ fn short_work() -> SharedWork {
 }
 
 fn shared_task(number: u128) -> ClaimedTask {
-    task(number, ExecutionClass::SharedAsync)
+    task(number, ExecutionMode::SharedAsync)
 }
 
 /// A shared async pool of `children` children with `seats` seats each.
@@ -520,7 +520,7 @@ async fn the_rss_of_each_result_frame_is_the_last_reading_of_its_slot() {
     let slot_reading = |rss: RssReading| {
         vec![ChildRss {
             slot: 0,
-            class: ExecutionClass::SharedAsync,
+            class: ExecutionMode::SharedAsync,
             pid: child,
             rss,
         }]

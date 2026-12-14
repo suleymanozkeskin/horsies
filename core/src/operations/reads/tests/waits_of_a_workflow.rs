@@ -25,6 +25,7 @@ use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
 use crate::catalog::{InvalidCallCode, RunEndKind, WorkflowRunState, WorkflowRunStateCode};
 use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
+use crate::operations::wire::families::reads::MaxWait;
 use crate::refusal::{CallField, DefectCause, NameKind, RefusalKind, WorkflowRunId};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::{
@@ -44,7 +45,7 @@ fn wait_for_end(id: WorkflowRunId, max_wait: Duration) -> WaitWorkflowRun {
     WaitWorkflowRun {
         run: id,
         expected: ExpectedDefinition::Any,
-        max_wait,
+        max_wait: MaxWait(max_wait),
     }
 }
 
@@ -52,7 +53,7 @@ fn wait_state(id: WorkflowRunId, max_wait: Duration) -> WaitChange {
     WaitChange {
         run: id,
         expected: ExpectedDefinition::Any,
-        max_wait,
+        max_wait: MaxWait(max_wait),
     }
 }
 
@@ -61,7 +62,7 @@ fn wait_state_after(id: WorkflowRunId, after: ChangeToken, max_wait: Duration) -
         run: id,
         expected: ExpectedDefinition::Any,
         after,
-        max_wait,
+        max_wait: MaxWait(max_wait),
     }
 }
 
@@ -70,7 +71,7 @@ fn wait_status(id: WorkflowRunId, max_wait: Duration) -> WaitWorkflowPublished {
         run: id,
         expected: ExpectedDefinition::Any,
         value: name_of("status"),
-        max_wait,
+        max_wait: MaxWait(max_wait),
     }
 }
 
@@ -84,7 +85,7 @@ fn wait_status_after(
         expected: ExpectedDefinition::Any,
         value: name_of("status"),
         after,
-        max_wait,
+        max_wait: MaxWait(max_wait),
     }
 }
 
@@ -141,7 +142,7 @@ async fn a_wait_for_the_end_times_out_in_the_open_state_and_refuses_zero_and_an_
     let wrong = WaitWorkflowRun {
         run: run_id(id),
         expected: named("wf.main"),
-        max_wait: LONG_WAIT,
+        max_wait: MaxWait(LONG_WAIT),
     };
     assert!(matches!(
         refusal_of(&on, wrong).await,
@@ -462,7 +463,7 @@ async fn a_reply_wait_times_out_while_the_receiver_is_open_and_refuses_a_zero_wa
             &on,
             WaitReply {
                 sent,
-                max_wait: Duration::from_millis(100)
+                max_wait: MaxWait(Duration::from_millis(100))
             }
         )
         .await
@@ -476,7 +477,7 @@ async fn a_reply_wait_times_out_while_the_receiver_is_open_and_refuses_a_zero_wa
             &on,
             WaitReply {
                 sent,
-                max_wait: Duration::ZERO
+                max_wait: MaxWait(Duration::ZERO)
             }
         )
         .await,
@@ -501,7 +502,7 @@ async fn a_reply_wait_wakes_at_the_run_done_notice_of_the_receiver_and_answers_n
         tokio::spawn(async move {
             let wait = WaitReply {
                 sent,
-                max_wait: LONG_WAIT,
+                max_wait: MaxWait(LONG_WAIT),
             };
             let answer = run(&on, wait).await;
             (answer, Instant::now())

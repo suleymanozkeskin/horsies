@@ -22,7 +22,6 @@ use super::{TelemetryOn, WorkerTelemetry};
 use crate::broker::registries::ExecutionMode;
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::SeatEndCode;
-use crate::core::task::Execution;
 use crate::telemetry::labels::{RelayResult, RelaySource, WakeUpUnwrittenCause};
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{WakeUpEnd, WakeUpSettlement};
@@ -44,15 +43,6 @@ pub(crate) enum WakeUpCount {
     /// The end named a seat end code outside the closed set of the
     /// database: a defect of the child, logged, and counted nowhere.
     UnknownSeatEnd { ended_how: i16 },
-}
-
-/// The execution class of the route of a wake-up. Pure.
-const fn execution_of(mode: ExecutionMode) -> Execution {
-    match mode {
-        ExecutionMode::Isolated => Execution::Isolated,
-        ExecutionMode::SharedAsync => Execution::SharedAsync,
-        ExecutionMode::SharedThread => Execution::SharedThread,
-    }
 }
 
 /// The schedule of a refused fire, as far as the worker read it.
@@ -167,7 +157,7 @@ impl TelemetryOn {
             .labels()
             .workflows
             .value_of(&wake_up.workflow_name);
-        let execution = execution_of(wake_up.execution_mode);
+        let execution = wake_up.execution_mode;
         match count {
             WakeUpCount::Ended { seat_end, steps } => {
                 let _counted = self.metrics.wake_ups.add((workflow, seat_end), 1);

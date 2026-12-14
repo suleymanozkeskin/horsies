@@ -30,7 +30,8 @@ use crate::broker::output_chunks::{
 };
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::RunEndKind;
-use crate::client::{ClientCore, SendsAndStarts, WorkerChoice};
+use crate::client::config::CheckedWorker;
+use crate::client::{ClientCore, SendsAndStarts};
 use crate::core::history::reads::detail::DecodedValue;
 
 /// The name of the value that the relay tasks publish.
@@ -271,7 +272,7 @@ fn client_of_the_worker(definitions: &AppDefinitions) -> ClientCore {
     ClientCore::create(checked_with_definitions(
         small_config("postgresql://postgres@127.0.0.1:55433/never_connected"),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
         definitions.clone(),
     ))
 }

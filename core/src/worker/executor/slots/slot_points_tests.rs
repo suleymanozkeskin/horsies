@@ -178,7 +178,7 @@ async fn with_telemetry_off_a_boot_tells_nothing() {
 async fn a_child_at_its_task_limit_is_replaced_once_for_its_task_count() {
     let watched = WatchedTelemetry::new();
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {}{};; *) {};; esac",
@@ -257,7 +257,7 @@ async fn a_child_that_ends_with_the_core_stopped_code_is_replaced_once_as_core_s
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_child_killed_for_a_blocked_loop_is_replaced_once_as_loop_blocked() {
     let watched = WatchedTelemetry::new();
-    let culprit = task(1, ExecutionClass::SharedAsync);
+    let culprit = task(1, ExecutionMode::SharedAsync);
     let init = shared_async_init(1);
     let blocked = send(&[loop_blocked(LoopCulprit::Run(run_ref(&culprit, 1)))]);
     let script = format!("{}{}", boot(&init), act_on_runs(&[(&culprit, blocked)], 1));
@@ -349,7 +349,7 @@ fn on_lost_claim(after_stop: &str) -> String {
 async fn an_isolated_child_killed_for_a_lost_claim_is_replaced_once_as_claim_lost() {
     let watched = WatchedTelemetry::new();
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}case $n in 1) {}{};; *) {};; esac",
@@ -389,7 +389,7 @@ async fn an_isolated_child_killed_for_a_lost_claim_is_replaced_once_as_claim_los
 async fn a_thread_child_closed_for_a_lost_claim_is_replaced_once_as_claim_lost() {
     let watched = WatchedTelemetry::new();
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::SharedThread);
+    let first = task(1, ExecutionMode::SharedThread);
     let run = run_ref(&first, 1);
     let init = shared_thread_init(1);
     let stopped = on_lost_claim(&send(&[

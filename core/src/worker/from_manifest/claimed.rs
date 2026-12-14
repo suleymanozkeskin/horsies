@@ -19,16 +19,13 @@
 
 use std::collections::HashMap;
 
-use crate::broker::registries::ExecutionMode;
 use crate::core::task::fencing::operation_chain_root;
 use crate::events::{RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::claim_pass::PreparedBegunAttempt;
 use crate::worker::executor::protocol::is_carrier_object;
 use crate::worker::executor::protocol::TaskInputText;
-use crate::worker::executor::slots::{
-    Claimed, ClaimedTask, ExecutionClass, RetryFacts, TaskOrigin,
-};
+use crate::worker::executor::slots::{Claimed, ClaimedTask, ExecutionMode, RetryFacts, TaskOrigin};
 use crate::worker::retry::{read_stored_options, StoredOptions};
 
 /// The names of the queues that the worker registered, by queue id. Only
@@ -113,7 +110,7 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
         begun_at: attempt.begun_at,
         retention_class_id: attempt.retention_class_id,
         origin: attempt.origin,
-        execution: execution_of(attempt.execution_mode),
+        execution: attempt.execution_mode,
         task_origin: task_origin_of(attempt),
         retry: RetryFacts {
             retry_count: i32::from(attempt.attempt) - 1,
@@ -130,15 +127,6 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
             attempt.rerun_root_task_run_id,
             attempt.task_run_id,
         ),
-    }
-}
-
-/// The execution class of a claim route's mode. Pure.
-pub(crate) const fn execution_of(mode: ExecutionMode) -> ExecutionClass {
-    match mode {
-        ExecutionMode::Isolated => ExecutionClass::Isolated,
-        ExecutionMode::SharedAsync => ExecutionClass::SharedAsync,
-        ExecutionMode::SharedThread => ExecutionClass::SharedThread,
     }
 }
 

@@ -29,6 +29,7 @@ use crate::core::history::reads::RunKeyText;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::public_state::PublicStepOutcome;
 use crate::operations::reads::*;
+use crate::operations::wire::families::reads::{MaxWait, PageSize};
 use crate::operations::wire::run::encode_answer;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -101,7 +102,7 @@ async fn the_steps_of_a_failed_graph_hold_no_fact_that_exists_only_in_the_databa
             run: run_id(id),
             expected: ExpectedDefinition::Any,
             page: PageAsked {
-                size: 10,
+                size: PageSize(10),
                 after: None,
             },
         },
@@ -136,7 +137,7 @@ async fn the_steps_of_a_failed_graph_read_back_their_typed_outcomes_and_end_kind
             run: run_id(id),
             expected: ExpectedDefinition::Any,
             page: PageAsked {
-                size: 10,
+                size: PageSize(10),
                 after: None,
             },
         },
@@ -282,7 +283,7 @@ async fn a_signal_answer_gives_the_receiver_and_the_digest_that_a_reply_wait_nee
         &on,
         WaitReply {
             sent,
-            max_wait: Duration::from_millis(200),
+            max_wait: MaxWait(Duration::from_millis(200)),
         },
     )
     .await

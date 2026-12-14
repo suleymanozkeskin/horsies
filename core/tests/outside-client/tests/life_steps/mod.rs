@@ -10,10 +10,12 @@ use std::sync::Arc;
 use horsies_core::check::{check_client, ClientInputs, InvalidConfig};
 use horsies_core::client::{CancellationToken, ClientCore, ClientFamily, WorkerChoice};
 use horsies_core::host::{child_command, AppCode};
+use horsies_core::operations::wire::families::reads::MaxWaitRefused;
+use horsies_core::operations::wire::scalars::{IntegerOutsideRange, UserJsonRefused};
 use horsies_core::refusal::Refusal;
 use horsies_core::testing::TestRuntimeError;
 use horsies_outside_client::{
-    app_code_parts, client_config, definitions, worker_manifest, OutsideAppRefused,
+    app_code_parts, client_config, definitions, worker_settings, OutsideAppRefused,
 };
 
 use crate::test_server::{ServerFailure, TestServer};
@@ -42,6 +44,12 @@ pub enum LifeFailure {
     ServeTask(String),
     #[error("{step} ended without an answer: {cause}")]
     StepPanicked { step: &'static str, cause: String },
+    #[error("an integer of a call is refused at its constructor: {0}")]
+    Integer(#[from] IntegerOutsideRange),
+    #[error("a user value of a call is refused at its constructor: {0}")]
+    UserValue(#[from] UserJsonRefused),
+    #[error("the bound of a wait is refused at its constructor: {0}")]
+    Wait(#[from] MaxWaitRefused),
 }
 
 impl LifeFailure {
@@ -153,10 +161,9 @@ pub fn created_client(url: &str, worker: WorkerChoice) -> Result<ClientCore, Lif
 /// first.
 async fn serve_life(url: &str) -> Result<(), LifeFailure> {
     let child = child_command().map_err(LifeFailure::ChildProgram)?;
-    let manifest = worker_manifest(url, &child)?;
     let client = Arc::new(created_client(
         url,
-        WorkerChoice::Worker(Box::new(manifest)),
+        WorkerChoice::Worker(Box::new(worker_settings(&child))),
     )?);
     let stop = CancellationToken::new();
     let serving = tokio::spawn({

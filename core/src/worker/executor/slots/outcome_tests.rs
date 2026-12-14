@@ -9,7 +9,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use super::dispatch::{
-    AttemptEnd, CancelledEnd, ClaimedTask, ExecutionClass, NotRunCause, RetryFacts, RetryPlacement,
+    AttemptEnd, CancelledEnd, ClaimedTask, ExecutionMode, NotRunCause, RetryFacts, RetryPlacement,
     Settlement, TaskOrigin, TerminalState, TimeoutCancel, TimeoutSeen, WrittenEnd,
 };
 use super::outcome::OutcomeWriter;
@@ -109,7 +109,7 @@ pub(super) async fn make_claimed_task(
         begun_at: now,
         retention_class_id: fx.period_14d_class,
         origin: 1,
-        execution: ExecutionClass::SharedAsync,
+        execution: ExecutionMode::SharedAsync,
         task_origin: TaskOrigin::Plain,
         retry: RetryFacts {
             retry_count: 0,
