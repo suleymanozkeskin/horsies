@@ -18,7 +18,7 @@
 )]
 
 use chrono::{DateTime, Utc};
-use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::types::{FromSql, ToSql, Type};
 use uuid::Uuid;
 
 use crate::db::{ParameterType, StatementFailure};
@@ -218,6 +218,32 @@ impl ToSql for JsonText {
     tokio_postgres::types::to_sql_checked!();
 }
 
+/// The text of a `json` or `jsonb` column as the server sends it. The text is
+/// not parsed, so a number keeps every digit.
+#[derive(Debug)]
+struct JsonColumnText(String);
+
+impl<'a> FromSql<'a> for JsonColumnText {
+    fn from_sql(
+        ty: &Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        // The binary form of jsonb is its version byte 1 and the text.
+        let text_bytes = match *ty {
+            Type::JSONB => match raw.split_first() {
+                Some((1, rest)) => rest,
+                _ => return Err("the jsonb value does not start with version 1".into()),
+            },
+            _ => raw,
+        };
+        Ok(Self(std::str::from_utf8(text_bytes)?.to_owned()))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::JSON || *ty == Type::JSONB
+    }
+}
+
 /// The value of column `column` of `row`. Pure.
 fn value_of(row: &tokio_postgres::Row, column: usize) -> Result<StepValue, StepStatementRefusal> {
     let kind = row.columns()[column].type_().clone();
@@ -253,8 +279,8 @@ fn value_of(row: &tokio_postgres::Row, column: usize) -> Result<StepValue, StepS
         Type::UUID => read!(Uuid, Uuid),
         Type::TIMESTAMPTZ => read!(DateTime<Utc>, Timestamp),
         Type::JSON | Type::JSONB => row
-            .try_get::<_, Option<serde_json::Value>>(column)
-            .map(|value| value.map_or(StepValue::Null, |json| StepValue::Json(json.to_string())))
+            .try_get::<_, Option<JsonColumnText>>(column)
+            .map(|value| value.map_or(StepValue::Null, |json| StepValue::Json(json.0)))
             .map_err(unsupported),
         other => Err(StepStatementRefusal::ColumnTypeNotSupported {
             column,
@@ -343,5 +369,22 @@ mod tests {
         ] {
             assert_eq!(transaction_control_word(sql), word, "{sql}");
         }
+    }
+
+    #[test]
+    fn a_json_column_keeps_the_digits_of_a_number_outside_the_float_range() {
+        let text = r#"{"n": 123456789012345678901234567890}"#;
+        let mut jsonb = vec![1_u8];
+        jsonb.extend_from_slice(text.as_bytes());
+        let from_jsonb = JsonColumnText::from_sql(&Type::JSONB, &jsonb).expect("jsonb");
+        let from_json = JsonColumnText::from_sql(&Type::JSON, text.as_bytes()).expect("json");
+        assert_eq!(from_jsonb.0, text);
+        assert_eq!(from_json.0, text);
+    }
+
+    #[test]
+    fn a_jsonb_column_of_an_unknown_version_is_refused() {
+        assert!(JsonColumnText::from_sql(&Type::JSONB, &[2, b'1']).is_err());
+        assert!(JsonColumnText::from_sql(&Type::JSONB, &[]).is_err());
     }
 }
