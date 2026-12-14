@@ -16,7 +16,6 @@ use DeclaredTaskOptions
 use EndHookDeadline
 use ErrorCodeText
 use ErrorCodeTextRefusal
-use Execution
 use ExecutionMode
 use GraceUse
 use HookTargetSpec
