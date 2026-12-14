@@ -157,7 +157,7 @@ async fn read_history(on: &Connected, op: ReadHistory) -> Result<HistoryPage, Fa
     let call = CallName::History;
     let window = history_window(&op.page)?;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(on, &ctx, call, op.run, &op.expected).await?;
+    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
     let detail = found_run(on, &ctx, &op).await?;
     let location = WorkflowRunLocation {
         workflow_run_id: op.run.uuid(),

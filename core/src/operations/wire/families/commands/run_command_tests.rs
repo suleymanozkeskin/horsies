@@ -240,3 +240,53 @@ async fn an_end_request_that_names_another_workflow_is_refused_and_one_that_name
         answered(call(&client, "request_workflow_end", args("dur.wire"), &[]).await);
     assert_eq!(recorded["effect"], "APPLIED");
 }
+
+/// The stored key text of a value that only a custom codec reads: the header
+/// byte `1` and bytes. The client of the tests has no custom codec.
+const KEY_TEXT_OF_A_CUSTOM_CODEC: &[u8] = &[1, 0xde, 0xad];
+
+#[tokio::test]
+async fn the_definition_check_of_a_task_cancel_reads_no_value_so_an_unreadable_key_does_not_fail_it(
+) {
+    let fixture = WireFixture::new().await;
+    let run = fixture.send_task_run("plain_task", b"{}").await;
+    let rows = crate::test_support::sql::query(
+        "UPDATE horsies.horsies_task_runs SET key_text = $2, key_digest = $3 WHERE id = $1",
+    )
+    .bind(run.uuid())
+    .bind(KEY_TEXT_OF_A_CUSTOM_CODEC)
+    .bind(uuid::Uuid::from_u128(5))
+    .execute(&fixture.fx.pool)
+    .await
+    .expect("store a key text that the client codec cannot read")
+    .rows_affected();
+    assert_eq!(rows, 1);
+    let args = json!({
+        "run": run.uuid().to_string(),
+        "expected": "plain_task",
+        "scope": "STOP_IF_RUNNING",
+        "reason": REASON,
+    });
+    let (answer, _) = answered(fixture.call("cancel_task_run", args, &[]).await);
+    assert_eq!(answer["effect"], "APPLIED");
+}
+
+#[tokio::test]
+async fn the_definition_check_of_a_workflow_command_reads_no_value_so_an_unreadable_key_does_not_fail_it(
+) {
+    let harness = workflow_harness().await;
+    let client = client_on(harness.db.url(), IdClock::Wall);
+    let run = harness.start_graph("wf.main", 1, b"{}").await;
+    let stored = crate::test_support::connect(harness.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET key_text = $2, key_digest = $3 WHERE id = $1",
+            &[&run, &KEY_TEXT_OF_A_CUSTOM_CODEC, &uuid::Uuid::from_u128(5)],
+        )
+        .await
+        .expect("store a key text that the client codec cannot read");
+    assert_eq!(stored, 1);
+    let args = json!({"run": run.to_string(), "expected": "wf.main", "reason": REASON});
+    let (paused, _) = answered(call(&client, "pause_workflow_run", args, &[]).await);
+    assert_eq!(paused["effect"], "APPLIED");
+}

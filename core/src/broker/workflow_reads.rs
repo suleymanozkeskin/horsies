@@ -884,6 +884,19 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
     )
 }
 
+/// Builds the leaf-named query of the definition name of a workflow run on
+/// `horsies_workflow_runs_<leaf>`. It names both PK columns and selects no
+/// value.
+pub(crate) fn build_workflow_run_definition_by_id_sql(leaf_name: &str) -> String {
+    format!(
+        "SELECT wf.name AS workflow_name \
+         FROM horsies.{leaf_name} w \
+         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         WHERE w.id = $1 AND w.retention_class_id = $2"
+    )
+}
+
 /// Builds the leaf-named input read query on `horsies_workflow_runs_<leaf>`.
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_workflow_run_input_by_id_sql(leaf_name: &str) -> String {
@@ -2167,6 +2180,78 @@ pub async fn list_workflow_runs(
 
 fn is_valid_workflow_uuid(id: Uuid) -> bool {
     is_client_uuid7(id) || is_engine_uuid8(id)
+}
+
+/// Reads the name of the workflow of a workflow run, and nothing else: no
+/// value of the run is read or decoded, so a stored value that no codec reads
+/// does not fail the read. The run is absent for the reasons that
+/// [`read_workflow_run`] gives.
+///
+/// Errors: the failure of the read. The read writes nothing.
+pub async fn read_workflow_run_definition(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+) -> Result<WorkflowReadOutcome<String>, WorkflowReadError> {
+    const LABEL: &str = "workflow_reads_definition_by_id";
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
+    let hint = live_row.as_ref().map(|(class_id, _)| *class_id);
+    let classes = load_workflow_classes_in(&mut tx, log, hint, deadline).await?;
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    for (class_id, meta) in &classes {
+        let leaf = retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_definition_by_id_sql(&leaf);
+        match query_leaf_with_savepoint(
+            &mut tx,
+            log,
+            LABEL,
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?
+        {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(rows) => {
+                if let Some(row) = rows.first() {
+                    let name: String = row.try_get("workflow_name").map_err(|cause| {
+                        BrokerError::RowDecode(RowDecodeError::Column {
+                            statement: LABEL,
+                            column: "workflow_name",
+                            cause,
+                        })
+                    })?;
+                    roll_back(tx, deadline).await?;
+                    return Ok(WorkflowReadOutcome::Found(name));
+                }
+            }
+        }
+    }
+    roll_back(tx, deadline).await?;
+    let reason = classify_workflow_absence(
+        &mut conn,
+        log,
+        workflow_run_id,
+        hint,
+        &missing_leaf_classes,
+        deadline,
+    )
+    .await?;
+    Ok(WorkflowReadOutcome::Absent(reason))
 }
 
 enum LeafProbe {

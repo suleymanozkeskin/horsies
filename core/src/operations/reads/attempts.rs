@@ -32,7 +32,7 @@ pub struct ReadAttempts {
 async fn read_attempts(on: &Connected, op: ReadAttempts) -> Result<PublicTaskAttempts, Failure> {
     let call = CallName::Attempts;
     let ctx = ReadContext::open(on, call)?;
-    check_task_definition(on, &ctx, call, op.run, &op.expected).await?;
+    check_task_definition(&ctx, call, op.run, &op.expected).await?;
     let read = read_task_run_attempts(
         ctx.pool(),
         ctx.log(),

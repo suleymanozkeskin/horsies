@@ -93,7 +93,7 @@ async fn read_hooks(
     subject: EndHooksSubject,
 ) -> Result<EndHooksAnswer, Failure> {
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(on, &ctx, call, run, &expected).await?;
+    check_workflow_definition(&ctx, call, run, &expected).await?;
     let located = locate_workflow_run(ctx.pool(), ctx.log(), run.uuid())
         .await
         .map_err(|error| read_failure(call, error))?;
