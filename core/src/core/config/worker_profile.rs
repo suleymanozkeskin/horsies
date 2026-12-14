@@ -2872,4 +2872,11 @@ mod tests {
         }))
         .is_err());
     }
+
+    #[test]
+    fn a_profile_name_is_quoted_with_escaped_backslashes_and_quotes() {
+        assert_eq!(quoted_profile_name("default"), "'default'");
+        assert_eq!(quoted_profile_name(r"a\b"), r"'a\\b'");
+        assert_eq!(quoted_profile_name("a'b"), r"'a\'b'");
+    }
 }

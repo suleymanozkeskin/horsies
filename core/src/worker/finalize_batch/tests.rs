@@ -407,3 +407,609 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
         CloseReport::FlushersDrained
     );
 }
+
+// ---------------------------------------------------------------------------
+// Scripted batching, flusher bounds, surge flushers, close and retryability
+// ---------------------------------------------------------------------------
+
+struct ScriptGate {
+    open: tokio::sync::watch::Sender<bool>,
+}
+
+impl ScriptGate {
+    fn shut() -> Arc<Self> {
+        Arc::new(Self {
+            open: tokio::sync::watch::Sender::new(false),
+        })
+    }
+
+    fn opened() -> Arc<Self> {
+        Arc::new(Self {
+            open: tokio::sync::watch::Sender::new(true),
+        })
+    }
+
+    fn open(&self) {
+        let _was = self.open.send_replace(true);
+    }
+
+    fn close(&self) {
+        let _was = self.open.send_replace(false);
+    }
+
+    async fn pass(&self) {
+        let mut rx = self.open.subscribe();
+        let _ = rx.wait_for(|open| *open).await;
+    }
+}
+
+#[derive(Default)]
+struct WriteRecord {
+    batches: Mutex<Vec<Vec<Uuid>>>,
+    connections_out: AtomicUsize,
+    most_connections_out: AtomicUsize,
+}
+
+impl WriteRecord {
+    fn begin(&self, batch: &EndBatch) {
+        self.batches
+            .lock()
+            .expect("record lock")
+            .push(batch.items().iter().map(|item| item.task_run_id).collect());
+        let out = self.connections_out.fetch_add(1, Ordering::SeqCst) + 1;
+        let _prev = self.most_connections_out.fetch_max(out, Ordering::SeqCst);
+    }
+
+    fn end(&self) {
+        let _prev = self.connections_out.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn batches(&self) -> Vec<Vec<Uuid>> {
+        self.batches.lock().expect("record lock").clone()
+    }
+
+    fn sizes(&self) -> Vec<usize> {
+        self.batches().iter().map(Vec::len).collect()
+    }
+
+    fn out(&self) -> usize {
+        self.connections_out.load(Ordering::SeqCst)
+    }
+
+    fn most_out(&self) -> usize {
+        self.most_connections_out.load(Ordering::SeqCst)
+    }
+}
+
+fn applied_outcome(batch: &EndBatch) -> EndTaskRunBatchOutcome {
+    let now = Utc::now();
+    let results = batch
+        .items()
+        .iter()
+        .map(|item| {
+            (
+                item.task_run_id,
+                EndTaskRunItemOutcome::Applied {
+                    ended_at: now,
+                    next_attempt: None,
+                    retry_due_at: None,
+                    converted_to_result_too_large: false,
+                    dropped_oversized_error_data: false,
+                },
+            )
+        })
+        .collect();
+    EndTaskRunBatchOutcome {
+        results,
+        emitted_notices: true,
+        waited_for_replication: false,
+    }
+}
+
+struct GatedWriter {
+    record: Arc<WriteRecord>,
+    gate: Arc<ScriptGate>,
+}
+
+impl EndBatchWriter for GatedWriter {
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        _deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        self.record.begin(batch);
+        self.gate.pass().await;
+        self.record.end();
+        Ok(applied_outcome(batch))
+    }
+}
+
+#[derive(Default)]
+struct PerWriteGates {
+    gates: Mutex<Vec<Arc<ScriptGate>>>,
+}
+
+impl PerWriteGates {
+    fn next(&self) -> Arc<ScriptGate> {
+        let gate = ScriptGate::shut();
+        self.gates
+            .lock()
+            .expect("gates lock")
+            .push(Arc::clone(&gate));
+        gate
+    }
+
+    fn open(&self, index: usize) {
+        let gate = Arc::clone(&self.gates.lock().expect("gates lock")[index]);
+        gate.open();
+    }
+}
+
+struct PerWriteGatedWriter {
+    record: Arc<WriteRecord>,
+    gates: Arc<PerWriteGates>,
+}
+
+impl EndBatchWriter for PerWriteGatedWriter {
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        _deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        self.record.begin(batch);
+        let gate = self.gates.next();
+        gate.pass().await;
+        self.record.end();
+        Ok(applied_outcome(batch))
+    }
+}
+
+fn named_task(name: &str) -> Uuid {
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes())
+}
+
+fn named_item(name: &str) -> EndTaskRunItem {
+    let fence = AttemptFence::new(named_task(name), 1, 1, 1).expect("fence");
+    EndTaskRunItem::worker_completed(fence, 1, None)
+}
+
+fn numbered_names(prefix: &str, count: usize) -> Vec<String> {
+    (0..count).map(|i| format!("{prefix}{i}")).collect()
+}
+
+async fn yield_turns() {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn gated_batcher(
+    flusher_bound: usize,
+    gate: Arc<ScriptGate>,
+) -> (FinalizeBatcher<GatedWriter>, Arc<WriteRecord>) {
+    let record = Arc::new(WriteRecord::default());
+    let writer = GatedWriter {
+        record: Arc::clone(&record),
+        gate,
+    };
+    let batcher = FinalizeBatcher::new(
+        writer,
+        NonZeroUsize::new(flusher_bound).expect("positive bound"),
+        1_024,
+        LockRegains::new(),
+    );
+    (batcher, record)
+}
+
+fn spawn_submit<W: EndBatchWriter>(
+    batcher: &FinalizeBatcher<W>,
+    name: &str,
+) -> tokio::task::JoinHandle<SubmitOutcome> {
+    let b = batcher.clone();
+    let item = named_item(name);
+    let span = Instant::now() + Duration::from_secs(30);
+    tokio::spawn(async move { b.submit(item, span, RowBatching::Batchable).await })
+}
+
+async fn submit_alone<W: EndBatchWriter>(
+    batcher: &FinalizeBatcher<W>,
+    name: &str,
+) -> tokio::task::JoinHandle<SubmitOutcome> {
+    let h = spawn_submit(batcher, name);
+    yield_turns().await;
+    h
+}
+
+async fn submit_together<W: EndBatchWriter>(
+    batcher: &FinalizeBatcher<W>,
+    names: &[String],
+) -> Vec<tokio::task::JoinHandle<SubmitOutcome>> {
+    let handles: Vec<_> = names.iter().map(|n| spawn_submit(batcher, n)).collect();
+    yield_turns().await;
+    handles
+}
+
+async fn join_all_written(handles: Vec<tokio::task::JoinHandle<SubmitOutcome>>) {
+    for h in handles {
+        let out = tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .expect("submit finishes")
+            .expect("no panic");
+        assert!(matches!(out, SubmitOutcome::Written(_)), "{out:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_batch_holds_at_most_the_max_rows_and_spills_the_rest() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(1, Arc::clone(&gate));
+    let first = submit_alone(&batcher, "lead").await;
+    let names = numbered_names("t", END_BATCH_MAX_ROWS + 10);
+    let rest = submit_together(&batcher, &names).await;
+
+    gate.open();
+    join_all_written(std::iter::once(first).chain(rest).collect()).await;
+
+    assert_eq!(record.sizes(), vec![1, END_BATCH_MAX_ROWS, 10]);
+    let written: Vec<Uuid> = record.batches().into_iter().skip(1).flatten().collect();
+    let expected: Vec<Uuid> = names.iter().map(|n| named_task(n)).collect();
+    assert_eq!(written, expected);
+}
+
+#[tokio::test]
+async fn a_bound_of_one_writes_on_one_connection_at_a_time() {
+    let (batcher, record) = gated_batcher(1, ScriptGate::opened());
+    let span = Instant::now() + Duration::from_secs(30);
+    for name in ["a", "b", "c"] {
+        let out = batcher
+            .submit(named_item(name), span, RowBatching::Batchable)
+            .await;
+        assert!(matches!(out, SubmitOutcome::Written(_)));
+    }
+    assert_eq!(record.batches().len(), 3);
+    assert_eq!(record.most_out(), 1);
+}
+
+#[tokio::test]
+async fn a_pool_of_one_flusher_never_exceeds_one_concurrent_write() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(1, Arc::clone(&gate));
+    let mut handles = vec![
+        submit_alone(&batcher, "a").await,
+        submit_alone(&batcher, "b").await,
+    ];
+    handles.extend(submit_together(&batcher, &numbered_names("w", 2 * END_BATCH_MAX_ROWS)).await);
+
+    assert_eq!(record.out(), 1);
+    assert_eq!(batcher.running_flushers(), (1, 0));
+    gate.open();
+    join_all_written(handles).await;
+    assert_eq!(record.most_out(), 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_caller_leaves_its_row_written() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(STEADY_FLUSHERS, Arc::clone(&gate));
+    let held = submit_alone(&batcher, "a").await;
+    let kept = submit_alone(&batcher, "b").await;
+    let queued = submit_alone(&batcher, "c").await;
+
+    held.abort();
+    queued.abort();
+    gate.open();
+    assert!(matches!(
+        kept.await.expect("kept"),
+        SubmitOutcome::Written(_)
+    ));
+    yield_turns().await;
+
+    assert_eq!(
+        record.batches(),
+        vec![
+            vec![named_task("a")],
+            vec![named_task("b")],
+            vec![named_task("c")],
+        ]
+    );
+    assert!(held.await.expect_err("cancelled").is_cancelled());
+    assert!(queued.await.expect_err("cancelled").is_cancelled());
+}
+
+#[tokio::test]
+async fn a_flusher_holds_no_connection_after_its_batch() {
+    let gate = ScriptGate::opened();
+    let (batcher, record) = gated_batcher(STEADY_FLUSHERS, Arc::clone(&gate));
+    let span = Instant::now() + Duration::from_secs(30);
+    for name in ["a", "b", "c", "d", "e"] {
+        let out = batcher
+            .submit(named_item(name), span, RowBatching::Batchable)
+            .await;
+        assert!(matches!(out, SubmitOutcome::Written(_)));
+        yield_turns().await;
+        assert_eq!(record.out(), 0);
+        assert_eq!(batcher.running_flushers(), (0, 0));
+    }
+    assert_eq!(record.batches().len(), 5);
+
+    gate.close();
+    let handles = vec![
+        submit_alone(&batcher, "f").await,
+        submit_alone(&batcher, "g").await,
+    ];
+    assert_eq!(record.out(), STEADY_FLUSHERS);
+    gate.open();
+    join_all_written(handles).await;
+}
+
+#[tokio::test]
+async fn an_idle_batcher_holds_no_flusher_and_no_connection() {
+    let (batcher, record) = gated_batcher(STEADY_FLUSHERS, ScriptGate::opened());
+    assert_eq!(batcher.running_flushers(), (0, 0));
+    assert_eq!(record.out(), 0);
+
+    let span = Instant::now() + Duration::from_secs(30);
+    let out = batcher
+        .submit(named_item("a"), span, RowBatching::Batchable)
+        .await;
+    assert!(matches!(out, SubmitOutcome::Written(_)));
+    yield_turns().await;
+
+    assert_eq!(batcher.running_flushers(), (0, 0));
+    assert_eq!(record.out(), 0);
+}
+
+#[tokio::test]
+async fn a_repeated_task_run_id_waits_for_the_next_batch() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(1, Arc::clone(&gate));
+    let lead = submit_alone(&batcher, "lead").await;
+    let names = ["a", "b", "a", "c"].map(str::to_owned);
+    let rest = submit_together(&batcher, &names).await;
+
+    gate.open();
+    join_all_written(std::iter::once(lead).chain(rest).collect()).await;
+
+    assert_eq!(
+        record.batches(),
+        vec![
+            vec![named_task("lead")],
+            vec![named_task("a"), named_task("b")],
+            vec![named_task("a"), named_task("c")],
+        ]
+    );
+}
+
+#[tokio::test]
+async fn each_running_steady_flusher_writes_on_a_connection_of_its_own() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(STEADY_FLUSHERS, Arc::clone(&gate));
+    let handles = vec![
+        submit_alone(&batcher, "a").await,
+        submit_alone(&batcher, "b").await,
+    ];
+    assert_eq!(batcher.running_flushers(), (STEADY_FLUSHERS, 0));
+    assert_eq!(record.out(), STEADY_FLUSHERS);
+
+    gate.open();
+    join_all_written(handles).await;
+    assert_eq!(record.out(), 0);
+}
+
+#[tokio::test]
+async fn no_more_than_the_flusher_bound_write_at_once() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(STEADY_FLUSHERS, Arc::clone(&gate));
+    let mut handles = submit_together(&batcher, &numbered_names("t", 5)).await;
+    for index in 5..40 {
+        handles.push(submit_alone(&batcher, &format!("t{index}")).await);
+    }
+    assert_eq!(record.out(), STEADY_FLUSHERS);
+    gate.open();
+    join_all_written(handles).await;
+    assert_eq!(record.most_out(), STEADY_FLUSHERS);
+}
+
+#[tokio::test]
+async fn a_surge_flusher_starts_only_when_a_full_batch_waits() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(4, Arc::clone(&gate));
+    let mut handles = vec![
+        submit_alone(&batcher, "a").await,
+        submit_alone(&batcher, "b").await,
+    ];
+    handles.extend(submit_together(&batcher, &numbered_names("w", END_BATCH_MAX_ROWS - 1)).await);
+
+    assert_eq!(batcher.running_flushers(), (STEADY_FLUSHERS, 0));
+    assert_eq!(record.out(), STEADY_FLUSHERS);
+
+    handles.push(submit_alone(&batcher, "last").await);
+    assert_eq!(batcher.running_flushers(), (STEADY_FLUSHERS, 1));
+    assert_eq!(record.out(), STEADY_FLUSHERS + 1);
+    assert_eq!(record.sizes(), vec![1, 1, END_BATCH_MAX_ROWS]);
+
+    gate.open();
+    join_all_written(handles).await;
+}
+
+#[tokio::test]
+async fn a_surge_flusher_writes_full_batches_only_and_on_its_own_connection() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(3, Arc::clone(&gate));
+    let mut handles = vec![
+        submit_alone(&batcher, "a").await,
+        submit_alone(&batcher, "b").await,
+    ];
+    handles.extend(submit_together(&batcher, &numbered_names("w", 70)).await);
+
+    assert_eq!(batcher.running_flushers(), (STEADY_FLUSHERS, 1));
+    assert_eq!(record.out(), 3);
+    assert_eq!(record.sizes(), vec![1, 1, END_BATCH_MAX_ROWS]);
+
+    gate.open();
+    join_all_written(handles).await;
+    let mut sizes = record.sizes();
+    sizes.sort_unstable();
+    assert_eq!(
+        sizes,
+        vec![1, 1, 70 - END_BATCH_MAX_ROWS, END_BATCH_MAX_ROWS]
+    );
+    assert_eq!(record.most_out(), 3);
+}
+
+#[tokio::test]
+async fn a_surge_flusher_leaves_a_partial_batch_to_the_steady_flushers() {
+    let gates = Arc::new(PerWriteGates::default());
+    let record = Arc::new(WriteRecord::default());
+    let writer = PerWriteGatedWriter {
+        record: Arc::clone(&record),
+        gates: Arc::clone(&gates),
+    };
+    let batcher = FinalizeBatcher::new(
+        writer,
+        NonZeroUsize::new(3).expect("3 flushers"),
+        1_024,
+        LockRegains::new(),
+    );
+    let mut handles = vec![
+        submit_alone(&batcher, "a").await,
+        submit_alone(&batcher, "b").await,
+    ];
+    handles.extend(submit_together(&batcher, &numbered_names("w", END_BATCH_MAX_ROWS + 10)).await);
+    assert_eq!(record.sizes(), vec![1, 1, END_BATCH_MAX_ROWS]);
+
+    gates.open(2);
+    yield_turns().await;
+    assert_eq!(record.sizes(), vec![1, 1, END_BATCH_MAX_ROWS]);
+
+    gates.open(0);
+    yield_turns().await;
+    assert_eq!(record.sizes(), vec![1, 1, END_BATCH_MAX_ROWS, 10]);
+
+    gates.open(1);
+    gates.open(3);
+    join_all_written(handles).await;
+}
+
+#[tokio::test]
+async fn the_flusher_bound_holds_for_steady_and_surge_roles_together() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(3, Arc::clone(&gate));
+    let mut handles = vec![
+        submit_alone(&batcher, "a").await,
+        submit_alone(&batcher, "b").await,
+    ];
+    handles.extend(submit_together(&batcher, &numbered_names("w", 4 * END_BATCH_MAX_ROWS)).await);
+
+    assert_eq!(record.out(), 3);
+    gate.open();
+    join_all_written(handles).await;
+    assert_eq!(record.most_out(), 3);
+}
+
+#[tokio::test]
+async fn close_drains_queued_rows_before_ending() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(STEADY_FLUSHERS, Arc::clone(&gate));
+    let mut handles = vec![
+        submit_alone(&batcher, "a").await,
+        submit_alone(&batcher, "b").await,
+    ];
+    handles.extend(submit_together(&batcher, &["c".to_owned(), "d".to_owned()]).await);
+
+    let closer = batcher.clone();
+    let closing = tokio::spawn(async move { closer.close(Duration::from_secs(5)).await });
+    yield_turns().await;
+    assert!(!closing.is_finished());
+
+    gate.open();
+    let report = tokio::time::timeout(Duration::from_secs(5), closing)
+        .await
+        .expect("close ends")
+        .expect("no panic");
+    assert_eq!(report, CloseReport::FlushersDrained);
+    join_all_written(handles).await;
+    assert_eq!(
+        record.batches(),
+        vec![
+            vec![named_task("a")],
+            vec![named_task("b")],
+            vec![named_task("c"), named_task("d")],
+        ]
+    );
+}
+
+#[tokio::test]
+async fn close_cancels_in_flight_flushers_and_marks_unsent_rows_closed_at_timeout() {
+    let gate = ScriptGate::shut();
+    let (batcher, _record) = gated_batcher(STEADY_FLUSHERS, Arc::clone(&gate));
+    let mut handles = Vec::new();
+    for name in ["a", "b", "c", "d"] {
+        handles.push(submit_alone(&batcher, name).await);
+    }
+
+    let report = tokio::time::timeout(
+        Duration::from_secs(5),
+        batcher.close(Duration::from_millis(50)),
+    )
+    .await
+    .expect("close ends at timeout");
+
+    assert_eq!(
+        report,
+        CloseReport::FlushersCancelled {
+            rows_in_flight: 2,
+            rows_unsent: 2,
+        }
+    );
+    for h in handles {
+        let out = tokio::time::timeout(Duration::from_secs(5), h)
+            .await
+            .expect("answer arrives")
+            .expect("no panic");
+        assert_eq!(out, SubmitOutcome::NotWritten(RowNotWritten::Closed));
+    }
+}
+
+#[test]
+fn end_batch_write_error_retryability_follows_its_cause() {
+    assert!(EndBatchWriteError::NotSent {
+        transience: Transience::Transient,
+        detail: "pool timeout".to_owned(),
+        cause: FailureCause::Connection,
+    }
+    .is_retryable());
+    assert!(!EndBatchWriteError::NotSent {
+        transience: Transience::Permanent,
+        detail: "pool closed".to_owned(),
+        cause: FailureCause::Connection,
+    }
+    .is_retryable());
+    assert!(EndBatchWriteError::Refused {
+        transience: Transience::Transient,
+        detail: "deadlock".to_owned(),
+        sqlstate: Some("40P01".to_owned()),
+        cause: FailureCause::Server(crate::failure_cause::ServerErrorFacts::of_code(
+            "40P01",
+            "deadlock".to_owned(),
+        )),
+    }
+    .is_retryable());
+    assert!(!EndBatchWriteError::Refused {
+        transience: Transience::Permanent,
+        detail: "check violation".to_owned(),
+        sqlstate: Some("23514".to_owned()),
+        cause: FailureCause::Server(crate::failure_cause::ServerErrorFacts::of_code(
+            "23514",
+            "check violation".to_owned(),
+        )),
+    }
+    .is_retryable());
+    assert!(EndBatchWriteError::OutcomeUnknown {
+        detail: "lost reply".to_owned(),
+        cause: FailureCause::Connection,
+    }
+    .is_retryable());
+    assert!(EndBatchWriteError::CancelledAtDeadline.is_retryable());
+    assert!(!EndBatchWriteError::Validation("duplicate id".to_owned()).is_retryable());
+}

@@ -157,4 +157,12 @@ mod tests {
         assert!(streaks.record_pass(&[], &[]).is_empty());
         assert_eq!(failed_lines_at(&mut streaks, 1), vec![10]);
     }
+
+    #[test]
+    fn a_step_that_succeeds_with_no_prior_failure_logs_nothing() {
+        let mut streaks = FailureStreaks::default();
+        assert!(streaks
+            .record_pass(&[], &[RecoveryStep::DeclareDead, RecoveryStep::Relay])
+            .is_empty());
+    }
 }

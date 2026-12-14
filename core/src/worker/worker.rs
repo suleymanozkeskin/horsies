@@ -1998,4 +1998,332 @@ mod tests {
         assert_eq!(stopped.batcher, CloseReport::FlushersDrained);
         assert!(began.elapsed() >= Duration::from_millis(200));
     }
+
+    async fn setup_blocked_loop_coordinator(
+        fx: &TaskSendFixture,
+    ) -> (WorkerCoordinator, i32, i32, i32) {
+        let queue_id = fx.ids.queues["default"];
+        let shared_task_id = fx.ids.task_names["shared_task"];
+        let isolated_route_id: i32 = sql::query_scalar(
+            "SELECT route_id FROM horsies.horsies_claim_routes \
+             WHERE queue_id = $1 AND execution_mode = 1",
+        )
+        .bind(queue_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("isolated route");
+        let shared_route_id: i32 = sql::query_scalar(
+            "SELECT route_id FROM horsies.horsies_claim_routes \
+             WHERE queue_id = $1 AND execution_mode = 2",
+        )
+        .bind(queue_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("shared async route");
+        let main_pool = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4));
+        let session_pool = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2));
+        let mut isolated_routes = HashMap::new();
+        isolated_routes.insert(queue_id, isolated_route_id);
+        let coord = WorkerCoordinator::new(
+            main_pool,
+            session_pool,
+            StatementLog::Off,
+            None,
+            crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+            AppOutboxRelays::none(),
+            WorkerCoordinatorConfig {
+                worker_id: fx.ids.worker_id,
+                routes: vec![
+                    ClaimRouteInput {
+                        route_id: isolated_route_id,
+                        queue_id,
+                        queue_priority: 50,
+                        execution_mode: ExecutionMode::Isolated,
+                    },
+                    ClaimRouteInput {
+                        route_id: shared_route_id,
+                        queue_id,
+                        queue_priority: 50,
+                        execution_mode: ExecutionMode::SharedAsync,
+                    },
+                ],
+                isolated_routes,
+                registered_bodies: RegisteredTaskBodies::from_ids([(
+                    shared_task_id,
+                    ExecutionMode::SharedAsync,
+                )]),
+                wake_up_routes: Vec::new(),
+                wake_up_isolated_routes: HashMap::new(),
+                registered_workflow_versions: RegisteredWorkflowVersions::default(),
+                wake_up_policy: None,
+                claim_limit: 16,
+                claim_lease: Duration::from_secs(60),
+                max_claim_renew_age: Duration::from_secs(180),
+                end_batch_flushers: NonZeroUsize::new(2).expect("2 flushers"),
+                end_batch_queue_capacity: 128,
+                end_batch_options: EndBatchOptions::default(),
+                held_ends: crate::worker::held_ends::test_held_ends(),
+                owner_death_span: Duration::from_secs(30),
+                reaper_options: ReaperPassOptions::default(),
+                live_wake_ups: LiveWakeUps::default(),
+            },
+        );
+        (coord, shared_task_id, isolated_route_id, shared_route_id)
+    }
+
+    async fn seed_and_begin_shared_tasks(
+        fx: &TaskSendFixture,
+        coord: &WorkerCoordinator,
+        count: usize,
+        max_attempts: i16,
+    ) -> (Vec<Uuid>, HashMap<Uuid, PreparedBegunAttempt>) {
+        let cfg = PrepareSendConfig::default();
+        let mut ids = Vec::with_capacity(count);
+        for i in 0..count {
+            let mut item = TaskSendItem::new(
+                "shared_task",
+                fx.period_14d_class,
+                format!("{{\"i\":{i}}}").into_bytes(),
+            );
+            item.max_attempts = max_attempts;
+            let prepared = prepare_task_send(&item, &cfg).expect("prepare");
+            let id = match send_task(
+                &fx.core,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                SendMode::Fresh,
+            )
+            .await
+            .expect("send")
+            .item
+            {
+                SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+                other => panic!("expected Sent, got {other:?}"),
+            };
+            ids.push(id);
+        }
+        let stop = CancellationToken::new();
+        let turn = coord
+            .run_claim_turn(
+                &stop,
+                NonZeroUsize::new(16).expect("16"),
+                BeginRoom::unbounded(),
+            )
+            .await
+            .expect("claim turn");
+        assert_eq!(turn.ready_to_dispatch.len(), count);
+        let by_id = turn
+            .ready_to_dispatch
+            .into_iter()
+            .map(|d| (d.attempt.task_run_id, d.attempt))
+            .collect();
+        (ids, by_id)
+    }
+
+    fn exited_occupant_of(
+        attempt: PreparedBegunAttempt,
+        plain_task_id: i32,
+        max_attempts: i16,
+        options_json: Option<&str>,
+    ) -> ExitedOccupant {
+        let facts = ChildOccupantFacts {
+            task_run_id: attempt.task_run_id,
+            task_name_id: plain_task_id,
+            task_name: attempt.task_name.clone(),
+            attempt: attempt.attempt,
+            max_attempts,
+            current_suspect_count: 0,
+            is_stuck: false,
+            is_stop_requested: false,
+            own_timeout_passed: false,
+        };
+        let task = ClaimedTask {
+            task_id: attempt.task_run_id,
+            tree_root: attempt.task_run_id,
+            operation_chain_root: attempt.task_run_id,
+            task_name: attempt.task_name.clone(),
+            queue_name: "default".to_owned(),
+            claimed_at: attempt.claimed_at,
+            claim_generation: attempt.claim_generation,
+            begun_at: attempt.begun_at,
+            retention_class_id: attempt.retention_class_id,
+            origin: attempt.origin,
+            execution: crate::core::task::ExecutionMode::SharedAsync,
+            task_origin: crate::worker::executor::slots::TaskOrigin::Plain,
+            retry: crate::worker::executor::slots::RetryFacts {
+                retry_count: 0,
+                max_retries: i32::from(max_attempts - 1),
+            },
+            options: read_stored_options(options_json),
+            trace: crate::events::RunTrace::NoCarrier,
+            trace_id: crate::telemetry::trace_carrier::StoredTraceId::NoTraceId,
+        };
+        ExitedOccupant {
+            facts,
+            attempt,
+            task,
+        }
+    }
+
+    async fn seed_builtin_error_codes(fx: &TaskSendFixture, base_id: i32) {
+        for (i, code) in BuiltInCode::ALL.iter().enumerate() {
+            sql::query(
+                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+                 VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
+            )
+            .bind(base_id + i as i32)
+            .bind(code.as_str())
+            .execute(&fx.pool)
+            .await
+            .expect("seed error code");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_blocked_loop_exit_fails_culprit_and_neighbour_with_their_own_codes() {
+        let fx = TaskSendFixture::new().await;
+        seed_builtin_error_codes(&fx, 7100).await;
+        let (coord, plain_task_id, _iso, _shared) = setup_blocked_loop_coordinator(&fx).await;
+        let (ids, by_id) = seed_and_begin_shared_tasks(&fx, &coord, 2, 1).await;
+        let (culprit_id, neighbour_id) = (ids[0], ids[1]);
+        let occupants = vec![
+            exited_occupant_of(by_id[&culprit_id].clone(), plain_task_id, 1, None),
+            exited_occupant_of(by_id[&neighbour_id].clone(), plain_task_id, 1, None),
+        ];
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
+
+        let settled = coord
+            .settle_child_exit(&ChildExitInput {
+                execution_mode: ExecutionMode::SharedAsync,
+                occupants_done: 0,
+                trigger: ChildExitTrigger::BlockedEventLoop {
+                    culprit: Some(culprit_id),
+                    exit_facts: sigkill,
+                },
+                occupants: &occupants,
+                wake_ups: &[],
+                loss: "Worker child lost: killed by parent: signal 9",
+            })
+            .await;
+        assert!(matches!(settled.incident, IncidentRecord::NotOwed));
+
+        for (task_id, expected_code, expected_how) in [
+            (culprit_id, "TASK_BLOCKED_EVENT_LOOP", 13_i16),
+            (neighbour_id, "NEIGHBOUR_BLOCKED_LOOP", 12_i16),
+        ] {
+            let (outcome, ended_how, code): (i16, Option<i16>, String) = sql::query_as(
+                "SELECT e.outcome, e.ended_how, c.code \
+                 FROM horsies.horsies_task_run_ends e \
+                 JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                 WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+            )
+            .bind(task_id)
+            .bind(fx.period_14d_class)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("end row");
+            assert_eq!(outcome, RunEndKind::Failed.to_db_code(), "{expected_code}");
+            assert_eq!(ended_how, Some(expected_how), "{expected_code}");
+            assert_eq!(code, expected_code);
+        }
+        assert_eq!(coord.shutdown().await.batcher, CloseReport::FlushersDrained);
+    }
+
+    async fn queued_route_and_attempt(fx: &TaskSendFixture, task_id: Uuid) -> (i32, i16) {
+        sql::query_as(
+            "SELECT route_id, attempt FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(task_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("queued attempt")
+    }
+
+    #[tokio::test]
+    async fn a_blocked_loop_exit_retries_culprit_isolated_and_neighbour_only_for_its_own_code() {
+        let fx = TaskSendFixture::new().await;
+        seed_builtin_error_codes(&fx, 7200).await;
+        let (coord, plain_task_id, isolated_route_id, shared_route_id) =
+            setup_blocked_loop_coordinator(&fx).await;
+        let (ids, by_id) = seed_and_begin_shared_tasks(&fx, &coord, 3, 3).await;
+        let (culprit_id, timeout_only_neighbour, neighbour_retry_id) = (ids[0], ids[1], ids[2]);
+        let policy = |code: &str| {
+            format!(
+                r#"{{"retry_policy":{{"max_retries":2,"intervals_seconds":[1,2],"backoff_strategy":"fixed","jitter":false,"retry_for":["{code}"]}}}}"#
+            )
+        };
+        let occupants = vec![
+            exited_occupant_of(
+                by_id[&culprit_id].clone(),
+                plain_task_id,
+                3,
+                Some(&policy("TASK_BLOCKED_EVENT_LOOP")),
+            ),
+            exited_occupant_of(
+                by_id[&timeout_only_neighbour].clone(),
+                plain_task_id,
+                3,
+                Some(&policy("TASK_TIMEOUT")),
+            ),
+            exited_occupant_of(
+                by_id[&neighbour_retry_id].clone(),
+                plain_task_id,
+                3,
+                Some(&policy("NEIGHBOUR_BLOCKED_LOOP")),
+            ),
+        ];
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
+        let _settled = coord
+            .settle_child_exit(&ChildExitInput {
+                execution_mode: ExecutionMode::SharedAsync,
+                occupants_done: 0,
+                trigger: ChildExitTrigger::BlockedEventLoop {
+                    culprit: Some(culprit_id),
+                    exit_facts: sigkill,
+                },
+                occupants: &occupants,
+                wake_ups: &[],
+                loss: "Worker child lost: killed by parent: signal 9",
+            })
+            .await;
+
+        assert_eq!(
+            queued_route_and_attempt(&fx, culprit_id).await,
+            (isolated_route_id, 2)
+        );
+        let (outcome, code): (i16, String) = sql::query_as(
+            "SELECT e.outcome, c.code \
+             FROM horsies.horsies_task_run_ends e \
+             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+        )
+        .bind(timeout_only_neighbour)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("failed neighbour end");
+        assert_eq!(
+            (outcome, code.as_str()),
+            (RunEndKind::Failed.to_db_code(), "NEIGHBOUR_BLOCKED_LOOP")
+        );
+
+        assert_eq!(
+            queued_route_and_attempt(&fx, neighbour_retry_id).await,
+            (shared_route_id, 2)
+        );
+        let sup_code: String = sql::query_scalar(
+            "SELECT c.code \
+             FROM horsies.horsies_task_run_superseded_attempts s \
+             JOIN horsies.horsies_error_codes c ON c.error_code_id = s.error_code_id \
+             WHERE s.task_run_id = $1 AND s.retention_class_id = $2",
+        )
+        .bind(neighbour_retry_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("superseded attempt");
+        assert_eq!(sup_code, "NEIGHBOUR_BLOCKED_LOOP");
+        assert_eq!(coord.shutdown().await.batcher, CloseReport::FlushersDrained);
+    }
 }

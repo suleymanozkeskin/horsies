@@ -356,3 +356,348 @@ async fn a_body_that_stopped_at_a_stop_request_ends_its_run_cancelled() {
         .close(std::time::Duration::from_secs(5))
         .await;
 }
+
+#[tokio::test]
+async fn an_oversized_result_warns_once_and_writes_completed() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let unique_name = format!("oversized_result_task_{}", Uuid::new_v4().simple());
+    let writer_pool = Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+        fx.pool.url(),
+        2,
+    ));
+    let writer = OutcomeWriter::new(
+        writer_pool,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy {
+            warn_bytes: Some(64),
+            reject_bytes: None,
+        },
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    let envelope = format!(
+        r#"{{"__h_task_result__":true,"ok":{{"big":"{}"}},"err":null}}"#,
+        "x".repeat(256)
+    );
+    let capture = crate::test_support::LogCapture::new();
+    let _default = capture.set_default();
+
+    let mut first = make_claimed_task(&fx, 3, 1, None).await;
+    first.task_name = unique_name.clone();
+    let mut second = make_claimed_task(&fx, 3, 1, None).await;
+    second.task_name = unique_name.clone();
+
+    for task in [&first, &second] {
+        let settled = writer
+            .settle(
+                task,
+                AttemptEnd::Result {
+                    envelope: ResultEnvelopeText::new(envelope.clone()),
+                    start: AttemptStart::Reported {
+                        started_at: task.begun_at,
+                    },
+                },
+            )
+            .await;
+        assert_eq!(
+            settled,
+            Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+        );
+        let outcome: i16 = sql::query_scalar(
+            "SELECT outcome FROM horsies.horsies_task_run_ends \
+             WHERE task_run_id = $1 AND retention_class_id = $2",
+        )
+        .bind(task.task_id)
+        .bind(fx.period_14d_class)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("end row");
+        assert_eq!(outcome, RunEndKind::Completed.to_db_code());
+    }
+
+    let warnings = capture.lines_starting(tracing::Level::WARN, "payload size guardrail");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].field("task_name"), Some(unique_name.as_str()));
+    assert_eq!(warnings[0].field("kind"), Some("result"));
+
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
+#[tokio::test]
+async fn a_plain_success_settle_stays_within_the_end_batch_round_trip_ceiling() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer_pool = Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+        fx.pool.url(),
+        1,
+    ));
+    let writer = OutcomeWriter::new(
+        Arc::clone(&writer_pool),
+        StatementLog::Off,
+        fx.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(fx.pool.url()),
+        crate::worker::held_ends::test_held_ends(),
+    );
+    let ok_end = |started_at| AttemptEnd::Result {
+        envelope: ResultEnvelopeText::new(
+            r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+        ),
+        start: AttemptStart::Reported { started_at },
+    };
+
+    // Warm the pool connection and retention-class cache.
+    let warm = make_claimed_task(&fx, 3, 1, None).await;
+    assert_eq!(
+        writer.settle(&warm, ok_end(warm.begun_at)).await,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+    );
+
+    let measured = make_claimed_task(&fx, 3, 1, None).await;
+    let before = writer_pool.statements_sent();
+    let settled = writer.settle(&measured, ok_end(measured.begun_at)).await;
+    let sent = writer_pool.statements_sent() - before;
+
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+    );
+    // Matches `broker::round_trip_ceilings::END_BATCH_ONE_ITEM` (private module).
+    const END_BATCH_ONE_ITEM_CEILING: u64 = 5;
+    assert!(
+        sent >= 1 && sent <= END_BATCH_ONE_ITEM_CEILING,
+        "plain success settle sent {sent} statements; ceiling is {END_BATCH_ONE_ITEM_CEILING}"
+    );
+
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+}
+
+async fn seed_plain_begun_tasks(
+    h: &crate::workflow_engine::port_tests::support::GraphTestHarness,
+    count: usize,
+) -> Vec<ClaimedTask> {
+    let now = Utc::now();
+    let mut tasks = Vec::with_capacity(count);
+    for _ in 0..count {
+        let item = TaskSendItem::new("t.echo", h.task_class_id, b"{}".to_vec());
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+        let task_id = match send_task(
+            &h.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send plain")
+        .item
+        {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+        let gen: i64 =
+            h.db.client()
+                .query_one(
+                    "UPDATE horsies.horsies_attempt_queue \
+                 SET state = 3, worker_id = $2, \
+                     claim_generation = nextval('horsies.horsies_claim_generation'), \
+                     claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                     lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                 WHERE task_run_id = $1 RETURNING claim_generation",
+                    &[&task_id, &h.ids.worker_id],
+                )
+                .await
+                .expect("mark begun")
+                .get(0);
+        tasks.push(ClaimedTask {
+            task_id,
+            tree_root: task_id,
+            operation_chain_root: task_id,
+            task_name: "t.echo".to_owned(),
+            queue_name: "default".to_owned(),
+            claimed_at: now,
+            claim_generation: gen,
+            begun_at: now,
+            retention_class_id: h.task_class_id,
+            origin: 1,
+            execution: ExecutionMode::SharedAsync,
+            task_origin: TaskOrigin::Plain,
+            retry: RetryFacts {
+                retry_count: 0,
+                max_retries: 0,
+            },
+            options: read_stored_options(None),
+            trace: RunTrace::NoCarrier,
+            trace_id: StoredTraceId::NoTraceId,
+        });
+    }
+    tasks
+}
+
+fn step_claimed_tasks(
+    wf_run_id: Uuid,
+    running_attempts: &[crate::workflow_engine::port_tests::support::RunningTestAttempt],
+) -> Vec<ClaimedTask> {
+    let now = Utc::now();
+    running_attempts
+        .iter()
+        .map(|running| {
+            let c = &running.claimed;
+            ClaimedTask {
+                task_id: c.task_run_id,
+                tree_root: wf_run_id,
+                operation_chain_root: c.task_run_id,
+                task_name: "t.slow".to_owned(),
+                queue_name: "default".to_owned(),
+                claimed_at: now,
+                claim_generation: c.claim_generation,
+                begun_at: now,
+                retention_class_id: c.retention_class_id,
+                origin: 2,
+                execution: ExecutionMode::SharedAsync,
+                task_origin: TaskOrigin::GraphNode,
+                retry: RetryFacts {
+                    retry_count: 0,
+                    max_retries: 0,
+                },
+                options: read_stored_options(None),
+                trace: RunTrace::NoCarrier,
+                trace_id: StoredTraceId::NoTraceId,
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn concurrent_flushers_settle_plain_and_step_task_successes_without_deadlock() {
+    use crate::workflow_engine::graph_runtime::{
+        GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    };
+    use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.slow", |_| TaskHandlerOutcome::LeaveRunning);
+    h.register_builder("wf.main", 1, |_| {
+        let nodes = (0..4)
+            .map(|idx| {
+                GraphNodeSpec::task(
+                    idx,
+                    format!("step_{idx}"),
+                    GraphTaskNodeSpec::new("t.slow"),
+                    vec![],
+                )
+            })
+            .collect();
+        let edges = (0..4).map(GraphEdge::succeeded).collect();
+        Ok(GraphBlueprint {
+            nodes,
+            end: GraphEndRule::all_of(Some(0), edges),
+        })
+    });
+    let wf_run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let report = h.drive_until_quiescent(None, 30).await;
+    assert_eq!(report.running_attempts.len(), 4);
+
+    let plain_count = 2 * crate::worker::finalize_batch::END_BATCH_MAX_ROWS;
+    let mut all_tasks = seed_plain_begun_tasks(&h, plain_count).await;
+    all_tasks.extend(step_claimed_tasks(wf_run_id, &report.running_attempts));
+
+    let writer_pool = Arc::new(crate::broker::pools::session_core_pool_for_test_url(
+        h.db.url(),
+        6,
+    ));
+    let cap = std::num::NonZeroUsize::new(256).expect("256");
+    let held_ends = crate::worker::held_ends::test_held_ends_bounded(
+        cap,
+        crate::worker::held_ends::HeldEndsBounds::of(
+            cap,
+            crate::worker::held_ends::HELD_ENDS_BYTE_BOUND,
+        ),
+        crate::worker::liveness::LivenessState::new(tokio_util::sync::CancellationToken::new())
+            .gate(),
+    );
+    let writer = Arc::new(OutcomeWriter::new(
+        writer_pool,
+        StatementLog::Off,
+        h.ids.worker_id,
+        PayloadPolicy::default(),
+        crate::broker::pools::open_pools_for_test_url(h.db.url()),
+        held_ends,
+    ));
+
+    let mut set = tokio::task::JoinSet::new();
+    for task in all_tasks.clone() {
+        let w = Arc::clone(&writer);
+        set.spawn(async move {
+            let end = AttemptEnd::Result {
+                envelope: ResultEnvelopeText::new(
+                    r#"{"__h_task_result__":true,"ok":42,"err":null}"#.to_owned(),
+                ),
+                start: AttemptStart::Reported {
+                    started_at: task.begun_at,
+                },
+            };
+            (task.task_id, w.settle(&task, end).await)
+        });
+    }
+
+    let mut count = 0usize;
+    while let Some(joined) =
+        tokio::time::timeout(std::time::Duration::from_secs(30), set.join_next())
+            .await
+            .expect("every settle ends without deadlock")
+    {
+        let (id, settlement) = joined.expect("no panic");
+        assert_eq!(
+            settlement,
+            Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed)),
+            "task {id}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, all_tasks.len());
+
+    let remaining_live: i64 =
+        h.db.client()
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1)",
+                &[&all_tasks.iter().map(|t| t.task_id).collect::<Vec<_>>()],
+            )
+            .await
+            .expect("count live")
+            .get(0);
+    assert_eq!(remaining_live, 0);
+
+    let step_ends: i64 =
+        h.db.client()
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_task_run_ends \
+             WHERE task_run_id = ANY($1) AND outcome = $2",
+                &[
+                    &report
+                        .running_attempts
+                        .iter()
+                        .map(|r| r.claimed.task_run_id)
+                        .collect::<Vec<_>>(),
+                    &RunEndKind::Completed.to_db_code(),
+                ],
+            )
+            .await
+            .expect("count step ends")
+            .get(0);
+    assert_eq!(step_ends, 4);
+
+    let _closed = writer
+        .batcher()
+        .close(std::time::Duration::from_secs(5))
+        .await;
+    h.teardown().await;
+}

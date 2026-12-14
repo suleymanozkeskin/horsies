@@ -1120,3 +1120,32 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
     );
     assert!(stepless.await.is_none(), "with the step off");
 }
+
+#[test]
+fn owner_death_tracker_clears_observations_past_max_tracked_workers_and_delays_judgement() {
+    let mut tracker = OwnerDeathTracker::new(Duration::from_secs(30));
+    let t0 = Instant::now();
+    // 50,001 workers: observed.len() + live_ids.len() = 100,002 > MAX_TRACKED_WORKERS (100,000).
+    let half_plus_one = (MAX_TRACKED_WORKERS / 2) + 1;
+    let live: Vec<(i32, i64)> = (1..=i32::try_from(half_plus_one).expect("fits i32"))
+        .map(|id| (id, 10))
+        .collect();
+
+    assert!(tracker.observe_live_workers(&live, t0, None).is_empty());
+    assert_eq!(tracker.tracked_count(), half_plus_one);
+
+    // Past death_span, exceeding MAX_TRACKED_WORKERS clears prior observations so no worker is
+    // declared dead prematurely.
+    let stalled_at_clear = tracker.observe_live_workers(&live, t0 + Duration::from_secs(45), None);
+    assert!(stalled_at_clear.is_empty());
+    assert_eq!(tracker.tracked_count(), half_plus_one);
+
+    // A smaller subsequent snapshot containing worker 1 keeps the reset timestamp from t0 + 45s.
+    assert!(tracker
+        .observe_live_workers(&[(1, 10)], t0 + Duration::from_secs(60), None)
+        .is_empty());
+    assert_eq!(
+        tracker.observe_live_workers(&[(1, 10)], t0 + Duration::from_secs(75), None),
+        vec![(1, 10)]
+    );
+}

@@ -755,7 +755,17 @@ async fn end_left_work(
     after
 }
 
+#[cfg(test)]
+pub(super) fn facts_of(run: &SharedRunFrame) -> RunFacts {
+    facts_of_impl(run)
+}
+
+#[cfg(not(test))]
 fn facts_of(run: &SharedRunFrame) -> RunFacts {
+    facts_of_impl(run)
+}
+
+fn facts_of_impl(run: &SharedRunFrame) -> RunFacts {
     RunFacts {
         task_id: run.task_id,
         operation_chain_root: run.operation_chain_root,
@@ -1007,7 +1017,7 @@ pub(super) fn end_seat_run_blocking<C: Clone>(
 // ---------------------------------------------------------------------------
 
 /// The work of a seat of a shared async child.
-enum AsyncSeatWork {
+pub(super) enum AsyncSeatWork {
     Task {
         timeout: TaskTimeoutMs,
         grace: CancelGraceMs,
@@ -1180,7 +1190,7 @@ async fn async_seat(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
 
 /// The run of an async seat for an already-begun attempt: its end,
 /// the start that its frame reports, and what the child does after it.
-async fn async_seat_run(
+pub(super) async fn async_seat_run(
     context: &HostContext,
     watch: &PollWatch,
     run: &SharedRunFrame,

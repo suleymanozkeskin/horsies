@@ -311,3 +311,63 @@ fn each_partition_step_is_failed_or_succeeded_on_its_own() {
     );
     assert_eq!(run.report.failures[0].cause, "candidates unreadable");
 }
+
+#[tokio::test]
+async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded_as_a_step_failure()
+{
+    let fx = TaskSendFixture::new().await;
+    let closed_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
+    closed_pool.close();
+
+    let err = run_deadline_pass(&closed_pool, StatementLog::Off, 64).await;
+    assert!(
+        matches!(err, Err(BrokerError::Statement(_))),
+        "expected BrokerError::Statement on closed pool, got {err:?}"
+    );
+
+    // Rename the attempt queue table so the deadline pass SQL fails inside a reaper pass;
+    // the failure is recorded under RecoveryStep::TaskDeadlines and deadline_pass stays None.
+    sql::query("ALTER TABLE horsies.horsies_attempt_queue RENAME TO attempt_queue_gone")
+        .execute(&fx.pool)
+        .await
+        .expect("rename attempt queue");
+    let releaser = releaser_of(&fx);
+    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let options = ReaperPassOptions {
+        run_lease_expiry: false,
+        run_deadline_expiry: true,
+        run_wake_up_deadline_pass: false,
+        run_arrival_pass: false,
+        run_workflow_arrival_pass: false,
+        run_grow_pass: false,
+        run_idle_key_sweep: false,
+        run_partition_maintenance: false,
+        run_relay: false,
+        run_change_waiter_pass: false,
+        run_purge: false,
+        ..ReaperPassOptions::default()
+    };
+    let report = run_reaper_pass(
+        ReaperPassContext {
+            main_pool: &fx.core,
+            session_pool: &fx.core,
+            log: StatementLog::Off,
+            self_worker_id: Some(fx.ids.worker_id),
+            release_hook: &releaser,
+            relay_inputs: ReaperRelayInputs { codec: None },
+            stop: &CancellationToken::new(),
+        },
+        &mut memory,
+        Instant::now(),
+        &options,
+    )
+    .await;
+
+    assert_eq!(report.end, PassEnd::Completed);
+    assert!(report.deadline_pass.is_none());
+    assert!(
+        failed_steps(&report).contains(&RecoveryStep::TaskDeadlines),
+        "{:?}",
+        report.failures
+    );
+}
