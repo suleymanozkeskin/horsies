@@ -113,7 +113,7 @@ fn url(text: &str) -> PostgresConfig {
 
 #[test]
 fn a_database_url_that_parses_gives_connect_inputs() {
-    let inputs = ConnectInputs::parse(url("postgresql://u@h/d"), PoolProfile::Producer)
+    let inputs = ConnectInputs::parse_config(url("postgresql://u@h/d"), PoolProfile::Producer)
         .expect("a plain URL parses");
     assert_eq!(inputs.config().database_url, "postgresql://u@h/d");
     assert_eq!(inputs.profile(), PoolProfile::Producer);
@@ -121,7 +121,7 @@ fn a_database_url_that_parses_gives_connect_inputs() {
 
 #[test]
 fn a_url_with_another_scheme_is_refused_as_a_config_rule() {
-    let refused = ConnectInputs::parse(url("mysql://u@h/d"), PoolProfile::Producer)
+    let refused = ConnectInputs::parse_config(url("mysql://u@h/d"), PoolProfile::Producer)
         .expect_err("the scheme is refused");
     assert!(matches!(
         refused,
@@ -131,8 +131,9 @@ fn a_url_with_another_scheme_is_refused_as_a_config_rule() {
 
 #[test]
 fn a_url_that_the_statement_layer_refuses_is_refused_with_its_pool_role() {
-    let refused = ConnectInputs::parse(url("postgresql://u@h:notaport/d"), PoolProfile::Producer)
-        .expect_err("the URL is refused");
+    let refused =
+        ConnectInputs::parse_config(url("postgresql://u@h:notaport/d"), PoolProfile::Producer)
+            .expect_err("the URL is refused");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Url {
@@ -149,7 +150,7 @@ fn a_session_url_that_the_statement_layer_refuses_is_refused_with_the_session_ro
         url: "postgresql://u@h:notaport/d".to_owned(),
     };
     let refused =
-        ConnectInputs::parse(config, PoolProfile::Producer).expect_err("the URL is refused");
+        ConnectInputs::parse_config(config, PoolProfile::Producer).expect_err("the URL is refused");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Url {
@@ -164,8 +165,8 @@ fn a_pool_size_of_zero_is_refused_as_a_sizing() {
     let mut config = url("postgresql://u@h/d");
     config.pool_size = 0;
     config.max_overflow = 0;
-    let refused =
-        ConnectInputs::parse(config, PoolProfile::Producer).expect_err("the size is refused");
+    let refused = ConnectInputs::parse_config(config, PoolProfile::Producer)
+        .expect_err("the size is refused");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Sizing {
@@ -291,7 +292,9 @@ fn empty_definitions() -> AppDefinitions {
 
 fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
     ClientConfigData {
-        database: url("postgresql://u@h/d"),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url("postgresql://u@h/d"),
+        ),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker: WorkerChoice::NoWorker,
@@ -309,7 +312,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
 #[test]
 fn checked_inputs_give_back_the_config_the_family_and_the_code() {
     let data = config_data(SendsAndStarts::TurnedOff);
-    let connect = ConnectInputs::parse(data.database.clone(), PoolProfile::Producer)
+    let connect = ConnectInputs::parse_config(data.database.clone(), PoolProfile::Producer)
         .expect("a plain URL parses");
     let config = ClientConfig::of_checked(data, connect);
     let code = AppCode::new(AppCodeParts {

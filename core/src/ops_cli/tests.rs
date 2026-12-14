@@ -17,7 +17,7 @@ use crate::broker::pools::core_pool_for_test_url;
 use crate::core::PostgresConfig;
 
 fn inputs(url: &str) -> ConnectInputs {
-    ConnectInputs::parse(
+    ConnectInputs::parse_config(
         PostgresConfig::from_database_url(url),
         PoolProfile::Producer,
     )

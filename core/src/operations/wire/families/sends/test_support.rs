@@ -48,7 +48,9 @@ pub(crate) fn client_with_faults(
 ) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
-        database: config.clone(),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url(&config.database_url),
+        ),
         app_databases,
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerChoice::NoScheduler,
@@ -60,7 +62,7 @@ pub(crate) fn client_with_faults(
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
     };
-    let connect = ConnectInputs::parse(config, PoolProfile::Producer)
+    let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
     ClientCore::create_with(
         CheckedClient::for_test(

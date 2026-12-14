@@ -256,12 +256,33 @@ impl Fixture {
     }
 
     fn problems(self) -> Vec<CheckProblemCode> {
+        match self.checked() {
+            Ok(_) => Vec::new(),
+            Err(invalid) => invalid
+                .problems
+                .problems()
+                .iter()
+                .map(|problem| problem.code)
+                .collect(),
+        }
+    }
+
+    /// The answer of `check_client` for the fixture, whose config has a
+    /// worker.
+    fn checked(self) -> Result<crate::check::CheckedClient, crate::check::InvalidConfig> {
         let code = self.code.unwrap_or_else(|| code_of(&self.defs));
         let worker = WorkerChoice::Worker(Box::new(parsed(&self.manifest)));
         let config = ClientConfigData {
-            database: match self.session_url {
-                Some(session) => PostgresConfig::from_pgbouncer_urls(self.database_url, session),
-                None => PostgresConfig::from_database_url(self.database_url),
+            database: crate::client::DatabaseSettings {
+                session: match self.session_url {
+                    Some(session) => crate::client::SessionConnection::PoolerSessionUrl(
+                        crate::manifest::core_database_url(&session),
+                    ),
+                    None => crate::client::SessionConnection::SameAsDatabaseUrl,
+                },
+                ..crate::client::DatabaseSettings::with_defaults(
+                    crate::manifest::core_database_url(&self.database_url),
+                )
             },
             app_databases: AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
             worker,
@@ -284,16 +305,24 @@ impl Fixture {
             task_checks: self.task_checks,
             body_scans: self.body_scans,
         };
-        match check_client(inputs) {
-            Ok(_) => Vec::new(),
-            Err(invalid) => invalid
-                .problems
-                .problems()
-                .iter()
-                .map(|problem| problem.code)
-                .collect(),
-        }
+        check_client(inputs)
     }
+}
+
+/// The database settings of a client are those of its app connect, also
+/// when the client has a worker: the worker connects with the database of
+/// its own manifest. So the check parses them for the producer pool, the
+/// pool profile of the app connect, which asserts it.
+#[test]
+fn a_client_with_a_worker_parses_its_database_settings_for_the_app_connect() {
+    let checked = Fixture::clean()
+        .checked()
+        .unwrap_or_else(|invalid| panic!("the clean fixture passes: {:?}", invalid.problems));
+    assert!(matches!(checked.config().worker(), WorkerChoice::Worker(_)));
+    assert_eq!(
+        checked.config().connect().profile(),
+        crate::broker::PoolProfile::Producer
+    );
 }
 
 /// A test of one rule: the clean fixture has no problem of `$code`, and the

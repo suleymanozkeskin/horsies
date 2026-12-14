@@ -39,7 +39,7 @@ fn split_config(database_url: String, session_url: String) -> ConnectInputs {
     let mut config = PostgresConfig::from_pgbouncer_urls(database_url, session_url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    ConnectInputs::parse(config, PoolProfile::Worker).expect("the split settings are parsed")
+    ConnectInputs::parse_config(config, PoolProfile::Worker).expect("the split settings are parsed")
 }
 
 /// Whether the database of `database` holds the migration bookkeeping table.

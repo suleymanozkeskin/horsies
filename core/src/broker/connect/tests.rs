@@ -30,7 +30,7 @@ fn small_config(url: &str) -> PostgresConfig {
 
 /// The settings of `config`, parsed for the pools of `profile`.
 fn inputs_of(config: PostgresConfig, profile: PoolProfile) -> ConnectInputs {
-    ConnectInputs::parse(config, profile).expect("the settings of the test parse")
+    ConnectInputs::parse_config(config, profile).expect("the settings of the test parse")
 }
 
 /// The deploy code that an error answers on the path of an app, through the

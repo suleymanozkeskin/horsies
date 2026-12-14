@@ -31,10 +31,24 @@ pub use attempt::{
 };
 pub use client_core::ClientCore;
 pub use config::{
-    ClientConfig, ClientConfigData, ConnectInputs, ConnectInputsRefused, LogFormat, MetricsPort,
-    OtlpEndpoint, OtlpEndpointRefused, OtlpEndpointText, SendsAndStarts, TelemetrySettings,
+    ClientConfig, ClientConfigData, ConnectInputs, ConnectInputsRefused, DatabaseDurationField,
+    DatabaseSettings, DurationSettingRefused, LogFormat, MetricsPort, OtlpEndpoint,
+    OtlpEndpointRefused, OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings,
     WorkerChoice, OTLP_ENDPOINT_MAXIMUM_BYTES,
 };
+// The family of a client, the pool profile of its settings and the causes
+// of a refused database config.
+pub use crate::broker::client_family::ClientFamily;
+pub use crate::broker::PoolProfile;
+pub use crate::core::config::socket::input::SocketValueRefused;
+pub use crate::core::PostgresConfigError;
+// The app databases of a client (v9 `AppDatabase`), as boundary data.
+pub use crate::core::config::app_databases::{
+    AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
+    AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMs, RelayWakeManifest,
+};
+// The stop signal of `serve`.
+pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
 pub use connect_stage::ConnectWait;
 pub use connected::{Connected, RegisteredNameCache, RegistryId, Remembered};
 pub(crate) use connected::{ConnectedScope, ListenerAccess};
@@ -49,6 +63,7 @@ pub use faults::{
 };
 pub use guards::{check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread};
 pub use serve::{ServeStopped, WorkerStopCause};
+pub use tokio_util::sync::CancellationToken;
 
 /// Whether the host event loop runs on the thread of a blocking call. The
 /// host gives this one fact; the core decides what it means.

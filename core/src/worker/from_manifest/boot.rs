@@ -162,7 +162,7 @@ pub(super) fn plan_of(
     let connection = ChildConnection::of_config(&manifest.app_broker_config(&selected))
         .map_err(WorkerStartRefused::ChildConnectionSettings)?;
     let process_config = manifest.worker_process_config(&selected);
-    let connect = ConnectInputs::parse(process_config.clone(), PoolProfile::Worker)
+    let connect = ConnectInputs::parse_config(process_config.clone(), PoolProfile::Worker)
         .map_err(WorkerStartRefused::ConnectionSettings)?;
     let recovery = manifest.recovery.to_config();
     let timing = WorkerLivenessTiming::from_recovery_config(&recovery)

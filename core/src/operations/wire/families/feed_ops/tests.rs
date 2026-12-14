@@ -450,7 +450,9 @@ fn fixture_cluster_settings() -> ClusterSettingsDeclaration {
 fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
-        database: config.clone(),
+        database: crate::client::DatabaseSettings::with_defaults(
+            crate::manifest::core_database_url(&config.database_url),
+        ),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker: WorkerChoice::NoWorker,
@@ -463,7 +465,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
     };
-    let connect = ConnectInputs::parse(config, PoolProfile::Producer)
+    let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
     let mut definitions = empty_definitions();
     definitions.cluster_settings = cluster;

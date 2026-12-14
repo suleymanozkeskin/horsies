@@ -277,7 +277,7 @@ fn refused_url() -> String {
 
 /// The settings of `config`, parsed for the pools of a worker parent.
 fn worker_inputs(config: PostgresConfig) -> ConnectInputs {
-    ConnectInputs::parse(config, PoolProfile::Worker).expect("the settings parse")
+    ConnectInputs::parse_config(config, PoolProfile::Worker).expect("the settings parse")
 }
 
 fn worker_process() -> ConnectingProcess {
