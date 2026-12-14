@@ -163,7 +163,9 @@ impl ReadWire for DateTime<Utc> {
         let micros = from.wide_integer()?;
         match instant_of_micros(micros) {
             Ok(instant) => Ok(instant),
-            Err(refused) => Err(from.refuse(InvalidCallCode::DueTimeOverMaximum, refused.to_string())),
+            Err(refused) => {
+                Err(from.refuse(InvalidCallCode::DueTimeOverMaximum, refused.to_string()))
+            }
         }
     }
 }

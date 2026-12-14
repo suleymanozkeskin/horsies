@@ -130,7 +130,10 @@ fn domain_classes_1() -> Vec<ClassSample> {
         ),
         ("ATTEMPT_LOST_CLAIM", RefusalKind::AttemptLostClaim),
         ("OUTPUT_AFTER_LIMIT", RefusalKind::OutputAfterLimit),
-        ("INLINE_STEP_HAS_NO_OUTPUT", RefusalKind::InlineStepHasNoOutput),
+        (
+            "INLINE_STEP_HAS_NO_OUTPUT",
+            RefusalKind::InlineStepHasNoOutput,
+        ),
     ]
 }
 

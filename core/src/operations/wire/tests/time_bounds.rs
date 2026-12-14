@@ -49,7 +49,11 @@ fn a_length_at_the_wire_maximum_is_read() {
 
 #[test]
 fn an_instant_outside_the_wire_range_is_a_refusal_and_not_a_shape_failure() {
-    for micros in [JSON_INTEGER_MAXIMUM + 1, -JSON_INTEGER_MAXIMUM - 1, i64::MAX] {
+    for micros in [
+        JSON_INTEGER_MAXIMUM + 1,
+        -JSON_INTEGER_MAXIMUM - 1,
+        i64::MAX,
+    ] {
         assert_eq!(
             refused_code(read::<chrono::DateTime<Utc>>(json!(micros))),
             InvalidCallCode::DueTimeOverMaximum,
@@ -95,7 +99,10 @@ fn a_length_above_i64_microseconds_does_not_write_as_a_length_inside_its_bound()
 
 #[test]
 fn an_instant_with_a_part_below_one_microsecond_is_refused_and_a_whole_one_is_kept() {
-    let base = Utc.timestamp_opt(1_800_000_000, 0).single().expect("a time");
+    let base = Utc
+        .timestamp_opt(1_800_000_000, 0)
+        .single()
+        .expect("a time");
     assert_eq!(
         micros_of_instant(base + chrono::Duration::nanoseconds(500)),
         Err(InstantRefused::PartBelowMicrosecond)

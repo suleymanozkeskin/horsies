@@ -410,10 +410,7 @@ async fn args_of(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         ),
         "rerun_task_run" => {
             let source = fx.failed_task().await;
-            sent(
-                json!({"source": source.to_string(), "reason": REASON}),
-                b"",
-            )
+            sent(json!({"source": source.to_string(), "reason": REASON}), b"")
         }
         "start_workflow" => sent(start_args(TASK_FLOW, None), b"{}"),
         "start_workflow_batch" => sent(

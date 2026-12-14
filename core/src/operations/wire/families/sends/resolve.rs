@@ -19,9 +19,8 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
-use crate::broker::ops::database_time::read_database_time;
 use crate::broker::history_reads::read_task_run_detail;
-use crate::core::history::reads::TaskReadOutcome;
+use crate::broker::ops::database_time::read_database_time;
 use crate::broker::registries::{RetentionFamily, RetentionKind, RunLimitScope};
 use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
@@ -30,8 +29,9 @@ use crate::catalog::DeployCode;
 use crate::check::CheckedClient;
 use crate::client::{Connected, IdClock, SendsAndStarts};
 use crate::core::history::enqueue::{DeclaredRunLimit, PrepareSendConfig, SendValidationError};
-use crate::core::history::rerun::TaskRerunError;
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
+use crate::core::history::reads::TaskReadOutcome;
+use crate::core::history::rerun::TaskRerunError;
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildContext;
@@ -316,7 +316,9 @@ pub(crate) async fn task_rerun_source(
             let row = first_row(rows).ok_or_else(|| {
                 Failure::refused(
                     RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
-                    &format!("the source holds the run limit {run_limit_id}, which is not registered"),
+                    &format!(
+                        "the source holds the run limit {run_limit_id}, which is not registered"
+                    ),
                 )
             })?;
             let name: String =

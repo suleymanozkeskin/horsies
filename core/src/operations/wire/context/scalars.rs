@@ -20,9 +20,9 @@
 use serde_json::{json, Value};
 
 use crate::catalog::InvalidCallCode;
+use crate::core::workflow::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::shape::{ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM};
-use crate::core::workflow::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{BoundedText, CallField, HOST_TEXT_MAXIMUM_BYTES};
 

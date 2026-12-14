@@ -281,7 +281,9 @@ impl TimezoneName {
     /// Errors: the refusal that the reader of the wire gives
     /// (`TIME_ZONE_MISSING`) for a name that is empty, above 64 bytes, or
     /// unknown to the scheduler.
-    pub fn new(name: String) -> Result<Self, crate::worker::scheduler::calculator::InvalidTimezone> {
+    pub fn new(
+        name: String,
+    ) -> Result<Self, crate::worker::scheduler::calculator::InvalidTimezone> {
         parse_timezone(&name).map(|_| Self(name))
     }
 }

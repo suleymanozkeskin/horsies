@@ -127,13 +127,14 @@ impl ReadWire for OutputStartWire {
             true => Ok(Self(OutputStart::Beginning)),
             false => {
                 from.only_members(&["attempt", "number"])?;
-                let Int(attempt) = read_member::<OutputPositionAttempt>(from, "attempt", CallField::After)?;
-                let Int(number) = read_member::<OutputPositionNumber>(from, "number", CallField::After)?;
+                let Int(attempt) =
+                    read_member::<OutputPositionAttempt>(from, "attempt", CallField::After)?;
+                let Int(number) =
+                    read_member::<OutputPositionNumber>(from, "number", CallField::After)?;
                 match (i16::try_from(attempt), i32::try_from(number)) {
-                    (Ok(attempt), Ok(number)) => Ok(Self(OutputStart::After(OutputPosition {
-                        attempt,
-                        number,
-                    }))),
+                    (Ok(attempt), Ok(number)) => {
+                        Ok(Self(OutputStart::After(OutputPosition { attempt, number })))
+                    }
                     (Err(_), _) | (_, Err(_)) => {
                         Err(from.shape(ShapeCause::IntegerOutsideWireRange))
                     }
@@ -152,8 +153,14 @@ impl WriteWire for OutputStartWire {
         match self.0 {
             OutputStart::Beginning => Value::Null,
             OutputStart::After(position) => RecordOut::new(out)
-                .member("attempt", &Int::<1, { i16::MAX as i64 }>(i64::from(position.attempt)))
-                .member("number", &Int::<0, { i32::MAX as i64 }>(i64::from(position.number)))
+                .member(
+                    "attempt",
+                    &Int::<1, { i16::MAX as i64 }>(i64::from(position.attempt)),
+                )
+                .member(
+                    "number",
+                    &Int::<0, { i32::MAX as i64 }>(i64::from(position.number)),
+                )
                 .finish(),
         }
     }

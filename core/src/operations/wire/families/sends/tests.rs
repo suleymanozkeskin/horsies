@@ -18,11 +18,11 @@ use super::test_support::{
     call, class_code_field, client_on, client_with, failed_task_run, key, run_of, slot, task,
     task_item, task_runs_of, whole,
 };
-use crate::test_support::task_send_fixture::RETRYING_TASK;
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM};
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::task_send_fixture::RETRYING_TASK;
 
 fn assert_refused(record: &Value, class: &str, code: &str, field: &str) {
     let (got_class, got_code, got_field) = class_code_field(record);
@@ -440,17 +440,18 @@ async fn a_send_that_names_a_priority_keeps_it_and_one_that_names_a_queue_takes_
     let input = b"{}";
     let mut named = task_item(whole(input));
     named["priority"] = json!(7);
-    let (answer, _) =
-        answered(call(&client, "send_task", send_args(named), input).await);
+    let (answer, _) = answered(call(&client, "send_task", send_args(named), input).await);
     assert_eq!(
         priority_and_attempts_of(&fixture, run_of(&answer["item"])).await,
         (7, 1)
     );
     let mut on_queue = task_item(whole(input));
-    on_queue.as_object_mut().expect("an object").remove("priority");
+    on_queue
+        .as_object_mut()
+        .expect("an object")
+        .remove("priority");
     on_queue["queue"] = json!("capped");
-    let (answer, _) =
-        answered(call(&client, "send_task", send_args(on_queue), input).await);
+    let (answer, _) = answered(call(&client, "send_task", send_args(on_queue), input).await);
     assert_eq!(
         priority_and_attempts_of(&fixture, run_of(&answer["item"])).await,
         (30, 1)

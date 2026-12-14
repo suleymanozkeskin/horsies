@@ -1,7 +1,7 @@
 //! The wire against a database: the shared paths of every operation.
 
-mod request_round_trip;
 mod creating_run;
+mod request_round_trip;
 mod time_bounds;
 
 use serde_json::json;

@@ -309,7 +309,9 @@ impl<'a> Reader<'a> {
     pub fn length_micros(&self) -> Result<Result<u64, i64>, ReadFailure> {
         let micros = self.wide_integer()?;
         match u64::try_from(micros) {
-            Ok(count) if count <= crate::operations::wire::shape::JSON_INTEGER_MAXIMUM.unsigned_abs() => {
+            Ok(count)
+                if count <= crate::operations::wire::shape::JSON_INTEGER_MAXIMUM.unsigned_abs() =>
+            {
                 Ok(Ok(count))
             }
             Ok(_) => Err(self.refuse(

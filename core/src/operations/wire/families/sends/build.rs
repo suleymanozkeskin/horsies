@@ -182,9 +182,14 @@ pub(crate) async fn task_send(
     )
     .await?;
     let run = item_id(ids, request.item.run.map(|run| run.uuid()), call)?;
-    let queues: Vec<&str> = request.item.queue.iter().map(|queue| queue.0.as_str()).collect();
-    let defaults = task_send_defaults(context.connected, call, request.task.name.as_str(), &queues)
-        .await?;
+    let queues: Vec<&str> = request
+        .item
+        .queue
+        .iter()
+        .map(|queue| queue.0.as_str())
+        .collect();
+    let defaults =
+        task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
     let item = task_send_item(
         &request.task,
         request.trace.as_ref(),
@@ -215,8 +220,8 @@ pub(crate) async fn task_send_batch(
         .iter()
         .filter_map(|item| item.queue.as_ref().map(|queue| queue.0.as_str()))
         .collect();
-    let defaults = task_send_defaults(context.connected, call, request.task.name.as_str(), &queues)
-        .await?;
+    let defaults =
+        task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.items.0.into_iter().zip(classes) {
         let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;

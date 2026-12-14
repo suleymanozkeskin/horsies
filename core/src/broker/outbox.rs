@@ -1636,11 +1636,10 @@ pub(crate) fn decode_command_answer(
             let item_count = read_u32_detail(&mut reader)?;
             let sent_count = read_u32_detail(&mut reader)?;
             let replayed_count = read_u32_detail(&mut reader)?;
-            let count = usize::try_from(item_count).map_err(|_| {
-                OutboxError::CorruptCommandRecord {
+            let count =
+                usize::try_from(item_count).map_err(|_| OutboxError::CorruptCommandRecord {
                     reason: "batch item_count overflow".to_owned(),
-                }
-            })?;
+                })?;
             if count > MAX_INLINE_BATCH_ANSWER_ITEMS {
                 return Err(OutboxError::CorruptCommandRecord {
                     reason: "batch answer item count exceeds bound".to_owned(),
