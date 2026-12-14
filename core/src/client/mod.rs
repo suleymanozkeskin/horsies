@@ -20,6 +20,7 @@ pub mod defaults;
 pub mod faults;
 pub mod guards;
 pub mod serve;
+pub mod worker_settings;
 
 pub use crate::core::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
@@ -35,6 +36,14 @@ pub use config::{
     DatabaseSettings, DurationSettingRefused, LogFormat, MetricsPort, OtlpEndpoint,
     OtlpEndpointRefused, OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings,
     WorkerChoice, OTLP_ENDPOINT_MAXIMUM_BYTES,
+};
+// The v9 `Worker` of a client, with the queues it serves and how its child
+// processes start: the check builds the worker manifest of it.
+pub use worker_settings::{
+    ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, PreloadImports,
+    PreloadSettings, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
+    RecycleSettings, SharedProcessSettings, SharedProcessesSettings, WorkerSettings,
+    WorkflowPolicySettings,
 };
 // The family of a client, the pool profile of its settings and the causes
 // of a refused database config.
