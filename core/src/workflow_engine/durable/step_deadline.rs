@@ -19,11 +19,13 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::task::DeadlineScope;
+use crate::broker::registries::WorkflowRunDeadline;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// The deadline of a step's task run, resolved at the step's due time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ResolvedStepDeadline {
+pub(crate) enum ResolvedStepDeadline {
     /// The call names no deadline.
     NoDeadline,
     /// An attempt may begin until `instant` (`scope`: the first attempt
@@ -37,7 +39,7 @@ pub(super) enum ResolvedStepDeadline {
 impl ResolvedStepDeadline {
     /// The task run's `deadline` and `deadline_scope` columns; the entry's
     /// `deadline` is the same instant. Pure.
-    pub(super) fn columns(self) -> (Option<DateTime<Utc>>, Option<i16>) {
+    pub(crate) fn columns(self) -> (Option<DateTime<Utc>>, Option<i16>) {
         match self {
             Self::NoDeadline => (None, None),
             Self::At { instant, scope } => (Some(instant), Some(scope.to_db_code())),
@@ -48,7 +50,7 @@ impl ResolvedStepDeadline {
 /// The deadline of a step due at `due_at`. Errors: a deadline at or before
 /// the due time, the refusal of the send's rule
 /// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]). Pure.
-pub(super) fn resolve_step_deadline(
+pub(crate) fn resolve_step_deadline(
     deadline: Option<TaskSendDeadline>,
     due_at: DateTime<Utc>,
 ) -> Result<ResolvedStepDeadline, InvalidDurableCall> {
@@ -67,6 +69,29 @@ pub(super) fn resolve_step_deadline(
     };
     match instant {
         Some(instant) if instant > due_at => Ok(ResolvedStepDeadline::At { instant, scope }),
+        Some(_) | None => Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at }),
+    }
+}
+
+/// The run deadline of a child workflow due at `due_at`. A named deadline on
+/// the call replaces the child version's run deadline (earlier or later); with
+/// `OfVersion`, the child takes the version's run deadline. Errors: a named
+/// deadline at or before `due_at`
+/// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]). Pure.
+pub(crate) fn resolve_child_deadline(
+    deadline: WorkflowStartDeadline,
+    version_deadline: WorkflowRunDeadline,
+    due_at: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, InvalidDurableCall> {
+    let instant = match deadline {
+        WorkflowStartDeadline::OfVersion => return Ok(version_deadline.instant_after(due_at)),
+        WorkflowStartDeadline::At(instant) => Some(instant),
+        WorkflowStartDeadline::AfterDue(duration) => ChronoDuration::from_std(duration)
+            .ok()
+            .and_then(|length| due_at.checked_add_signed(length)),
+    };
+    match instant {
+        Some(instant) if instant > due_at => Ok(Some(instant)),
         Some(_) | None => Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at }),
     }
 }
@@ -139,6 +164,48 @@ mod tests {
             }
             .columns(),
             (Some(utc(1_030)), Some(2))
+        );
+    }
+
+    #[test]
+    fn a_child_deadline_overrides_the_version_deadline_and_must_follow_due_time() {
+        let due = utc(1_000);
+        let version = WorkflowRunDeadline::AfterDue(Duration::from_secs(300));
+        assert_eq!(
+            resolve_child_deadline(WorkflowStartDeadline::OfVersion, version, due),
+            Ok(Some(utc(1_300)))
+        );
+        assert_eq!(
+            resolve_child_deadline(
+                WorkflowStartDeadline::OfVersion,
+                WorkflowRunDeadline::NoDeadline,
+                due
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_child_deadline(
+                WorkflowStartDeadline::AfterDue(Duration::from_secs(45)),
+                version,
+                due
+            ),
+            Ok(Some(utc(1_045)))
+        );
+        assert_eq!(
+            resolve_child_deadline(WorkflowStartDeadline::At(utc(2_000)), version, due),
+            Ok(Some(utc(2_000)))
+        );
+        assert_eq!(
+            resolve_child_deadline(WorkflowStartDeadline::At(due), version, due),
+            Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at: due })
+        );
+        assert_eq!(
+            resolve_child_deadline(
+                WorkflowStartDeadline::AfterDue(Duration::ZERO),
+                version,
+                due
+            ),
+            Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at: due })
         );
     }
 }

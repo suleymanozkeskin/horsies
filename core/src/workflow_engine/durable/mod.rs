@@ -52,7 +52,7 @@ pub mod segments;
 mod semantics_tests;
 #[cfg(test)]
 mod step_change_tests;
-mod step_deadline;
+pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
 mod step_retry;

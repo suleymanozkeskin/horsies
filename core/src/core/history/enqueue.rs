@@ -52,7 +52,7 @@ pub enum TaskSendDue {
 }
 
 /// Optional expiration deadline for a task run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TaskSendDeadline {
     /// Absolute UTC instant (`must be strictly after effective due_at`).
     At {

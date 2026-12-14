@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
 use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
 use super::request_members::StepDatumWire;
-use super::requests::{PublishCall, SignalOrStartCall, TaskStepCall};
+use super::requests::{ChildCall, PublishCall, SignalOrStartCall, TaskStepCall};
 use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
@@ -301,4 +301,41 @@ fn a_value_refused_in_the_start_of_a_signal_or_start_names_the_argument_of_the_s
         refused_field::<SignalOrStartCall>(&members, &out.into_values()),
         Some(CallField::Input)
     );
+}
+
+#[test]
+fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
+    use std::time::Duration;
+
+    use crate::workflow_engine::durable::DurableChildRequest;
+    use crate::workflow_engine::start::WorkflowStartDeadline;
+
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let members = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+        "deadline": {"kind": "after_due", "duration": 45_000_000},
+    });
+    let call = read_record::<ChildCall>(&members, &out.into_values()).expect("child call");
+    let req: DurableChildRequest = call.into();
+    assert_eq!(
+        req.deadline,
+        WorkflowStartDeadline::AfterDue(Duration::from_secs(45))
+    );
+
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let members_default = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+    });
+    let call_default =
+        read_record::<ChildCall>(&members_default, &out.into_values()).expect("default child call");
+    let req_default: DurableChildRequest = call_default.into();
+    assert_eq!(req_default.deadline, WorkflowStartDeadline::OfVersion);
 }

@@ -39,6 +39,7 @@ fn task_body() -> Value {
         ],
         "run_limit_key_field": "tenant",
         "static_limit_key_text": null,
+        "deadline": {"AFTER_DUE": {"micros": 12000000, "scope": "BEFORE_EVERY_ATTEMPT"}},
     }})
 }
 
@@ -57,6 +58,7 @@ fn child_body() -> Value {
         "when_parent_ends": "KEEP_RUNNING",
         "run_limit_key_field": null,
         "static_limit_key_text": null,
+        "deadline": {"AFTER_DUE": {"micros": 60000000}},
     }})
 }
 
@@ -421,4 +423,52 @@ fn a_refused_blueprint_text_is_an_invalid_call_graph_build_refused_with_its_fiel
         }
         Failure::Defect(defect) => panic!("a refused text is no defect: {defect:?}"),
     }
+}
+
+/// Task and child node deadlines parse cleanly from graph blueprint JSON, and
+/// missing or zero-duration deadlines are refused.
+#[test]
+fn task_and_child_node_deadlines_parse_and_validate() {
+    let blueprint = parse_graph_blueprint_data(&every_kind().to_string()).expect("valid blueprint");
+    let GraphNodeKind::Task(task) = &blueprint.nodes[0].kind else {
+        panic!("node 0 must be a task");
+    };
+    assert_eq!(
+        task.deadline,
+        Some(TaskSendDeadline::AfterDue {
+            duration: Duration::from_secs(12),
+            scope: DeadlineScope::BeforeEveryAttempt,
+        })
+    );
+    let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
+        panic!("node 3 must be a child workflow");
+    };
+    assert_eq!(
+        child.deadline,
+        WorkflowStartDeadline::AfterDue(Duration::from_secs(60))
+    );
+    assert!(validate_graph_blueprint(&blueprint).is_ok());
+
+    let mut zero_child = every_kind();
+    zero_child["nodes"][3]["body"]["CHILD_WORKFLOW"]["deadline"] =
+        json!({"AFTER_DUE": {"micros": 0}});
+    let parsed_zero = parse_graph_blueprint_data(&zero_child.to_string()).expect("parses");
+    let problems = validate_graph_blueprint(&parsed_zero).expect_err("zero deadline refused");
+    assert!(problems.contains(&crate::workflow_engine::graph_runtime::GraphValidationProblem::InvalidDeadline {
+        step_seq: 3,
+    }));
+
+    let mut version_child = every_kind();
+    version_child["nodes"][0]["body"]["TASK"]["deadline"] = json!(null);
+    version_child["nodes"][3]["body"]["CHILD_WORKFLOW"]["deadline"] = json!("OF_VERSION");
+    let parsed_defaults =
+        parse_graph_blueprint_data(&version_child.to_string()).expect("parses defaults");
+    let GraphNodeKind::Task(task_none) = &parsed_defaults.nodes[0].kind else {
+        panic!("node 0 must be a task");
+    };
+    assert_eq!(task_none.deadline, None);
+    let GraphNodeKind::ChildWorkflow(child_ver) = &parsed_defaults.nodes[3].kind else {
+        panic!("node 3 must be a child");
+    };
+    assert_eq!(child_ver.deadline, WorkflowStartDeadline::OfVersion);
 }
