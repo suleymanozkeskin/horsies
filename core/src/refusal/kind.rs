@@ -122,6 +122,8 @@ pub enum RefusalKind {
     AttemptLostClaim,
     /// The output of the attempt is past its limit.
     OutputAfterLimit,
+    /// The task body runs as an inline step, which has no live output.
+    InlineStepHasNoOutput,
     /// The signal was replied to, first at `replied_at`.
     SignalAlreadyReplied { replied_at: DateTime<Utc> },
     /// The schedule was removed.
@@ -246,6 +248,7 @@ impl RefusalKind {
             }
             Self::AttemptLostClaim => RefusalCode::AttemptLostClaim,
             Self::OutputAfterLimit => RefusalCode::OutputAfterLimit,
+            Self::InlineStepHasNoOutput => RefusalCode::InlineStepHasNoOutput,
             Self::SignalAlreadyReplied { .. } => RefusalCode::SignalAlreadyReplied,
             Self::ScheduleWasRemoved => RefusalCode::ScheduleWasRemoved,
             Self::RepeatRefusedFirstCallNotCommitted => {
@@ -330,6 +333,7 @@ impl RefusalKind {
             | Self::SignalRefusedWorkflowRunEnded { .. }
             | Self::AttemptLostClaim
             | Self::OutputAfterLimit
+            | Self::InlineStepHasNoOutput
             | Self::SignalAlreadyReplied { .. }
             | Self::ScheduleWasRemoved
             | Self::RepeatRefusedFirstCallNotCommitted

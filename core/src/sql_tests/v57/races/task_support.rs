@@ -124,7 +124,7 @@ const RETRY_ON_WORKER_LOSS_OPTIONS_ID: i32 = 9_101;
 /// and points `task_run_id` at them: the reaper admits a retry of its begun
 /// attempt while attempts remain.
 pub(super) async fn retry_on_worker_loss(observer: &Client, task_run_id: Uuid) {
-    let options = r#"{"retry":{"Exponential":{"base_seconds":2,"max_attempts":3,"jitter_percent":0,"max_delay_seconds":60,"codes":["ATTEMPT_LOST_WITH_WORKER"]}}}"#;
+    let options = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[2000000],"backoff_strategy":"exponential","jitter_percent":0,"max_delay_micros":60000000,"retry_for":["ATTEMPT_LOST_WITH_WORKER"]}}"#;
     let _written = observer
         .execute(
             "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \

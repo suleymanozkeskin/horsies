@@ -2315,9 +2315,10 @@ async fn an_inline_step_that_declares_a_code_outside_the_error_code_text_quarant
 /// Stored task options whose fixed retry policy retries `FLAKY` `retries`
 /// times, each `delay_seconds` after the failed attempt.
 pub(super) fn flaky_retry_options(retries: u32, delay_seconds: u32) -> Vec<u8> {
-    let intervals = vec![delay_seconds.to_string(); retries as usize].join(",");
+    let delay_micros = u64::from(delay_seconds) * 1_000_000;
+    let intervals = vec![delay_micros.to_string(); retries as usize].join(",");
     format!(
-        r#"{{"retry_policy":{{"max_retries":{retries},"intervals_seconds":[{intervals}],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["FLAKY"]}}}}"#
+        r#"{{"retry_policy":{{"max_retries":{retries},"intervals_micros":[{intervals}],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["FLAKY"]}}}}"#
     )
     .into_bytes()
 }
@@ -2534,6 +2535,108 @@ async fn a_task_step_deadline_is_written_at_its_due_time_and_is_no_part_of_the_c
     assert!(
         matches!(replayed.outcome, DurableTurnOutcome::Completed { .. }),
         "another deadline replays the step: {:?}",
+        replayed.outcome
+    );
+}
+
+async fn deadline_child_body(
+    ctx: &mut DurableContext,
+    deadline: Duration,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let mut timed = DurableChildRequest::new("dur.child", b"{\"n\":1}".to_vec());
+    timed.deadline = crate::workflow_engine::start::WorkflowStartDeadline::AfterDue(deadline);
+    let handle = ctx.start_child(timed).await?;
+    let mut late = DurableChildRequest::new("dur.child", b"{\"n\":2}".to_vec());
+    late.deadline = crate::workflow_engine::start::WorkflowStartDeadline::At(
+        chrono::DateTime::from_timestamp(1_000, 0).expect("a time"),
+    );
+    let refusal = match ctx.start_child(late).await {
+        Err(DurableBodyError::InvalidCall(cause)) => cause,
+        other => panic!("past child deadline must be refused: {other:?}"),
+    };
+    assert_eq!(
+        refusal.coded_argument(),
+        CodedArgument {
+            code: InvalidCallCode::DeadlineNotAfterDueTime,
+            field: CallField::Deadline,
+        }
+    );
+    match ctx.await_step(handle)? {
+        DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),
+        other => panic!("child step ends: {other:?}"),
+    }
+}
+
+/// A child workflow step's call deadline overrides the child version's run
+/// deadline, refuses a deadline not after due_at without writing a child run,
+/// and is not part of the replay identity.
+#[tokio::test]
+async fn a_child_workflow_step_deadline_overrides_the_version_deadline_and_refuses_past_deadline() {
+    let fx = DurableFixture::new().await;
+    let parent = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        |ctx| Box::pin(deadline_child_body(ctx, Duration::from_secs(45))),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT extract(epoch FROM deadline - due_at)::float8, \
+                    (SELECT count(*) FROM horsies.horsies_workflow_runs \
+                     WHERE parent_workflow_run_id = $1) \
+             FROM horsies.horsies_workflow_runs \
+             WHERE parent_workflow_run_id = $1",
+            &[&parent],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<_, f64>(0),
+        45.0,
+        "child deadline is 45 s after due_at"
+    );
+    assert_eq!(row.get::<_, i64>(1), 1, "refused child call wrote no run");
+
+    let child_begun = fx.claim_and_begin(fx.child_route_id, fx.child_vid).await;
+    let child_report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &child_begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        |_ctx| Box::pin(async { Ok(DurableBodyResult::Completed(b"\"done\"".to_vec())) }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        child_report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+
+    let second = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let replayed = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &second,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        |ctx| Box::pin(deadline_child_body(ctx, Duration::from_secs(120))),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(replayed.outcome, DurableTurnOutcome::Completed { .. }),
+        "replaying with another child deadline succeeds: {:?}",
         replayed.outcome
     );
 }

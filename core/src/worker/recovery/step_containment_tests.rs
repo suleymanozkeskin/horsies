@@ -311,3 +311,205 @@ fn each_partition_step_is_failed_or_succeeded_on_its_own() {
     );
     assert_eq!(run.report.failures[0].cause, "candidates unreadable");
 }
+
+#[tokio::test]
+async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded_as_a_step_failure()
+{
+    let fx = TaskSendFixture::new().await;
+    let closed_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
+    closed_pool.close();
+
+    let err = run_deadline_pass(&closed_pool, StatementLog::Off, 64).await;
+    assert!(
+        matches!(err, Err(BrokerError::Statement(_))),
+        "expected BrokerError::Statement on closed pool, got {err:?}"
+    );
+
+    // Rename the attempt queue table so the deadline pass SQL fails inside a reaper pass;
+    // the failure is recorded under RecoveryStep::TaskDeadlines and deadline_pass stays None.
+    sql::query("ALTER TABLE horsies.horsies_attempt_queue RENAME TO attempt_queue_gone")
+        .execute(&fx.pool)
+        .await
+        .expect("rename attempt queue");
+    let releaser = releaser_of(&fx);
+    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let options = ReaperPassOptions {
+        run_lease_expiry: false,
+        run_deadline_expiry: true,
+        run_wake_up_deadline_pass: false,
+        run_arrival_pass: false,
+        run_workflow_arrival_pass: false,
+        run_grow_pass: false,
+        run_idle_key_sweep: false,
+        run_partition_maintenance: false,
+        run_relay: false,
+        run_change_waiter_pass: false,
+        run_purge: false,
+        ..ReaperPassOptions::default()
+    };
+    let report = run_reaper_pass(
+        ReaperPassContext {
+            main_pool: &fx.core,
+            session_pool: &fx.core,
+            log: StatementLog::Off,
+            self_worker_id: Some(fx.ids.worker_id),
+            release_hook: &releaser,
+            relay_inputs: ReaperRelayInputs { codec: None },
+            stop: &CancellationToken::new(),
+        },
+        &mut memory,
+        Instant::now(),
+        &options,
+    )
+    .await;
+
+    assert_eq!(report.end, PassEnd::Completed);
+    assert!(report.deadline_pass.is_none());
+    assert!(
+        failed_steps(&report).contains(&RecoveryStep::TaskDeadlines),
+        "{:?}",
+        report.failures
+    );
+}
+/// Appends `application_name=<name>` to `url` so triggers can distinguish
+/// which pool issued a statement.
+fn url_with_application_name(url: &str, name: &str) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}application_name={name}")
+}
+
+/// Installs triggers logging `TG_TABLE_NAME` and `application_name` for
+/// attempt-queue updates (recovery) and partition-range updates (maintenance).
+async fn install_pool_routing_triggers(fx: &TaskSendFixture) {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(
+            "CREATE TABLE horsies.test_pool_writes (
+                 relation_name text NOT NULL,
+                 application_name text NOT NULL
+             );
+             CREATE FUNCTION horsies.test_record_pool_write() RETURNS trigger
+             LANGUAGE plpgsql AS $body$
+             BEGIN
+                 INSERT INTO horsies.test_pool_writes
+                 VALUES (TG_TABLE_NAME, current_setting('application_name'));
+                 RETURN NULL;
+             END
+             $body$;
+             CREATE TRIGGER test_queue_writes AFTER UPDATE ON horsies.horsies_attempt_queue
+                 FOR EACH STATEMENT EXECUTE FUNCTION horsies.test_record_pool_write();
+             CREATE TRIGGER test_range_writes AFTER INSERT ON horsies.horsies_partition_ranges
+                 FOR EACH STATEMENT EXECUTE FUNCTION horsies.test_record_pool_write();",
+        )
+        .await
+        .expect("install pool routing triggers");
+}
+
+/// Seeds one expired claimed attempt and advances the test clock by 2 days so
+/// one reaper pass runs both lease expiry and partition coverage.
+async fn seed_expired_claim_and_advance_clock(fx: &TaskSendFixture) {
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let prep = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let task_id = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 2, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now() - interval '120 seconds', \
+             lease_until = horsies.horsies_now() - interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1",
+    )
+    .bind(task_id)
+    .bind(fx.ids.worker_id)
+    .execute(&fx.pool)
+    .await
+    .expect("expire claim lease");
+    fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
+}
+
+/// The reaper runs recovery passes (such as lease expiry) on `main_pool` and
+/// partition maintenance DDL on `session_pool`.
+#[tokio::test]
+async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool() {
+    use crate::broker::pools::session_core_pool_for_test_url;
+
+    let fx = TaskSendFixture::new().await;
+    seed_expired_claim_and_advance_clock(&fx).await;
+    install_pool_routing_triggers(&fx).await;
+
+    let main_pool =
+        session_core_pool_for_test_url(&url_with_application_name(fx.pool.url(), "reaper_main"), 2);
+    let session_pool = session_core_pool_for_test_url(
+        &url_with_application_name(fx.pool.url(), "reaper_session"),
+        2,
+    );
+    let releaser = releaser_of(&fx);
+    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let stop = CancellationToken::new();
+    let report = run_reaper_pass(
+        ReaperPassContext {
+            main_pool: &main_pool,
+            session_pool: &session_pool,
+            log: StatementLog::Off,
+            self_worker_id: Some(fx.ids.worker_id),
+            release_hook: &releaser,
+            relay_inputs: ReaperRelayInputs { codec: None },
+            stop: &stop,
+        },
+        &mut memory,
+        Instant::now(),
+        &ReaperPassOptions::default(),
+    )
+    .await;
+    main_pool.close();
+    session_pool.close();
+    assert_eq!(report.end, PassEnd::Completed, "{:?}", report.failures);
+
+    let writes: Vec<(String, String)> =
+        sql::query_as("SELECT relation_name, application_name FROM horsies.test_pool_writes")
+            .fetch_all(&fx.pool)
+            .await
+            .expect("read pool writes");
+    let queue_writers: Vec<&str> = writes
+        .iter()
+        .filter(|(rel, _)| rel == "horsies_attempt_queue")
+        .map(|(_, app)| app.as_str())
+        .collect();
+    let range_writers: Vec<&str> = writes
+        .iter()
+        .filter(|(rel, _)| rel == "horsies_partition_ranges")
+        .map(|(_, app)| app.as_str())
+        .collect();
+    assert!(
+        !queue_writers.is_empty(),
+        "recovery must update horsies_attempt_queue"
+    );
+    assert!(
+        queue_writers.iter().all(|app| *app == "reaper_main"),
+        "{writes:?}"
+    );
+    assert!(
+        !range_writers.is_empty(),
+        "maintenance must insert horsies_partition_ranges"
+    );
+    assert!(
+        range_writers.iter().all(|app| *app == "reaper_session"),
+        "{writes:?}"
+    );
+}

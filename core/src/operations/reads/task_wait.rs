@@ -42,7 +42,7 @@ use crate::operations::reads::public_state::PublicTaskRunEnd;
 use crate::operations::reads::published::value_not_declared;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{task_detail, ExpectedDefinition};
-use crate::operations::wire::families::reads::{MaxWait, OutputPosition};
+use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -113,13 +113,59 @@ impl From<WaitTaskPublishedAfter> for PublishedTaskWait {
     }
 }
 
-/// `wait_output`: the output chunks of a task run after the chunk `after`
-/// (0: from the first chunk), in the newest attempt.
+/// A read position in the live output of a task run: the chunk `number` of the
+/// attempt `attempt` (1-based). Chunk numbers restart at 1 in every attempt;
+/// `number` 0 is the place before the first chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputPosition {
+    pub attempt: i16,
+    pub number: i32,
+}
+
+/// Where a wait for output starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputStart {
+    /// The first chunk of the newest attempt.
+    Beginning,
+    /// After a position that the reader has read up to. A position in an
+    /// earlier attempt than the newest starts the newest attempt at its first
+    /// chunk: the chunk numbers of the earlier attempt do not apply to it.
+    After(OutputPosition),
+}
+
+/// The attempt and the chunk number after which a wait reads, for the newest
+/// attempt `newest` of the run.
+///
+/// Errors: [`OutputPositionAhead`] for a position in an attempt that the run
+/// has not reached. Pure.
+fn read_start(start: OutputStart, newest: i16) -> Result<(i16, i32), OutputPositionAhead> {
+    match start {
+        OutputStart::Beginning => Ok((newest, 0)),
+        OutputStart::After(position) => match position.attempt.cmp(&newest) {
+            std::cmp::Ordering::Less => Ok((newest, 0)),
+            std::cmp::Ordering::Equal => Ok((newest, position.number)),
+            std::cmp::Ordering::Greater => Err(OutputPositionAhead {
+                position_attempt: position.attempt,
+                newest_attempt: newest,
+            }),
+        },
+    }
+}
+
+/// A position that names an attempt above the newest attempt of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OutputPositionAhead {
+    position_attempt: i16,
+    newest_attempt: i16,
+}
+
+/// `wait_output`: the output chunks of a task run after the position `after`,
+/// in the newest attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitOutput {
     pub run: TaskRunId,
     pub expected: ExpectedDefinition,
-    pub after: OutputPosition,
+    pub after: OutputStart,
     pub max_wait: MaxWait,
 }
 
@@ -375,7 +421,19 @@ async fn wait_output_once(
             TaskRunLifecycleState::Live(_) => Err(read_contract_broken()),
         };
     };
-    let request = ReadOutputChunksRequest::new(op.run.uuid(), class, attempt, op.after.get());
+    let (attempt, after_seq) = read_start(op.after, attempt).map_err(|ahead| {
+        Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::CountOutOfRange,
+                field: CallField::After,
+            },
+            &format!(
+                "the position names attempt {}, and the newest attempt is {}",
+                ahead.position_attempt, ahead.newest_attempt
+            ),
+        )
+    })?;
+    let request = ReadOutputChunksRequest::new(op.run.uuid(), class, attempt, after_seq);
     let options = TaskWaitOptions::default()
         .with_timeout(Some(remaining))
         .with_retention_class(class);
@@ -401,6 +459,7 @@ async fn wait_output_once(
             }
             let (chunks, end_marker) = split_end_marker(chunks);
             Ok(OutputStep::Answered(OutputWaitAnswer::Chunks {
+                attempt,
                 chunks,
                 end_marker,
                 has_more,
@@ -568,5 +627,35 @@ impl CoreOperation for WaitOutput {
         _mode: CallMode,
     ) -> OperationFuture<'a, OutputWaitAnswer> {
         Box::pin(until_closed(on, Self::CALL, wait_output(on, self)))
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::{read_start, OutputPosition, OutputStart};
+
+    fn after(attempt: i16, number: i32) -> OutputStart {
+        OutputStart::After(OutputPosition { attempt, number })
+    }
+
+    #[test]
+    fn a_wait_with_no_position_reads_the_newest_attempt_from_its_first_chunk() {
+        assert_eq!(read_start(OutputStart::Beginning, 3), Ok((3, 0)));
+    }
+
+    #[test]
+    fn a_position_in_the_newest_attempt_reads_after_its_chunk() {
+        assert_eq!(read_start(after(2, 50), 2), Ok((2, 50)));
+    }
+
+    #[test]
+    fn a_position_in_an_earlier_attempt_starts_the_newest_attempt_at_its_first_chunk() {
+        assert_eq!(read_start(after(1, 50), 2), Ok((2, 0)));
+    }
+
+    #[test]
+    fn a_position_in_an_attempt_that_the_run_has_not_reached_is_refused() {
+        let ahead = read_start(after(3, 1), 2).expect_err("ahead");
+        assert_eq!((ahead.position_attempt, ahead.newest_attempt), (3, 2));
     }
 }

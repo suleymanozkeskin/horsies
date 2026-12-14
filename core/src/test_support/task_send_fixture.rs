@@ -161,6 +161,19 @@ impl TaskSendFixture {
             ],
             tasks: vec![
                 task_decl("plain_task", "default", ExecutionMode::Isolated, None),
+                TaskDeclaration {
+                    name: RETRYING_TASK.to_owned(),
+                    placement: TaskPlacement::Queued {
+                        queue_name: "secondary".to_owned(),
+                        execution_mode: ExecutionMode::Isolated,
+                        run_limit: None,
+                    },
+                    options: TaskOptionsSpec::from_encoded(
+                        br#"{"task_name":"retrying_task","retry_policy":{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TRANSIENT"]}}"#
+                            .to_vec(),
+                    ),
+                    published_value_names: vec![],
+                },
                 task_decl("shared_task", "default", ExecutionMode::SharedAsync, None),
                 task_decl("capped_task", "capped", ExecutionMode::Isolated, None),
                 task_decl(
@@ -342,6 +355,10 @@ impl TaskSendFixture {
     }
 }
 
+/// A task that retries twice (three attempts), on the queue `secondary`
+/// (priority 20).
+pub(crate) const RETRYING_TASK: &str = "retrying_task";
+
 fn task_decl(
     name: &str,
     queue: &str,
@@ -358,7 +375,9 @@ fn task_decl(
                 scope,
             }),
         },
-        options: TaskOptionsSpec::from_encoded(format!("opts:{name}").into_bytes()),
+        options: TaskOptionsSpec::from_encoded(
+            format!(r#"{{"retry_policy":null,"fixture":"{name}"}}"#).into_bytes(),
+        ),
         published_value_names: vec![],
     }
 }

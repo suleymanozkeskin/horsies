@@ -43,8 +43,6 @@ pub(crate) const TAG: &str = "kind";
 /// for a delay, a deadline or a key window.
 pub(crate) const WIRE_DURATION_MAXIMUM_MICROS: i64 = JSON_INTEGER_MAXIMUM;
 
-const MICROS_PER_SECOND: u128 = 1_000_000;
-
 /// A member `name` of the wire type `T`.
 pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {
     WireField {
@@ -149,10 +147,10 @@ impl WriteWire for RetentionWire {
 }
 
 /// The keep window of a key: `{"kind": "window", "keep": micros}` (whole
-/// seconds, the unit of the stored key window) or `{"kind": "forever"}`.
+/// microseconds) or `{"kind": "forever"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepWire {
-    Seconds(u64),
+    Micros(u64),
     Forever,
 }
 
@@ -177,16 +175,9 @@ impl ReadWire for KeepWire {
         match union_tag(from, Self::SHAPE)? {
             "window" => {
                 let keep: Span<WIRE_DURATION_MAXIMUM_MICROS> = inner(from, "keep")?;
-                let micros = keep.0.as_micros();
-                match micros % MICROS_PER_SECOND {
-                    0 => u64::try_from(micros / MICROS_PER_SECOND)
-                        .map(Self::Seconds)
-                        .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange)),
-                    _ => Err(from.refuse(
-                        InvalidCallCode::DurationOutOfRange,
-                        "a key window is a whole number of seconds",
-                    )),
-                }
+                u64::try_from(keep.0.as_micros())
+                    .map(Self::Micros)
+                    .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
             }
             "forever" => Ok(Self::Forever),
             _ => Err(unknown_variant(from)),
@@ -197,11 +188,9 @@ impl ReadWire for KeepWire {
 impl WriteWire for KeepWire {
     fn write(&self, out: &mut WireOut) -> Value {
         match self {
-            Self::Seconds(seconds) => {
-                let micros = u128::from(*seconds).saturating_mul(MICROS_PER_SECOND);
-                let keep = Span::<WIRE_DURATION_MAXIMUM_MICROS>(std::time::Duration::from_micros(
-                    u64::try_from(micros).unwrap_or(u64::MAX),
-                ));
+            Self::Micros(micros) => {
+                let keep =
+                    Span::<WIRE_DURATION_MAXIMUM_MICROS>(std::time::Duration::from_micros(*micros));
                 tagged_json("window", vec![("keep", keep.write(out))])
             }
             Self::Forever => tagged_json("forever", Vec::new()),
@@ -227,7 +216,7 @@ impl ReadWire for OnceWire {
         let keep: KeepWire = inner(from, "keep")
             .map_err(|failure| failure.in_field(crate::refusal::CallField::KeyKeep))?;
         let once = match keep {
-            KeepWire::Seconds(seconds) => SendOnce::new(key.0, seconds),
+            KeepWire::Micros(micros) => SendOnce::from_micros(key.0, micros),
             KeepWire::Forever => SendOnce::forever(key.0),
         };
         once.map(Self).map_err(|error| match error {
@@ -243,8 +232,8 @@ impl ReadWire for OnceWire {
 
 impl WriteWire for OnceWire {
     fn write(&self, out: &mut WireOut) -> Value {
-        let keep = match self.0.keep_secs {
-            Some(seconds) => KeepWire::Seconds(seconds),
+        let keep = match self.0.keep_micros {
+            Some(micros) => KeepWire::Micros(micros),
             None => KeepWire::Forever,
         };
         let mut object = Map::new();
@@ -470,8 +459,9 @@ impl WriteWire for WorkflowDeadlineWire {
 /// `{"kind": "whole", "limit": name}`,
 /// `{"kind": "input_field", "limit": name, "field": name, "value": slot}`
 /// (the plain canonical JSON of the input member that keys the limit), or
-/// `{"kind": "creating_run", "limit": name, "creating_run": uuid | null}`
-/// (`null`: a call of the app, which no run makes).
+/// `{"kind": "creating_run", "limit": name}`. The key of a creating-run limit
+/// is the run that makes the call, which the core takes from the origin of the
+/// call; the request does not name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunLimitWire {
     /// The whole limit of the name `limit`.
@@ -483,16 +473,14 @@ pub enum RunLimitWire {
         field: Text<REGISTRY_NAME_MAX_BYTES>,
         value: UserJson,
     },
-    /// The limit `limit` keyed by the creating run (none: a call of the app).
-    CreatingRun {
-        limit: RegisteredName,
-        creating_run: Option<Uuid>,
-    },
+    /// The limit `limit` keyed by the creating run.
+    CreatingRun { limit: RegisteredName },
 }
 
 impl RunLimitWire {
-    /// The binding that the send or start carries.
-    pub fn declared(&self) -> DeclaredRunLimit {
+    /// The binding that the send or start carries. `creating_run` is the run
+    /// that makes the call (none: the app).
+    pub fn declared(&self, creating_run: Option<Uuid>) -> DeclaredRunLimit {
         match self {
             Self::Whole { limit } => DeclaredRunLimit::whole(limit.as_str()),
             Self::InputField {
@@ -500,10 +488,9 @@ impl RunLimitWire {
                 field,
                 value,
             } => DeclaredRunLimit::input_field(limit.as_str(), &field.0, &value.0),
-            Self::CreatingRun {
-                limit,
-                creating_run,
-            } => DeclaredRunLimit::creating_run(limit.as_str(), *creating_run),
+            Self::CreatingRun { limit } => {
+                DeclaredRunLimit::creating_run(limit.as_str(), creating_run)
+            }
         }
     }
 }
@@ -526,10 +513,7 @@ impl WireShape for RunLimitWire {
             },
             WireVariant {
                 tag: "creating_run",
-                fields: &[
-                    member::<RegisteredName>("limit"),
-                    member::<Option<Uuid>>("creating_run"),
-                ],
+                fields: &[member::<RegisteredName>("limit")],
             },
         ],
     };
@@ -546,10 +530,7 @@ impl ReadWire for RunLimitWire {
                 field: inner(from, "field")?,
                 value: inner(from, "value")?,
             }),
-            "creating_run" => Ok(Self::CreatingRun {
-                limit,
-                creating_run: inner(from, "creating_run")?,
-            }),
+            "creating_run" => Ok(Self::CreatingRun { limit }),
             _ => Err(unknown_variant(from)),
         }
     }
@@ -571,16 +552,9 @@ impl WriteWire for RunLimitWire {
                     ("value", value.write(out)),
                 ],
             ),
-            Self::CreatingRun {
-                limit,
-                creating_run,
-            } => tagged_json(
-                "creating_run",
-                vec![
-                    ("limit", limit.write(out)),
-                    ("creating_run", creating_run.write(out)),
-                ],
-            ),
+            Self::CreatingRun { limit } => {
+                tagged_json("creating_run", vec![("limit", limit.write(out))])
+            }
         }
     }
 }

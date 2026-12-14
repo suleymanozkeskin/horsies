@@ -67,6 +67,11 @@ impl ListenEndpoint {
     pub(crate) fn state(&self) -> EndpointState {
         self.state.read()
     }
+
+    #[cfg(test)]
+    pub(crate) fn registry(&self) -> &Arc<Registry> {
+        &self.registry
+    }
 }
 
 /// The state of the endpoint, as the snapshot of its worker shows it.

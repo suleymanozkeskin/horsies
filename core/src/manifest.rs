@@ -10,6 +10,8 @@
 //! A refusal never holds an input value: a database URL can carry a password,
 //! so the cause names the error class and the position in the text only.
 
+use std::time::Duration;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -107,9 +109,10 @@ pub struct DatabaseManifest {
     /// Connections past `pool_size`. Always a number: an overflow
     /// of -1 (no limit) has no form here.
     pub max_overflow: PoolConnections,
-    /// The longest a checkout waits for a free connection. 0 means a checkout
-    /// does not wait: it fails at once when no connection is free.
-    pub pool_timeout_seconds: WholeSeconds,
+    /// The longest a checkout waits for a free connection, in whole
+    /// milliseconds. 0 means a checkout does not wait: it fails at once when
+    /// no connection is free.
+    pub pool_timeout_ms: WholeMilliseconds,
     pub pool_recycle: PoolRecycle,
     /// Log every statement through the log bridge.
     pub echo: bool,
@@ -239,19 +242,28 @@ impl ManifestValue for PoolConnections {
     });
 }
 
-/// A duration in whole seconds.
+/// A duration in whole milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct WholeSeconds(u32);
+pub struct WholeMilliseconds(u64);
 
-impl WholeSeconds {
-    /// Every `u32` is a duration in whole seconds.
-    pub const fn from_secs(seconds: u32) -> Self {
-        Self(seconds)
+impl WholeMilliseconds {
+    /// Every `u64` is a duration in whole milliseconds.
+    pub const fn from_millis(milliseconds: u64) -> Self {
+        Self(milliseconds)
     }
 
-    pub const fn get(self) -> u32 {
+    /// `seconds` as whole milliseconds.
+    pub const fn from_secs(seconds: u32) -> Self {
+        Self(seconds as u64 * 1_000)
+    }
+
+    pub const fn get(self) -> u64 {
         self.0
+    }
+
+    pub const fn as_duration(self) -> Duration {
+        Duration::from_millis(self.0)
     }
 }
 
@@ -264,24 +276,30 @@ pub enum PoolRecycle {
     /// A connection is never replaced by age.
     #[serde(deserialize_with = "no_member_after_the_tag")]
     Never,
-    /// A connection older than `seconds` is replaced at its next checkout; 0
-    /// replaces it at every checkout.
-    AfterSeconds { seconds: WholeSeconds },
+    /// A connection older than `milliseconds` is replaced at its next checkout;
+    /// 0 replaces it at every checkout.
+    AfterMilliseconds { milliseconds: WholeMilliseconds },
 }
 
 impl PoolRecycle {
+    pub const fn after_millis(milliseconds: u64) -> Self {
+        Self::AfterMilliseconds {
+            milliseconds: WholeMilliseconds::from_millis(milliseconds),
+        }
+    }
+
     pub const fn after_seconds(seconds: u32) -> Self {
-        Self::AfterSeconds {
-            seconds: WholeSeconds::from_secs(seconds),
+        Self::AfterMilliseconds {
+            milliseconds: WholeMilliseconds::from_secs(seconds),
         }
     }
 }
 
-impl ManifestValue for WholeSeconds {
+impl ManifestValue for WholeMilliseconds {
     const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "WHOLE_SECONDS",
+        name: "WHOLE_MILLISECONDS",
         min: 0,
-        max: u32::MAX as u64,
+        max: u64::MAX,
     });
 }
 
@@ -319,7 +337,7 @@ impl DatabaseManifest {
             pool_size: self.pool_size.get(),
             max_overflow: self.max_overflow.get(),
             retain_rerun_input_default,
-            pool_timeout_seconds: self.pool_timeout_seconds.get(),
+            pool_timeout: self.pool_timeout_ms,
             pool_recycle: self.pool_recycle,
             echo: self.echo,
             tcp_keepalives: self.tcp_keepalives.into(),
@@ -392,8 +410,8 @@ mod tests {
                     "pool_pre_ping": true,
                     "pool_size": 30,
                     "max_overflow": 30,
-                    "pool_timeout_seconds": 30,
-                    "pool_recycle": {{"kind": "AFTER_SECONDS", "seconds": 1800}},
+                    "pool_timeout_ms": 30000,
+                    "pool_recycle": {{"kind": "AFTER_MILLISECONDS", "milliseconds": 1800000}},
                     "echo": false,
                     "tcp_keepalives": {{
                         "kind": "ON",
@@ -550,7 +568,7 @@ mod tests {
     #[test]
     fn a_missing_field_is_refused() {
         let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
-            "\"pool_recycle\": {\"kind\": \"AFTER_SECONDS\", \"seconds\": 1800},",
+            "\"pool_recycle\": {\"kind\": \"AFTER_MILLISECONDS\", \"milliseconds\": 1800000},",
             "",
             1,
         );
@@ -626,18 +644,34 @@ mod tests {
     }
 
     #[test]
-    fn a_pool_timeout_seconds_of_zero_means_a_checkout_does_not_wait() {
+    fn a_pool_timeout_ms_of_zero_means_a_checkout_does_not_wait() {
         assert_eq!(
-            database_config("pool_timeout_seconds", "0").pool_timeout_seconds,
-            0
+            database_config("pool_timeout_ms", "0").pool_timeout,
+            WholeMilliseconds::from_millis(0)
         );
     }
 
     #[test]
-    fn a_negative_pool_timeout_seconds_is_refused() {
+    fn a_subsecond_pool_timeout_ms_and_recycle_age_reach_the_broker_config() {
         assert_eq!(
-            refused_path("pool_timeout_seconds", "-1"),
-            "database.pool_timeout_seconds"
+            database_config("pool_timeout_ms", "500").pool_timeout,
+            WholeMilliseconds::from_millis(500)
+        );
+        assert_eq!(
+            database_config(
+                "pool_recycle",
+                r#"{"kind": "AFTER_MILLISECONDS", "milliseconds": 500}"#,
+            )
+            .pool_recycle,
+            PoolRecycle::after_millis(500)
+        );
+    }
+
+    #[test]
+    fn a_negative_pool_timeout_ms_is_refused() {
+        assert_eq!(
+            refused_path("pool_timeout_ms", "-1"),
+            "database.pool_timeout_ms"
         );
     }
 
@@ -652,9 +686,12 @@ mod tests {
     #[test]
     fn a_recycle_age_of_zero_replaces_a_connection_at_every_checkout() {
         assert_eq!(
-            database_config("pool_recycle", r#"{"kind": "AFTER_SECONDS", "seconds": 0}"#)
-                .pool_recycle,
-            PoolRecycle::after_seconds(0)
+            database_config(
+                "pool_recycle",
+                r#"{"kind": "AFTER_MILLISECONDS", "milliseconds": 0}"#
+            )
+            .pool_recycle,
+            PoolRecycle::after_millis(0)
         );
     }
 
@@ -662,7 +699,7 @@ mod tests {
     fn a_recycle_age_without_meaning_is_refused() {
         assert!(refused_path(
             "pool_recycle",
-            r#"{"kind": "AFTER_SECONDS", "seconds": -5}"#
+            r#"{"kind": "AFTER_MILLISECONDS", "milliseconds": -5}"#
         )
         .starts_with("database.pool_recycle"));
         // The bare number of a client pool is not a manifest form.

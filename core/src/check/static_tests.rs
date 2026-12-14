@@ -756,6 +756,21 @@ rule_case!(
     }
 );
 
+#[test]
+fn a_refusing_limited_workflow_with_no_deadline_is_not_a_problem() {
+    let mut fixture = Fixture::clean();
+    let mut refusing = limit("lim", RunLimitScope::WholeLimit);
+    refusing.when_full = RunLimitWhenFull::Refuse;
+    fixture.defs.run_limits = vec![refusing];
+    fixture.defs.workflow_versions[0].run_limit = bind("lim", RunLimitScope::WholeLimit);
+    fixture.defs.workflow_versions[0].run_deadline = WorkflowRunDeadline::NoDeadline;
+    let problems = fixture.problems();
+    assert!(
+        !problems.contains(&CheckProblemCode::LimitedWorkflowWithoutDeadline),
+        "{problems:?}"
+    );
+}
+
 rule_case!(
     the_end_request_on_a_durable_function_is_signal_name_reserved,
     SignalNameReserved,
@@ -985,13 +1000,12 @@ fn schedule(name: &str, input: Vec<u8>) -> CodeScheduleDeclaration {
             deadline_after: None,
             retention: RetentionKind::Forever,
         },
-        pattern: "* * * * *".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: std::time::Duration::from_secs(60),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input,
-        request_digest: uuid::Uuid::nil(),
-        next_fire_at: chrono::Utc::now(),
-        config_hash: [0; 32],
     }
 }
 

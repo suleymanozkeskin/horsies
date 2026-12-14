@@ -212,7 +212,7 @@ static READ_CODE_SCHEDULE_NAMES: TypedStatement = TypedStatement::new(
 
 /// The waiting task entries (state 1) of each attempt route, by the claim
 /// index, each count stopped at the limit plus one.
-static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
+pub(crate) static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
     "fleet_read_waiting_tasks",
     "SELECT q.name AS queue, r.execution_mode AS mode, c.n AS counted \
      FROM horsies.horsies_claim_routes r \
@@ -241,7 +241,7 @@ static READ_OTHER_TASKS: TypedStatement = TypedStatement::new(
 
 /// The age of the oldest due waiting task entry of each class: one probe of
 /// the claim index per route priority.
-static READ_OLDEST_WAITING_TASK: TypedStatement = TypedStatement::new(
+pub(crate) static READ_OLDEST_WAITING_TASK: TypedStatement = TypedStatement::new(
     "fleet_read_oldest_waiting_task",
     "SELECT q.name AS queue, r.execution_mode AS mode, \
             extract(epoch FROM (clock_timestamp() - min(o.due_at)))::float8 AS age_seconds \
@@ -1169,5 +1169,73 @@ mod tests {
         );
         assert_eq!(age_of(-3.0), Duration::ZERO);
         assert_eq!(age_of(2.5), Duration::from_millis(2_500));
+    }
+
+    #[test]
+    fn a_failed_workers_query_emits_no_telemetry_down_or_seat_series() {
+        let mut failed = reading();
+        failed.workers = QueryOutcome::Failed {
+            cause: "time limit".to_owned(),
+            took: Duration::from_secs(1),
+        };
+
+        let text = text_of(&failed);
+
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.starts_with("horsies_fleet_workers_telemetry_down ")),
+            "{text}"
+        );
+        assert!(!text.contains("horsies_fleet_seats{"));
+        assert!(!text.contains("horsies_fleet_seats_in_use{"));
+    }
+
+    #[test]
+    fn an_unknown_task_status_or_execution_mode_is_refused() {
+        let bad_status = task_status_of("test_stmt", 99)
+            .expect_err("an attempt queue state outside 1..=7 is refused");
+        assert!(bad_status.to_string().contains("99"), "{bad_status}");
+
+        let bad_mode =
+            execution_of("test_stmt", 99).expect_err("an execution mode outside 1..=3 is refused");
+        assert!(bad_mode.to_string().contains("99"), "{bad_mode}");
+    }
+
+    #[test]
+    fn the_telemetry_down_gauge_counts_live_and_draining_workers_with_telemetry_down() {
+        let mut live_down = worker(WorkerStateOfRow::Live, 0, &["default"]);
+        live_down.snapshot.telemetry = TelemetryState::Down;
+        let mut draining_down = worker(
+            WorkerStateOfRow::DrainRequested {
+                requested_at: Utc::now(),
+            },
+            0,
+            &["default"],
+        );
+        draining_down.snapshot.telemetry = TelemetryState::Down;
+        let mut dead_down = worker(
+            WorkerStateOfRow::DeclaredDead {
+                dead_at: Utc::now(),
+            },
+            0,
+            &["default"],
+        );
+        dead_down.snapshot.telemetry = TelemetryState::Down;
+        let serving_up = worker(WorkerStateOfRow::Live, 0, &["default"]);
+        let mut sample = reading();
+        sample.workers = answered(WorkerFactsRead {
+            workers: [live_down, draining_down, dead_down, serving_up]
+                .into_iter()
+                .map(crate::broker::ops::worker_facts::WorkerEntry::Reported)
+                .collect(),
+        });
+
+        let text = text_of(&sample);
+
+        assert!(
+            text.contains("horsies_fleet_workers_telemetry_down 2\n"),
+            "{text}"
+        );
     }
 }

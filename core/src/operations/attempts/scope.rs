@@ -2,8 +2,10 @@
 //! against the run that the call names.
 //!
 //! An attempt write is valid from a queued attempt only. An inline step has
-//! no queue entry and no output stream; the app is no attempt. Each wrong
-//! origin is a defect of the caller, never a refusal.
+//! no queue entry and no output stream; the app is no attempt. An output write
+//! from an inline step is the refusal `InlineStepHasNoOutput`: a task body runs
+//! queued or inline, so the body cannot know. Every other wrong origin is a
+//! defect of the caller.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,7 +20,7 @@ use crate::core::value_codec::CodecRoot;
 
 use crate::operations::{CallName, CallOrigin, QueuedAttempt};
 use crate::refusal::{
-    ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, TaskRunId,
+    ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind, TaskRunId,
 };
 
 /// What an attempt does that an inline step cannot.
@@ -31,10 +33,13 @@ pub(super) enum QueuedOnly {
 }
 
 impl QueuedOnly {
-    const fn inline_step_defect(self) -> DefectCause {
+    fn inline_step_failure(self, call: CallName) -> Failure {
         match self {
-            Self::Output => DefectCause::AttemptOutputInInlineStep,
-            Self::Publish => DefectCause::AttemptPublishInInlineStep,
+            Self::Output => Failure::refused(
+                RefusalKind::InlineStepHasNoOutput,
+                "the task body runs as an inline step, which has no live output",
+            ),
+            Self::Publish => defect_of(call, DefectCause::AttemptPublishInInlineStep),
         }
     }
 }
@@ -53,7 +58,8 @@ fn contract(call: CallName, what: ContractDefect) -> Failure {
 /// The queued attempt (its fence and its tree root) that makes the write
 /// `what` of `call` to `run`.
 ///
-/// Errors (all defects): an inline step (its own cause), the app, or a fence
+/// Errors: `InlineStepHasNoOutput` for an output write of an inline step;
+/// defects: a publish of an inline step (its own cause), the app, or a fence
 /// of another run than `run`.
 pub(super) fn queued_attempt(
     call: CallName,
@@ -66,7 +72,7 @@ pub(super) fn queued_attempt(
             true => Ok(attempt),
             false => Err(contract(call, ContractDefect::AttemptCallOfAnotherRun)),
         },
-        CallOrigin::InlineStep(_) => Err(defect_of(call, what.inline_step_defect())),
+        CallOrigin::InlineStep(_) => Err(what.inline_step_failure(call)),
         CallOrigin::App => Err(contract(call, ContractDefect::AttemptCallOutsideAttempt)),
     }
 }

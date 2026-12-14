@@ -327,3 +327,181 @@ async fn lock_table_findings(
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::broker::ops::check_live::{DecodeSample, WakeUpTimeLimit};
+    use crate::broker::registries::{
+        ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+    };
+    use crate::core::config::bounded::BoundedU32;
+    use crate::core::config::worker_profile::{
+        input, IsolatedChildren, IsolatedSetting, WorkerProfile,
+    };
+    use crate::core::config::{AppConfig, SessionDatabase};
+    use crate::db::{
+        parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+        IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
+    };
+    use crate::host::{AppCode, AppCodeParts, WorkflowCode};
+    use crate::test_support::TEST_KEY_HORIZON;
+    use crate::worker::connection_fit::WorkerWorkloadKind;
+    use crate::worker::executor::child_host::ChildStartHook;
+    use crate::worker::from_manifest::AppCodec;
+
+    fn unreachable_pool(url: &str) -> CorePool {
+        let timeout = Duration::from_millis(250);
+        let env = ConnectionEnvironment::isolated();
+        let settings = parse_connection_url(url, &env)
+            .expect("valid url")
+            .with_connect_timeout(timeout);
+        let connect = ConnectPlan::load(
+            &settings,
+            &env,
+            &crate::db::DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        )
+        .expect("connect plan");
+        let plan = PoolPlan {
+            role: PoolRole::WorkerProfile,
+            sizing: PoolSizing::new(2, Reserve::NoReserve).expect("pool sizing"),
+            checkout_wait: timeout,
+            idle_ping: IdlePing::Off,
+            max_age: ConnectionAge::Unlimited,
+            protocol: StatementProtocol::PreparedPerConnection,
+        };
+        CorePool::on_checkout_runtime(plan, Arc::new(connect))
+    }
+
+    fn empty_declared() -> RegistrationRequest {
+        RegistrationRequest {
+            worker: WorkerIdentity {
+                pid: 1,
+                hostname: "check".to_owned(),
+                process_name: "check".to_owned(),
+                capabilities: vec![1],
+            },
+            prefetch_buffer: 0,
+            retention_classes: Vec::new(),
+            error_codes: Vec::new(),
+            queues: Vec::new(),
+            run_limits: Vec::new(),
+            tasks: Vec::new(),
+            workflows: Vec::new(),
+            workflow_versions: Vec::new(),
+            code_schedules: Vec::new(),
+            cluster_settings: ClusterSettingsDeclaration {
+                stored_value_limit: 8_388_608,
+                cluster_cap: None,
+                worker_snapshot_days: 7,
+                incident_record_days: 30,
+                request_record_days: 1,
+                batches_at_once: 4,
+                lock_entries_for_other_apps:
+                    crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
+            },
+        }
+    }
+
+    fn empty_host() -> AppCode {
+        AppCode::new(AppCodeParts {
+            tasks: crate::core::TaskRegistry::new(),
+            database_steps: BTreeMap::new(),
+            workflows: WorkflowCode::new(),
+            value_types: BTreeMap::new(),
+            child_start: ChildStartHook::NoHook,
+            codec: AppCodec::PlainValues,
+        })
+    }
+
+    fn isolated_one() -> input::WorkerProfile {
+        let profile = WorkerProfile {
+            isolated: IsolatedSetting::IsolatedChildren(IsolatedChildren::new(
+                BoundedU32::try_from(1).expect("one child"),
+            )),
+            ..WorkerProfile::default()
+        };
+        input::WorkerProfile::from(profile)
+    }
+
+    fn inputs_for<'a>(
+        declared: &'a RegistrationRequest,
+        config: &'a AppConfig,
+        host: &'a AppCode,
+    ) -> LiveCheckInputs<'a> {
+        LiveCheckInputs {
+            declared,
+            config,
+            workload: WorkerWorkloadKind::TasksOnly,
+            codec: None,
+            sample: DecodeSample::new(1).expect("sample"),
+            separate_databases: &[],
+            host,
+            wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+        }
+    }
+
+    #[tokio::test]
+    async fn no_profile_or_transaction_pooler_mode_reads_no_connection_limit() {
+        let url = "postgresql://postgres:none@127.0.0.1:1/none";
+        let pool = unreachable_pool(url);
+        let declared = empty_declared();
+        let host = empty_host();
+        let mut config = AppConfig::from_database_url(url, TEST_KEY_HORIZON);
+
+        let no_profile = connection_findings(
+            &pool,
+            StatementLog::Off,
+            &inputs_for(&declared, &config, &host),
+        )
+        .await;
+        assert!(no_profile.is_empty(), "{no_profile:?}");
+
+        let _replaced = config
+            .worker_profiles
+            .insert("default".to_owned(), isolated_one());
+        config.database.session_database = SessionDatabase::Separate {
+            url: "postgresql://postgres:none@127.0.0.1:2/none".to_owned(),
+        };
+        let pooled = connection_findings(
+            &pool,
+            StatementLog::Off,
+            &inputs_for(&declared, &config, &host),
+        )
+        .await;
+        assert!(pooled.is_empty(), "{pooled:?}");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_server_limit_reports_one_unreadable_finding_and_no_budget_finding() {
+        let url = "postgresql://postgres:none@127.0.0.1:1/none";
+        let pool = unreachable_pool(url);
+        let declared = empty_declared();
+        let host = empty_host();
+        let mut config = AppConfig::from_database_url(url, TEST_KEY_HORIZON);
+        let _replaced = config
+            .worker_profiles
+            .insert("default".to_owned(), isolated_one());
+
+        let findings = connection_findings(
+            &pool,
+            StatementLog::Off,
+            &inputs_for(&declared, &config, &host),
+        )
+        .await;
+
+        let [LiveFinding::ConnectionLimitUnreadable { server, cause }] = findings.as_slice() else {
+            panic!("expected one ConnectionLimitUnreadable finding, got {findings:?}");
+        };
+        assert_eq!(server, "127.0.0.1:1");
+        assert!(
+            cause.starts_with("reading the server connection limit failed"),
+            "{cause}"
+        );
+    }
+}

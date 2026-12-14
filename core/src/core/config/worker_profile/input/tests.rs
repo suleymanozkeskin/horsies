@@ -7,9 +7,9 @@ use serde_json::json;
 use super::*;
 use crate::core::config::worker_profile as checked;
 use crate::core::config::worker_profile::{
-    MAX_CHILD_POOL_CONNECTIONS, MAX_EXECUTOR_THREADS, MAX_ISOLATED_CHILDREN, MAX_MEMORY_LIMIT_MB,
-    MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD, MAX_SHARED_ASYNC_CHILDREN,
-    MAX_SHARED_THREAD_CHILDREN, MAX_TASK_LIMIT,
+    MAX_CHILD_POOL_CONNECTIONS, MAX_EXECUTOR_THREADS, MAX_ISOLATED_CHILDREN,
+    MAX_MEMORY_LIMIT_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
+    MAX_SHARED_ASYNC_CHILDREN, MAX_SHARED_THREAD_CHILDREN, MAX_TASK_LIMIT,
 };
 use crate::core::error::HorsiesErrorCode;
 
@@ -49,7 +49,7 @@ fn shared_thread_with(change: impl FnOnce(&mut SharedThreadChildren)) -> WorkerP
 type BoundCase = (&'static str, u32, u32, fn(u32) -> WorkerProfile);
 
 /// Every bounded value of a profile.
-fn bound_cases() -> [BoundCase; 23] {
+fn bound_cases() -> [BoundCase; 20] {
     [
         ("isolated.count", 1, MAX_ISOLATED_CHILDREN, |value| {
             isolated_with(|children| children.count = value)
@@ -59,16 +59,6 @@ fn bound_cases() -> [BoundCase; 23] {
                 children.recycle.after = TaskLimitSetting::TaskLimit { tasks: value }
             })
         }),
-        (
-            "isolated.recycle.above.mb",
-            1,
-            MAX_MEMORY_LIMIT_MB,
-            |value| {
-                isolated_with(|children| {
-                    children.recycle.above = MemoryLimitSetting::MemoryLimit { mb: value }
-                })
-            },
-        ),
         (
             "isolated.pool.min_size",
             0,
@@ -94,22 +84,12 @@ fn bound_cases() -> [BoundCase; 23] {
             |value| shared_async_with(|children| children.seats = value),
         ),
         (
-            "shared_async.recycle.after_per_seat.tasks",
+            "shared_async.recycle.after.tasks",
             1,
             MAX_TASK_LIMIT,
             |value| {
                 shared_async_with(|children| {
-                    children.recycle.after_per_seat = TaskLimitSetting::TaskLimit { tasks: value }
-                })
-            },
-        ),
-        (
-            "shared_async.recycle.above.mb",
-            1,
-            MAX_MEMORY_LIMIT_MB,
-            |value| {
-                shared_async_with(|children| {
-                    children.recycle.above = MemoryLimitSetting::MemoryLimit { mb: value }
+                    children.recycle.after = TaskLimitSetting::TaskLimit { tasks: value }
                 })
             },
         ),
@@ -158,22 +138,12 @@ fn bound_cases() -> [BoundCase; 23] {
             |value| shared_thread_with(|children| children.seats = value),
         ),
         (
-            "shared_thread.recycle.after_per_seat.tasks",
+            "shared_thread.recycle.after.tasks",
             1,
             MAX_TASK_LIMIT,
             |value| {
                 shared_thread_with(|children| {
-                    children.recycle.after_per_seat = TaskLimitSetting::TaskLimit { tasks: value }
-                })
-            },
-        ),
-        (
-            "shared_thread.recycle.above.mb",
-            1,
-            MAX_MEMORY_LIMIT_MB,
-            |value| {
-                shared_thread_with(|children| {
-                    children.recycle.above = MemoryLimitSetting::MemoryLimit { mb: value }
+                    children.recycle.after = TaskLimitSetting::TaskLimit { tasks: value }
                 })
             },
         ),
@@ -338,7 +308,7 @@ fn the_checked_profile_keeps_every_value() {
         isolated: IsolatedChildren {
             recycle: IsolatedRecycle {
                 after: TaskLimitSetting::NoTaskLimit {},
-                above: MemoryLimitSetting::MemoryLimit { mb: 512 },
+                above: MemoryLimitSetting::MemoryLimit { bytes: 536_870_913 },
             },
             pool: IsolatedPool {
                 min_size: 1,
@@ -376,8 +346,39 @@ fn the_checked_profile_keeps_every_value() {
     assert_eq!(isolated.count.get(), 2);
     assert_eq!(
         isolated.recycle.above,
-        checked::MemoryLimitSetting::MemoryLimit { mb: bounded(512) },
+        checked::MemoryLimitSetting::MemoryLimit {
+            bytes: checked::MemoryBytes::try_from(536_870_913).unwrap(),
+        },
     );
+    // Exact byte memory bounds for isolated, shared_async, and shared_thread.
+    type ByteProfileCase = (&'static str, fn(u64) -> WorkerProfile);
+    let byte_cases: [ByteProfileCase; 3] = [
+        ("isolated.recycle.above.bytes", |value| {
+            isolated_with(|c| c.recycle.above = MemoryLimitSetting::MemoryLimit { bytes: value })
+        }),
+        ("shared_async.recycle.above.bytes", |value| {
+            shared_async_with(|c| {
+                c.recycle.above = MemoryLimitSetting::MemoryLimit { bytes: value }
+            })
+        }),
+        ("shared_thread.recycle.above.bytes", |value| {
+            shared_thread_with(|c| {
+                c.recycle.above = MemoryLimitSetting::MemoryLimit { bytes: value }
+            })
+        }),
+    ];
+    for (field, build) in byte_cases {
+        assert!(build(1).checked("p").is_ok(), "{field} accepts 1 byte");
+        assert!(
+            build(MAX_MEMORY_LIMIT_BYTES).checked("p").is_ok(),
+            "{field} accepts MAX_MEMORY_LIMIT_BYTES"
+        );
+        for refused in [0, MAX_MEMORY_LIMIT_BYTES + 1] {
+            let errs = build(refused).checked("p").expect_err("out of bounds");
+            assert_eq!(errs.len(), 1);
+            assert_eq!(errs[0].path(), format!("worker_profiles['p'].{field}"));
+        }
+    }
     assert_eq!(
         (
             isolated.pool.min_size.get(),
@@ -465,7 +466,7 @@ fn the_json_form_is_the_form_of_the_checked_profile() {
     let document = json!({
         "isolated": {"kind": "isolated_children", "count": 2,
             "recycle": {"after": {"kind": "no_task_limit"},
-                        "above": {"kind": "memory_limit", "mb": 512}}},
+                        "above": {"kind": "memory_limit", "bytes": 536870912}}},
         "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
             "pool": {"max_size": {"kind": "pool_size", "connections": 3}},
             "executor": {"kind": "executor_threads", "threads": 8}},

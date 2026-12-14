@@ -53,9 +53,9 @@ pub struct SharedPoolConfig {
     pub worker_id: i32,
     /// Tasks that wait for a seat, at most.
     pub pending_limit: NonZeroUsize,
-    /// A child closes when the tasks that ended on it reach this many per
-    /// seat.
-    pub tasks_per_seat: TaskLimit,
+    /// A child closes when the tasks that ended on this child process reach
+    /// this many.
+    pub tasks_per_child: TaskLimit,
     pub memory_per_child: MemoryLimit,
     /// The CPUs of each child, set before its init frame.
     pub child_cpus: ChildCpus,
@@ -731,6 +731,7 @@ impl SharedPool {
                         retention_class_id: task.retention_class_id,
                         tree_root: task.tree_root.uuid(),
                         operation_chain_root: task.operation_chain_root,
+                        lineage: task.lineage.clone(),
                         origin: task.origin,
                         work,
                         trace: task.trace.clone(),

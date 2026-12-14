@@ -932,6 +932,7 @@ async fn settle_attempt(
         }
     };
     drop(placement);
+    paths.freed.notify_one();
     paths.dispatched.attempts.forget(task.task_id);
     log_settlement(&task, settlement);
 }
@@ -1035,11 +1036,35 @@ struct TakenWakes {
 }
 
 /// What ended a wait of the claim loop.
+#[derive(Debug, PartialEq, Eq)]
 enum WorkWake {
-    /// A stop, a freed seat, a ready child or the safety poll.
-    Other,
+    /// The stop token cancelled.
+    Stopped,
+    /// A seat was freed.
+    CapacityReleased,
+    /// A child became ready.
+    ChildReady,
+    /// The safety poll interval elapsed.
+    PollElapsed,
     /// A claim wake of the listener.
     Claim(ClaimWake),
+}
+
+/// Waits for `stop`, `freed`, `board.child_ready()`, `poll`, or `wakes.next()`.
+async fn select_work_wake(
+    stop: &CancellationToken,
+    freed: &Notify,
+    board: &crate::worker::executor::slots::board::PoolBoard,
+    wakes: &ClaimWakes,
+    poll: Duration,
+) -> WorkWake {
+    tokio::select! {
+        () = stop.cancelled() => WorkWake::Stopped,
+        () = freed.notified() => WorkWake::CapacityReleased,
+        () = board.child_ready() => WorkWake::ChildReady,
+        () = tokio::time::sleep(poll) => WorkWake::PollElapsed,
+        wake = wakes.next() => WorkWake::Claim(wake),
+    }
 }
 
 /// Waits for a claim wake of `wakes`, a freed seat, a ready child,
@@ -1053,17 +1078,21 @@ async fn wait_for_work(
     wakes: &mut ClaimWakes,
     stop: &CancellationToken,
 ) -> TakenWakes {
-    let woke = tokio::select! {
-        () = stop.cancelled() => WorkWake::Other,
-        () = serving.freed.notified() => WorkWake::Other,
-        () = serving.children.board().child_ready() => WorkWake::Other,
-        () = tokio::time::sleep(CLAIM_POLL_INTERVAL) => WorkWake::Other,
-        wake = wakes.next() => WorkWake::Claim(wake),
-    };
+    let woke = select_work_wake(
+        stop,
+        serving.freed,
+        serving.children.board(),
+        wakes,
+        CLAIM_POLL_INTERVAL,
+    )
+    .await;
     let mut rung = RungBudgets::default();
     let mut gap = ListenerGap::NoGap;
     match woke {
-        WorkWake::Other => {}
+        WorkWake::Stopped
+        | WorkWake::CapacityReleased
+        | WorkWake::ChildReady
+        | WorkWake::PollElapsed => {}
         WorkWake::Claim(wake @ (ClaimWake::Rang(_) | ClaimWake::Reconnected)) => {
             if wake == ClaimWake::Reconnected {
                 serving
@@ -1235,4 +1264,189 @@ pub(super) async fn stop_worker(booted: BootedWorker) -> WorkerStopped {
         &ClaimedAhead::default(),
     )
     .await
+}
+
+#[cfg(test)]
+mod settlement_log_tests {
+    use chrono::Utc;
+    use uuid::Uuid;
+
+    use super::log_settlement;
+    use crate::core::task::ExecutionMode;
+    use crate::events::{RunTrace, SpanEndState};
+    use crate::telemetry::trace_carrier::StoredTraceId;
+    use crate::test_support::LogCapture;
+    use crate::worker::executor::slots::{
+        ClaimedTask, RetryFacts, Settlement, TaskOrigin, TerminalState, WrittenEnd,
+    };
+    use crate::worker::retry::read_stored_options;
+
+    #[test]
+    fn log_settlement_names_the_task_on_unwritten_ends_and_leaks_no_result() {
+        let now = Utc::now();
+        let task_id = Uuid::new_v4();
+        let task = ClaimedTask {
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            task_id,
+            tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
+            operation_chain_root: task_id,
+            task_name: "sensitive_task".to_owned(),
+            queue_name: "default".to_owned(),
+            claimed_at: now,
+            claim_generation: 1,
+            begun_at: now,
+            retention_class_id: 1,
+            origin: 1,
+            execution: ExecutionMode::Isolated,
+            task_origin: TaskOrigin::Plain,
+            retry: RetryFacts {
+                retry_count: 0,
+                max_retries: 0,
+            },
+            options: read_stored_options(None),
+            trace: RunTrace::NoCarrier,
+            trace_id: StoredTraceId::NoTraceId,
+        };
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+
+        for silent in [
+            Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed)),
+            Settlement::NotHeld,
+            Settlement::RecordedByCancel,
+        ] {
+            log_settlement(&task, silent);
+        }
+        assert!(capture.events().is_empty(), "{:?}", capture.events());
+
+        let unwritten = [
+            Settlement::LeftToRecovery,
+            Settlement::EndWriteSpanEnded(SpanEndState::RowUnchanged),
+            Settlement::EndBatcherClosed(SpanEndState::CommitUnknown),
+            Settlement::HeldEndsAtBound,
+            Settlement::WriteFailed,
+        ];
+        for settlement in unwritten {
+            log_settlement(&task, settlement);
+        }
+        let logged = capture.lines_starting(
+            tracing::Level::WARN,
+            "the end of the attempt was not written",
+        );
+        assert_eq!(logged.len(), 5, "{logged:?}");
+        let id_text = task_id.to_string();
+        for event in &logged {
+            assert_eq!(event.field("task_id"), Some(id_text.as_str()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use futures::FutureExt;
+
+    use super::*;
+    use crate::worker::executor::slots::board::{ChildLayout, PoolBoard};
+
+    fn quiet_board() -> PoolBoard {
+        PoolBoard::new(ChildLayout {
+            isolated: 0,
+            shared_async: 0,
+            shared_thread: 0,
+        })
+    }
+
+    #[tokio::test]
+    async fn released_capacity_wakes_claim_wait_before_poll_deadline() {
+        let released = Notify::new();
+        let cancel = CancellationToken::new();
+        let board = quiet_board();
+        let wakes = ClaimWakes::ListenerStopped;
+        let wait = select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60));
+        tokio::pin!(wait);
+        assert!(wait.as_mut().now_or_never().is_none());
+
+        released.notify_one();
+        let wake = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("local capacity wakes the claim loop before polling");
+        assert_eq!(wake, WorkWake::CapacityReleased);
+    }
+
+    #[tokio::test]
+    async fn released_capacity_is_retained_before_claim_wait_starts() {
+        let released = Notify::new();
+        released.notify_one();
+        let cancel = CancellationToken::new();
+        let board = quiet_board();
+        let wakes = ClaimWakes::ListenerStopped;
+
+        let wake = tokio::time::timeout(
+            Duration::from_secs(1),
+            select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60)),
+        )
+        .await
+        .expect("release before waiting must not lose the wake");
+        assert_eq!(wake, WorkWake::CapacityReleased);
+        assert!(
+            select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60))
+                .now_or_never()
+                .is_none(),
+            "an idle worker must not keep waking"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_child_ready_after_a_boot_wakes_the_claim_wait_once() {
+        let released = Notify::new();
+        let cancel = CancellationToken::new();
+        let board = quiet_board();
+        let wakes = ClaimWakes::ListenerStopped;
+        let wait = select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60));
+        tokio::pin!(wait);
+        assert!(wait.as_mut().now_or_never().is_none());
+
+        board.note_child_ready();
+        let wake = tokio::time::timeout(Duration::from_secs(1), wait)
+            .await
+            .expect("a ready child wakes the claim loop before polling");
+        assert_eq!(wake, WorkWake::ChildReady);
+
+        board.note_child_ready();
+        board.note_child_ready();
+        let wake = tokio::time::timeout(
+            Duration::from_secs(1),
+            select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60)),
+        )
+        .await
+        .expect("a ready child noted before the wait must not lose the wake");
+        assert_eq!(wake, WorkWake::ChildReady);
+        assert!(
+            select_work_wake(&cancel, &released, &board, &wakes, Duration::from_secs(60))
+                .now_or_never()
+                .is_none(),
+            "two ready children noted during one pass wake one wait"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_claim_wait_ends_at_the_poll_interval() {
+        let released = Notify::new();
+        let cancel = CancellationToken::new();
+        let board = quiet_board();
+        let wakes = ClaimWakes::ListenerStopped;
+        let started = Instant::now();
+
+        let wake = select_work_wake(
+            &cancel,
+            &released,
+            &board,
+            &wakes,
+            Duration::from_millis(50),
+        )
+        .await;
+
+        assert_eq!(wake, WorkWake::PollElapsed);
+        assert!(started.elapsed() >= Duration::from_millis(50));
+    }
 }

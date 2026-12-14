@@ -10,6 +10,8 @@
     clippy::unused_result_ok
 )]
 
+use uuid::Uuid;
+
 use crate::broker::repeat::TextFormKind;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::CodecRoot;
@@ -58,6 +60,18 @@ pub enum CallOrigin {
     Attempt(QueuedAttempt),
     /// An inline step of a wake-up, fenced by the wake-up.
     InlineStep(InlineStepFence),
+}
+
+impl CallOrigin {
+    /// The task run that makes a call from this origin: the run of the
+    /// attempt, or the task run of the inline step. The app is no run.
+    pub fn creating_run(&self) -> Option<Uuid> {
+        match self {
+            Self::App => None,
+            Self::Attempt(attempt) => Some(attempt.fence.task_run_id),
+            Self::InlineStep(fence) => Some(fence.step_task_run.uuid()),
+        }
+    }
 }
 
 /// Which copy of a call runs.

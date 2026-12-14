@@ -22,7 +22,7 @@ use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIEN
 use crate::operations::sends::signals::signal_or_start_convert::SignalOrStartCallError;
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
-    LostReplyRepair, OperationFuture, StatementAccess,
+    LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
@@ -86,6 +86,12 @@ impl SignalOrStartWorkflow {
         })
     }
 
+    /// The id of the run that this call starts when the key names no open
+    /// run. [`SignalOrStartAnswer::started_run`] compares an answer with it.
+    pub fn new_run_id(&self) -> uuid::Uuid {
+        self.prepared.new_run_id()
+    }
+
     /// The prepared call.
     pub(crate) fn prepared(&self) -> &PreparedSignalOrStart {
         &self.prepared
@@ -136,6 +142,8 @@ pub(crate) fn lost_call_of(prepared: &PreparedSignalOrStart) -> Result<LostCallR
 }
 
 impl sealed::Sealed for SignalOrStartWorkflow {}
+
+impl NoWaitOperation for SignalOrStartWorkflow {}
 
 impl CoreOperation for SignalOrStartWorkflow {
     const CALL: CallName = CallName::SignalOrStart;

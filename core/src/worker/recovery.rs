@@ -16,9 +16,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
-use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_unnamed_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{column, first_row, query_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass,
     run_wake_up_deadline_pass, run_workflow_arrival_pass, sweep_idle_limit_keys, ArrivalPassReport,
@@ -38,17 +36,13 @@ use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::{MaintenancePassReport, PartitionSubStep};
 use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::core::lifecycle::AttemptFence;
-use crate::core::task::options::RetryConfig;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
 use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, RelayError, RelayPassReport, RelaySource,
 };
-use crate::worker::retry::{
-    admit_retry, evaluate_retry_config, read_stored_options, RetryAdmission, RetryConfigDecision,
-    RECLAIM_FLOOR,
-};
+use crate::worker::retry::{evaluate_retry, read_stored_options, RetryDecision, RECLAIM_FLOOR};
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 
 pub mod failure_log;
@@ -246,7 +240,15 @@ async fn load_task_retry_metadata(
         .collect();
 
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &READ_TASK_RETRY_META_MARKER, deadline).await?;
+    let mut conn = pool
+        .checkout_before(CheckoutClass::Reserved, deadline)
+        .await
+        .map_err(|cause| {
+            BrokerError::Statement(crate::db::StatementFailure::NotSent {
+                statement: READ_TASK_RETRY_META_MARKER.name(),
+                cause: crate::db::NotSentCause::Checkout(cause),
+            })
+        })?;
     let class_meta = load_retention_classes_on(&mut conn, log, &class_ids, deadline).await?;
 
     let mut by_leaf: BTreeMap<(i16, String), Vec<Uuid>> = BTreeMap::new();
@@ -324,8 +326,7 @@ async fn load_task_retry_metadata(
 }
 
 /// Evaluates whether a dead worker's `state = 3` attempt should retry with
-/// `ATTEMPT_LOST_WITH_WORKER` based on stored task options (supporting both
-/// 0.9.0 `RetryConfig` JSON and stored `retry_policy` JSON).
+/// `ATTEMPT_LOST_WITH_WORKER` based on stored `retry_policy` task options.
 fn compute_recovery_retry(attempt: i16, meta: Option<&TaskRetryMeta>) -> Option<EndTaskRunRetry> {
     let meta = meta?;
     if meta.max_attempts <= 1 || attempt >= meta.max_attempts {
@@ -333,57 +334,23 @@ fn compute_recovery_retry(attempt: i16, meta: Option<&TaskRetryMeta>) -> Option<
     }
     let text = std::str::from_utf8(&meta.options_encoded).ok()?;
     let code = BuiltInCode::AttemptLostWithWorker.as_str();
-
-    #[derive(serde::Deserialize)]
-    struct StoredRetryWrapper {
-        retry: Option<RetryConfig>,
-    }
-
-    // 1. Check 0.9.0 `retry` / `RetryConfig` structure if present.
-    if let Ok(wrapper) = serde_json::from_str::<StoredRetryWrapper>(text) {
-        if let Some(cfg) = wrapper.retry {
-            return match evaluate_retry_config(
-                &cfg,
-                attempt,
-                meta.max_attempts,
-                SeatEndCode::WorkerLost,
-                code,
-                None,
-                Utc::now(),
-                None,
-            ) {
-                RetryConfigDecision::Retry { delay, .. } => Some(EndTaskRunRetry {
-                    delay: delay.max(RECLAIM_FLOOR),
-                    retry_route_id: None,
-                    next_suspect_count: None,
-                }),
-                RetryConfigDecision::Terminal(_) => None,
-            };
-        }
-    }
-
-    // 2. Fall back to `StoredOptions` (`retry_policy`) reader.
     let stored = read_stored_options(Some(text));
-    let retry_count = i32::from(attempt).saturating_sub(1);
-    let max_retries = i32::from(meta.max_attempts).saturating_sub(1);
-    match admit_retry(retry_count, max_retries, stored.retry(), Some(code)) {
-        RetryAdmission::Admitted(rule) => {
-            let next_retry = u32::try_from(retry_count).unwrap_or(0).saturating_add(1);
-            let secs = rule.delay_seconds(next_retry);
-            let delay = if secs.is_finite() && secs > 0.0 {
-                Duration::from_secs_f64(secs).max(RECLAIM_FLOOR)
-            } else {
-                RECLAIM_FLOOR
-            };
-            Some(EndTaskRunRetry {
-                delay,
-                retry_route_id: None,
-                next_suspect_count: None,
-            })
-        }
-        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
-            None
-        }
+    match evaluate_retry(
+        stored.retry(),
+        attempt,
+        meta.max_attempts,
+        SeatEndCode::WorkerLost,
+        code,
+        None,
+        Utc::now(),
+        None,
+    ) {
+        RetryDecision::Retry { delay, .. } => Some(EndTaskRunRetry {
+            delay: delay.max(RECLAIM_FLOOR),
+            retry_route_id: None,
+            next_suspect_count: None,
+        }),
+        RetryDecision::Terminal(_) => None,
     }
 }
 
@@ -1116,7 +1083,7 @@ mod dead_worker_releaser_tests {
         .unwrap();
 
         // Insert a retryable options row admitting ATTEMPT_LOST_WITH_WORKER.
-        let retry_opts_json = r#"{"retry":{"Exponential":{"base_seconds":2,"max_attempts":3,"jitter_percent":0,"max_delay_seconds":60,"codes":["ATTEMPT_LOST_WITH_WORKER"]}}}"#;
+        let retry_opts_json = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[2000000],"backoff_strategy":"exponential","jitter_percent":0,"max_delay_micros":60000000,"retry_for":["ATTEMPT_LOST_WITH_WORKER"]}}"#;
         let retry_options_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
              VALUES (9101, md5($1)::uuid, $2) RETURNING options_id",
@@ -1719,5 +1686,162 @@ mod dead_worker_releaser_tests {
         .await
         .unwrap();
         assert_eq!(keys, 0, "the key's free places went with it");
+    }
+
+    async fn seed_stalled_worker_with_begun_attempt(fx: &TaskSendFixture) -> (i32, Uuid) {
+        sql::query(
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+             VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
+        )
+        .bind(6199_i32)
+        .bind(BuiltInCode::AttemptLostWithWorker.as_str())
+        .execute(&fx.pool)
+        .await
+        .expect("seed error code");
+
+        let worker_id: i32 = sql::query_scalar(
+            "INSERT INTO horsies.horsies_workers ( \
+                 worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
+                 schema_version \
+             ) VALUES ( \
+                 nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7788, \
+                 'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1 \
+             ) RETURNING worker_id",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .expect("insert peer worker");
+
+        let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        item.max_attempts = 1;
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+        let task_run_id = match send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send task")
+        .item
+        {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        sql::query(
+            "UPDATE horsies.horsies_attempt_queue \
+             SET state = 3, worker_id = $2, \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             WHERE task_run_id = $1",
+        )
+        .bind(task_run_id)
+        .bind(worker_id)
+        .execute(&fx.pool)
+        .await
+        .expect("mark begun");
+
+        (worker_id, task_run_id)
+    }
+
+    fn reserved_reaper_test_pool(url: &str) -> CorePool {
+        let env = crate::db::ConnectionEnvironment::isolated();
+        let settings = crate::db::parse_connection_url(url, &env).expect("url");
+        let connect = crate::db::ConnectPlan::load(
+            &settings,
+            &env,
+            &crate::db::DEFAULT_SOCKET_SETTINGS,
+            crate::db::ConnectPurpose::Writes,
+        )
+        .expect("connect plan");
+        CorePool::on_checkout_runtime(
+            crate::db::PoolPlan {
+                role: crate::db::PoolRole::WorkerProfile,
+                sizing: crate::db::PoolSizing::new(
+                    3,
+                    crate::db::Reserve::KeepFree(crate::db::WORKER_RESERVED_CONNECTIONS),
+                )
+                .expect("sizing"),
+                checkout_wait: Duration::from_millis(250),
+                idle_ping: crate::db::IdlePing::Off,
+                max_age: crate::db::ConnectionAge::Unlimited,
+                protocol: crate::db::StatementProtocol::PreparedPerConnection,
+            },
+            Arc::new(connect),
+        )
+    }
+
+    /// The reserved steps of a reaper pass (death declaration, dead-worker
+    /// reaping including begun-attempt metadata lookup and end batch, and
+    /// operational sweeps) complete on the pool's reserved connections while
+    /// batch checkouts hold all non-reserved connections.
+    #[tokio::test]
+    async fn a_reaper_pass_completes_on_the_reserve_while_batch_checkouts_hold_the_pool() {
+        let fx = TaskSendFixture::new().await;
+        let (stalled_worker_id, task_run_id) = seed_stalled_worker_with_begun_attempt(&fx).await;
+        let pool = reserved_reaper_test_pool(fx.pool.url());
+        let releaser = TaskEndDeadWorkerReleaser::new(
+            crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+        );
+        let held_batch = pool
+            .checkout_before(CheckoutClass::Batch, pool.worker_parent_work_deadline())
+            .await
+            .expect("hold the single batch connection");
+
+        let options = ReaperPassOptions {
+            run_lease_expiry: false,
+            run_deadline_expiry: false,
+            run_wake_up_deadline_pass: false,
+            run_arrival_pass: false,
+            run_workflow_arrival_pass: false,
+            run_grow_pass: false,
+            run_idle_key_sweep: false,
+            run_partition_maintenance: false,
+            run_relay: false,
+            run_change_waiter_pass: false,
+            run_purge: false,
+            ..ReaperPassOptions::default()
+        };
+        let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+        let stop = CancellationToken::new();
+        let t0 = Instant::now();
+        let ctx = ReaperPassContext {
+            main_pool: &pool,
+            session_pool: &pool,
+            log: StatementLog::Off,
+            self_worker_id: Some(fx.ids.worker_id),
+            release_hook: &releaser,
+            relay_inputs: ReaperRelayInputs { codec: None },
+            stop: &stop,
+        };
+
+        let pass1 = run_reaper_pass(ctx, &mut memory, t0, &options)
+            .await
+            .expect_no_failed_step();
+        assert!(pass1.declared_dead.is_empty());
+
+        let pass2 = run_reaper_pass(ctx, &mut memory, t0 + Duration::from_secs(31), &options)
+            .await
+            .expect_no_failed_step();
+        assert_eq!(pass2.declared_dead.len(), 1);
+        assert_eq!(pass2.declared_dead[0].worker_id, stalled_worker_id);
+        assert_eq!(pass2.reaped.workers.len(), 1);
+        assert_eq!(pass2.reaped.workers[0].begun_attempts_handled, 1);
+        assert!(pass2.reaped.workers[0].reaped_at.is_some());
+
+        let live: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("count live");
+        assert_eq!(live, 0);
+
+        drop(held_batch);
+        pool.close();
     }
 }

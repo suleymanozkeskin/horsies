@@ -813,7 +813,7 @@ async fn an_app_that_does_not_install_is_refused_when_the_install_lock_is_held_p
         .expect("hold the install lock");
     let before = baseline_rows(&database).await;
     let mut config = small_config(database.url());
-    config.pool_timeout_seconds = 1;
+    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(1);
 
     let refused = connect_process(
         &inputs_of(config, PoolProfile::Producer),

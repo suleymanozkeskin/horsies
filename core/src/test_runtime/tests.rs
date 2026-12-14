@@ -958,6 +958,26 @@ async fn a_sleep_fires_when_the_test_clock_passes_its_due_time() {
     runtime.close().await.expect("close");
 }
 
+/// The clock keeps whole microseconds: an advance with a smaller part is
+/// refused and the clock stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_clock_refuses_an_advance_with_a_part_below_one_microsecond() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let before = runtime.clock().now().await.expect("now");
+    assert!(matches!(
+        runtime.clock().advance(Duration::from_nanos(500)).await,
+        Err(ClockError::AdvanceHasPartBelowMicrosecond { .. })
+    ));
+    assert!(matches!(
+        runtime.clock().advance(Duration::from_nanos(1_500)).await,
+        Err(ClockError::AdvanceHasPartBelowMicrosecond { .. })
+    ));
+    let after = runtime.clock().now().await.expect("now");
+    assert!(after - before < chrono::Duration::seconds(5));
+    runtime.close().await.expect("close");
+}
+
 /// An async stand-in that fails with `FAKE`.
 pub(super) fn failing_stand_in() -> AsyncStandIn {
     Arc::new(|_handle, _view| {

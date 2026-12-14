@@ -122,6 +122,9 @@ pub struct ClaimedTask {
     /// ([`crate::core::task::fencing::operation_chain_root`]): the run frame
     /// carries it to the body, which gives it as its operation key.
     pub operation_chain_root: Uuid,
+    /// The rerun epoch, the origin and the root origin of the task run: the
+    /// run frame carries them to the body.
+    pub lineage: crate::core::task::AttemptLineage,
 }
 
 impl ClaimedTask {

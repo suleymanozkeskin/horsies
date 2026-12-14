@@ -35,6 +35,7 @@ use crate::catalog::WorkflowOrigin;
 use crate::core::defaults::{
     GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
 };
+use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
@@ -45,6 +46,7 @@ use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::{
     check_end_hook_declaration, EndHookDeclarationRefusal,
 };
+use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// Maximum UTF-8 byte length of a graph node ID.
 pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
@@ -317,6 +319,9 @@ pub struct GraphTaskNodeSpec {
     /// Optional resolved run-limit key text (for `InputField` scope limits).
     #[serde(default, skip_serializing)]
     pub static_limit_key_text: Option<String>,
+    /// Optional deadline before which an attempt of the task step may begin.
+    #[serde(default)]
+    pub deadline: Option<TaskSendDeadline>,
 }
 
 impl GraphTaskNodeSpec {
@@ -333,6 +338,7 @@ impl GraphTaskNodeSpec {
             end_hooks: Vec::new(),
             run_limit_key_field: None,
             static_limit_key_text: None,
+            deadline: None,
         }
     }
 }
@@ -361,6 +367,10 @@ pub struct GraphChildNodeSpec {
     pub run_limit_key_field: Option<String>,
     #[serde(default, skip_serializing)]
     pub static_limit_key_text: Option<String>,
+    /// Run deadline override of the child workflow (`OfVersion` uses the
+    /// child version's run deadline).
+    #[serde(default)]
+    pub deadline: WorkflowStartDeadline,
 }
 
 impl GraphChildNodeSpec {
@@ -377,6 +387,7 @@ impl GraphChildNodeSpec {
             when_parent_ends: ChildAtParentEnd::Cancel,
             run_limit_key_field: None,
             static_limit_key_text: None,
+            deadline: WorkflowStartDeadline::OfVersion,
         }
     }
 }
@@ -875,6 +886,8 @@ pub enum GraphValidationProblem {
     InvalidPriority { step_seq: i32, priority: i16 },
     /// Sleep or signal-wait relative duration is `<= 0` (no upper cap!).
     TimerDurationNotPositive { step_seq: i32, duration_micros: i64 },
+    /// Task or child node relative deadline duration is zero or past the time range.
+    InvalidDeadline { step_seq: i32 },
     /// Graph signal wait names reserved `horsies.end_request` (forbidden on graphs).
     SignalWaitEndRequestForbidden { step_seq: i32 },
     /// Signal wait has empty signal name.
@@ -933,6 +946,7 @@ impl GraphValidationProblem {
             Self::InvalidMaxAttempts { .. } => "GRAPH_INVALID_MAX_ATTEMPTS",
             Self::InvalidPriority { .. } => "GRAPH_INVALID_PRIORITY",
             Self::TimerDurationNotPositive { .. } => "GRAPH_TIMER_DURATION_NOT_POSITIVE",
+            Self::InvalidDeadline { .. } => "GRAPH_INVALID_DEADLINE",
             Self::SignalWaitEndRequestForbidden { .. } => "GRAPH_SIGNAL_WAIT_END_REQUEST_FORBIDDEN",
             Self::SignalWaitNameEmpty { .. } => "GRAPH_SIGNAL_WAIT_NAME_EMPTY",
             Self::RunLimitFieldIsNodeReference { .. } => "RUN_LIMIT_FIELD_IS_NODE_REFERENCE",
@@ -1056,6 +1070,13 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         });
                     }
                 }
+                if let Some(TaskSendDeadline::AfterDue { duration, .. }) = spec.deadline {
+                    if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
+                        problems.push(GraphValidationProblem::InvalidDeadline {
+                            step_seq: node.step_seq,
+                        });
+                    }
+                }
             }
             GraphNodeKind::ChildWorkflow(spec) => {
                 if let Some(prio) = spec.priority_override {
@@ -1063,6 +1084,13 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         problems.push(GraphValidationProblem::InvalidPriority {
                             step_seq: node.step_seq,
                             priority: prio,
+                        });
+                    }
+                }
+                if let WorkflowStartDeadline::AfterDue(duration) = spec.deadline {
+                    if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
+                        problems.push(GraphValidationProblem::InvalidDeadline {
+                            step_seq: node.step_seq,
                         });
                     }
                 }

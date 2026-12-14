@@ -109,6 +109,7 @@ async fn a_frame_reaches_the_child_whole_with_a_small_or_a_large_body() {
                 retention_class_id: 1,
                 tree_root: uuid::Uuid::from_u128(0x7007),
                 operation_chain_root: uuid::Uuid::from_u128(0x7007),
+                lineage: crate::core::task::AttemptLineage::of_plain_send(),
                 origin: 1,
                 work: IsolatedWork::Run,
                 input: TaskInputText::new(format!("\"{}\"", "a".repeat(body_bytes))),

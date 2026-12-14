@@ -134,8 +134,12 @@ pub enum WorkflowRerunAnswer {
         end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
-    /// A copy of this command committed before: its run.
-    AlreadyApplied { workflow_run_id: Uuid },
+    /// A copy of this command committed before: its run, and whether that
+    /// copy found the run of its key (`replayed`) or started a new run.
+    AlreadyApplied {
+        workflow_run_id: Uuid,
+        replayed: bool,
+    },
 }
 
 /// A rerun that is refused; nothing is written.
@@ -842,14 +846,16 @@ async fn probe_rerun_command(
                 request.command_id,
                 request.source.workflow_run_id,
             );
-            let workflow_run_id = rerun_detail_run(answer_detail.as_deref()).unwrap_or_else(|| {
-                panic!(
-                    "rerun command {} has no readable detail",
-                    request.command_id
-                )
-            });
+            let (workflow_run_id, replayed) = rerun_detail_of(answer_detail.as_deref())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "rerun command {} has no readable detail",
+                        request.command_id
+                    )
+                });
             Ok(Some(WorkflowRerunAnswer::AlreadyApplied {
                 workflow_run_id,
+                replayed,
             }))
         }
     }
@@ -859,15 +865,22 @@ async fn probe_rerun_command(
 /// root and the replay flag.
 const RERUN_DETAIL_BYTES: usize = 34;
 
-/// The run that a rerun command's detail names: bytes 1 to 16. Pure.
-fn rerun_detail_run(detail: Option<&[u8]>) -> Option<Uuid> {
+/// The run that a rerun command's detail names (bytes 1 to 16) and the replay
+/// flag (byte 33: 0 a new run, 1 the run of the key). `None` for a detail that
+/// is not a rerun detail. Pure.
+fn rerun_detail_of(detail: Option<&[u8]>) -> Option<(Uuid, bool)> {
     let bytes = detail?;
     if bytes.len() != RERUN_DETAIL_BYTES {
         return None;
     }
     let mut run = [0_u8; 16];
     run.copy_from_slice(bytes.get(1..17)?);
-    Some(Uuid::from_bytes(run))
+    let replayed = match bytes.get(RERUN_DETAIL_BYTES - 1)? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    Some((Uuid::from_bytes(run), replayed))
 }
 
 #[cfg(test)]

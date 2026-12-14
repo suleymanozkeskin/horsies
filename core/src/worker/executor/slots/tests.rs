@@ -33,6 +33,7 @@ fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
         tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::parse_str(TASK).unwrap()),
         operation_chain_root: Uuid::parse_str(TASK).unwrap(),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.work".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
@@ -56,8 +57,8 @@ mod deadline_tests;
 mod settle_tests;
 
 const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_retries": 2,
-    "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
+    "intervals_micros": [5000000, 5000000], "backoff_strategy": "fixed", "jitter_percent": 0,
+    "max_delay_micros": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
 
 // ---------------------------------------------------------------------------
 // Claim plan and routes
@@ -589,6 +590,7 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             retention_class_id: claimed.retention_class_id,
             tree_root: claimed.tree_root.uuid(),
             operation_chain_root: claimed.tree_root.uuid(),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: claimed.origin,
             work: IsolatedWork::Run,
             input: TaskInputText::new("{}".to_owned()),
@@ -844,8 +846,8 @@ fn the_retry_delay_of_an_end_is_the_one_delay_form_of_the_retry_rule() {
         None,
         "a code that the policy does not name admits no retry"
     );
-    let exponential = r#"{"retry_policy": {"max_retries": 3, "intervals_seconds": [2],
-        "backoff_strategy": "exponential", "jitter": false, "max_delay_seconds": null,
+    let exponential = r#"{"retry_policy": {"max_retries": 3, "intervals_micros": [2000000],
+        "backoff_strategy": "exponential", "jitter_percent": 0, "max_delay_micros": null,
         "retry_for": ["TASK_TIMEOUT"]}}"#;
     let mut second = task(ExecutionMode::Isolated, exponential);
     second.retry.retry_count = 1;

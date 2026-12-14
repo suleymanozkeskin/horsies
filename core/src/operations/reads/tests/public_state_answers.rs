@@ -23,11 +23,11 @@ use crate::operations::reads::public_state::{
     PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep,
 };
 use crate::operations::reads::{
-    ExpectedDefinition, OutputWaitAnswer, Page, ReadAttempts, ReadStep, ReadSteps, ReadTaskState,
-    ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange, WaitOutput, WaitTaskRun,
-    WaitWorkflowRun, WorkflowWaitAnswer,
+    ExpectedDefinition, OutputStart, OutputWaitAnswer, Page, ReadAttempts, ReadStep, ReadSteps,
+    ReadTaskState, ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange, WaitOutput,
+    WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
 };
-use crate::operations::wire::families::reads::{MaxWait, OutputPosition};
+use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::CoreOperation;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -215,7 +215,7 @@ async fn the_output_wait_of_an_ended_run_holds_no_fact_that_exists_only_in_the_d
         WaitOutput {
             run: id,
             expected: ExpectedDefinition::Any,
-            after: OutputPosition(0),
+            after: OutputStart::Beginning,
             max_wait: MaxWait(Duration::from_secs(5)),
         },
     )

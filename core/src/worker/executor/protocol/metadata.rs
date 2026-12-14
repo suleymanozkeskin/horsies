@@ -451,6 +451,11 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// Whether the member `key` is `null`.
+    pub(super) fn is_null(&self, key: &str) -> Result<bool, MalformedFrame> {
+        Ok(matches!(self.value(key)?, Value::Null))
+    }
+
     /// An optional dispatch number (`null` or `>= 1`).
     pub(super) fn optional_dispatch(
         &self,

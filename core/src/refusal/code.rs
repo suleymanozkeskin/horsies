@@ -267,6 +267,8 @@ pub enum RefusalCode {
     WaitNeedsUntil,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     WaitAllSignalNotEarly,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    TimeBeforeMinimum,
     /// The code of a domain or recovery class of refusal.
     KeyConflict,
     /// The code of a domain or recovery class of refusal.
@@ -295,6 +297,8 @@ pub enum RefusalCode {
     AttemptLostClaim,
     /// The code of a domain or recovery class of refusal.
     OutputAfterLimit,
+    /// The code of a domain or recovery class of refusal.
+    InlineStepHasNoOutput,
     /// The code of a domain or recovery class of refusal.
     SignalAlreadyReplied,
     /// The code of a domain or recovery class of refusal.
@@ -527,6 +531,7 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::RunLimitKeyOnEndHookTarget => Self::RunLimitKeyOnEndHookTarget,
             InvalidCallCode::WaitNeedsUntil => Self::WaitNeedsUntil,
             InvalidCallCode::WaitAllSignalNotEarly => Self::WaitAllSignalNotEarly,
+            InvalidCallCode::TimeBeforeMinimum => Self::TimeBeforeMinimum,
         }
     }
 }

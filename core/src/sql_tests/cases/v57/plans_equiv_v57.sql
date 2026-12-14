@@ -689,8 +689,8 @@ SELECT horsies_now() - k * interval '1 minute', horsies_now(), 1 + k % 20, 0, 1 
 INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input, schedule_name_id, fired_by, skipped_before)
 SELECT uuidv7(), uuidv7(), horsies_now(), horsies_now(), 1, 1, 1, 50, 3, 1, 2, 1, '\x00', 1 + k % 20, 1, 0
 FROM generate_series(1, 2000) k;
-INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input, rerun_of_task_run_id, rerun_root_task_run_id)
-SELECT uuidv7(), uuidv7(), horsies_now(), horsies_now(), 1, 1, 1, 50, 3, 1, 3, 1, '\x00', md5('src|' || k)::uuid, md5('src|' || k)::uuid
+INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input, rerun_of_task_run_id, rerun_root_task_run_id, rerun_epoch)
+SELECT uuidv7(), uuidv7(), horsies_now(), horsies_now(), 1, 1, 1, 50, 3, 1, 3, 1, '\x00', md5('src|' || k)::uuid, md5('src|' || k)::uuid, k
 FROM generate_series(1, 300) k;
 -- no key replay rows
 -- the registry rows that the registry foreign keys need for the mix (two queues of the pause rows, the schedule

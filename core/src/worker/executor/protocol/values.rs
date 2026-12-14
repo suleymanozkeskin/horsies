@@ -13,12 +13,12 @@ use super::bounds::{
     MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS, MAX_REFUSAL_REASON_CHARS,
 };
 
-/// Recycle a child when its reported RSS reaches this many MiB. An
+/// Recycle a child when its reported RSS reaches this many bytes. An
 /// unreadable RSS never recycles. `Off` is no limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryLimit {
     Off,
-    AtMb(NonZeroU64),
+    AtBytes(NonZeroU64),
 }
 
 /// Text of at most `MAX_CHARS` characters (Unicode scalar values, as
@@ -170,6 +170,12 @@ impl RssMb {
 
     pub fn get(self) -> f64 {
         self.0
+    }
+
+    /// The RSS in bytes (`self.0 * 1_048_576.0`). Exact for every whole byte
+    /// count up to 2^53 bytes (8 PiB) because `1_048_576` is a power of two.
+    pub fn bytes(self) -> f64 {
+        self.0 * 1_048_576.0
     }
 }
 

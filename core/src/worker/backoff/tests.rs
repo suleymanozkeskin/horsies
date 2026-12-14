@@ -294,7 +294,7 @@ fn worker_process() -> ConnectingProcess {
 #[tokio::test]
 async fn a_worker_start_against_a_refused_connect_tries_again_and_ends_with_its_retryable_cause() {
     let mut config = PostgresConfig::from_database_url(refused_url());
-    config.pool_timeout_seconds = 2;
+    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(2);
     let schedule = StartRetrySchedule::of_values(
         Duration::from_millis(100),
         Duration::from_millis(200),

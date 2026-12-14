@@ -28,7 +28,7 @@ use crate::client::Connected;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
-use crate::operations::wire::families::reads::{MaxWait, OutputPosition};
+use crate::operations::wire::families::reads::MaxWait;
 use crate::refusal::{CallField, DefectCause, RefusalKind, RegisteredName, TaskRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -347,6 +347,11 @@ async fn publish_with_codec(
     .expect("publish with the codec");
 }
 
+/// The position after the chunk `number` of the first attempt.
+fn first_attempt_after(number: i32) -> OutputStart {
+    OutputStart::After(OutputPosition { attempt: 1, number })
+}
+
 #[tokio::test]
 async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end() {
     let fx = TaskSendFixture::new().await;
@@ -360,7 +365,7 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
             let wait = WaitOutput {
                 run: id,
                 expected: ExpectedDefinition::Any,
-                after: OutputPosition(0),
+                after: OutputStart::Beginning,
                 max_wait: MaxWait(LONG_WAIT),
             };
             run(&on, wait).await
@@ -411,7 +416,7 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
     let done = WaitOutput {
         run: id,
         expected: ExpectedDefinition::Any,
-        after: OutputPosition(2),
+        after: first_attempt_after(2),
         max_wait: MaxWait(LONG_WAIT),
     };
     assert!(matches!(
@@ -430,7 +435,7 @@ async fn an_output_wait_of_a_run_with_no_chunk_times_out_in_its_state_and_refuse
     let wait = |after: i32, max_wait: Duration| WaitOutput {
         run: id,
         expected: ExpectedDefinition::Any,
-        after: OutputPosition(after),
+        after: first_attempt_after(after),
         max_wait: MaxWait(max_wait),
     };
     assert_eq!(
@@ -486,7 +491,7 @@ async fn assert_end_marker_after(on: &Connected, id: TaskRunId, after: i32, mark
     let marked = WaitOutput {
         run: id,
         expected: ExpectedDefinition::Any,
-        after: OutputPosition(after),
+        after: first_attempt_after(after),
         max_wait: MaxWait(LONG_WAIT),
     };
     let OutputWaitAnswer::Chunks {

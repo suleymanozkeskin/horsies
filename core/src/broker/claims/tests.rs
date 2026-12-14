@@ -2173,3 +2173,135 @@ async fn send_cap_task(fx: &CustomCapFixture, task_name: &str, payload: &[u8]) -
         other => panic!("expected Sent, got {other:?}"),
     }
 }
+
+async fn seed_claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, i64) {
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare send");
+    let task_run_id = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let claim_generation: i64 = crate::test_support::sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 2, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1 RETURNING claim_generation",
+    )
+    .bind(task_run_id)
+    .bind(fx.ids.worker_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("seed claimed row");
+    (task_run_id, claim_generation)
+}
+
+async fn short_bound_pool(url: &str, bound: Duration) -> crate::db::CorePool {
+    let env = crate::db::ConnectionEnvironment::isolated();
+    let settings = crate::db::parse_connection_url(url, &env).expect("url");
+    let connect = crate::db::ConnectPlan::load(
+        &settings,
+        &env,
+        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        crate::db::ConnectPurpose::Writes,
+    )
+    .expect("connect plan");
+    let pool = crate::db::CorePool::on_checkout_runtime(
+        crate::db::PoolPlan {
+            role: crate::db::PoolRole::WorkerProfile,
+            sizing: crate::db::PoolSizing::new(2, crate::db::Reserve::NoReserve).expect("sizing"),
+            checkout_wait: bound,
+            idle_ping: crate::db::IdlePing::Off,
+            max_age: crate::db::ConnectionAge::Unlimited,
+            protocol: crate::db::StatementProtocol::PreparedPerConnection,
+        },
+        std::sync::Arc::new(connect),
+    );
+    // Warm up one connection so the bound measures the lock wait, not connection setup.
+    let _ = pool
+        .query(
+            crate::db::CheckoutClass::Batch,
+            &crate::db::TypedStatement::new("begin_lock_warmup", "SELECT 1", &[])
+                .bind()
+                .finish(),
+            pool.worker_parent_work_deadline(),
+        )
+        .await
+        .expect("warmup");
+    pool
+}
+
+#[tokio::test]
+async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim() {
+    let fx = TaskSendFixture::new().await;
+    let (task_run_id, claim_generation) = seed_claimed_plain_task(&fx).await;
+    let short_pool = short_bound_pool(fx.pool.url(), Duration::from_millis(300)).await;
+
+    let mut lock_holder = crate::test_support::connect(fx.pool.url()).await;
+    let tx = lock_holder.transaction().await.expect("begin lock tx");
+    let locked: i64 = tx
+        .query_one(
+            "SELECT 1::bigint FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&task_run_id],
+        )
+        .await
+        .expect("lock row")
+        .get(0);
+    assert_eq!(locked, 1);
+
+    let begin_item = BeginAttemptItem {
+        task_run_id,
+        claim_generation,
+        retention_class_id: fx.period_14d_class,
+        origin: 1,
+        attempt: 1,
+        deadline: None,
+        deadline_scope: None,
+        workflow_run_id: None,
+        run_limit_id: None,
+        limit_key_digest: None,
+    };
+    let began = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        begin_attempt_batch(
+            &short_pool,
+            StatementLog::Off,
+            fx.ids.worker_id,
+            &[begin_item],
+            NoticeDrain::LeaveInOutbox,
+        ),
+    )
+    .await
+    .expect("begin ends at its bound while the row lock is held");
+    let elapsed = began.elapsed();
+    tx.rollback().await.expect("release row lock");
+
+    assert!(
+        matches!(result, Err(crate::broker::error::BrokerError::Statement(_))),
+        "expected statement failure at bound, got {result:?}"
+    );
+    assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
+    let (state, begun_at): (i16, Option<chrono::DateTime<chrono::Utc>>) =
+        crate::test_support::sql::query_as(
+            "SELECT state, begun_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("read queue row");
+    assert_eq!(state, 2);
+    assert_eq!(begun_at, None);
+    short_pool.close();
+}

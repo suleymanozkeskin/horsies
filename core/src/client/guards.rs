@@ -65,7 +65,10 @@ impl GuardFacts {
 /// The first guard that the call of `form` breaks under `facts`, in this
 /// order: a call inside a task child process; a blocking call on a thread
 /// that runs an event loop (the host reports its own loop, the core reads its
-/// runtime); a call inside a host callback. Pure.
+/// runtime); a call inside a host callback. A client with a runtime of its
+/// own calls this with [`CallForm::Blocking`] on the calling thread before it
+/// enters the runtime, and runs the call as [`CallForm::BlockingOnOwnRuntime`].
+/// Pure.
 ///
 /// Errors: the [`DefectCause`] of the broken guard.
 pub fn check_call_guards(facts: GuardFacts, form: CallForm) -> Result<(), DefectCause> {
@@ -73,7 +76,7 @@ pub fn check_call_guards(facts: GuardFacts, form: CallForm) -> Result<(), Defect
         return Err(DefectCause::AppCallInsideWorkerChildProcess);
     }
     let blocks_a_loop = match (form, facts.runtime, facts.thread) {
-        (CallForm::Async, _, _) => false,
+        (CallForm::Async | CallForm::BlockingOnOwnRuntime, _, _) => false,
         (CallForm::Blocking(HostLoopOnThread::LoopRuns), _, _) => true,
         (CallForm::Blocking(HostLoopOnThread::NoLoop), RuntimeOnThread::NoRuntime, _) => false,
         (

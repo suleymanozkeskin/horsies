@@ -12,7 +12,7 @@
 //! A value is read as Python's `json.loads` gives it. A number with no
 //! fraction and no exponent is an `int` of any size; any other number is a
 //! `float`. So an int above `u64::MAX` is compared with the bounds of its
-//! field, as Python compares it, and a `max_delay_seconds` above `u64::MAX`
+//! field, as Python compares it, and a `max_delay_micros` above `u64::MAX`
 //! reads (pydantic's `PositiveInt` has no upper bound).
 //!
 //! Does no I/O and logs nothing.
@@ -23,34 +23,32 @@ use std::fmt;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-use super::{Backoff, DelayCap, RetryRule, MAX_RETRY_ATTEMPTS, MAX_RETRY_INTERVAL_SECONDS};
+use super::{
+    Backoff, DelayCap, RetryRule, MAX_JITTER_PERCENT, MAX_RETRY_ATTEMPTS,
+    MAX_RETRY_DURATION_MICROS, MIN_RETRY_INTERVAL_MICROS,
+};
 use crate::core::task::error::check_error_code_text;
 
-/// `max_retries` of a stored policy that leaves the key out (Python
-/// `RetryPolicy.max_retries`).
+/// `max_retries` of a stored policy that leaves the key out.
 const DEFAULT_POLICY_MAX_RETRIES: u32 = 3;
-/// `intervals_seconds` of a stored policy that leaves the key out (Python
-/// `RetryPolicy.intervals_seconds`).
-const DEFAULT_POLICY_INTERVALS: [u32; 3] = [60, 300, 900];
-/// `jitter` of a stored policy that leaves the key out (Python
-/// `RetryPolicy.jitter`).
-const DEFAULT_POLICY_JITTER: bool = true;
-/// The most items of `intervals_seconds` (`max_length = MAX_RETRY_ATTEMPTS`).
+/// `intervals_micros` of a stored policy that leaves the key out.
+const DEFAULT_POLICY_INTERVALS_MICROS: [u64; 3] = [60_000_000, 300_000_000, 900_000_000];
+/// `jitter_percent` of a stored policy that leaves the key out (`0` = no jitter).
+const DEFAULT_POLICY_JITTER_PERCENT: u8 = 0;
+/// The most items of `intervals_micros` (`max_length = MAX_RETRY_ATTEMPTS`).
 const MAX_POLICY_INTERVALS: usize = MAX_RETRY_ATTEMPTS as usize;
-/// The fewest items of `intervals_seconds` and of `retry_for` (Python
-/// `min_length=1`).
+/// The fewest items of `intervals_micros` and of `retry_for`.
 const MIN_POLICY_LIST_ITEMS: usize = 1;
-/// The entries that a refusal text writes; the text then counts the rest
-/// (Python `MAX_VALIDATION_ERRORS_IN_TEXT`).
+/// The entries that a refusal text writes; the text then counts the rest.
 const MAX_VALIDATION_ERRORS_IN_TEXT: usize = 10;
 /// The fields of `RetryPolicy`, in declaration order. Any other key of a
 /// stored policy is refused (`extra='forbid'`).
 const POLICY_FIELDS: [&str; 6] = [
     "max_retries",
-    "intervals_seconds",
+    "intervals_micros",
     "backoff_strategy",
-    "jitter",
-    "max_delay_seconds",
+    "jitter_percent",
+    "max_delay_micros",
     "retry_for",
 ];
 /// pydantic's location label of the enum member of a `retry_for` item
@@ -424,29 +422,31 @@ fn summary(entries: &[Entry]) -> String {
 /// The fields of a policy whose field validation passed.
 struct PolicyFields {
     max_retries: u32,
-    intervals_seconds: Vec<u32>,
+    intervals_micros: Vec<u64>,
     backoff: Backoff,
-    jitter: bool,
+    jitter_percent: u8,
     delay_cap: DelayCap,
     retry_for: Vec<String>,
 }
 
 /// Validate each field in declaration order, then refuse each key that is
-/// not a field, in the order of the text. Every error is an entry, as
-/// pydantic collects them. A field the policy leaves out takes its default;
-/// `retry_for` has none.
+/// not a field, in the order of the text. Every error is an entry. A field
+/// the policy leaves out takes its default; `retry_for` has none.
 fn read_fields(members: &RawMembers<'_>) -> Result<PolicyFields, Vec<Entry>> {
     let mut entries: Vec<Entry> = Vec::new();
     let max_retries = keep_entries(&mut entries, read_max_retries(members.get("max_retries")));
-    let intervals_seconds = keep_entries(
+    let intervals_micros = keep_entries(
         &mut entries,
-        read_intervals(members.get("intervals_seconds")),
+        read_intervals(members.get("intervals_micros")),
     );
     let backoff = keep_entries(&mut entries, read_backoff(members.get("backoff_strategy")));
-    let jitter = keep_entries(&mut entries, read_jitter(members.get("jitter")));
+    let jitter_percent = keep_entries(
+        &mut entries,
+        read_jitter_percent(members.get("jitter_percent")),
+    );
     let delay_cap = keep_entries(
         &mut entries,
-        read_delay_cap(members.get("max_delay_seconds")),
+        read_delay_cap(members.get("max_delay_micros")),
     );
     let retry_for = keep_entries(&mut entries, read_codes(members.get("retry_for")));
     entries.extend(
@@ -458,26 +458,26 @@ fn read_fields(members: &RawMembers<'_>) -> Result<PolicyFields, Vec<Entry>> {
     );
     match (
         max_retries,
-        intervals_seconds,
+        intervals_micros,
         backoff,
-        jitter,
+        jitter_percent,
         delay_cap,
         retry_for,
         entries.is_empty(),
     ) {
         (
             Some(max_retries),
-            Some(intervals_seconds),
+            Some(intervals_micros),
             Some(backoff),
-            Some(jitter),
+            Some(jitter_percent),
             Some(delay_cap),
             Some(retry_for),
             true,
         ) => Ok(PolicyFields {
             max_retries,
-            intervals_seconds,
+            intervals_micros,
             backoff,
-            jitter,
+            jitter_percent,
             delay_cap,
             retry_for,
         }),
@@ -559,6 +559,27 @@ fn bounded_int(
     }
 }
 
+/// Read a strict integer in `minimum..=maximum`.
+fn bounded_u64(value: &PythonValue<'_>, minimum: u64, maximum: u64) -> Result<u64, EntryError> {
+    match value {
+        PythonValue::Int(JsonInt::Negative) => Err(EntryError::GreaterThanEqual(minimum)),
+        PythonValue::Int(JsonInt::Natural(v)) if *v < minimum => {
+            Err(EntryError::GreaterThanEqual(minimum))
+        }
+        PythonValue::Int(JsonInt::Natural(v)) if *v > maximum => {
+            Err(EntryError::LessThanEqual(maximum))
+        }
+        PythonValue::Int(JsonInt::Natural(v)) => Ok(*v),
+        PythonValue::Int(JsonInt::AboveU64) => Err(EntryError::LessThanEqual(maximum)),
+        PythonValue::None
+        | PythonValue::Bool(_)
+        | PythonValue::Float
+        | PythonValue::Str(_)
+        | PythonValue::List(_)
+        | PythonValue::Dict => Err(EntryError::IntType),
+    }
+}
+
 /// `max_retries`: an int from 1 to [`MAX_RETRY_ATTEMPTS`].
 fn read_max_retries(raw: Option<&RawValue>) -> Result<u32, Vec<Entry>> {
     match raw {
@@ -572,13 +593,11 @@ fn read_max_retries(raw: Option<&RawValue>) -> Result<u32, Vec<Entry>> {
     }
 }
 
-/// `intervals_seconds`: a list of 1 to [`MAX_POLICY_INTERVALS`] ints, each from 1 to
-/// [`MAX_RETRY_INTERVAL_SECONDS`]. pydantic stops at the item past the
-/// longest list and keeps only the `too_long` entry; the `too_short` entry
-/// comes when no item has an entry.
-fn read_intervals(raw: Option<&RawValue>) -> Result<Vec<u32>, Vec<Entry>> {
+/// `intervals_micros`: a list of 1 to [`MAX_POLICY_INTERVALS`] ints, each from
+/// [`MIN_RETRY_INTERVAL_MICROS`] (1 s) to [`MAX_RETRY_DURATION_MICROS`].
+fn read_intervals(raw: Option<&RawValue>) -> Result<Vec<u64>, Vec<Entry>> {
     let items = match raw.map(python_value) {
-        None => return Ok(DEFAULT_POLICY_INTERVALS.to_vec()),
+        None => return Ok(DEFAULT_POLICY_INTERVALS_MICROS.to_vec()),
         Some(PythonValue::List(items)) => items,
         Some(
             PythonValue::None
@@ -587,30 +606,30 @@ fn read_intervals(raw: Option<&RawValue>) -> Result<Vec<u32>, Vec<Entry>> {
             | PythonValue::Float
             | PythonValue::Str(_)
             | PythonValue::Dict,
-        ) => return Err(vec![Entry::at("intervals_seconds", EntryError::ListType)]),
+        ) => return Err(vec![Entry::at("intervals_micros", EntryError::ListType)]),
     };
     if items.len() > MAX_POLICY_INTERVALS {
         return Err(vec![Entry::at(
-            "intervals_seconds",
+            "intervals_micros",
             EntryError::TooLong {
                 max_length: MAX_POLICY_INTERVALS,
                 actual_length: items.len(),
             },
         )]);
     }
-    let mut intervals_seconds: Vec<u32> = Vec::with_capacity(items.len());
+    let mut intervals_micros: Vec<u64> = Vec::with_capacity(items.len());
     let mut entries: Vec<Entry> = Vec::new();
     for (position, item) in items.iter().enumerate() {
-        match bounded_int(
+        match bounded_u64(
             &python_value(item),
-            LowerBound::AboveZero,
-            MAX_RETRY_INTERVAL_SECONDS,
+            MIN_RETRY_INTERVAL_MICROS,
+            MAX_RETRY_DURATION_MICROS,
         ) {
-            Ok(seconds) => intervals_seconds.push(seconds),
-            Err(error) => entries.push(Entry::at(&format!("intervals_seconds.{position}"), error)),
+            Ok(micros) => intervals_micros.push(micros),
+            Err(error) => entries.push(Entry::at(&format!("intervals_micros.{position}"), error)),
         }
     }
-    list_or_entries("intervals_seconds", intervals_seconds, entries)
+    list_or_entries("intervals_micros", intervals_micros, entries)
 }
 
 /// The items of a list field when none has an entry and there are at least
@@ -659,32 +678,26 @@ fn read_backoff(raw: Option<&RawValue>) -> Result<Backoff, Vec<Entry>> {
     }
 }
 
-/// `jitter`: a bool.
-fn read_jitter(raw: Option<&RawValue>) -> Result<bool, Vec<Entry>> {
-    match raw.map(python_value) {
-        None => Ok(DEFAULT_POLICY_JITTER),
-        Some(PythonValue::Bool(jitter)) => Ok(jitter),
-        Some(
-            PythonValue::None
-            | PythonValue::Int(_)
-            | PythonValue::Float
-            | PythonValue::Str(_)
-            | PythonValue::List(_)
-            | PythonValue::Dict,
-        ) => Err(vec![Entry::at("jitter", EntryError::BoolType)]),
+/// `jitter_percent`: a strict int from `0` to [`MAX_JITTER_PERCENT`] (`100`).
+fn read_jitter_percent(raw: Option<&RawValue>) -> Result<u8, Vec<Entry>> {
+    match raw {
+        None => Ok(DEFAULT_POLICY_JITTER_PERCENT),
+        Some(raw) => bounded_u64(&python_value(raw), 0, u64::from(MAX_JITTER_PERCENT))
+            .map(|value| value as u8)
+            .map_err(|error| vec![Entry::at("jitter_percent", error)]),
     }
 }
 
-/// `max_delay_seconds`: `null`, or an int from 1 with no upper bound.
+/// `max_delay_micros`: `null`, or an int from 1 with no upper bound.
 fn read_delay_cap(raw: Option<&RawValue>) -> Result<DelayCap, Vec<Entry>> {
     let value = match raw.map(python_value) {
         None | Some(PythonValue::None) => return Ok(DelayCap::Uncapped),
         Some(value) => value,
     };
     match positive_int(&value, LowerBound::AboveZero) {
-        Ok(PositiveInt::Fits(seconds)) => Ok(DelayCap::AtMost(seconds)),
-        Ok(PositiveInt::AboveU64) => Ok(DelayCap::AboveU64Seconds),
-        Err(error) => Err(vec![Entry::at("max_delay_seconds", error)]),
+        Ok(PositiveInt::Fits(micros)) => Ok(DelayCap::AtMost(micros)),
+        Ok(PositiveInt::AboveU64) => Ok(DelayCap::AboveU64Micros),
+        Err(error) => Err(vec![Entry::at("max_delay_micros", error)]),
     }
 }
 
@@ -754,20 +767,20 @@ impl RetryRule {
 /// validation (`validate_strategy_consistency`, then
 /// `validate_error_code_fields`, `core/models/tasks.py:569-600`).
 fn rule_from_fields(fields: PolicyFields) -> Result<RetryRule, Entry> {
-    let interval_count = fields.intervals_seconds.len();
+    let interval_count = fields.intervals_micros.len();
     let max_retries = fields.max_retries as usize;
     match fields.backoff {
-        Backoff::Fixed if interval_count != max_retries => {
+        Backoff::Fixed if interval_count != 1 && interval_count != max_retries => {
             return Err(Entry::of_model(format!(
-                "Fixed backoff strategy requires intervals_seconds length ({interval_count}) to \
-                 match max_retries ({max_retries}). Either adjust intervals_seconds list or use \
-                 exponential strategy."
+                "Fixed backoff strategy requires 1 interval or intervals_micros length \
+                 ({interval_count}) to match max_retries ({max_retries}). Either adjust \
+                 intervals_micros list or use exponential strategy."
             )))
         }
         Backoff::Exponential if interval_count != 1 => {
             return Err(Entry::of_model(format!(
                 "Exponential backoff strategy requires exactly one base interval, got \
-                 {interval_count} intervals. Use intervals_seconds=[base_seconds] for exponential \
+                 {interval_count} intervals. Use intervals_micros=[base_micros] for exponential \
                  backoff."
             )))
         }
@@ -782,9 +795,9 @@ fn rule_from_fields(fields: PolicyFields) -> Result<RetryRule, Entry> {
     }
     Ok(RetryRule {
         max_retries: fields.max_retries,
-        intervals_seconds: fields.intervals_seconds,
+        intervals_micros: fields.intervals_micros,
         backoff: fields.backoff,
-        jitter: fields.jitter,
+        jitter_percent: fields.jitter_percent,
         delay_cap: fields.delay_cap,
         retry_for: fields.retry_for,
     })

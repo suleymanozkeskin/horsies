@@ -78,14 +78,14 @@ fn each_profile_of_the_config_is_its_manifest_profile() {
     other["shared_async"]["executor"] = json!({"kind": "FROM_SEATS"});
     other["shared_async"]["pool"]["max_size"] = json!({"kind": "CONNECTIONS", "connections": 4});
     other["shared_async"]["recycle"] = json!({
-        "after_per_seat": {"kind": "TASKS", "tasks": 10},
-        "above": {"kind": "MEGABYTES", "mb": 512}
+        "after": {"kind": "TASKS", "tasks": 10},
+        "above": {"kind": "BYTES", "bytes": 536870912}
     });
     other["shared_thread"] = json!({
         "kind": "CHILDREN",
         "count": 1,
         "seats": 4,
-        "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
+        "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
         "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": true},
         "max_drain_time_ms": 15_000,
         "database_step_connections": 2

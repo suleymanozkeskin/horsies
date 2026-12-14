@@ -293,6 +293,38 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The JSON integer of this position, in the whole `i64` range. A length
+    /// or an instant is read with it, so that a value above the wire range is
+    /// a refusal of its bound and never a shape failure.
+    pub fn wide_integer(&self) -> Result<i64, ReadFailure> {
+        self.value
+            .as_i64()
+            .ok_or_else(|| self.shape(ShapeCause::ExpectedInteger))
+    }
+
+    /// The microseconds of a length at this position: a non-negative count of
+    /// at most the wire maximum. A count above it is the refusal
+    /// `DURATION_OUT_OF_RANGE`, never a shape failure; a negative count is
+    /// handed back for the caller to refuse as its own rule says.
+    pub fn length_micros(&self) -> Result<Result<u64, i64>, ReadFailure> {
+        let micros = self.wide_integer()?;
+        match u64::try_from(micros) {
+            Ok(count)
+                if count <= crate::operations::wire::shape::JSON_INTEGER_MAXIMUM.unsigned_abs() =>
+            {
+                Ok(Ok(count))
+            }
+            Ok(_) => Err(self.refuse(
+                InvalidCallCode::DurationOutOfRange,
+                format!(
+                    "{micros} microseconds are above {}",
+                    crate::operations::wire::shape::JSON_INTEGER_MAXIMUM
+                ),
+            )),
+            Err(_) => Ok(Err(micros)),
+        }
+    }
+
     /// The decimal text of an integer.
     pub fn decimal(&self) -> Result<i64, ReadFailure> {
         self.text()?

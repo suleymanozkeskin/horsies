@@ -52,7 +52,7 @@ pub enum TaskSendDue {
 }
 
 /// Optional expiration deadline for a task run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TaskSendDeadline {
     /// Absolute UTC instant (`must be strictly after effective due_at`).
     At {
@@ -313,8 +313,8 @@ pub enum SendValidationError {
          1..={KEY_TEXT_STORED_MAXIMUM} stored bytes"
     )]
     InvalidKey { actual_bytes: usize },
-    #[error("idempotency keep window of {keep_secs}s overflows representable interval")]
-    KeyWindowOutOfRange { keep_secs: u64 },
+    #[error("idempotency keep window of {keep_micros}us overflows representable interval")]
+    KeyWindowOutOfRange { keep_micros: u64 },
     #[error("delay of {delay_secs}s overflows representable timestamp duration")]
     DueTimeOverMaximum { delay_secs: u64 },
     #[error("deadline must be strictly after due time")]
@@ -506,7 +506,7 @@ fn prepare_single_item(
                 KeyKeepWindowError::MicrosOverflow
                 | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
                     SendValidationError::KeyWindowOutOfRange {
-                        keep_secs: once.keep_secs.unwrap_or(u64::MAX),
+                        keep_micros: once.keep_micros.unwrap_or(u64::MAX),
                     }
                 }
             })?;
@@ -980,7 +980,7 @@ mod tests {
     #[test]
     fn the_options_integer_range_is_i64_min_to_u64_max() {
         let accepted = [
-            r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"max_delay_seconds":18446744073709551615,"retry_for":["X"]}}"#,
+            r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"max_delay_micros":18446744073709551615,"retry_for":["X"]}}"#,
             r#"{"a":[-9223372036854775808,18446744073709551615,-0]}"#,
             r#"{"a":1.8446744073709551616e19,"b":-1e300,"c":0.5}"#,
             r#"{"123456789012345678901234567890":"123456789012345678901234567890"}"#,
@@ -991,7 +991,7 @@ mod tests {
         }
         let long = "9".repeat(400);
         let refused = [
-            r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"max_delay_seconds":18446744073709551616,"retry_for":["X"]}}"#.to_owned(),
+            r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"max_delay_micros":18446744073709551616,"retry_for":["X"]}}"#.to_owned(),
             r#"{"a":[1,{"b":-9223372036854775809}]}"#.to_owned(),
             format!(r#"{{"k":{long}}}"#),
             "18446744073709551616".to_owned(),
@@ -1337,7 +1337,7 @@ mod tests {
         let mut empty_key = base.clone();
         empty_key.once = Some(SendOnce {
             key: String::new(),
-            keep_secs: Some(0),
+            keep_micros: Some(0),
         });
         assert!(matches!(
             prepare_task_send(&empty_key, &cfg),
@@ -1347,7 +1347,7 @@ mod tests {
         let mut bad_window = base.clone();
         bad_window.once = Some(SendOnce {
             key: "ok".to_owned(),
-            keep_secs: Some(u64::MAX),
+            keep_micros: Some(u64::MAX),
         });
         assert!(matches!(
             prepare_task_send(&bad_window, &cfg),

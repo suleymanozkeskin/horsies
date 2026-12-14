@@ -54,30 +54,27 @@ pub type WorkflowVersion = Int<{ MIN_WORKFLOW_VERSION as i64 }, { MAX_WORKFLOW_V
 /// The operator reason of a rerun.
 pub type ReasonText = Text<OPERATOR_REASON_MAXIMUM>;
 
-/// The task of a send and the facts of its definition: v9 `task`, and the
-/// queue (the queue override of a standalone send, or the task's queue as the
-/// host resolves it) and the attempts of the task's retry policy.
+/// The task of a send: v9 `task`. The queue, the priority and the attempts
+/// that a call does not name are the ones that the registry holds for the task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskTarget {
     pub name: RegisteredName,
-    pub queue: Option<Text<QUEUE_NAME_MAX_BYTES>>,
-    pub max_attempts: MaxAttempts,
 }
 
 wire_request!(TaskTarget {
     name: RegisteredName => CallField::Task,
-    queue: Option<Text<QUEUE_NAME_MAX_BYTES>> => CallField::Task,
-    max_attempts: MaxAttempts => CallField::Task,
 });
 
 /// One task run to send: the v9 `input`, `key`, `deadline`, `delay`,
-/// `priority` (the queue's priority when the call names none) and `retention`
-/// (the task's retention when the call names none), the run limit that the
-/// task declares, the send time and the run id that the client minted.
+/// `priority` (none: the priority of the queue that the run goes to), `queue`
+/// (none: the queue of the task) and `retention` (the task's retention when
+/// the call names none), the run limit that the task declares, the send time
+/// and the run id that the client minted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskItem {
     pub input: UserJson,
-    pub priority: TaskPriority,
+    pub priority: Option<TaskPriority>,
+    pub queue: Option<Text<QUEUE_NAME_MAX_BYTES>>,
     pub retention: RetentionWire,
     pub due: DueWire,
     pub deadline: Option<TaskDeadlineWire>,
@@ -89,7 +86,8 @@ pub struct TaskItem {
 
 wire_request!(TaskItem {
     input: UserJson => CallField::Input,
-    priority: TaskPriority => CallField::Priority,
+    priority: Option<TaskPriority> => CallField::Priority,
+    queue: Option<Text<QUEUE_NAME_MAX_BYTES>> => CallField::Task,
     retention: RetentionWire => CallField::Retention,
     due: DueWire => CallField::Delay,
     deadline: Option<TaskDeadlineWire> => CallField::Deadline,
@@ -199,15 +197,13 @@ wire_request!(StartWorkflowBatchRequest {
 });
 
 /// The request of `rerun_task_run` (v9 `rerun` and `rerun_keyed` of a task
-/// run): the source, the reason, the key, and the facts of the task's
-/// definition that the new run takes (its retention and its run limit).
+/// run): the source, the reason and the key. The new run keeps the retention
+/// class and the run limit of the source, which the build reads from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerunTaskRunRequest {
     pub source: TaskRunId,
     pub reason: ReasonText,
     pub key: Option<OnceWire>,
-    pub retention: RetentionWire,
-    pub run_limit: Option<RunLimitWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<TaskRunId>,
 }
@@ -216,8 +212,6 @@ wire_request!(RerunTaskRunRequest {
     source: TaskRunId => CallField::Source,
     reason: ReasonText => CallField::Reason,
     key: Option<OnceWire> => CallField::Key,
-    retention: RetentionWire => CallField::Retention,
-    run_limit: Option<RunLimitWire> => CallField::Source,
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<TaskRunId> => CallField::Run,
 });

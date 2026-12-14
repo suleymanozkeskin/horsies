@@ -18,7 +18,7 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::broker::repeat::{ChangeTokenText, PageCursorText, TextFormError, TextFormKind};
@@ -26,15 +26,15 @@ use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
 use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::PAGE_MAXIMUM;
-use crate::operations::reads::PageAsked;
+use crate::operations::reads::{OutputPosition, OutputStart, PageAsked};
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{
-    DurationAboveBound, Int, IntegerOutsideRange, Span, Text, TextAboveBound,
+    Int, IntegerOutsideRange, LengthRefused, Span, Text, TextAboveBound,
 };
 use crate::operations::wire::shape::{
     Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
-use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::operations::wire::write::{RecordOut, WireOut, WriteWire};
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, NameKind,
     NamedTarget, RegisteredName,
@@ -63,9 +63,10 @@ pub enum MaxWaitRefused {
     /// The bound is zero.
     #[error("max_wait must be above 0")]
     NotAboveZero,
-    /// The bound is above [`WAIT_MICROS_MAXIMUM`] microseconds.
+    /// The bound is above [`WAIT_MICROS_MAXIMUM`] microseconds, or has a part
+    /// below one microsecond.
     #[error(transparent)]
-    AboveBound(DurationAboveBound),
+    Length(LengthRefused),
 }
 
 impl MaxWaitRefused {
@@ -81,7 +82,7 @@ impl MaxWait {
     /// Errors: [`MaxWaitRefused`] for zero and for a bound above
     /// [`WAIT_MICROS_MAXIMUM`] microseconds.
     pub fn new(wait: Duration) -> Result<Self, MaxWaitRefused> {
-        let span = Span::<WAIT_MICROS_MAXIMUM>::new(wait).map_err(MaxWaitRefused::AboveBound)?;
+        let span = Span::<WAIT_MICROS_MAXIMUM>::new(wait).map_err(MaxWaitRefused::Length)?;
         match span.get().is_zero() {
             true => Err(MaxWaitRefused::NotAboveZero),
             false => Ok(Self(wait)),
@@ -110,8 +111,8 @@ impl ReadWire for MaxWait {
 }
 
 impl WriteWire for MaxWait {
-    fn write(&self, out: &mut WireOut) -> Value {
-        Span::<WAIT_MICROS_MAXIMUM>(self.0).write(out)
+    fn write(&self, _out: &mut WireOut) -> Value {
+        json!(i64::try_from(self.0.as_micros()).unwrap_or(i64::MAX))
     }
 }
 
@@ -121,52 +122,109 @@ impl From<MaxWait> for Duration {
     }
 }
 
-/// The chunk number of an output position: 0 (from the first chunk) to the
+/// The chunk number of an output position: 0 (before the first chunk) to the
 /// largest stored chunk number.
 type OutputPositionNumber = Int<0, { i32::MAX as i64 }>;
 
-/// The chunk after which an output wait reads (0: from the first chunk). A
-/// negative position is refused with `CountOutOfRange`. Only
-/// [`OutputPosition::new`] and the reader of the wire make one.
+/// The attempt of an output position: 1 to the largest stored attempt.
+type OutputPositionAttempt = Int<1, { i16::MAX as i64 }>;
+
+/// Where an output wait starts on the wire: no position (the first chunk of
+/// the newest attempt), or a record `{attempt, number}`. A number below 0 or
+/// past the stored chunk numbers, and an attempt outside 1 to 32,767, are
+/// refused with `CountOutOfRange`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutputPosition(pub(crate) i32);
+pub struct OutputStartWire(pub(crate) OutputStart);
 
-impl OutputPosition {
-    /// The position `after`.
+impl OutputStartWire {
+    /// The start at the first chunk of the newest attempt.
+    pub const fn beginning() -> Self {
+        Self(OutputStart::Beginning)
+    }
+
+    /// The start after chunk `number` of attempt `attempt`.
     ///
-    /// Errors: [`IntegerOutsideRange`] for a negative position.
-    pub fn new(after: i32) -> Result<Self, IntegerOutsideRange> {
-        OutputPositionNumber::new(i64::from(after)).map(|_| Self(after))
-    }
-
-    /// The chunk number.
-    pub const fn get(self) -> i32 {
-        self.0
+    /// Errors: [`IntegerOutsideRange`] for an attempt below 1 or a number below
+    /// 0. Pure.
+    pub fn after(attempt: i16, number: i32) -> Result<Self, IntegerOutsideRange> {
+        OutputPositionAttempt::new(i64::from(attempt))?;
+        OutputPositionNumber::new(i64::from(number))?;
+        Ok(Self(OutputStart::After(OutputPosition { attempt, number })))
     }
 }
 
-impl WireShape for OutputPosition {
-    const SHAPE: WireType = <OutputPositionNumber as WireShape>::SHAPE;
+impl WireShape for OutputStartWire {
+    const SHAPE: WireType = WireType::Optional(&WireType::Record(&[
+        WireField {
+            name: "attempt",
+            ty: <OutputPositionAttempt as WireShape>::SHAPE,
+            presence: Presence::Required,
+        },
+        WireField {
+            name: "number",
+            ty: <OutputPositionNumber as WireShape>::SHAPE,
+            presence: Presence::Required,
+        },
+    ]));
+    const PRESENCE: Presence = Presence::Optional;
 }
 
-impl ReadWire for OutputPosition {
+impl ReadWire for OutputStartWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let number = OutputPositionNumber::read(from)?;
-        i32::try_from(number.get())
-            .map(Self)
-            .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+        match from.is_null() {
+            true => Ok(Self(OutputStart::Beginning)),
+            false => {
+                from.only_members(&["attempt", "number"])?;
+                let Int(attempt) =
+                    read_member::<OutputPositionAttempt>(from, "attempt", CallField::After)?;
+                let Int(number) =
+                    read_member::<OutputPositionNumber>(from, "number", CallField::After)?;
+                match (i16::try_from(attempt), i32::try_from(number)) {
+                    (Ok(attempt), Ok(number)) => {
+                        Ok(Self(OutputStart::After(OutputPosition { attempt, number })))
+                    }
+                    (Err(_), _) | (_, Err(_)) => {
+                        Err(from.shape(ShapeCause::IntegerOutsideWireRange))
+                    }
+                }
+            }
+        }
+    }
+
+    fn read_absent() -> Option<Self> {
+        Some(Self(OutputStart::Beginning))
     }
 }
 
-impl WriteWire for OutputPosition {
+impl WriteWire for OutputStartWire {
     fn write(&self, out: &mut WireOut) -> Value {
-        OutputPositionNumber::write(&Int(i64::from(self.0)), out)
+        match self.0 {
+            OutputStart::Beginning => Value::Null,
+            OutputStart::After(position) => RecordOut::new(out)
+                .member(
+                    "attempt",
+                    &Int::<1, { i16::MAX as i64 }>(i64::from(position.attempt)),
+                )
+                .member(
+                    "number",
+                    &Int::<0, { i32::MAX as i64 }>(i64::from(position.number)),
+                )
+                .finish(),
+        }
     }
 }
 
-impl From<OutputPosition> for i32 {
-    fn from(position: OutputPosition) -> Self {
-        position.0
+impl From<OutputStart> for OutputStartWire {
+    /// The wire form of a start that the core holds. A client makes one with
+    /// [`OutputStartWire::beginning`] or [`OutputStartWire::after`].
+    fn from(start: OutputStart) -> Self {
+        Self(start)
+    }
+}
+
+impl From<OutputStartWire> for OutputStart {
+    fn from(start: OutputStartWire) -> Self {
+        start.0
     }
 }
 

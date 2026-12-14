@@ -410,11 +410,7 @@ async fn args_of(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         ),
         "rerun_task_run" => {
             let source = fx.failed_task().await;
-            sent(
-                json!({"source": source.to_string(), "reason": REASON,
-                       "retention": {"kind": "days", "days": 14}}),
-                b"",
-            )
+            sent(json!({"source": source.to_string(), "reason": REASON}), b"")
         }
         "start_workflow" => sent(start_args(TASK_FLOW, None), b"{}"),
         "start_workflow_batch" => sent(
@@ -537,7 +533,7 @@ async fn args_of_waits(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         }
         "wait_output" => {
             let mut args = wait_args(fx.done_task().await);
-            args["after"] = json!(0);
+            args["after"] = json!(null);
             with(args)
         }
         "wait_reply" => {
@@ -878,8 +874,7 @@ async fn caller_args_of(fx: &Fx, op: &str) -> (Value, Vec<u8>) {
         "rerun_task_run_in_caller" => {
             let source = fx.failed_task().await;
             (
-                on_horsies(json!({"source": source.to_string(), "reason": REASON,
-                                  "retention": {"kind": "days", "days": 14}})),
+                on_horsies(json!({"source": source.to_string(), "reason": REASON})),
                 Vec::new(),
             )
         }

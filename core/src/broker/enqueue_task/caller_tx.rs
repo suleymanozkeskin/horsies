@@ -99,7 +99,7 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
              skipped_before, priority, max_attempts, retention_class_id, origin, \
              hook_index, fired_by, deadline_scope, invocation, input, \
-             trace_carrier, key_text \
+             trace_carrier, key_text, rerun_epoch \
          ) \
          SELECT \
              u.id, NULL, NULL, CASE WHEN u.limited = 1 THEN u.limit_key_digest END, u.request_digest, \
@@ -108,7 +108,8 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              u.options_id, NULL, NULL, CASE WHEN u.limited = 1 THEN u.run_limit_id END, NULL, \
              NULL, u.priority, u.max_attempts, u.retention_class_id, $21::smallint, \
              NULL, NULL, CASE WHEN u.has_deadline = 1 THEN u.deadline_scope END, 1::smallint, u.input, \
-             CASE WHEN u.traced = 1 THEN u.trace_carrier END, NULL \
+             CASE WHEN u.traced = 1 THEN u.trace_carrier END, NULL, \
+             CASE WHEN $21::smallint = 3 THEN nextval('horsies.horsies_rerun_epoch')::integer END \
          FROM unnest( \
              $1::uuid[], $2::smallint[], $3::uuid[], $4::uuid[], $5::smallint[], \
              $6::uuid[], $7::timestamptz[], $8::timestamptz[], $9::smallint[], $10::timestamptz[], \

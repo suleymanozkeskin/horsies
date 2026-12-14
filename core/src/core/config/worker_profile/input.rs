@@ -23,12 +23,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     profile_error, profile_path, ChildPreload, DatabaseStepConnectionCount, DrainTimeout,
-    DrainTimeoutRefused, ExecutorThreadCount, IsolatedChildCount, MemoryMb, ParentCpu,
+    DrainTimeoutRefused, ExecutorThreadCount, IsolatedChildCount, MemoryBytes, ParentCpu,
     PoolConnectionCount, PoolMinSize, PoolSizeKind, SharedAsyncChildCount, SharedAsyncSeats,
     SharedThreadChildCount, SharedThreadSeats, TaskCount, DEFAULT_DRAIN_TIMEOUT,
-    DEFAULT_RECYCLE_AFTER_TASKS, DEFAULT_RECYCLE_AFTER_TASKS_PER_SEAT, MAX_DRAIN_TIMEOUT,
+    DEFAULT_RECYCLE_AFTER_TASKS, MAX_DRAIN_TIMEOUT,
 };
-use crate::core::config::bounded::{BoundedU32, OutOfBounds};
+use crate::core::config::bounded::{BoundedU32, BoundedU64, OutOfBounds, OutOfBoundsU64};
 use crate::core::config::child_sizing::{
     DEFAULT_DATABASE_STEP_CONNECTIONS, DEFAULT_ISOLATED_POOL_CONNECTIONS,
 };
@@ -52,8 +52,8 @@ pub enum TaskLimitSetting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryLimitSetting {
-    /// A limit of `mb` MB of RSS: 1 to [`super::MAX_MEMORY_LIMIT_MB`].
-    MemoryLimit { mb: u32 },
+    /// A limit of `bytes` bytes of RSS: 1 to [`super::MAX_MEMORY_LIMIT_BYTES`].
+    MemoryLimit { bytes: u64 },
     /// No limit on the RSS of a child.
     NoMemoryLimit {},
 }
@@ -179,13 +179,13 @@ impl Default for IsolatedRecycle {
     }
 }
 
-/// When the worker replaces a shared child: after `after_per_seat.tasks ×
-/// seats` completed tasks, or when its own RSS reaches `above`.
+/// When the worker replaces a shared child: after `after` completed tasks
+/// in the child process, or when its own RSS reaches `above` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedRecycle {
-    #[serde(default = "default_recycle_after_per_seat")]
-    pub after_per_seat: TaskLimitSetting,
+    #[serde(default = "default_recycle_after")]
+    pub after: TaskLimitSetting,
     #[serde(default = "no_memory_limit")]
     pub above: MemoryLimitSetting,
 }
@@ -193,7 +193,7 @@ pub struct SharedRecycle {
 impl Default for SharedRecycle {
     fn default() -> Self {
         Self {
-            after_per_seat: default_recycle_after_per_seat(),
+            after: default_recycle_after(),
             above: no_memory_limit(),
         }
     }
@@ -453,12 +453,6 @@ fn default_recycle_after() -> TaskLimitSetting {
     }
 }
 
-fn default_recycle_after_per_seat() -> TaskLimitSetting {
-    TaskLimitSetting::TaskLimit {
-        tasks: DEFAULT_RECYCLE_AFTER_TASKS_PER_SEAT,
-    }
-}
-
 fn no_memory_limit() -> MemoryLimitSetting {
     MemoryLimitSetting::NoMemoryLimit {}
 }
@@ -495,6 +489,12 @@ pub enum ProfileValueRefused {
         field: String,
         refused: OutOfBounds,
     },
+    /// A 64-bit value outside its bounds.
+    OutOfBoundsU64 {
+        profile: String,
+        field: String,
+        refused: OutOfBoundsU64,
+    },
     /// A drain timeout of 0, or above [`MAX_DRAIN_TIMEOUT`]. The field is
     /// [`DRAIN_TIMEOUT_FIELD`].
     DrainTimeout {
@@ -515,7 +515,8 @@ impl ProfileValueRefused {
     /// The field path of the refused value in the config. Pure.
     pub fn path(&self) -> String {
         match self {
-            Self::OutOfBounds { profile, field, .. } => {
+            Self::OutOfBounds { profile, field, .. }
+            | Self::OutOfBoundsU64 { profile, field, .. } => {
                 format!("{}.{field}", profile_path(profile))
             }
             Self::DrainTimeout { profile, .. } => {
@@ -535,6 +536,9 @@ impl ProfileValueRefused {
             Self::OutOfBounds { refused, .. } => {
                 format!("set a value from {} to {}", refused.min, refused.max)
             }
+            Self::OutOfBoundsU64 { refused, .. } => {
+                format!("set a value from {} to {}", refused.min, refused.max)
+            }
             Self::DrainTimeout { .. } => {
                 format!("set a drain timeout above 0 and at most {MAX_DRAIN_TIMEOUT:?}")
             }
@@ -547,6 +551,7 @@ impl ProfileValueRefused {
         };
         match self {
             Self::OutOfBounds { .. }
+            | Self::OutOfBoundsU64 { .. }
             | Self::DrainTimeout { .. }
             | Self::MaxDrainTimeZero { .. }
             | Self::MaxDrainTimeMissing { .. } => profile_error(self.to_string(), &[], help),
@@ -559,6 +564,11 @@ impl fmt::Display for ProfileValueRefused {
         let path = self.path();
         match self {
             Self::OutOfBounds { refused, .. } => write!(
+                formatter,
+                "{path}: {} is outside the bounds {} to {}",
+                refused.value, refused.min, refused.max,
+            ),
+            Self::OutOfBoundsU64 { refused, .. } => write!(
                 formatter,
                 "{path}: {} is outside the bounds {} to {}",
                 refused.value, refused.min, refused.max,
@@ -693,6 +703,25 @@ impl ProfileCheck {
         }
     }
 
+    /// `value` as a bounded 64-bit number, or `None` after its refusal is kept.
+    fn bounded_u64<const MIN: u64, const MAX: u64>(
+        &mut self,
+        field: &str,
+        value: u64,
+    ) -> Option<BoundedU64<MIN, MAX>> {
+        match BoundedU64::<MIN, MAX>::try_from(value) {
+            Ok(bounded) => Some(bounded),
+            Err(refused) => {
+                self.refusals.push(ProfileValueRefused::OutOfBoundsU64 {
+                    profile: self.profile.clone(),
+                    field: field.to_owned(),
+                    refused,
+                });
+                None
+            }
+        }
+    }
+
     /// `value` as a drain timeout, or `None` after its refusal is kept.
     fn drain_timeout(&mut self, value: Duration) -> Option<DrainTimeout> {
         match DrainTimeout::try_from(value) {
@@ -746,9 +775,9 @@ fn memory_limit(
     setting: MemoryLimitSetting,
 ) -> Option<super::MemoryLimitSetting> {
     match setting {
-        MemoryLimitSetting::MemoryLimit { mb } => {
-            let mb: Option<MemoryMb> = check.bounded(&format!("{field}.mb"), mb);
-            mb.map(|mb| super::MemoryLimitSetting::MemoryLimit { mb })
+        MemoryLimitSetting::MemoryLimit { bytes } => {
+            let bytes: Option<MemoryBytes> = check.bounded_u64(&format!("{field}.bytes"), bytes);
+            bytes.map(|bytes| super::MemoryLimitSetting::MemoryLimit { bytes })
         }
         MemoryLimitSetting::NoMemoryLimit {} => Some(super::MemoryLimitSetting::NoMemoryLimit {}),
     }
@@ -797,19 +826,12 @@ fn shared_recycle(
     field: &str,
     recycle: SharedRecycle,
 ) -> Option<super::SharedRecycle> {
-    let after_per_seat = task_limit(
-        check,
-        &format!("{field}.after_per_seat"),
-        recycle.after_per_seat,
-    );
+    let after = task_limit(check, &format!("{field}.after"), recycle.after);
     let above = memory_limit(check, &format!("{field}.above"), recycle.above);
-    let (Some(after_per_seat), Some(above)) = (after_per_seat, above) else {
+    let (Some(after), Some(above)) = (after, above) else {
         return None;
     };
-    Some(super::SharedRecycle {
-        after_per_seat,
-        above,
-    })
+    Some(super::SharedRecycle { after, above })
 }
 
 fn shared_pool(
@@ -1003,7 +1025,9 @@ impl From<super::TaskLimitSetting> for TaskLimitSetting {
 impl From<super::MemoryLimitSetting> for MemoryLimitSetting {
     fn from(setting: super::MemoryLimitSetting) -> Self {
         match setting {
-            super::MemoryLimitSetting::MemoryLimit { mb } => Self::MemoryLimit { mb: mb.get() },
+            super::MemoryLimitSetting::MemoryLimit { bytes } => {
+                Self::MemoryLimit { bytes: bytes.get() }
+            }
             super::MemoryLimitSetting::NoMemoryLimit {} => Self::NoMemoryLimit {},
         }
     }
@@ -1042,7 +1066,7 @@ impl From<super::PoolSize> for PoolSize {
 impl From<super::SharedRecycle> for SharedRecycle {
     fn from(recycle: super::SharedRecycle) -> Self {
         Self {
-            after_per_seat: recycle.after_per_seat.into(),
+            after: recycle.after.into(),
             above: recycle.above.into(),
         }
     }

@@ -44,9 +44,9 @@ use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, Durab
 use crate::workflow_engine::quarantine::{SentCall, StepCallKind};
 use crate::workflow_engine::signals::{
     key_run_unlocked_in, prepare_signal_or_start, signal_or_start_in_tx, RunLockMode,
-    SentSignalRef, SignalDedup, SignalMatchKey, SignalOrStartAnswer, SignalOrStartError,
-    SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry, SignalRefusal, SignalSendAnswer,
-    SignalSendRequest, SignalSender,
+    SentSignalRef, SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartAnswer,
+    SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry,
+    SignalRefusal, SignalSendAnswer, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartItem};
 
@@ -85,6 +85,11 @@ pub enum RecordedSignalOrStart {
     StartedWithSignal {
         workflow_run_id: Uuid,
         signal_seq: i64,
+        /// Whether an open wait took the signal or it waits in the buffer.
+        delivery: SignalDelivery,
+        /// The signals of this name that the matching leaves without a wait
+        /// after this one, this one counted.
+        buffered: u32,
         limit: RecordedLimit,
         sent: SentSignalRef,
     },
@@ -325,11 +330,15 @@ fn recorded_answer(
         SignalOrStartAnswer::StartedWithSignal {
             workflow_run_id,
             signal_seq,
+            delivery,
+            buffered,
             limit,
             ..
         } => RecordedSignalOrStart::StartedWithSignal {
             workflow_run_id,
             signal_seq,
+            delivery,
+            buffered,
             limit: RecordedLimit::of_start(limit),
             sent: sent(workflow_run_id, start.retention_class_id),
         },

@@ -19,24 +19,29 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
+use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::ops::database_time::read_database_time;
-use crate::broker::registries::{RetentionFamily, RetentionKind};
+use crate::broker::registries::{RetentionFamily, RetentionKind, RunLimitScope};
 use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
 use crate::catalog::DeployCode;
 use crate::check::CheckedClient;
 use crate::client::{Connected, IdClock, SendsAndStarts};
-use crate::core::history::enqueue::{PrepareSendConfig, SendValidationError};
+use crate::core::history::enqueue::{DeclaredRunLimit, PrepareSendConfig, SendValidationError};
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
+use crate::core::history::reads::TaskReadOutcome;
+use crate::core::history::rerun::TaskRerunError;
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildContext;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+use crate::refusal::convert::database::defect;
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind,
-    RefusalOf, WorkflowRunId,
+    RefusalOf, StoredWhat, WorkflowRunId,
 };
+use crate::worker::retry::stored_max_retries;
 use crate::workflow_engine::start::PrepareWorkflowStartConfig;
 
 /// The class of a period retention of a family.
@@ -120,6 +125,236 @@ pub(crate) async fn retention_class_id(
         ));
     };
     column(&row, statement, "retention_class_id").map_err(|error| error.failure(&site))
+}
+
+/// The queue priority and the stored options of a registered task, and the
+/// priority of the queue that the task is registered on.
+static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
+    "wire_task_send_defaults",
+    "SELECT q.priority AS queue_priority, o.options AS task_options \
+     FROM horsies.horsies_task_names t \
+     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+     LEFT JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id \
+     WHERE t.name = $1",
+    &[ParameterType::Text],
+);
+
+/// The priority of the queue that is registered under a name.
+static QUEUE_PRIORITY: TypedStatement = TypedStatement::new(
+    "wire_queue_priority",
+    "SELECT priority FROM horsies.horsies_queues WHERE name = $1",
+    &[ParameterType::Text],
+);
+
+/// What the registry gives a send for the facts that the call leaves out: the
+/// attempts of the task, the priority of the queue that the task is
+/// registered on, and the priorities of the queues that the items name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TaskSendDefaults {
+    pub max_attempts: i16,
+    task_queue_priority: i16,
+    named_queues: HashMap<String, i16>,
+}
+
+impl TaskSendDefaults {
+    /// The priority of a run that names `queue` and `priority`: its own
+    /// priority, or the priority of its queue. `queue` must be a queue that
+    /// [`task_send_defaults`] read.
+    pub(crate) fn priority_of(&self, queue: Option<&str>, priority: Option<i16>) -> i16 {
+        match (priority, queue) {
+            (Some(priority), _) => priority,
+            (None, None) => self.task_queue_priority,
+            (None, Some(queue)) => self
+                .named_queues
+                .get(queue)
+                .copied()
+                .unwrap_or(self.task_queue_priority),
+        }
+    }
+}
+
+/// The defaults of a send of the task `task_name`, with the queues `queues`
+/// that its items name.
+///
+/// Errors: `DeployError(TASK_NOT_REGISTERED)` for a task that is not
+/// registered or has no queue; `DeployError(QUEUE_NOT_REGISTERED)` for a queue
+/// that is not registered, as the apply of the send answers; the failure of
+/// the reads. A stored retry policy that does not read is a defect: the
+/// registration refuses it.
+pub(crate) async fn task_send_defaults(
+    on: &Connected,
+    call: CallName,
+    task_name: &str,
+    queues: &[&str],
+) -> Result<TaskSendDefaults, Failure> {
+    let site = build_site(call);
+    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+    let pool = pools.main();
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout_batch(pool, &TASK_DEFAULTS, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let task_text = task_name.to_owned();
+    let bound = TASK_DEFAULTS.bind().value(&task_text).finish();
+    let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let not_queued = || {
+        Failure::refused(
+            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
+            &format!("task {task_name} is not registered as a queued task"),
+        )
+    };
+    let row = first_row(rows).ok_or_else(not_queued)?;
+    let queue_priority: Option<i16> =
+        column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
+    let task_queue_priority = queue_priority.ok_or_else(not_queued)?;
+    let options: Vec<u8> =
+        column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
+    let max_attempts = max_attempts_of_options(&options)?;
+    let mut named_queues = HashMap::new();
+    for queue in queues {
+        if named_queues.contains_key(*queue) {
+            continue;
+        }
+        let queue_text = (*queue).to_owned();
+        let bound = QUEUE_PRIORITY.bind().value(&queue_text).finish();
+        let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+            .await
+            .map_err(|error| error.failure(&site))?;
+        let row = first_row(rows).ok_or_else(|| {
+            Failure::refused(
+                RefusalKind::Deploy(DeployCode::QueueNotRegistered),
+                &format!("queue {queue} is not registered"),
+            )
+        })?;
+        let priority: i16 =
+            column(&row, &QUEUE_PRIORITY, "priority").map_err(|error| error.failure(&site))?;
+        let _earlier: Option<i16> = named_queues.insert((*queue).to_owned(), priority);
+    }
+    Ok(TaskSendDefaults {
+        max_attempts,
+        task_queue_priority,
+        named_queues,
+    })
+}
+
+/// The attempts of a task from its stored options: the first run and the
+/// retries of its retry policy.
+fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
+    let unreadable = || {
+        defect(
+            DefectCause::StoredValueCorrupt {
+                what: StoredWhat::SerializedJson,
+            },
+            CoreComponent::Conversion,
+        )
+    };
+    let text = std::str::from_utf8(options).map_err(|_| unreadable())?;
+    let retries = stored_max_retries(Some(text)).map_err(|_| unreadable())?;
+    i16::try_from(retries.saturating_add(1)).map_err(|_| unreadable())
+}
+
+/// The facts of a source task run that its rerun keeps: its retention class
+/// and the run limit that it holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TaskRerunSource {
+    pub retention_class_id: i16,
+    pub run_limit: Option<DeclaredRunLimit>,
+}
+
+/// The name and the scope of a run limit.
+static RUN_LIMIT_BINDING: TypedStatement = TypedStatement::new(
+    "wire_task_rerun_run_limit",
+    "SELECT name, scope FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+    &[ParameterType::Int4],
+);
+
+/// The retention class and the run limit of the task run `source`, which its
+/// rerun keeps. The key of an input-field limit is the key of the source run;
+/// a limit keyed by the creating run counts no creating run, as every rerun of
+/// the app or an operator does.
+///
+/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// `RunNotFoundMayStillCommit` for a source that the read does not find; the
+/// failure of the reads.
+pub(crate) async fn task_rerun_source(
+    on: &Connected,
+    call: CallName,
+    source: Uuid,
+) -> Result<TaskRerunSource, Failure> {
+    let site = build_site(call);
+    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
+    let found = read_task_run_detail(
+        pools.main(),
+        on.statement_log(),
+        source,
+        None,
+        Some(on.codec().as_ref()),
+        None,
+    )
+    .await
+    .map_err(|error| TaskRerunError::Read(error).failure(&site))?;
+    let run = match found {
+        TaskReadOutcome::Found(detail) => detail.run,
+        TaskReadOutcome::Absent { reason, .. } => {
+            return Err(crate::operations::sends::task_send::convert::absent_source_failure(reason))
+        }
+    };
+    let run_limit = match run.run_limit_id {
+        None => None,
+        Some(run_limit_id) => {
+            let pool = pools.main();
+            let deadline = pool.caller_work_deadline();
+            let mut connection = checkout_batch(pool, &RUN_LIMIT_BINDING, deadline)
+                .await
+                .map_err(|error| error.failure(&site))?;
+            let bound = RUN_LIMIT_BINDING.bind().value(&run_limit_id).finish();
+            let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
+                .await
+                .map_err(|error| error.failure(&site))?;
+            let row = first_row(rows).ok_or_else(|| {
+                Failure::refused(
+                    RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
+                    &format!(
+                        "the source holds the run limit {run_limit_id}, which is not registered"
+                    ),
+                )
+            })?;
+            let name: String =
+                column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(&site))?;
+            let scope: i16 =
+                column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(&site))?;
+            Some(rerun_limit_of(name, scope, run.limit_key_digest, &site)?)
+        }
+    };
+    Ok(TaskRerunSource {
+        retention_class_id: run.retention_class_id,
+        run_limit,
+    })
+}
+
+/// The run limit that a rerun declares, from the binding of its source.
+fn rerun_limit_of(
+    name: String,
+    scope: i16,
+    source_key: Option<Uuid>,
+    site: &CallSite,
+) -> Result<DeclaredRunLimit, Failure> {
+    let scope = RunLimitScope::from_i16(scope).map_err(|error| error.failure(site))?;
+    match (scope, source_key) {
+        (RunLimitScope::WholeLimit, _) => Ok(DeclaredRunLimit::whole(name)),
+        (RunLimitScope::CreatingRun, _) => Ok(DeclaredRunLimit::creating_run(name, None)),
+        (RunLimitScope::InputField, Some(limit_key_digest)) => Ok(DeclaredRunLimit {
+            limit_name: name,
+            scope,
+            limit_key_digest,
+        }),
+        (RunLimitScope::InputField, None) => Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::RunValueUnreadable),
+            "the source of a rerun holds no key of its input-field run limit",
+        )),
+    }
 }
 
 /// The workflow class of the lowest id.

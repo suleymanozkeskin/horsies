@@ -44,7 +44,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
-use crate::core::task::TaskRunOrigin;
+use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
 };
@@ -118,6 +118,8 @@ pub struct PreparedBegunAttempt {
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub lineage: AttemptLineage,
     /// The codec root of the task run's tree
     /// ([`crate::core::value_codec::value_tree_root`]): every value that the
     /// attempt writes is encoded under it.
@@ -158,6 +160,8 @@ pub struct ReadAttempt {
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub lineage: AttemptLineage,
     /// The codec root of the task run's tree.
     pub tree_root: CodecRoot,
     pub step_seq: Option<i32>,
@@ -432,6 +436,7 @@ pub(crate) async fn run_claim_and_begin_pass(
             trace_id: input_row.trace_id,
             trace_carrier: input_row.trace_carrier.clone(),
             rerun_root_task_run_id: input_row.rerun_root_task_run_id,
+            lineage: input_row.lineage.clone(),
             tree_root: input_row.tree_root,
             step_seq: input_row.step_seq,
             replaced_attempt: input_row.replaced_attempt,
@@ -733,6 +738,7 @@ fn build_prepared(
         trace_id,
         trace_carrier,
         rerun_root_task_run_id,
+        lineage,
         tree_root,
         step_seq,
         replaced_attempt,
@@ -769,6 +775,7 @@ fn build_prepared(
         trace_id,
         trace_carrier,
         rerun_root_task_run_id,
+        lineage,
         tree_root,
         decoded_input,
         options_encoded,

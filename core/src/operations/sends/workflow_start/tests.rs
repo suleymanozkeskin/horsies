@@ -359,7 +359,7 @@ fn each_validation_error_of_a_key_a_time_or_a_size_answers_the_code_of_its_class
             RefusalCode::TextSizeOutOfRange,
         ),
         (
-            WorkflowStartValidationError::KeyWindowOutOfRange { keep_secs: 0 },
+            WorkflowStartValidationError::KeyWindowOutOfRange { keep_micros: 0 },
             RefusalCode::DurationOutOfRange,
         ),
         (
@@ -810,7 +810,7 @@ async fn a_rerun_starts_the_new_run_and_its_repeat_finds_the_first_copy() {
     assert_eq!(repeated.copy, CopyOutcome::FirstCallHadCommitted);
     assert!(matches!(
         repeated.answer,
-        WorkflowRerunAnswer::AlreadyApplied { workflow_run_id } if workflow_run_id == run
+        WorkflowRerunAnswer::AlreadyApplied { workflow_run_id, .. } if workflow_run_id == run
     ));
     h.teardown().await;
 }

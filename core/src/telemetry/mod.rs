@@ -33,6 +33,7 @@ pub mod listen;
 pub mod logs;
 #[cfg(test)]
 mod logs_tests;
+pub mod otlp;
 pub mod registry;
 #[cfg(test)]
 mod registry_tests;

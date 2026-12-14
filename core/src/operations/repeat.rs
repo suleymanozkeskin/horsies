@@ -29,9 +29,10 @@ pub use call::{FirstCall, LostCallUnreadable, RepeatAnswer, RepeatedAnswer, Repe
 
 use crate::client::Connected;
 use crate::operations::{
-    sealed, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, OperationFuture,
+    sealed, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, NoWaitOperation,
+    OperationFuture,
 };
-use crate::refusal::{RefusalCode, SubjectTarget};
+use crate::refusal::{RefusalCode, RunId, SubjectTarget};
 
 /// The repair of a lost call (v9 `repeat`).
 #[derive(Debug, Clone)]
@@ -58,9 +59,18 @@ impl Repeat {
     pub fn call(&self) -> &RepeatedCall {
         &self.call
     }
+
+    /// The runs that the lost call may have created: none for a command or a
+    /// signal. A client reads them from the text of a lost call, before it
+    /// repeats the call.
+    pub fn new_runs(&self) -> Vec<RunId> {
+        self.call.new_runs()
+    }
 }
 
 impl sealed::Sealed for Repeat {}
+
+impl NoWaitOperation for Repeat {}
 
 impl CoreOperation for Repeat {
     const CALL: CallName = CallName::Repeat;

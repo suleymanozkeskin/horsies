@@ -191,7 +191,7 @@ fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
         ("wait_reply", json!({"sent": sent, "max_wait": max_wait})),
         (
             "wait_output",
-            json!({"run": run, "expected": null, "after": 0, "max_wait": max_wait}),
+            json!({"run": run, "expected": null, "after": null, "max_wait": max_wait}),
         ),
     ]
 }

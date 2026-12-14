@@ -592,7 +592,7 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
     let marked = connection
         .execute(
             "UPDATE horsies.horsies_task_runs \
-             SET origin = 3, rerun_of_task_run_id = $1, rerun_root_task_run_id = $1 \
+             SET origin = 3, rerun_of_task_run_id = $1, rerun_root_task_run_id = $1, rerun_epoch = 1 \
              WHERE id = $2",
             &[&chain_root, &task_run_id],
         )
@@ -1175,13 +1175,12 @@ fn code_schedule(name: &str, retention: RetentionClassDeclaration) -> CodeSchedu
             deadline_after: None,
             retention: retention.kind,
         },
-        pattern: "every 60s".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: std::time::Duration::from_secs(60),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input: vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'{', b'}'],
-        request_digest: uuid::Uuid::from_u128(7),
-        next_fire_at: chrono::Utc::now() + chrono::Duration::hours(1),
-        config_hash: [3; 32],
+        input: b"{}".to_vec(),
     }
 }
 

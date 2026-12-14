@@ -122,9 +122,9 @@ fn sent_types_of(handlers: &EventHandlers) -> SentEventTypes {
 /// Whether the worker starts a handler child: the app has an event handler,
 /// or it asked for the spans of the attempts that the worker ends. Pure.
 fn handler_child_wanted(manifest: &crate::worker_manifest::WorkerManifest) -> bool {
-    match (&manifest.handlers, manifest.worker_ended_spans) {
+    match (&manifest.handlers, &manifest.worker_ended_spans) {
         (EventHandlers::Handlers { .. }, _) => true,
-        (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::MakeSpans) => true,
+        (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::MakeSpans { .. }) => true,
         (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::NoSpans) => false,
     }
 }
@@ -194,8 +194,8 @@ fn with_handler_child(
         Err(refused) => panic!("a worker registry holds the metrics of the points: {refused}"),
     };
     let (link, spans) = span_link();
-    let ended_spans = match start.manifest.worker_ended_spans {
-        ManifestWorkerEndedSpans::MakeSpans => WorkerEndedSpans::ToHandlerChild {
+    let ended_spans = match &start.manifest.worker_ended_spans {
+        ManifestWorkerEndedSpans::MakeSpans { .. } => WorkerEndedSpans::ToHandlerChild {
             link,
             worker_id: match WorkerIdText::new(worker_id.to_string()) {
                 Ok(text) => text,
@@ -292,4 +292,53 @@ fn endpoint_of(
     _registry: Arc<crate::telemetry::registry::Registry>,
 ) -> WorkerEndpoint {
     WorkerEndpoint::NoMetricsEndpoint
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::worker::executor::supervisor::ChildCommand;
+    use crate::worker::from_manifest::boot::plan_of;
+    use crate::worker::from_manifest::tests::{definitions, parsed, start_of, worker_document_on};
+
+    #[test]
+    fn a_handler_and_an_endpoint_share_one_telemetry_registry() {
+        let command = ChildCommand {
+            program: "/bin/true".into(),
+            args: Vec::new(),
+        };
+        let mut document = worker_document_on("postgresql://horsies@127.0.0.1:1/horsies", &command);
+        document["metrics_endpoint"] =
+            json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": 9100});
+        document["handlers"] = json!({"kind": "HANDLERS", "handlers": [
+            {"name": "app.hooks.on_end", "event_type": "FeedNotice"}
+        ]});
+        let manifest = parsed(&document);
+        let defs = definitions();
+        let plan = plan_of(&manifest, &defs).expect("valid boot plan");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let start = start_of(manifest, &stopped);
+
+        let boot = telemetry_parts_of(&start, &plan, 7);
+
+        let WorkerTelemetry::On(on) = &boot.parts.telemetry else {
+            panic!("a worker with a handler and an endpoint records telemetry");
+        };
+        let _registry = on.registry();
+        assert!(matches!(boot.handler_child, HandlerChildNeed::Needed(_)));
+        #[cfg(feature = "metrics-endpoint")]
+        {
+            let WorkerEndpoint::Listen(endpoint) = &boot.parts.endpoint else {
+                panic!("metrics_endpoint ListenAddress builds Listen");
+            };
+            assert!(
+                Arc::ptr_eq(on.registry(), endpoint.registry()),
+                "the worker telemetry and the metrics endpoint must share one registry"
+            );
+        }
+    }
 }

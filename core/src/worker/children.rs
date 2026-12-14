@@ -242,9 +242,7 @@ fn task_limit(setting: TaskLimitSetting) -> TaskLimit {
 /// mode, in whole MB. Pure.
 fn memory_limit(setting: MemoryLimitSetting) -> MemoryLimit {
     match setting {
-        MemoryLimitSetting::MemoryLimit { mb } => {
-            MemoryLimit::AtMb(NonZeroU64::from(NonZeroU32::from(mb)))
-        }
+        MemoryLimitSetting::MemoryLimit { bytes } => MemoryLimit::AtBytes(NonZeroU64::from(bytes)),
         MemoryLimitSetting::NoMemoryLimit {} => MemoryLimit::Off,
     }
 }
@@ -449,20 +447,20 @@ fn isolated_pool_config(
 }
 
 /// The config of a shared pool of children of `kind` with the recycle
-/// limits `tasks_per_seat` and `memory_per_child`. Pure.
+/// limits `tasks_per_child` and `memory_per_child`. Pure.
 fn shared_pool_config(
     kind: ChildKind,
     recycle: (TaskLimitSetting, MemoryLimitSetting),
     launch: &ChildLaunch,
     facts: &PoolFacts,
 ) -> SharedPoolConfig {
-    let (tasks_per_seat, memory_per_child) = recycle;
+    let (tasks_per_child, memory_per_child) = recycle;
     SharedPoolConfig {
         command: launch.command.clone(),
         init: init_frame(launch, kind, facts),
         worker_id: facts.worker_id,
         pending_limit: facts.pending_limit,
-        tasks_per_seat: task_limit(tasks_per_seat),
+        tasks_per_child: task_limit(tasks_per_child),
         memory_per_child: memory_limit(memory_per_child),
         child_cpus: facts.placement.child_cpus(),
         kill_wait: CHILD_KILL_WAIT,
@@ -480,7 +478,7 @@ fn shared_async_pool_config(
         return None;
     };
     let kind = shared_async_kind(profile)?;
-    let recycle = (children.recycle.after_per_seat, children.recycle.above);
+    let recycle = (children.recycle.after, children.recycle.above);
     Some(shared_pool_config(kind, recycle, launch, facts))
 }
 
@@ -495,7 +493,7 @@ fn shared_thread_pool_config(
         return None;
     };
     let kind = shared_thread_kind(profile)?;
-    let recycle = (children.recycle.after_per_seat, children.recycle.above);
+    let recycle = (children.recycle.after, children.recycle.above);
     Some(shared_pool_config(kind, recycle, launch, facts))
 }
 

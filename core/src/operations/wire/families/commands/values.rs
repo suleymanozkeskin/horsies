@@ -145,18 +145,14 @@ impl WriteWire for MaxOpen {
 /// The microseconds at `from` as a length of time, or the count when it is
 /// below zero.
 fn micros_at(from: &Reader<'_>) -> Result<Result<Duration, i64>, ReadFailure> {
-    let micros = from.integer()?;
-    Ok(u64::try_from(micros)
-        .map(Duration::from_micros)
-        .map_err(|_| micros))
+    Ok(from.length_micros()?.map(Duration::from_micros))
 }
 
-/// The wire integer of `duration`: whole microseconds, at most the wire
-/// maximum. Pure.
+/// The wire integer of `duration`: whole microseconds. A length above the wire
+/// maximum is written as it is (above `i64::MAX` as `i64::MAX`), and the reader
+/// refuses it: no length is changed into one inside the bound. Pure.
 pub fn micros_json(duration: Duration) -> Value {
-    json!(i64::try_from(duration.as_micros())
-        .unwrap_or(DURATION_MICROS_MAXIMUM)
-        .min(DURATION_MICROS_MAXIMUM))
+    json!(i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
 }
 
 impl WireShape for EndWindow {

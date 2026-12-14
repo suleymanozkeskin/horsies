@@ -524,6 +524,8 @@ context_union! {
         StartedWithSignal = "started_with_signal" {
             workflow_run_id: Uuid,
             signal_seq: LongText,
+            delivery: SignalDeliveryWire,
+            buffered: Unsigned32,
             limit: RecordedLimitWire,
             sent: SentSignalWire,
         },
@@ -542,11 +544,15 @@ impl From<RecordedSignalOrStart> for RecordedSignalOrStartWire {
             RecordedSignalOrStart::StartedWithSignal {
                 workflow_run_id,
                 signal_seq,
+                delivery,
+                buffered,
                 limit,
                 sent,
             } => Self::StartedWithSignal {
                 workflow_run_id,
                 signal_seq: Decimal(signal_seq),
+                delivery: delivery.into(),
+                buffered: Unsigned32(buffered),
                 limit: limit.into(),
                 sent: sent.into(),
             },
