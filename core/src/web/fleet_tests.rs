@@ -268,3 +268,802 @@ async fn a_scrape_that_ends_during_its_read_leaves_the_read_to_the_next_scrape()
         "the dropped scrape kept no read; the next scrape ran the one read"
     );
 }
+
+#[tokio::test]
+async fn a_statement_past_its_timeout_fails_its_query_alone() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::db::{
+        parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
+        CorePool, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
+        DEFAULT_SOCKET_SETTINGS,
+    };
+
+    let fx = TaskSendFixture::new().await;
+    let env = ConnectionEnvironment::isolated();
+    let settings = parse_connection_url(fx.pool.url(), &env)
+        .expect("url")
+        .with_connect_timeout(Duration::from_secs(5));
+    let connect = ConnectPlan::load(
+        &settings,
+        &env,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("plan");
+    let short_pool = CorePool::on_checkout_runtime(
+        PoolPlan {
+            role: PoolRole::Main,
+            sizing: PoolSizing::new(2, Reserve::NoReserve).expect("sizing"),
+            checkout_wait: Duration::from_millis(200),
+            idle_ping: IdlePing::Off,
+            max_age: ConnectionAge::Unlimited,
+            protocol: StatementProtocol::PreparedPerConnection,
+        },
+        Arc::new(connect),
+    );
+    let mut lock_client = crate::test_support::connect(fx.pool.url()).await;
+    let tx = lock_client.transaction().await.expect("open lock tx");
+    tx.batch_execute("LOCK TABLE horsies.horsies_workflow_runs IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("lock workflow runs");
+
+    let reading = read_fleet(&short_pool).await;
+    tx.rollback().await.expect("release lock");
+    short_pool.close();
+
+    assert!(
+        matches!(reading.workflows, QueryOutcome::Failed { .. }),
+        "locked workflows query timed out: {:?}",
+        reading.workflows
+    );
+    assert!(matches!(reading.queue_tasks, QueryOutcome::Answered { .. }));
+    assert!(matches!(
+        reading.oldest_waiting,
+        QueryOutcome::Answered { .. }
+    ));
+    assert!(matches!(
+        reading.wake_up_backlog,
+        QueryOutcome::Answered { .. }
+    ));
+    assert!(matches!(reading.workers, QueryOutcome::Answered { .. }));
+    assert!(matches!(reading.schedules, QueryOutcome::Answered { .. }));
+}
+
+#[tokio::test]
+async fn a_statement_refused_by_the_server_fails_its_query_alone() {
+    let fx = TaskSendFixture::new().await;
+    break_the_schedule_query(&fx).await;
+
+    let reading = read_fleet(&fx.core).await;
+
+    let QueryOutcome::Failed { cause, .. } = &reading.schedules else {
+        panic!(
+            "renamed schedule table fails the schedules query: {:?}",
+            reading.schedules
+        );
+    };
+    assert!(cause.contains("horsies_schedule_state"), "{cause}");
+    assert!(matches!(reading.queue_tasks, QueryOutcome::Answered { .. }));
+    assert!(matches!(
+        reading.oldest_waiting,
+        QueryOutcome::Answered { .. }
+    ));
+    assert!(matches!(
+        reading.wake_up_backlog,
+        QueryOutcome::Answered { .. }
+    ));
+    assert!(matches!(reading.workers, QueryOutcome::Answered { .. }));
+    assert!(matches!(reading.workflows, QueryOutcome::Answered { .. }));
+}
+
+/// Inserts one worker snapshot row for `worker_id` using `write_worker_state_snapshot`.
+async fn write_test_snapshot(
+    fx: &TaskSendFixture,
+    worker_id: i32,
+    seats_isolated: i32,
+    seats_shared_async: i32,
+    seats_down: i32,
+    telemetry_state: crate::worker::worker_state::TelemetryState,
+    queue_ids: Vec<i16>,
+    children: Vec<crate::worker::worker_state::ChildProcessFact>,
+) {
+    use crate::broker::core_rows::StatementLog;
+    use crate::worker::worker_state::{
+        write_worker_state_snapshot, HandlerChildSnapshotState, WorkerStateSnapshot,
+    };
+
+    let snapshot = WorkerStateSnapshot {
+        worker_id,
+        snapshot_at: None,
+        worker_started_at: chrono::Utc::now(),
+        memory_bytes: None,
+        children_memory_bytes: None,
+        pid: 1234,
+        cpu_millicores: None,
+        attempts_running: 0,
+        attempts_claimed: 0,
+        wake_ups_running: 0,
+        seats_isolated,
+        seats_shared_async,
+        seats_shared_thread: 0,
+        seats_down,
+        child_process_count: i32::try_from(children.len()).expect("len"),
+        tasks_without_body_count: 0,
+        telemetry_state,
+        handler_child_state: HandlerChildSnapshotState::Off,
+        queue_ids,
+        children,
+        tasks_without_body: Vec::new(),
+        hostname: "fleet-test".to_owned(),
+        profile_name: Some("default".to_owned()),
+    };
+    let _at = write_worker_state_snapshot(&fx.core, StatementLog::Off, &snapshot)
+        .await
+        .expect("write worker snapshot");
+}
+
+#[tokio::test]
+async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_the_worker() {
+    use crate::broker::core_rows::StatementLog;
+    use crate::broker::ops::worker_facts::{read_worker_facts, WorkerFactsError};
+    use crate::worker::worker_state::TelemetryState;
+
+    let fx = TaskSendFixture::new().await;
+    let worker_id = fx.ids.worker_id;
+    write_test_snapshot(
+        &fx,
+        worker_id,
+        2,
+        0,
+        0,
+        TelemetryState::Serving,
+        vec![fx.ids.queues["default"]],
+        Vec::new(),
+    )
+    .await;
+
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_worker_states \
+             DROP CONSTRAINT horsies_worker_states_counts, \
+             DROP CONSTRAINT horsies_worker_states_telemetry_known, \
+             DROP CONSTRAINT horsies_worker_states_child_list",
+        )
+        .await
+        .expect("relax snapshot checks");
+
+    // 1. Unknown child mode in child_modes refuses and names the worker.
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states \
+             SET child_pids = ARRAY[100], child_modes = ARRAY[99::smallint], \
+                 child_states = ARRAY[1::smallint], child_occupants = ARRAY[0::smallint], \
+                 child_stuck = ARRAY[0::smallint] \
+             WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("write bad child mode");
+    let err = read_worker_facts(&fx.core, StatementLog::Off)
+        .await
+        .expect_err("unknown child mode refuses");
+    assert!(matches!(err, WorkerFactsError::StoredFact { worker_id: w, .. } if w == worker_id));
+    assert!(
+        err.to_string().contains(&format!("worker {worker_id}")),
+        "{err}"
+    );
+
+    // 2. Mismatched child arrays refuse and name the worker.
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states \
+             SET child_modes = ARRAY[1::smallint], child_states = ARRAY[]::smallint[] \
+             WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("write mismatched child arrays");
+    let err = read_worker_facts(&fx.core, StatementLog::Off)
+        .await
+        .expect_err("mismatched arrays refuse");
+    assert!(
+        err.to_string().contains(&format!("worker {worker_id}")),
+        "{err}"
+    );
+
+    // 3. Negative seats_down refuses ONLY the workers part of read_fleet.
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states \
+             SET seats_down = -1, child_pids = ARRAY[]::int[], child_modes = ARRAY[]::smallint[], \
+                 child_states = ARRAY[]::smallint[], child_occupants = ARRAY[]::smallint[], \
+                 child_stuck = ARRAY[]::smallint[] \
+             WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("write negative seats_down");
+    let reading = read_fleet(&fx.core).await;
+    let QueryOutcome::Failed { cause, .. } = &reading.workers else {
+        panic!("expected workers query to fail: {:?}", reading.workers);
+    };
+    assert!(cause.contains("seats_down"), "{cause}");
+    assert!(matches!(reading.queue_tasks, QueryOutcome::Answered { .. }));
+    assert!(matches!(
+        reading.oldest_waiting,
+        QueryOutcome::Answered { .. }
+    ));
+    assert!(matches!(
+        reading.wake_up_backlog,
+        QueryOutcome::Answered { .. }
+    ));
+    assert!(matches!(reading.workflows, QueryOutcome::Answered { .. }));
+    assert!(matches!(reading.schedules, QueryOutcome::Answered { .. }));
+}
+
+#[tokio::test]
+async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
+    use crate::core::task::ExecutionMode;
+    use crate::telemetry::fleet::ClassKey;
+    use crate::telemetry::labels::LiveTaskStatus;
+    use crate::test_support::sql;
+
+    let fx = TaskSendFixture::new().await;
+    for _ in 0..3 {
+        let _ = send_plain_task(&fx).await;
+    }
+    send_due_in(&fx, "shared_task", 50, -10).await;
+    for _ in 0..2 {
+        send_due_in(&fx, "capped_task", 50, -10).await;
+    }
+    // Move two default/isolated rows to Claimed (2) and Running (3).
+    let claimed_id = send_plain_task(&fx).await;
+    let running_id = send_plain_task(&fx).await;
+    for (id, state) in [(claimed_id, 2_i16), (running_id, 3_i16)] {
+        sql::query(
+            "UPDATE horsies.horsies_attempt_queue \
+             SET state = $2, worker_id = $3, \
+                 claim_generation = nextval('horsies.horsies_claim_generation'), \
+                 claimed_at = horsies.horsies_now(), \
+                 begun_at = CASE WHEN $2 = 3 THEN horsies.horsies_now() ELSE NULL END, \
+                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             WHERE task_run_id = $1",
+        )
+        .bind(id)
+        .bind(state)
+        .bind(fx.ids.worker_id)
+        .execute(&fx.pool)
+        .await
+        .expect("update attempt state");
+    }
+
+    let reading = read_fleet(&fx.core).await;
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    let tasks = answered(&reading.queue_tasks);
+    let waiting_of = |queue: &str, execution: ExecutionMode| {
+        tasks
+            .waiting
+            .iter()
+            .find(|(k, _)| k.queue == queue && k.execution == execution)
+            .map(|(_, c)| *c)
+    };
+    assert_eq!(
+        waiting_of("default", ExecutionMode::Isolated),
+        Some(WaitingCount::Exactly(3))
+    );
+    assert_eq!(
+        waiting_of("default", ExecutionMode::SharedAsync),
+        Some(WaitingCount::Exactly(1))
+    );
+    assert_eq!(
+        waiting_of("capped", ExecutionMode::Isolated),
+        Some(WaitingCount::Exactly(2))
+    );
+    let default_iso = ClassKey {
+        queue: "default".to_owned(),
+        execution: ExecutionMode::Isolated,
+    };
+    assert!(tasks
+        .other
+        .contains(&(default_iso.clone(), LiveTaskStatus::Claimed, 1)));
+    assert!(tasks
+        .other
+        .contains(&(default_iso, LiveTaskStatus::Running, 1)));
+}
+
+#[tokio::test]
+async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
+    use crate::telemetry::fleet::ScheduleRun;
+    use crate::test_support::sql;
+
+    let fx = TaskSendFixture::new().await;
+    let task_name_id = fx.ids.task_names["plain_task"];
+    let class_id = fx.period_14d_class;
+    for (id, name, owner, last_fire_age_s) in [
+        (101_i32, "nightly", 1_i16, Some(90_i64)),
+        (102_i32, "hourly", 1_i16, None),
+        (103_i32, "data_old", 2_i16, Some(120_i64)),
+        (104_i32, "data_new", 2_i16, Some(30_i64)),
+    ] {
+        sql::query(
+            "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
+        )
+        .bind(id)
+        .bind(name)
+        .execute(&fx.pool)
+        .await
+        .expect("insert schedule name");
+        sql::query(
+            "INSERT INTO horsies.horsies_schedule_definitions ( \
+                 schedule_name_id, command_id, request_digest, created_at, task_name_id, \
+                 catch_up, retention_class_id, owner, target_kind, input, pattern, time_zone \
+             ) VALUES ( \
+                 $1, \
+                 CASE WHEN $2::smallint = 2 THEN gen_random_uuid() ELSE NULL END, \
+                 gen_random_uuid(), horsies.horsies_now(), $3, 1, $4, $2, 1, \
+                 '\\x007b7d'::bytea, '*/5 * * * *', 'UTC' \
+             )",
+        )
+        .bind(id)
+        .bind(owner)
+        .bind(task_name_id)
+        .bind(class_id)
+        .execute(&fx.pool)
+        .await
+        .expect("insert schedule definition");
+        sql::query(
+            "INSERT INTO horsies.horsies_schedule_state ( \
+                 schedule_name_id, next_fire_at, last_fire_at, last_fire_subject_id, \
+                 fire_count, skipped_since_fire, firing_state, config_hash, updated_at \
+             ) VALUES ( \
+                 $1, \
+                 clock_timestamp() + interval '60 seconds', \
+                 CASE WHEN $2::bigint IS NULL THEN NULL \
+                      ELSE clock_timestamp() - make_interval(secs => $2::double precision) END, \
+                 CASE WHEN $2::bigint IS NULL THEN NULL ELSE gen_random_uuid() END, \
+                 CASE WHEN $2::bigint IS NULL THEN 0 ELSE 1 END, \
+                 0, 1, decode(repeat('00', 32), 'hex'), horsies.horsies_now() \
+             )",
+        )
+        .bind(id)
+        .bind(last_fire_age_s)
+        .execute(&fx.pool)
+        .await
+        .expect("insert schedule state");
+    }
+
+    let reading = read_fleet(&fx.core).await;
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    let runs = answered(&reading.schedules);
+    assert_eq!(
+        runs.len(),
+        2,
+        "hourly never ran; two data schedules collapse to one: {runs:?}"
+    );
+    let nightly = runs.iter().find_map(|r| match r {
+        ScheduleRun::OwnedByCode { name, age } if name == "nightly" => Some(*age),
+        ScheduleRun::OwnedByCode { .. } | ScheduleRun::OwnedByData { .. } => None,
+    });
+    let data = runs.iter().find_map(|r| match r {
+        ScheduleRun::OwnedByData { age } => Some(*age),
+        ScheduleRun::OwnedByCode { .. } => None,
+    });
+    let nightly_s = nightly.expect("nightly ran").as_secs_f64();
+    let data_s = data.expect("data schedule ran").as_secs_f64();
+    assert!((85.0..120.0).contains(&nightly_s), "{nightly_s}");
+    assert!((25.0..60.0).contains(&data_s), "{data_s}");
+}
+
+#[tokio::test]
+async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
+    use crate::core::task::ExecutionMode;
+    use crate::telemetry::fleet::{render_fleet, FleetErrors};
+    use crate::test_support::sql;
+    use crate::worker::worker_state::{ChildProcessFact, ChildState, TelemetryState};
+
+    let fx = TaskSendFixture::new().await;
+    let w1 = fx.ids.worker_id;
+    let w2: i32 = sql::query_scalar(
+        "INSERT INTO horsies.horsies_workers ( \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+         RETURNING worker_id",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("insert w2");
+    let w_dead: i32 = sql::query_scalar(
+        "INSERT INTO horsies.horsies_workers ( \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+         RETURNING worker_id",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("insert w_dead");
+
+    let default_qid = fx.ids.queues["default"];
+    write_test_snapshot(
+        &fx,
+        w1,
+        2,
+        40,
+        0,
+        TelemetryState::Serving,
+        vec![default_qid],
+        vec![
+            ChildProcessFact {
+                pid: 101,
+                mode: ExecutionMode::Isolated,
+                state: ChildState::Serving,
+                occupants: 2,
+                stuck: 0,
+            },
+            ChildProcessFact {
+                pid: 102,
+                mode: ExecutionMode::SharedAsync,
+                state: ChildState::Serving,
+                occupants: 7,
+                stuck: 0,
+            },
+        ],
+    )
+    .await;
+    write_test_snapshot(
+        &fx,
+        w2,
+        4,
+        0,
+        1,
+        TelemetryState::Serving,
+        vec![default_qid],
+        vec![ChildProcessFact {
+            pid: 201,
+            mode: ExecutionMode::Isolated,
+            state: ChildState::Serving,
+            occupants: 1,
+            stuck: 0,
+        }],
+    )
+    .await;
+    write_test_snapshot(
+        &fx,
+        w_dead,
+        10,
+        0,
+        0,
+        TelemetryState::Serving,
+        vec![default_qid],
+        Vec::new(),
+    )
+    .await;
+    // Served class (default/SHARED_ASYNC) and unserved class (capped/ISOLATED).
+    send_due_in(&fx, "shared_task", 50, -30).await;
+    send_due_in(&fx, "capped_task", 50, -45).await;
+
+    let reading = read_fleet(&fx.core).await;
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    let text = render_fleet(&reading, &FleetErrors::default()).expect("render");
+    assert!(
+        text.contains("horsies_fleet_workers{state=\"serving\"} 1\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("horsies_fleet_workers{state=\"degraded\"} 1\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("horsies_fleet_seats{execution=\"ISOLATED\"} 6\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("horsies_fleet_seats{execution=\"SHARED_ASYNC\"} 40\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("horsies_fleet_seats_in_use{execution=\"ISOLATED\"} 3\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("horsies_fleet_seats_in_use{execution=\"SHARED_ASYNC\"} 7\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "horsies_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 0\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "horsies_fleet_unserved_classes{queue=\"capped\",execution=\"ISOLATED\"} 1\n"
+        ),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_seq_scan() {
+    use crate::telemetry::fleet::{
+        FLEET_COUNT_LIMIT, READ_OLDEST_WAITING_TASK, READ_WAITING_TASKS,
+    };
+    use crate::test_support::sql;
+
+    let fx = TaskSendFixture::new().await;
+    let default_qid = fx.ids.queues["default"];
+    let capped_qid = fx.ids.queues["capped"];
+    let default_route: i32 = sql::query_scalar(
+        "SELECT route_id FROM horsies.horsies_claim_routes \
+         WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+    )
+    .bind(default_qid)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("default route");
+    let capped_route: i32 = sql::query_scalar(
+        "SELECT route_id FROM horsies.horsies_claim_routes \
+         WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+    )
+    .bind(capped_qid)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("capped route");
+    let task_name_id = fx.ids.task_names["plain_task"];
+    sql::query(
+        "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+         VALUES ($1, 50), ($2, 50) ON CONFLICT DO NOTHING",
+    )
+    .bind(default_route)
+    .bind(capped_route)
+    .execute(&fx.pool)
+    .await
+    .expect("route priorities");
+    // Seed rows across routes plus claimed rows and VACUUM ANALYZE so the planner
+    // chooses index scans on horsies_attempt_queue_claim over a full seq scan.
+    sql::query(
+        "INSERT INTO horsies.horsies_attempt_queue ( \
+             task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+             origin, suspect_count, retention_class_id \
+         ) \
+         SELECT gen_random_uuid(), horsies.horsies_now() - interval '10 seconds', \
+                CASE WHEN g % 2 = 0 THEN $1 ELSE $2 END, $3, 50, 1, 1, 0, 1, 0, $4 \
+         FROM generate_series(1, 2000) AS g",
+    )
+    .bind(default_route)
+    .bind(capped_route)
+    .bind(task_name_id)
+    .bind(fx.period_14d_class)
+    .execute(&fx.pool)
+    .await
+    .expect("seed waiting rows");
+    sql::query(
+        "INSERT INTO horsies.horsies_attempt_queue ( \
+             task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+             origin, suspect_count, retention_class_id, worker_id, claim_generation, \
+             claimed_at, lease_until \
+         ) \
+         SELECT gen_random_uuid(), horsies.horsies_now() - interval '10 seconds', \
+                $1, $2, 50, 2, 1, 1, 1, 0, $3, $4, \
+                nextval('horsies.horsies_claim_generation'), \
+                horsies.horsies_now(), horsies.horsies_now() + interval '60 seconds' \
+         FROM generate_series(1, 8000)",
+    )
+    .bind(default_route)
+    .bind(task_name_id)
+    .bind(fx.period_14d_class)
+    .bind(fx.ids.worker_id)
+    .execute(&fx.pool)
+    .await
+    .expect("seed claimed rows");
+    sql::query("VACUUM ANALYZE horsies.horsies_attempt_queue")
+        .execute(&fx.pool)
+        .await
+        .expect("vacuum analyze");
+
+    let waiting_sql = READ_WAITING_TASKS
+        .sql()
+        .replace("$1", &(FLEET_COUNT_LIMIT + 1).to_string());
+    let oldest_sql = READ_OLDEST_WAITING_TASK.sql().to_owned();
+    for (name, literal) in [
+        ("READ_WAITING_TASKS", waiting_sql),
+        ("READ_OLDEST_WAITING_TASK", oldest_sql),
+    ] {
+        let plan: serde_json::Value =
+            sql::query_scalar(&format!("EXPLAIN (FORMAT JSON) {literal}"))
+                .fetch_one(&fx.pool)
+                .await
+                .expect("explain");
+        let text = plan.to_string();
+        assert!(
+            text.contains("horsies_attempt_queue_claim"),
+            "{name} must probe horsies_attempt_queue_claim: {text}"
+        );
+        assert!(
+            !text
+                .contains("\"Node Type\":\"Seq Scan\",\"Relation Name\":\"horsies_attempt_queue\""),
+            "{name} must not seq scan horsies_attempt_queue: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots() {
+    use crate::telemetry::fleet::{render_fleet, FleetErrors};
+    use crate::test_support::sql;
+    use crate::worker::worker_state::TelemetryState;
+
+    let fx = TaskSendFixture::new().await;
+    let qid = fx.ids.queues["default"];
+    let w_down_1 = fx.ids.worker_id;
+    let w_down_2: i32 = sql::query_scalar(
+        "INSERT INTO horsies.horsies_workers ( \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+         RETURNING worker_id",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("w_down_2");
+    let w_recovered: i32 = sql::query_scalar(
+        "INSERT INTO horsies.horsies_workers ( \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+         RETURNING worker_id",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("w_recovered");
+    let w_dead: i32 = sql::query_scalar(
+        "INSERT INTO horsies.horsies_workers ( \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+         RETURNING worker_id",
+    )
+    .fetch_one(&fx.pool)
+    .await
+    .expect("w_dead");
+
+    write_test_snapshot(
+        &fx,
+        w_down_1,
+        1,
+        0,
+        0,
+        TelemetryState::Down,
+        vec![qid],
+        Vec::new(),
+    )
+    .await;
+    write_test_snapshot(
+        &fx,
+        w_down_2,
+        1,
+        0,
+        0,
+        TelemetryState::Down,
+        vec![qid],
+        Vec::new(),
+    )
+    .await;
+    // Older snapshot Down, newer snapshot Serving -> counts as up.
+    write_test_snapshot(
+        &fx,
+        w_recovered,
+        1,
+        0,
+        0,
+        TelemetryState::Down,
+        vec![qid],
+        Vec::new(),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    write_test_snapshot(
+        &fx,
+        w_recovered,
+        1,
+        0,
+        0,
+        TelemetryState::Serving,
+        vec![qid],
+        Vec::new(),
+    )
+    .await;
+    // Dead worker with Down -> excluded.
+    write_test_snapshot(
+        &fx,
+        w_dead,
+        1,
+        0,
+        0,
+        TelemetryState::Down,
+        vec![qid],
+        Vec::new(),
+    )
+    .await;
+
+    let reading = read_fleet(&fx.core).await;
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    let text = render_fleet(&reading, &FleetErrors::default()).expect("render");
+    assert!(
+        text.contains("horsies_fleet_workers_telemetry_down 2\n"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn workflows_count_open_active_and_paused_rows_only() {
+    use crate::telemetry::labels::LiveWorkflowStatus;
+    use crate::workflow_engine::graph_runtime::{
+        GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    };
+    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                0,
+                "only",
+                GraphTaskNodeSpec::new("t.echo"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        })
+    });
+    // Start 2 completed runs first.
+    let _c1 = h.start_graph("wf.main", 1, b"{}").await;
+    let _c2 = h.start_graph("wf.main", 1, b"{}").await;
+    h.drive_until_quiescent(None, 20).await;
+
+    // Now start 3 active runs and 2 paused runs.
+    let _a1 = h.start_graph("wf.main", 1, b"{}").await;
+    let _a2 = h.start_graph("wf.main", 1, b"{}").await;
+    let _a3 = h.start_graph("wf.main", 1, b"{}").await;
+    for _ in 0..2 {
+        let p = h.start_graph("wf.main", 1, b"{}").await;
+        h.command_applies(p, WorkflowRunCommandAction::Pause).await;
+    }
+
+    let reading = read_fleet(&h.pool).await;
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    let wf_counts = answered(&reading.workflows);
+    assert!(
+        wf_counts.contains(&(LiveWorkflowStatus::Active, 3)),
+        "{wf_counts:?}"
+    );
+    assert!(
+        wf_counts.contains(&(LiveWorkflowStatus::Paused, 2)),
+        "{wf_counts:?}"
+    );
+    assert_eq!(
+        wf_counts.len(),
+        2,
+        "completed runs are not counted: {wf_counts:?}"
+    );
+    h.teardown().await;
+}

@@ -108,3 +108,83 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     let _stopped = worker.stop().await;
     database.drop().await;
 }
+
+/// Installs a trigger on `horsies_worker_states` that fails the first snapshot
+/// INSERT and allows subsequent inserts.
+async fn install_fail_first_snapshot_trigger(database: &TestDatabase) {
+    database
+        .client()
+        .batch_execute(
+            "CREATE SEQUENCE horsies.test_snapshot_tries;
+             CREATE FUNCTION horsies.test_fail_first_snapshot() RETURNS trigger
+             LANGUAGE plpgsql AS $body$
+             BEGIN
+                 IF nextval('horsies.test_snapshot_tries') = 1 THEN
+                     RAISE EXCEPTION 'transient snapshot failure'
+                         USING ERRCODE = 'serialization_failure';
+                 END IF;
+                 RETURN NEW;
+             END
+             $body$;
+             CREATE TRIGGER test_fail_first_snapshot
+                 BEFORE INSERT ON horsies.horsies_worker_states
+                 FOR EACH ROW
+                 EXECUTE FUNCTION horsies.test_fail_first_snapshot();",
+        )
+        .await
+        .expect("install snapshot failure trigger");
+}
+
+/// A failed worker state snapshot write is logged and does not stop the
+/// snapshot loop: the next interval writes a snapshot row.
+#[tokio::test]
+async fn a_failed_snapshot_write_is_logged_and_the_next_interval_writes_again() {
+    let database = TestDatabase::create().await;
+    install_fail_first_snapshot_trigger(&database).await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let mut document = worker_document_on(database.url(), &command);
+    document["recovery"]["worker_state_snapshot_interval_ms"] = json!(1_000);
+    let capture = crate::test_support::LogCapture::new();
+    let guard = capture.set_default();
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+
+    until(
+        "a snapshot row written on a later interval",
+        BOOT_WAIT,
+        || async {
+            read_latest_worker_states(&pool, StatementLog::Off)
+                .await
+                .map(|rows| !rows.is_empty())
+                .unwrap_or(false)
+        },
+    )
+    .await;
+    pool.close();
+    let _stopped = worker.stop().await;
+    drop(guard);
+
+    let tries: i64 = database
+        .client()
+        .query_one("SELECT last_value FROM horsies.test_snapshot_tries", &[])
+        .await
+        .expect("snapshot tries")
+        .get(0);
+    assert!(
+        tries >= 2,
+        "expected retry after failed first snapshot: {tries}"
+    );
+    assert!(
+        capture
+            .events()
+            .iter()
+            .any(|event| event.level == tracing::Level::WARN
+                && event
+                    .message
+                    .contains("the worker state snapshot was not written")),
+        "expected warning log for the failed snapshot write"
+    );
+    database.drop().await;
+}

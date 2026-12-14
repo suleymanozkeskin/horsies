@@ -420,4 +420,68 @@ mod tests {
             assert_eq!(end.exit(), expected_exit);
         }
     }
+
+    #[test]
+    fn an_error_of_the_claim_loop_after_the_start_is_a_claim_failure() {
+        let error = WorkerError::Config("a claim setting".to_owned());
+        let message = error.to_string();
+        assert_eq!(
+            run_end_of(Err(error), RunPhase::Serving),
+            WorkerRunEnd::Failed {
+                cause: WorkerFailCause::ClaimFailed,
+                message,
+            }
+        );
+    }
+
+    #[test]
+    fn every_boot_and_fail_wire_value_is_distinct_screaming_snake_case() {
+        let boot = [
+            WorkerBootCause::WorkerConfigMissing,
+            WorkerBootCause::ConfigRefused,
+            WorkerBootCause::SchemaRefused,
+            WorkerBootCause::ClientFamilyRefused,
+            WorkerBootCause::StatementPooledUrl,
+            WorkerBootCause::SessionNotCapable,
+            WorkerBootCause::StartTimedOut,
+            WorkerBootCause::DatabaseUnavailable,
+            WorkerBootCause::DatabaseRefused,
+            WorkerBootCause::RegistrationRefused,
+            WorkerBootCause::BootAttemptsExhausted,
+            WorkerBootCause::ChildHookFailed,
+            WorkerBootCause::PreloadRefused,
+            WorkerBootCause::BaselineOverLimit,
+            WorkerBootCause::PlacementRefused,
+            WorkerBootCause::SpawnerStartFailed,
+            WorkerBootCause::ListenerRefused,
+        ]
+        .map(WorkerBootCause::as_str);
+        let unique_boot: std::collections::BTreeSet<&str> = boot.iter().copied().collect();
+        assert_eq!(unique_boot.len(), boot.len());
+        for value in boot {
+            assert!(!value.is_empty());
+            assert!(
+                value.chars().all(|c| c.is_ascii_uppercase() || c == '_'),
+                "{value}"
+            );
+        }
+
+        let fail = [
+            WorkerFailCause::ServiceLoopDied,
+            WorkerFailCause::SelfStoppedByLiveness,
+            WorkerFailCause::PoolFailed,
+            WorkerFailCause::BaselineOverLimit,
+            WorkerFailCause::ClaimFailed,
+        ]
+        .map(WorkerFailCause::as_str);
+        let unique_fail: std::collections::BTreeSet<&str> = fail.iter().copied().collect();
+        assert_eq!(unique_fail.len(), fail.len());
+        for value in fail {
+            assert!(!value.is_empty());
+            assert!(
+                value.chars().all(|c| c.is_ascii_uppercase() || c == '_'),
+                "{value}"
+            );
+        }
+    }
 }

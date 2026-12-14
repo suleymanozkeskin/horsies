@@ -931,3 +931,146 @@ fn evaluate_watchdog_tick(
 
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::worker::liveness::EndPathStop;
+
+    #[test]
+    fn retry_delay_doubles_up_to_its_bounds() {
+        let interval = Duration::from_secs(30);
+        assert_eq!(retry_delay(1, interval), Duration::from_millis(250));
+        assert_eq!(retry_delay(2, interval), Duration::from_millis(500));
+        assert_eq!(retry_delay(5, interval), Duration::from_secs(4));
+        assert_eq!(retry_delay(6, interval), BEAT_RETRY_MAX_DELAY);
+        assert_eq!(retry_delay(u32::MAX, interval), BEAT_RETRY_MAX_DELAY);
+        assert_eq!(
+            retry_delay(6, Duration::from_secs(1)),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn log_gate_limits_repeated_failure_logs_to_once_per_interval() {
+        let start = Instant::now();
+        let mut gate = LogGate::new(Duration::from_millis(500));
+        let failures_at = (0..24_u32).map(|step| start + Duration::from_millis(50) * step);
+        let logged = failures_at.filter(|at| gate.due(*at)).count();
+        assert_eq!(logged, 3);
+
+        let mut every_minute = LogGate::new(BEAT_FAILURE_LOG_INTERVAL);
+        assert!(every_minute.due(start));
+        assert!(!every_minute.due(start + BEAT_FAILURE_LOG_INTERVAL - Duration::from_millis(1)));
+        assert!(every_minute.due(start + BEAT_FAILURE_LOG_INTERVAL));
+    }
+
+    #[test]
+    fn each_self_stop_reason_names_what_failed() {
+        let silence = SelfStopReason::BeatSilenceElapsed {
+            elapsed: Duration::from_secs(121),
+            self_stop_after: Duration::from_secs(120),
+        };
+        assert!(silence.to_string().contains("121.000s"), "{silence}");
+        assert!(silence.to_string().contains("120.000s"), "{silence}");
+
+        let suspend = SelfStopReason::HostSuspendElapsed {
+            monotonic_elapsed: Duration::from_secs(10),
+            suspend_gap: Duration::from_secs(115),
+            effective_elapsed: Duration::from_secs(125),
+            self_stop_after: Duration::from_secs(120),
+        };
+        assert!(suspend.to_string().contains("115.000s"), "{suspend}");
+        assert!(suspend.to_string().contains("125.000s"), "{suspend}");
+
+        let declared = SelfStopReason::DeclaredDead { worker_id: 42 };
+        assert!(declared.to_string().contains("worker 42"), "{declared}");
+
+        let writer = SelfStopReason::BeatWriterDied;
+        assert!(writer.to_string().contains("beat writer"), "{writer}");
+
+        let end_path = SelfStopReason::EndPath(EndPathStop::PastSelfStop {
+            subject: crate::worker::held_ends::EndSubject::TaskRun(uuid::Uuid::nil()),
+            held_for: Duration::from_secs(130),
+            self_stop_after: Duration::from_secs(120),
+        });
+        assert!(!end_path.to_string().is_empty());
+
+        let schema = SelfStopReason::SchemaMinimumAboveBuild(SchemaStop {
+            newest_version: 3,
+            minimum_compatible: 2,
+            own_version: 1,
+        });
+        assert!(schema.to_string().contains('2'), "{schema}");
+    }
+
+    #[test]
+    fn a_dead_beat_writer_triggers_the_watchdog_with_beat_writer_died() {
+        let liveness = LivenessState::new(CancellationToken::new());
+        let gate = liveness.gate();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let writer_died = Arc::new(AtomicBool::new(false));
+        let leases_open = Arc::new(AtomicBool::new(true));
+        let writer_cancel = CancellationToken::new();
+        let writer_wake = Arc::new(Notify::new());
+        let (tx, rx) = mpsc::sync_channel::<WatchdogSignal>(4);
+        let killed = Arc::new(AtomicBool::new(false));
+        let killed_clone = Arc::clone(&killed);
+        let trigger_slot: Arc<Mutex<Option<SelfStopTrigger>>> = Arc::new(Mutex::new(None));
+        let trigger_clone = Arc::clone(&trigger_slot);
+
+        let dog_stopping = Arc::clone(&stopping);
+        let dog_writer_died = Arc::clone(&writer_died);
+        let dog = thread::spawn(move || {
+            run_watchdog_loop(WatchdogArgs {
+                worker_id: 11,
+                timing: WorkerLivenessTiming::default(),
+                watch_interval: Duration::from_millis(10),
+                liveness,
+                stopping: dog_stopping,
+                writer_died: dog_writer_died,
+                leases_open,
+                writer_cancel,
+                writer_wake,
+                rx,
+                suspend_watch: SuspendWatch::system(Duration::from_millis(10)),
+                child_kill_hook: Arc::new(FnChildKillHook(
+                    move |reason: &SelfStopReason, _: Duration| {
+                        assert_eq!(*reason, SelfStopReason::BeatWriterDied);
+                        killed_clone.store(true, Ordering::Release);
+                        ChildKillOutcome::AllExited { killed: 1 }
+                    },
+                )),
+                self_stop_hook: Arc::new(FnSelfStopHook(move |trigger| {
+                    *trigger_clone.lock().expect("lock") = Some(trigger);
+                })),
+            });
+        });
+
+        // Dropping WriterExitGuard while `stopping` is false simulates the beat writer
+        // thread terminating unexpectedly: the watchdog closes the gate, kills held
+        // children and invokes the self-stop hook with BeatWriterDied (exit 5).
+        {
+            let _guard = WriterExitGuard {
+                stopping: Arc::clone(&stopping),
+                writer_died: Arc::clone(&writer_died),
+                watchdog_tx: tx.clone(),
+            };
+        }
+        dog.join().expect("watchdog exits after self-stop");
+        assert!(!gate.is_claim_allowed(), "claim gate must be closed");
+        assert!(
+            killed.load(Ordering::Acquire),
+            "held children must be killed"
+        );
+        let trigger = trigger_slot
+            .lock()
+            .expect("lock")
+            .take()
+            .expect("self_stop_hook must be called");
+        assert_eq!(trigger.reason, SelfStopReason::BeatWriterDied);
+        assert_eq!(trigger.exit_code, SELF_STOPPED_BY_LIVENESS_EXIT_CODE);
+    }
+}
