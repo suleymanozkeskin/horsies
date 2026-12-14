@@ -470,7 +470,7 @@ async fn a_plain_success_settle_stays_within_the_end_batch_round_trip_ceiling() 
     // Matches `broker::round_trip_ceilings::END_BATCH_ONE_ITEM` (private module).
     const END_BATCH_ONE_ITEM_CEILING: u64 = 5;
     assert!(
-        sent >= 1 && sent <= END_BATCH_ONE_ITEM_CEILING,
+        (1..=END_BATCH_ONE_ITEM_CEILING).contains(&sent),
         "plain success settle sent {sent} statements; ceiling is {END_BATCH_ONE_ITEM_CEILING}"
     );
 
