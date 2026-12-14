@@ -253,6 +253,20 @@ pub enum RefusalCode {
     RunLimitHasNoKeyField,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     RunLimitNotKeyedByCreatingRun,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    StepNotInSegment,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    RunLimitKeyMissing,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    ErrorCodeTextInvalid,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    EndHookTargetNotQueuedTask,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    RunLimitKeyOnEndHookTarget,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    WaitNeedsUntil,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    WaitAllSignalNotEarly,
     /// The code of a domain or recovery class of refusal.
     KeyConflict,
     /// The code of a domain or recovery class of refusal.
@@ -506,6 +520,13 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::CallOfAnotherDatabase => Self::CallOfAnotherDatabase,
             InvalidCallCode::RunLimitHasNoKeyField => Self::RunLimitHasNoKeyField,
             InvalidCallCode::RunLimitNotKeyedByCreatingRun => Self::RunLimitNotKeyedByCreatingRun,
+            InvalidCallCode::StepNotInSegment => Self::StepNotInSegment,
+            InvalidCallCode::RunLimitKeyMissing => Self::RunLimitKeyMissing,
+            InvalidCallCode::ErrorCodeTextInvalid => Self::ErrorCodeTextInvalid,
+            InvalidCallCode::EndHookTargetNotQueuedTask => Self::EndHookTargetNotQueuedTask,
+            InvalidCallCode::RunLimitKeyOnEndHookTarget => Self::RunLimitKeyOnEndHookTarget,
+            InvalidCallCode::WaitNeedsUntil => Self::WaitNeedsUntil,
+            InvalidCallCode::WaitAllSignalNotEarly => Self::WaitAllSignalNotEarly,
         }
     }
 }

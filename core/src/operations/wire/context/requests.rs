@@ -64,14 +64,14 @@ context_record! {
 context_record! {
     /// A task step (`run_step`, `start_step`): [`DurableTaskRequest`].
     pub struct TaskStepCall {
-        task_name: NameText,
-        plain_input: UserJson,
+        task_name: NameText => Task,
+        plain_input: UserJson => Input,
         queue_override: Option<QueueText>,
-        priority_override: Option<Small>,
+        priority_override: Option<Small> => Priority,
         max_attempts: Small,
         limit_key_text: Option<PlainTextSlot>,
-        end_hooks: EndHooks,
-        deadline: Option<TaskDeadlineWire>,
+        end_hooks: EndHooks => EndHooks,
+        deadline: Option<TaskDeadlineWire> => Deadline,
     }
 }
 
@@ -93,7 +93,7 @@ impl From<TaskStepCall> for DurableTaskRequest {
 context_record! {
     /// The wait for a started step (`await_step`).
     pub struct AwaitStepCall {
-        handle: HandleWire,
+        handle: HandleWire => Step,
     }
 }
 
@@ -110,10 +110,10 @@ context_record! {
     /// An inline step of a registered task body (`run_inline_step`):
     /// [`InlineStepCall`].
     pub struct InlineStepCallWire {
-        task_name: NameText,
-        plain_input: UserJson,
+        task_name: NameText => Task,
+        plain_input: UserJson => Input,
         config: InlineConfigWire,
-        end_hooks: EndHooks,
+        end_hooks: EndHooks => EndHooks,
     }
 }
 
@@ -145,10 +145,10 @@ context_record! {
     /// A database step of a registered database step body
     /// (`run_database_step`): [`DatabaseStepCall`].
     pub struct DatabaseStepCallWire {
-        task_name: NameText,
-        plain_input: UserJson,
+        task_name: NameText => Task,
+        plain_input: UserJson => Input,
         config: DatabaseConfigWire,
-        end_hooks: EndHooks,
+        end_hooks: EndHooks => EndHooks,
     }
 }
 
@@ -207,13 +207,13 @@ context_record! {
     /// A child workflow run (`run_child`, `start_child`):
     /// [`DurableChildRequest`].
     pub struct ChildCall {
-        workflow_name: NameText,
+        workflow_name: NameText => Workflow,
         version: Option<Small>,
-        plain_input: UserJson,
-        priority_override: Option<Small>,
-        when_parent_ends: ChildAtParentEndWire,
+        plain_input: UserJson => Input,
+        priority_override: Option<Small> => Priority,
+        when_parent_ends: ChildAtParentEndWire => WhenParentEnds,
         limit_key_text: Option<PlainTextSlot>,
-        end_hooks: EndHooks,
+        end_hooks: EndHooks => EndHooks,
     }
 }
 
@@ -234,7 +234,7 @@ impl From<ChildCall> for DurableChildRequest {
 context_record! {
     /// A durable sleep (`sleep`): [`DurableSleepRequest`].
     pub struct SleepCall {
-        target: TimerWire,
+        target: TimerWire => Until,
     }
 }
 
@@ -249,7 +249,7 @@ impl From<SleepCall> for DurableSleepRequest {
 context_record! {
     /// The stop of open steps (`stop_steps`): the engine checks the count.
     pub struct StopStepsCall {
-        handles: EngineList<HandleWire, STOP_STEPS_MAXIMUM>,
+        handles: EngineList<HandleWire, STOP_STEPS_MAXIMUM> => Pending,
     }
 }
 
@@ -258,22 +258,22 @@ context_record! {
     /// that `record_begin` answered, and what the compute function did.
     pub struct RecordFinishCall {
         slot: SlotNumber,
-        computed: ComputedWire,
+        computed: ComputedWire => Value,
     }
 }
 
 context_record! {
     /// Whether a patch applies to this run (`patch_applies`).
     pub struct PatchAppliesCall {
-        patch_id: NameText,
+        patch_id: NameText => Patch,
     }
 }
 
 context_record! {
     /// The publish of a value of the run (`publish`).
     pub struct PublishCall {
-        name: NameText,
-        plain_value: UserJson,
+        name: NameText => Published,
+        plain_value: UserJson => Value,
     }
 }
 
@@ -281,15 +281,15 @@ context_record! {
     /// A recorded send of a task run (`send`): [`TaskSendItem`].
     pub struct SendCall {
         task_run_id: Option<Uuid>,
-        task_name: NameText,
+        task_name: NameText => Task,
         queue_override: Option<QueueText>,
-        priority: Small,
+        priority: Small => Priority,
         max_attempts: Small,
-        retention_class_id: Small,
-        plain_input: UserJson,
-        due: DueWire,
-        deadline: Option<TaskDeadlineWire>,
-        once: Option<OnceWire>,
+        retention_class_id: Small => Retention,
+        plain_input: UserJson => Input,
+        due: DueWire => Delay,
+        deadline: Option<TaskDeadlineWire> => Deadline,
+        once: Option<OnceWire> => Key,
         declared_run_limit: Option<DeclaredLimitWire>,
         trace: Option<TraceWire>,
         sent_at: Option<DateTime<Utc>>,
@@ -320,14 +320,14 @@ context_record! {
     /// A recorded start of a workflow run (`start`): [`WorkflowStartItem`].
     pub struct StartCall {
         workflow_run_id: Option<Uuid>,
-        workflow_name: NameText,
+        workflow_name: NameText => Workflow,
         version: Option<Small>,
-        priority_override: Option<Small>,
-        retention_class_id: Small,
-        plain_input: UserJson,
-        due: DueWire,
-        deadline: StartDeadlineWire,
-        once: Option<OnceWire>,
+        priority_override: Option<Small> => Priority,
+        retention_class_id: Small => Retention,
+        plain_input: UserJson => Input,
+        due: DueWire => Delay,
+        deadline: StartDeadlineWire => Deadline,
+        once: Option<OnceWire> => Key,
         declared_run_limit: Option<DeclaredLimitWire>,
         trace: Option<TraceWire>,
         started_at: Option<DateTime<Utc>>,
@@ -356,12 +356,12 @@ impl From<StartCall> for WorkflowStartItem {
 context_record! {
     /// A recorded signal to another run (`signal`): [`SignalSendRequest`].
     pub struct SignalCall {
-        target: RunLocationWire,
-        expected_workflow_name: NameText,
-        signal_name: SignalNameText,
-        payload: UserJson,
-        match_key: MatchKeyWire,
-        dedup: DedupWire,
+        target: RunLocationWire => Run,
+        expected_workflow_name: NameText => Workflow,
+        signal_name: SignalNameText => Name,
+        payload: UserJson => Payload,
+        match_key: MatchKeyWire => MatchKey,
+        dedup: DedupWire => DedupKey,
         request_id: Uuid,
     }
 }
@@ -384,11 +384,11 @@ context_record! {
     /// A recorded signal to the run of a key, or its start
     /// (`signal_or_start`): [`DurableSignalOrStartRequest`].
     pub struct SignalOrStartCall {
-        start: StartCall,
-        signal_name: SignalNameText,
-        payload: UserJson,
-        match_key: MatchKeyWire,
-        dedup: DedupWire,
+        start: StartCall => nested,
+        signal_name: SignalNameText => Name,
+        payload: UserJson => Payload,
+        match_key: MatchKeyWire => MatchKey,
+        dedup: DedupWire => DedupKey,
     }
 }
 
@@ -407,42 +407,42 @@ impl From<SignalOrStartCall> for DurableSignalOrStartRequest {
 context_record! {
     /// The reply to a received signal (`reply`).
     pub struct ReplyCall {
-        received: ReceivedSignalWire,
-        plain_value: UserJson,
+        received: ReceivedSignalWire => Received,
+        plain_value: UserJson => Value,
     }
 }
 
 context_record! {
     /// The end request of another workflow run (`request_end`).
     pub struct RequestEndCall {
-        target: RunLocationWire,
-        window: DurationMicros,
-        reason: ReasonText,
+        target: RunLocationWire => Run,
+        window: DurationMicros => Window,
+        reason: ReasonText => Reason,
     }
 }
 
 context_record! {
     /// A recorded command on another workflow run (`command_workflow_run`).
     pub struct CommandCall {
-        target: RunLocationWire,
+        target: RunLocationWire => Run,
         action: CommandActionWire,
-        reason: ReasonText,
+        reason: ReasonText => Reason,
     }
 }
 
 context_record! {
     /// A recorded cancel of a task run (`cancel_task_run`).
     pub struct CancelTaskCall {
-        target: TaskLocationWire,
-        scope: CancelScopeWire,
-        reason: ReasonText,
+        target: TaskLocationWire => Run,
+        scope: CancelScopeWire => Scope,
+        reason: ReasonText => Reason,
     }
 }
 
 context_record! {
     /// A recorded read of another run (`read_other_run`).
     pub struct ReadOtherRunCall {
-        target: ReadTargetWire,
+        target: ReadTargetWire => Run,
         what: ReadWhatWire,
     }
 }
@@ -453,16 +453,16 @@ pub type WaitMembers = EngineList<WaitMemberWire, WAIT_MEMBER_MAXIMUM>;
 context_record! {
     /// A wait for the first of its members (`wait_first`).
     pub struct WaitFirstCall {
-        members: WaitMembers,
-        until: WaitUntilWire,
+        members: WaitMembers => Members,
+        until: WaitUntilWire => Until,
     }
 }
 
 context_record! {
     /// A wait for all of its members, with early signal members (`wait_all`).
     pub struct WaitAllCall {
-        members: WaitMembers,
-        early: EngineList<SignalArrivalWire, WAIT_MEMBER_MAXIMUM>,
-        until: WaitUntilWire,
+        members: WaitMembers => Members,
+        early: EngineList<SignalArrivalWire, WAIT_MEMBER_MAXIMUM> => OnSignal,
+        until: WaitUntilWire => Until,
     }
 }

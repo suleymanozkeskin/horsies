@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 163] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 170] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -120,6 +120,13 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 163] = [
     "CALL_OF_ANOTHER_DATABASE",
     "RUN_LIMIT_HAS_NO_KEY_FIELD",
     "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
+    "STEP_NOT_IN_SEGMENT",
+    "RUN_LIMIT_KEY_MISSING",
+    "ERROR_CODE_TEXT_INVALID",
+    "END_HOOK_TARGET_NOT_QUEUED_TASK",
+    "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
+    "WAIT_NEEDS_UNTIL",
+    "WAIT_ALL_SIGNAL_NOT_EARLY",
     "KEY_CONFLICT",
     "RUN_LIMIT_FULL",
     "RUN_OF_ANOTHER_DEFINITION",
@@ -538,7 +545,7 @@ pub(crate) const V9_DEPLOY_CODES: [&str; 55] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const V9_INVALID_CALL_CODES: [&str; 37] = [
+pub(crate) const V9_INVALID_CALL_CODES: [&str; 44] = [
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -576,4 +583,11 @@ pub(crate) const V9_INVALID_CALL_CODES: [&str; 37] = [
     "CALL_OF_ANOTHER_DATABASE",
     "RUN_LIMIT_HAS_NO_KEY_FIELD",
     "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN",
+    "STEP_NOT_IN_SEGMENT",
+    "RUN_LIMIT_KEY_MISSING",
+    "ERROR_CODE_TEXT_INVALID",
+    "END_HOOK_TARGET_NOT_QUEUED_TASK",
+    "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
+    "WAIT_NEEDS_UNTIL",
+    "WAIT_ALL_SIGNAL_NOT_EARLY",
 ];

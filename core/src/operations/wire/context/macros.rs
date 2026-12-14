@@ -19,12 +19,43 @@
     clippy::unused_result_ok
 )]
 
-/// A record of named members.
+/// Reads one member of a call record as an argument of the call: with no
+/// argument (a member that the engine writes), with `nested` (a record whose
+/// members name their own arguments), or with the name of its [`CallField`].
+///
+/// [`CallField`]: crate::refusal::CallField
+macro_rules! read_call_member {
+    ($from:expr, $wire:ty, $field:ident) => {
+        $crate::operations::wire::context::scalars::read_argument::<$wire>(
+            $from,
+            stringify!($field),
+            None,
+        )
+    };
+    ($from:expr, $wire:ty, $field:ident, nested) => {
+        $crate::operations::wire::context::scalars::read_nested_arguments::<$wire>(
+            $from,
+            stringify!($field),
+        )
+    };
+    ($from:expr, $wire:ty, $field:ident, $argument:ident) => {
+        $crate::operations::wire::context::scalars::read_argument::<$wire>(
+            $from,
+            stringify!($field),
+            Some($crate::refusal::CallField::$argument),
+        )
+    };
+}
+
+/// A record of named members. A member may state the argument of a call that
+/// it holds with `=> Argument` (a variant of [`CallField`]) or `=> nested`.
+///
+/// [`CallField`]: crate::refusal::CallField
 macro_rules! context_record {
     (
         $(#[$meta:meta])*
         pub struct $name:ident {
-            $( $(#[$field_meta:meta])* $field:ident : $wire:ty ),* $(,)?
+            $( $(#[$field_meta:meta])* $field:ident : $wire:ty $(=> $argument:ident)? ),* $(,)?
         }
     ) => {
         $(#[$meta])*
@@ -72,6 +103,18 @@ macro_rules! context_record {
                     stringify!($field).to_owned(),
                     $crate::operations::wire::write::WriteWire::write(&self.$field, _out),
                 ); )*
+            }
+        }
+
+        impl $crate::operations::wire::context::scalars::ReadArguments for $name {
+            const MEMBER_NAMES: &'static [&'static str] = Self::NAMES;
+
+            fn read_arguments(
+                _from: &$crate::operations::wire::read::Reader<'_>,
+            ) -> Result<Self, $crate::operations::wire::read::ReadFailure> {
+                Ok(Self {
+                    $( $field: read_call_member!(_from, $wire, $field $(, $argument)?)?, )*
+                })
             }
         }
 

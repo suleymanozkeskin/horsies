@@ -23,7 +23,7 @@ use crate::catalog::InvalidCallCode;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::shape::{ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{BoundedText, HOST_TEXT_MAXIMUM_BYTES};
+use crate::refusal::{BoundedText, CallField, HOST_TEXT_MAXIMUM_BYTES};
 
 /// The most bytes of the text of a float: a sign, 17 significant digits, the
 /// point, the exponent mark, its sign and 3 exponent digits, with room to
@@ -40,6 +40,54 @@ pub fn read_plain_member<W: ReadWire>(from: &Reader<'_>, name: &str) -> Result<W
         Some(member) => W::read(&member),
         None => W::read_absent().ok_or_else(|| from.member_missing(name)),
     }
+}
+
+/// A record of the context wire that is read as the arguments of a call: a
+/// value refusal of a member names the argument that the member states, or no
+/// argument for a member that the engine writes.
+pub trait ReadArguments: Sized {
+    /// The names of the members of the record, in order.
+    const MEMBER_NAMES: &'static [&'static str];
+
+    /// Reads the members of the record at `from`.
+    ///
+    /// Errors: the failure of a member; a value refusal of a member that
+    /// states no argument names none.
+    fn read_arguments(from: &Reader<'_>) -> Result<Self, ReadFailure>;
+}
+
+/// Reads the member `name` of the call at `from` as `W`. A value refusal that
+/// names no argument names `argument`, when the member states one. A member
+/// that the engine writes (a limit of the task definition, a count of
+/// attempts) states none: a refusal of it stays unnamed, and the call answers
+/// it as a defect of the client library.
+///
+/// Errors: the failure of [`read_plain_member`].
+pub fn read_argument<W: ReadWire>(
+    from: &Reader<'_>,
+    name: &str,
+    argument: Option<CallField>,
+) -> Result<W, ReadFailure> {
+    read_plain_member::<W>(from, name).map_err(|failure| match argument {
+        Some(field) => failure.in_field(field),
+        None => failure,
+    })
+}
+
+/// Reads the record `W` that the member `name` of the call at `from` holds,
+/// as the arguments of the call: its members name their own arguments.
+///
+/// Errors: a shape failure when the member is missing, holds an unknown
+/// member, or is not an object; the failure of a member of `W`.
+pub fn read_nested_arguments<W: ReadArguments>(
+    from: &Reader<'_>,
+    name: &str,
+) -> Result<W, ReadFailure> {
+    let Some(member) = from.optional_member(name)? else {
+        return Err(from.member_missing(name));
+    };
+    member.only_members(W::MEMBER_NAMES)?;
+    W::read_arguments(&member)
 }
 
 /// The refusal of an integer outside the range of its core field.

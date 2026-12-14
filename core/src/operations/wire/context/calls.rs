@@ -30,7 +30,7 @@ use crate::operations::wire::context::requests::{
     ReplyCall, RequestEndCall, SendCall, SignalCall, SignalOrStartCall, SleepCall, StartCall,
     StepStatementCall, StopStepsCall, TaskStepCall, WaitAllCall, WaitFirstCall,
 };
-use crate::operations::wire::context::scalars::NoMembers;
+use crate::operations::wire::context::scalars::{NoMembers, ReadArguments};
 use crate::operations::wire::context::wait_answers::{
     RecordedCancelWire, RecordedCommandWire, RecordedEndRequestWire, RecordedReadWire,
     WaitAllAnswerWire, WaitFirstAnswerWire,
@@ -119,7 +119,7 @@ macro_rules! context_calls {
             match name.text()? {
                 $( $text => {
                     only_call_members(from, <$record>::NAMES)?;
-                    let record = <$record>::read_members(from)?;
+                    let record = <$record as ReadArguments>::read_arguments(from)?;
                     let convert: IntoCall<$record> = $convert;
                     convert(record, handle)
                 } )+

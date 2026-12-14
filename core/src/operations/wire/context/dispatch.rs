@@ -178,13 +178,21 @@ fn reply_of_unread(unread: CallUnread) -> ContextReply {
             meta_path(&shape.path),
             shape.cause.words()
         ))),
-        CallUnread::Value(refused) => ContextReply::Failed(DurableBodyError::InvalidCall(
-            InvalidDurableCall::WireValueRefused {
-                code: refused.code,
-                field: refused.field,
-                detail: meta_path(&refused.detail),
-            },
-        )),
+        CallUnread::Value(refused) => match refused.field {
+            Some(field) => ContextReply::Failed(DurableBodyError::InvalidCall(
+                InvalidDurableCall::WireValueRefused {
+                    code: refused.code,
+                    field,
+                    detail: meta_path(&refused.detail),
+                },
+            )),
+            None => ContextReply::Defect(HorsiesDefect {
+                subject: DefectSubject::Component(CoreComponent::DurableContext),
+                cause: DefectCause::ContractBroken {
+                    what: ContractDefect::WireValueRefusedWithoutField,
+                },
+            }),
+        },
         CallUnread::RecordSlotNotHeld { number } => ContextReply::Defect(shape_defect(&format!(
             "{META_PATH}.slot (no record begin of this body holds the slot {number})"
         ))),
@@ -311,5 +319,53 @@ mod meta_bound_tests {
         assert_eq!(parse_meta(&at_the_bound).ok(), Some(json!({})));
         let shape = shape_of(parse_meta(b"{").map(drop).expect_err("not JSON"));
         assert_eq!(shape.cause, ShapeCause::NotJson);
+    }
+}
+
+#[cfg(test)]
+mod refused_value_tests {
+    use super::*;
+    use crate::catalog::InvalidCallCode;
+    use crate::operations::wire::read::ValueRefused;
+    use crate::refusal::CallField;
+
+    fn refused(field: Option<CallField>) -> CallUnread {
+        CallUnread::Value(ValueRefused {
+            code: InvalidCallCode::CountOutOfRange,
+            field,
+            detail: "args.until: 0 is outside 1..=9".to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_value_refused_at_a_named_argument_fails_the_call_with_that_argument() {
+        match reply_of_unread(refused(Some(CallField::Until))) {
+            ContextReply::Failed(DurableBodyError::InvalidCall(cause)) => {
+                let argument = cause.coded_argument();
+                assert_eq!(argument.code, InvalidCallCode::CountOutOfRange);
+                assert_eq!(argument.field, CallField::Until);
+            }
+            other @ (ContextReply::Answer(_)
+            | ContextReply::Suspended
+            | ContextReply::Stopped
+            | ContextReply::Failed(_)
+            | ContextReply::Defect(_)) => panic!("the call fails as an invalid call: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_value_refused_at_no_argument_is_a_defect_of_the_client_library() {
+        match reply_of_unread(refused(None)) {
+            ContextReply::Defect(defect) => assert_eq!(
+                defect.cause,
+                DefectCause::ContractBroken {
+                    what: ContractDefect::WireValueRefusedWithoutField,
+                }
+            ),
+            other @ (ContextReply::Answer(_)
+            | ContextReply::Suspended
+            | ContextReply::Stopped
+            | ContextReply::Failed(_)) => panic!("a refusal with no argument is a defect: {other:?}"),
+        }
     }
 }
