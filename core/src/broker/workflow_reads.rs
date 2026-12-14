@@ -200,10 +200,6 @@ static ROLLBACK_SAVEPOINT_WF_LEAF_PROBE: SqlScript = SqlScript::new(
 
 /// Monotonic absence classification for a workflow run lookup by ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "each variant is the name of a cause that the read reports, as the catalog names it"
-)]
 pub enum WorkflowAbsenceReason {
     /// No workflow run with this ID exists and its covering partition range is
     /// neither open nor retention-dropped.

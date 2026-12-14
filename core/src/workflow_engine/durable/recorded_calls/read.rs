@@ -102,10 +102,6 @@ pub enum RecordedReadWhat {
 
 /// A recorded read that the target refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "the variants carry the refusal names of the API: RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition"
-)]
 pub enum RecordedReadRefusal {
     RunNotFound,
     /// No row, and the id range of the run is open: a start may still commit.
