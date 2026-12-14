@@ -1,0 +1,144 @@
+"""ASGI 3.0 adapter over `horsies._core.WebHandler`."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Final, cast
+
+import horsies._core as _core
+
+_INTENT_HEADER_LOWER: Final[bytes] = b'x-horsies-intent'
+_CONTENT_TYPE_LOWER: Final[bytes] = b'content-type'
+
+type _AsgiMessage = Mapping[str, object]
+
+
+def _extract_header(headers: Sequence[tuple[bytes, bytes]], key: bytes) -> str | None:
+    for raw_k, raw_v in headers:
+        if raw_k.lower() == key:
+            return raw_v.decode('latin-1')
+    return None
+
+
+def _strip_root_path(path: str, root_path: str) -> str:
+    if root_path and path.startswith(root_path):
+        stripped = path[len(root_path) :]
+        return stripped if stripped.startswith('/') else '/' + stripped
+    return path if path else '/'
+
+
+class AsgiWebUi:
+    """ASGI 3.0 callable exposing the horsies monitoring web UI."""
+
+    __slots__ = ('_handler', '_allow_commands')
+    _handler: _core.WebHandler
+    _allow_commands: bool
+
+    def __init__(self, core_client: _core.CoreClient, *, allow_commands: bool) -> None:
+        self._handler = _core.WebHandler(core_client, allow_commands=allow_commands)
+        self._allow_commands = allow_commands
+
+    async def __call__(
+        self,
+        scope: _AsgiMessage,
+        receive: Callable[[], Awaitable[_AsgiMessage]],
+        send: Callable[[_AsgiMessage], Awaitable[None]],
+    ) -> None:
+        scope_type = scope.get('type')
+        if scope_type == 'lifespan':
+            await self._handle_lifespan(receive, send)
+            return
+        if scope_type != 'http':
+            raise ValueError(f'unsupported ASGI scope type: {scope_type!r}')
+        await self._handle_http(scope, receive, send)
+
+    async def _handle_lifespan(
+        self,
+        receive: Callable[[], Awaitable[_AsgiMessage]],
+        send: Callable[[_AsgiMessage], Awaitable[None]],
+    ) -> None:
+        while True:
+            msg = await receive()
+            msg_type = msg.get('type')
+            if msg_type == 'lifespan.startup':
+                await send({'type': 'lifespan.startup.complete'})
+            elif msg_type == 'lifespan.shutdown':
+                await send({'type': 'lifespan.shutdown.complete'})
+                return
+
+    async def _handle_http(
+        self,
+        scope: _AsgiMessage,
+        receive: Callable[[], Awaitable[_AsgiMessage]],
+        send: Callable[[_AsgiMessage], Awaitable[None]],
+    ) -> None:
+        method = str(scope.get('method', 'GET'))
+        raw_path = str(scope.get('path', '/'))
+        root_path = str(scope.get('root_path', ''))
+        rel_path = _strip_root_path(raw_path, root_path)
+        raw_qs = scope.get('query_string', b'')
+        qs_bytes = raw_qs if isinstance(raw_qs, (bytes, bytearray)) else b''
+        raw_query = bytes(qs_bytes).decode('latin-1') if qs_bytes else None
+
+        raw_headers = cast('Sequence[tuple[bytes, bytes]]', scope.get('headers', ()))
+        intent_header = _extract_header(raw_headers, _INTENT_HEADER_LOWER)
+        content_type = _extract_header(raw_headers, _CONTENT_TYPE_LOWER)
+
+        max_body = self._handler.max_request_body_bytes
+        chunks: list[bytes] = []
+        total_len = 0
+        while True:
+            msg = await receive()
+            if msg.get('type') == 'http.disconnect':
+                return
+            part = msg.get('body', b'')
+            if isinstance(part, (bytes, bytearray)):
+                total_len += len(part)
+                if total_len > max_body:
+                    await self._send_plain(send, 413, b'request body too large')
+                    return
+                if part:
+                    chunks.append(bytes(part))
+            if not msg.get('more_body', False):
+                break
+        body = b''.join(chunks)
+
+        access = self._handler.route_access(method, rel_path)
+        grant = self._build_grant(access.need)
+        req = _core.WebRequest(
+            method=method,
+            path=rel_path,
+            raw_query=raw_query,
+            intent_header=intent_header,
+            content_type=content_type,
+            body=body,
+            base_path=root_path,
+            grant=grant,
+        )
+        resp = await self._handler.handle_async(req)
+        out_headers = [(k.encode('latin-1'), v.encode('latin-1')) for k, v in resp.headers]
+        await send({'type': 'http.response.start', 'status': resp.status, 'headers': out_headers})
+        await send({'type': 'http.response.body', 'body': resp.body, 'more_body': False})
+
+    def _build_grant(self, need: str) -> _core.AccessGrant:
+        if need == 'PUBLIC':
+            return _core.AccessGrant(view='NOT_ASKED', act='NOT_ASKED')
+        if need == 'VIEW':
+            return _core.AccessGrant(view='ALLOWED', act='NOT_ASKED')
+        act = 'ALLOWED' if self._allow_commands else 'REFUSED'
+        return _core.AccessGrant(view='ALLOWED', act=act)
+
+    async def _send_plain(
+        self,
+        send: Callable[[_AsgiMessage], Awaitable[None]],
+        status: int,
+        body: bytes,
+    ) -> None:
+        await send(
+            {
+                'type': 'http.response.start',
+                'status': status,
+                'headers': [(b'content-type', b'text/plain; charset=utf-8')],
+            }
+        )
+        await send({'type': 'http.response.body', 'body': body, 'more_body': False})

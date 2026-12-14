@@ -252,22 +252,16 @@ impl ShapeEmitter {
     ) {
         let tag_lit = string_literal(tag);
         let mut out =
-            format!("\n\ndef _enc_{name}(val: {name}, enc: WireEncoder) -> dict[str, object]:\n");
-        for (index, ((variant_tag, class_name), _variant)) in
-            variant_names.iter().zip(variants).enumerate()
-        {
-            let kw = match index == 0 {
-                true => "if",
-                false => "elif",
-            };
-            out.push_str(&format!("    {kw} isinstance(val, {class_name}):\n"));
+            format!("\n\ndef _enc_{name}(val: {name}, enc: WireEncoder) -> dict[str, object]:\n    match val:\n");
+        for ((variant_tag, class_name), _variant) in variant_names.iter().zip(variants) {
+            out.push_str(&format!("        case {class_name}():\n"));
             out.push_str(&format!(
-                "        obj = _enc_{class_name}(val, enc)\n        obj[{tag_lit}] = {}\n        return obj\n",
+                "            obj = _enc_{class_name}(val, enc)\n            obj[{tag_lit}] = {}\n            return obj\n",
                 string_literal(variant_tag)
             ));
         }
         out.push_str(&format!(
-            "    raise TypeError(f'unexpected variant for {name}: {{type(val).__name__}}')\n"
+            "        case _:\n            raise TypeError(f'unexpected variant for {name}: {{type(val).__name__}}')\n"
         ));
         self.helpers.push_str(&out);
     }

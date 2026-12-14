@@ -19,14 +19,14 @@ use horsies_core::check::{
     RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
-    fire_times_after_anchor, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
-    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds,
-    DeclaredRetry, DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec,
-    QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SchedulePattern,
-    ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration, TaskDeclaration, TaskOptionsSpec,
-    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
-    WorkflowVersionBody, WorkflowVersionDeclaration,
+    fire_times_after_anchor, parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration,
+    ClusterSettingsDeclaration, CodeScheduleDeclaration, DeclaredDatabaseStepOptions,
+    DeclaredMaxDelay, DeclaredMilliseconds, DeclaredRetry, DeclaredTaskOptions, EndHookDeadline,
+    ExecutionMode, HookTargetSpec, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RetryCodeScope, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, SchedulePattern, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
+    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 use horsies_core::host::parse_graph_blueprint_data;
 use horsies_core::values::digest_plain_bytes;
@@ -611,7 +611,7 @@ fn parse_single_code_schedule(d: &Bound<'_, PyDict>) -> PyResult<CodeScheduleDec
     let catch_up = req_i32(d, "catch_up")?;
     let input = req_bytes(d, "input")?;
 
-    let parsed_pattern: Option<SchedulePattern> = serde_json::from_str(&pattern_json).ok();
+    let parsed_pattern: Option<SchedulePattern> = parse_schedule_pattern(&pattern_json).ok();
     let config_hash = match &parsed_pattern {
         Some(pat) => compute_schedule_config_hash(pat, &time_zone),
         None => Sha256::digest(format!("{pattern_json}|{time_zone}").as_bytes()).into(),

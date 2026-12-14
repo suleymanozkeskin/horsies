@@ -18,6 +18,7 @@ use horsies_core::host::{
     RunStopRequest, TaskAttempt,
 };
 use horsies_core::operations::wire::{WireCall, WireReply};
+use horsies_core::refusal::RunId;
 use horsies_core::testing::AttemptView;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
@@ -87,6 +88,7 @@ struct AttemptMeta {
     operation_key: String,
     workflow_run_id: Option<String>,
     worker_id: Option<i32>,
+    retention_class_id: i16,
     fencing_token: Option<i64>,
     origin: Option<AttemptOrigin>,
     root_origin: Option<RootOrigin>,
@@ -112,9 +114,9 @@ impl CoreAttempt {
     ) -> Self {
         let meta = match scope {
             Some(facts) => {
-                let worker_id = match facts.place() {
-                    AttemptPlace::Claimed(p) => Some(p.worker_id),
-                    AttemptPlace::TestRun => None,
+                let (worker_id, retention_class_id) = match facts.place() {
+                    AttemptPlace::Claimed(p) => (Some(p.worker_id), p.retention_class_id),
+                    AttemptPlace::TestRun => (None, 1),
                 };
                 let workflow_run_id = match facts.origin() {
                     AttemptOrigin::SentByRun { run, .. } | AttemptOrigin::EndHookOf { run, .. } => {
@@ -133,6 +135,7 @@ impl CoreAttempt {
                     operation_key: facts.operation_key(),
                     workflow_run_id,
                     worker_id,
+                    retention_class_id,
                     fencing_token: Some(i64::try_from(facts.fencing_token().value()).unwrap_or(0)),
                     origin: Some(facts.origin().clone()),
                     root_origin: Some(facts.root_origin().clone()),
@@ -146,6 +149,7 @@ impl CoreAttempt {
                 operation_key: String::new(),
                 workflow_run_id: None,
                 worker_id: None,
+                retention_class_id: 1,
                 fencing_token: None,
                 origin: None,
                 root_origin: None,
@@ -171,6 +175,7 @@ impl CoreAttempt {
                 operation_key: view.task_run_id.to_string(),
                 workflow_run_id: view.workflow_run_id.map(|u| u.to_string()),
                 worker_id: None,
+                retention_class_id: 1,
                 fencing_token: Some(i64::from(view.attempt)),
                 origin: Some(AttemptOrigin::SentByCaller),
                 root_origin: Some(RootOrigin::Known(AttemptOrigin::SentByCaller)),
@@ -216,6 +221,11 @@ impl CoreAttempt {
     #[getter]
     fn worker_id(&self) -> Option<i32> {
         self.meta.worker_id
+    }
+
+    #[getter]
+    fn retention_class_id(&self) -> i16 {
+        self.meta.retention_class_id
     }
 
     #[getter]
@@ -340,11 +350,13 @@ fn attempt_origin_to_py<'py>(
         AttemptOrigin::SentByRun { run, step } => {
             d.set_item("kind", "SENT_BY_RUN")?;
             d.set_item("run_id", run.uuid().to_string())?;
+            d.set_item("run_kind", run_id_kind(*run))?;
             d.set_item("step", *step)?;
         }
         AttemptOrigin::RerunOf { source } => {
             d.set_item("kind", "RERUN_OF")?;
             d.set_item("source_id", source.uuid().to_string())?;
+            d.set_item("source_kind", run_id_kind(*source))?;
         }
         AttemptOrigin::EndHookOf { run, step } => {
             d.set_item("kind", "END_HOOK_OF")?;
@@ -353,6 +365,13 @@ fn attempt_origin_to_py<'py>(
         }
     }
     Ok(d)
+}
+
+fn run_id_kind(id: RunId) -> &'static str {
+    match id {
+        RunId::Task(_) => "TASK",
+        RunId::Workflow(_) => "WORKFLOW",
+    }
 }
 
 fn cancel_cause_name(cause: CancelCause) -> &'static str {

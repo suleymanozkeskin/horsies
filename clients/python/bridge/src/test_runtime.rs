@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use horsies_core::catalog::CodeEnum;
 use horsies_core::client::ClientFamily;
 use horsies_core::operations::ops::replay_test::{
     ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
@@ -18,9 +19,10 @@ use horsies_core::operations::ops::replay_test::{
 };
 use horsies_core::operations::wire::refusal_record::refusal_record;
 use horsies_core::operations::wire::WireCall;
+use horsies_core::operations::CallName;
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal};
 use horsies_core::testing::refusal::CreateRefusal;
-use horsies_core::testing::{TestRuntime, TestRuntimeError, TestRuntimeInputs};
+use horsies_core::testing::{CrashPoint, TestRuntime, TestRuntimeError, TestRuntimeInputs};
 use horsies_core::text_forms::WorkflowRunIdText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -288,6 +290,46 @@ impl CoreTestRuntime {
                 PyWireReply(rt.run_wire(call).await)
             },
         )
+    }
+
+    fn crash_at(&self, py: Python<'_>, point: &str) -> PyResult<()> {
+        let Some(parsed) = CrashPoint::of_wire_text(point) else {
+            return Err(PyValueError::new_err(format!(
+                "unknown CrashPoint {point:?}"
+            )));
+        };
+        catch_defect(py, CoreComponent::TestRuntime, || {
+            let guard = self
+                .slot
+                .try_read()
+                .unwrap_or_else(|_| runtime_closed_defect());
+            let Some(rt) = guard.as_ref() else {
+                runtime_closed_defect()
+            };
+            rt.crash_at(parsed);
+            Ok(())
+        })
+    }
+
+    fn lose_next_reply(&self, py: Python<'_>, call: &str) -> PyResult<()> {
+        let Some(parsed) = CallName::ALL
+            .iter()
+            .copied()
+            .find(|c| c.wire_value() == call)
+        else {
+            return Err(PyValueError::new_err(format!("unknown CallName {call:?}")));
+        };
+        catch_defect(py, CoreComponent::TestRuntime, || {
+            let guard = self
+                .slot
+                .try_read()
+                .unwrap_or_else(|_| runtime_closed_defect());
+            let Some(rt) = guard.as_ref() else {
+                runtime_closed_defect()
+            };
+            rt.lose_next_reply(parsed);
+            Ok(())
+        })
     }
 
     fn with_body(&self, py: Python<'_>, task_name: &str, body: Py<PyAny>) -> PyResult<()> {

@@ -1,0 +1,801 @@
+"""Compiles Definitions and Client config into dicts for `horsies._core`."""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import inspect
+import os
+import sys
+from collections.abc import Callable
+from datetime import timedelta
+from typing import TYPE_CHECKING, Any, cast
+
+import horsies._core as _core
+from horsies._catalog.catalog import BuiltInCode, CheckProblemCode
+from horsies._results import Err, Ok
+from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
+from horsies.core.checks import check_definitions_host
+from horsies.core.codec import (
+    ERROR_CODE_ATTR,
+    SIGNAL_BUFFER_LIMIT_ATTR,
+    SIGNAL_NAME_ATTR,
+    ValueCodecBridgeAdapter,
+    decode_bytes,
+    encode_value,
+    extract_declared_error_payload,
+)
+from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
+from horsies.core.graph import GraphBuildState
+
+if TYPE_CHECKING:
+    from horsies._app import (
+        AppDatabase,
+        Cluster,
+        ConfigProblem,
+        Database,
+        InvalidConfig,
+        Scheduler,
+        Telemetry,
+        ValueCodec,
+        Worker,
+    )
+    from horsies._definitions import (
+        AnyTask,
+        AnyWorkflow,
+        DatabaseStepTask,
+        Definitions,
+        EndHook,
+        Graph,
+        KeyedRunLimit,
+        Retention,
+        Retry,
+        RunLimit,
+        Schedule,
+        Task,
+        Workflow,
+    )
+
+
+def _td_us(td: timedelta) -> int:
+    return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
+
+
+def _td_ms(td: timedelta) -> int:
+    return _td_us(td) // 1_000
+
+
+def _td_days(td: timedelta) -> int:
+    return int(td.total_seconds() // 86_400)
+
+
+def _retention_dict(ret: Retention) -> dict[str, object]:
+    if ret._days is None:
+        return {'kind': 'FOREVER'}
+    return {'kind': 'PERIOD', 'days': ret._days}
+
+
+def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
+    if retry is None or retry._kind == 'NONE':
+        return None
+    codes = _retry_code_strings(retry)
+    jitter = retry._jitter_pct > 0
+    if retry._kind == 'FIXED':
+        delay_sec = max(1, int(retry._delay.total_seconds())) if retry._delay is not None else 1
+        retries = max(1, retry._max_attempts - 1)
+        return {
+            'kind': 'FIXED',
+            'intervals_seconds': [delay_sec] * retries,
+            'jitter': jitter,
+            'retry_for': codes,
+        }
+    base_sec = max(1, int(retry._base.total_seconds())) if retry._base is not None else 1
+    max_delay_sec = int(retry._max_delay.total_seconds()) if retry._max_delay is not None else None
+    return {
+        'kind': 'EXPONENTIAL',
+        'base_seconds': base_sec,
+        'max_retries': max(1, retry._max_attempts - 1),
+        'jitter': jitter,
+        'max_delay_seconds': max_delay_sec,
+        'retry_for': codes,
+    }
+
+
+def _retry_code_strings(retry: Retry) -> list[str]:
+    out: list[str] = []
+    for item in retry._on:
+        if isinstance(item, BuiltInCode):
+            out.append(item.value)
+        else:
+            code = getattr(item, ERROR_CODE_ATTR, None)
+            if isinstance(code, str):
+                out.append(code)
+            else:
+                out.append(item.__name__)
+    return out
+
+
+def _retry_check_entries(retry: Retry | None) -> list[dict[str, str]] | None:
+    if retry is None or retry._kind == 'NONE':
+        return None
+    entries: list[dict[str, str]] = []
+    for item in retry._on:
+        if isinstance(item, BuiltInCode):
+            entries.append({'kind': 'BUILT_IN', 'code': item.value})
+        else:
+            code = getattr(item, ERROR_CODE_ATTR, None)
+            entries.append({'kind': 'DECLARED', 'code': code if isinstance(code, str) else item.__name__})
+    return entries
+
+
+def _run_limit_binding(rl: RunLimit | KeyedRunLimit | None) -> dict[str, str] | None:
+    from horsies._definitions import RunLimit
+
+    if rl is None:
+        return None
+    if isinstance(rl, RunLimit):
+        return {'limit_name': rl._name, 'scope': 'WHOLE_LIMIT'}
+    return {'limit_name': rl._limit._name, 'scope': rl._scope}
+
+
+def _hook_target_dict(hook: EndHook) -> dict[str, object]:
+    if hook._kind == 'TASK':
+        return {
+            'kind': 'TASK',
+            'task_name': hook._target.name,
+            'deadline_us': None if hook._deadline is None else _td_us(hook._deadline),
+        }
+    return {
+        'kind': 'WORKFLOW_VERSION',
+        'workflow_name': hook._target.name,
+        'version': getattr(hook._target, 'version', 1),
+    }
+
+
+def _wait_target_dict(defn: AnyTask | AnyWorkflow) -> dict[str, str]:
+    from horsies._definitions import AnyWorkflow
+
+    if isinstance(defn, AnyWorkflow):
+        return {'kind': 'WORKFLOW', 'name': defn.name}
+    return {'kind': 'TASK', 'name': defn.name}
+
+
+def _compile_cluster_settings(cluster: Cluster | None) -> dict[str, object]:
+    from horsies._app import Cluster
+
+    c = cluster if cluster is not None else Cluster()
+    cap_dict = None if c._cluster_cap._limit is None else {'limit': c._cluster_cap._limit, 'stripes': None}
+    return {
+        'stored_value_limit': c._stored_value_limit_bytes,
+        'cluster_cap': cap_dict,
+        'worker_snapshot_days': _td_days(c._worker_snapshots),
+        'incident_record_days': _td_days(c._incident_records),
+        'request_record_days': _td_days(c._repeat_records),
+        'batches_at_once': c._batches_at_once,
+        'lock_entries_for_other_apps': c._lock_entries_for_other_apps,
+    }
+
+
+def _collect_queues(definitions: Definitions) -> list[dict[str, object]]:
+    from horsies._definitions import Task
+
+    seen: dict[str, dict[str, object]] = {}
+    for t in definitions._tasks:
+        if isinstance(t, Task):
+            q = t._execution.queue
+            if q.name not in seen:
+                seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
+    for wf in definitions._workflows:
+        wf_impl = cast('Workflow[Any, Any, Any]', wf)
+        q = wf_impl._execution.queue
+        if q.name not in seen:
+            seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
+    return list(seen.values())
+
+
+def _collect_queue_declarations(definitions: Definitions) -> list[dict[str, object]]:
+    return [
+        {
+            'name': q['name'],
+            'priority': q['priority'],
+            'permit_limit': q['cap'],
+            'stripe_count': None,
+        }
+        for q in _collect_queues(definitions)
+    ]
+
+
+def compile_app_definitions(
+    definitions: Definitions,
+    *,
+    cluster: Cluster | None = None,
+) -> tuple[dict[str, object], list[dict[str, object]]]:
+    """Compile `Definitions` into `(app_definitions_dict, task_checks_list)` for core."""
+    from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task
+
+    ret_seen: set[tuple[str, str, int | None]] = set()
+    retention_classes: list[dict[str, object]] = []
+    error_codes_seen: set[str] = set()
+    run_limits_seen: dict[str, dict[str, object]] = {}
+    tasks_list: list[dict[str, object]] = []
+    task_checks: list[dict[str, object]] = []
+    workflows_by_name: dict[str, dict[str, object]] = {}
+    workflow_versions: list[dict[str, object]] = []
+    code_schedules: list[dict[str, object]] = []
+
+    def _add_ret(family: str, ret: Retention) -> None:
+        key = (family, 'FOREVER' if ret._days is None else 'PERIOD', ret._days)
+        if key not in ret_seen:
+            ret_seen.add(key)
+            entry = _retention_dict(ret)
+            entry['family'] = family
+            retention_classes.append(entry)
+
+    def _add_run_limit(rl: RunLimit | KeyedRunLimit | None) -> None:
+        if rl is None:
+            return
+        if isinstance(rl, RunLimit):
+            base, scope, key_field = rl, 'WHOLE_LIMIT', None
+        else:
+            base, scope, key_field = rl._limit, rl._scope, rl._field
+        if base._name not in run_limits_seen:
+            run_limits_seen[base._name] = {
+                'name': base._name,
+                'initial_max_open': base._initial_max_open,
+                'place_reuse_after_us': None if base._place_reuse_delay is None else _td_us(base._place_reuse_delay),
+                'when_full': base._when_full.value,
+                'key_field': key_field,
+                'scope': scope,
+            }
+
+    for t in definitions._tasks:
+        if isinstance(t, Task):
+            _add_ret('TASK', t._retention)
+            _add_run_limit(t._run_limit)
+            decl_codes = sorted(t._error_map.keys())
+            error_codes_seen.update(decl_codes)
+            tasks_list.append(
+                {
+                    'kind': 'QUEUED',
+                    'name': t.name,
+                    'queue_name': t._execution.queue.name,
+                    'execution_mode': t._execution.kind.value,
+                    'run_limit': _run_limit_binding(t._run_limit),
+                    'timeout_ms': _td_ms(t._timeout),
+                    'cancel_grace_ms': None if t._execution._cancel_grace is None else _td_ms(t._execution._cancel_grace),
+                    'retry': _retry_dict(t._retry),
+                    'declared_error_codes': decl_codes,
+                    'published_value_names': [p.name for p in t._published],
+                }
+            )
+            task_checks.append(
+                {
+                    'task_name': t.name,
+                    'timeout_us': _td_us(t._timeout),
+                    'declared_error_codes': decl_codes,
+                    'retry_codes': _retry_check_entries(t._retry),
+                }
+            )
+        elif isinstance(t, DatabaseStepTask):
+            decl_codes = sorted(t._error_map.keys())
+            error_codes_seen.update(decl_codes)
+            tasks_list.append(
+                {
+                    'kind': 'DATABASE_STEP',
+                    'name': t.name,
+                    'timeout_ms': _td_ms(t._timeout),
+                    'retry': _retry_dict(t._retry),
+                    'declared_error_codes': decl_codes,
+                    'published_value_names': [],
+                }
+            )
+            task_checks.append(
+                {
+                    'task_name': t.name,
+                    'timeout_us': _td_us(t._timeout),
+                    'declared_error_codes': decl_codes,
+                    'retry_codes': _retry_check_entries(t._retry),
+                }
+            )
+
+    for wf in definitions._workflows:
+        wf_impl = cast('Workflow[Any, Any, Any]', wf)
+        _add_ret('WORKFLOW', wf_impl._retention)
+        _add_run_limit(wf_impl._run_limit)
+        error_codes_seen.update(wf_impl._error_map.keys())
+        form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
+        sig_entries: list[dict[str, object]] = []
+        sig_names: list[str] = []
+        for s in wf_impl._signals:
+            s_name = getattr(s, SIGNAL_NAME_ATTR, s.__name__)
+            s_limit = getattr(s, SIGNAL_BUFFER_LIMIT_ATTR, 1)
+            sig_entries.append({'name': str(s_name), 'buffer_limit': int(s_limit)})
+            sig_names.append(str(s_name))
+        if wf.name not in workflows_by_name:
+            workflows_by_name[wf.name] = {
+                'name': wf.name,
+                'form': form,
+                'signals': sig_entries,
+                'published_value_names': [p.name for p in wf_impl._published],
+            }
+        else:
+            existing = workflows_by_name[wf.name]
+            existing_sigs = cast('list[dict[str, object]]', existing['signals'])
+            existing_names = {str(s['name']) for s in existing_sigs}
+            for se in sig_entries:
+                if str(se['name']) not in existing_names:
+                    existing_sigs.append(se)
+            existing_pubs = cast('list[str]', existing['published_value_names'])
+            for p in wf_impl._published:
+                if p.name not in existing_pubs:
+                    existing_pubs.append(p.name)
+
+        ver_entry: dict[str, object] = {
+            'workflow_name': wf.name,
+            'version': wf.version,
+            'wake_up_queue': wf_impl._execution.queue.name,
+            'wake_up_priority': wf_impl._execution.queue._priority,
+            'execution_mode': wf_impl._execution.kind.value,
+            'run_limit': _run_limit_binding(wf_impl._run_limit),
+            'run_deadline_us': None if wf_impl._deadline is None else _td_us(wf_impl._deadline),
+            'form': form,
+            'run_hooks': [_hook_target_dict(h) for h in wf_impl._end_hooks],
+            'step_definitions': [_wait_target_dict(w) for w in wf_impl._waits_on],
+            'signals': sig_names,
+        }
+        if isinstance(wf, DurableFunction):
+            ver_entry['max_steps_per_segment'] = wf._max_steps_per_segment
+            ver_entry['observed_definitions'] = [_wait_target_dict(w) for w in wf_impl._waits_on]
+            ver_entry['sent_definitions'] = []
+        workflow_versions.append(ver_entry)
+
+    for sched in definitions._schedules:
+        code_schedules.append(_compile_code_schedule(sched, _add_ret))
+
+    app_defs: dict[str, object] = {
+        'retention_classes': retention_classes,
+        'error_codes': sorted(error_codes_seen),
+        'run_limits': list(run_limits_seen.values()),
+        'tasks': tasks_list,
+        'workflows': list(workflows_by_name.values()),
+        'workflow_versions': workflow_versions,
+        'code_schedules': code_schedules,
+        'cluster_settings': _compile_cluster_settings(cluster),
+    }
+    return app_defs, task_checks
+
+
+def _compile_code_schedule(
+    sched: Schedule,
+    add_ret: Callable[[str, Retention], None],
+) -> dict[str, object]:
+    from horsies._definitions import Task
+
+    ret = sched._retention if sched._retention is not None else sched._target._retention
+    if isinstance(sched._target, Task):
+        add_ret('TASK', ret)
+        target_dict: dict[str, object] = {
+            'kind': 'TASK',
+            'task_name': sched._target.name,
+            'priority': sched._priority,
+            'deadline_after_us': None if sched._deadline_after is None else _td_us(sched._deadline_after),
+            'retention': _retention_dict(ret),
+        }
+    else:
+        add_ret('WORKFLOW', ret)
+        target_dict = {
+            'kind': 'WORKFLOW',
+            'workflow_name': sched._target.name,
+            'version': sched._target.version,
+            'retention': _retention_dict(ret),
+        }
+    try:
+        input_bytes = encode_value(sched._input)
+    except Exception:
+        input_bytes = b'null'
+    return {
+        'name': sched._name,
+        'target': target_dict,
+        'pattern_json': sched._pattern._text_for_core,
+        'time_zone': sched._timezone.key,
+        'catch_up': sched._catch_up,
+        'input': input_bytes,
+    }
+
+
+def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None) -> tuple[Callable[..., Any], bool]:
+    """Wrap a Python task body (or TestRuntime stand-in) for `bridge/src/app_code.rs`."""
+    from horsies._context import AsyncAttempt, Attempt
+
+    fn = stand_in if stand_in is not None else task._body
+    is_async = inspect.iscoroutinefunction(fn)
+    in_tp = task._input_type
+
+    if is_async:
+
+        async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> dict[str, object]:
+            try:
+                decoded_in = decode_bytes(raw_input, in_tp)
+                res = await fn(AsyncAttempt(core_attempt), decoded_in)
+                return _encode_task_result(res)
+            except Exception as exc:
+                return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+
+        return _async_runner, False
+
+    def _sync_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> dict[str, object]:
+        try:
+            decoded_in = decode_bytes(raw_input, in_tp)
+            res = fn(Attempt(core_attempt), decoded_in)
+            return _encode_task_result(res)
+        except Exception as exc:
+            return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+
+    return _sync_runner, True
+
+
+def wrap_database_step_body(
+    task: DatabaseStepTask[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None
+) -> tuple[Callable[..., Any], bool]:
+    """Wrap a Python `DatabaseStepTask` body (or TestRuntime stand-in) for `bridge/src/app_code.rs`."""
+    from horsies._app import AsyncCallerTransaction
+    from horsies._blocking import CallerTransaction
+
+    fn = stand_in if stand_in is not None else task._body
+    is_async = inspect.iscoroutinefunction(fn)
+    in_tp = task._input_type
+
+    if is_async:
+
+        async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
+            try:
+                decoded_in = decode_bytes(raw_input, in_tp)
+                tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx))
+                res = await fn(tx, decoded_in)
+                return _encode_task_result(res)
+            except Exception as exc:
+                return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+
+        return _async_runner, False
+
+    def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
+        try:
+            decoded_in = decode_bytes(raw_input, in_tp)
+            tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx))
+            res = fn(tx, decoded_in)
+            return _encode_task_result(res)
+        except Exception as exc:
+            return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+
+    return _sync_runner, True
+
+
+def _encode_task_result(res: object) -> dict[str, object]:
+    if isinstance(res, Ok):
+        return {'kind': 'OK', 'output': encode_value(cast('Ok[object]', res).value)}
+    if isinstance(res, Err):
+        code, msg, data_bytes = extract_declared_error_payload(cast('Err[object]', res).error)
+        return {'kind': 'DECLARED_ERROR', 'error_code': code, 'error_message': msg, 'error_data': data_bytes}
+    return {'kind': 'UNHANDLED', 'message': f'RETURN_NOT_A_TASK_RESULT: got {type(res).__name__}'}
+
+
+def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], str]:
+    from horsies._context import GraphBuilder
+
+    def _run_builder(_name: str, _version: int, raw_input: bytes) -> str:
+        decoded_in = decode_bytes(raw_input, wf._input_type)
+        state = GraphBuildState()
+        end_obj = wf._builder(GraphBuilder(state), decoded_in)
+        return state.to_blueprint_json(end_obj)
+
+    return _run_builder
+
+
+def _make_value_checker(tp: object) -> Callable[[bytes], str | None]:
+    def _check(raw: bytes) -> str | None:
+        try:
+            decode_bytes(raw, tp)
+            return None
+        except Exception as exc:
+            return str(exc)
+
+    return _check
+
+
+def compile_app_code(
+    definitions: Definitions,
+    *,
+    worker: Worker | None = None,
+    value_codec: ValueCodec | None = None,
+    event_loop: object | None = None,
+) -> dict[str, object]:
+    """Compile Python task/db-step/workflow bodies, value checks, hooks, and codec for `parse_app_code`."""
+    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+
+    tasks_map: dict[str, dict[str, object]] = {}
+    db_steps_map: dict[str, dict[str, object]] = {}
+    durable_list: list[dict[str, object]] = []
+    graph_list: list[dict[str, object]] = []
+    value_types: list[dict[str, object]] = []
+
+    for t in definitions._tasks:
+        if isinstance(t, Task):
+            t_impl = cast('Task[Any, Any, Any]', t)
+            runner, is_blocking = wrap_task_body(t_impl)
+            tasks_map[t_impl.name] = {'is_blocking': is_blocking, 'body': runner}
+            value_types.append({'kind': 'TASK_INPUT', 'name': t_impl.name, 'check': _make_value_checker(t_impl._input_type)})
+            value_types.append({'kind': 'TASK_OUTCOME', 'name': t_impl.name, 'check': _make_value_checker(t_impl._ok_type)})
+        elif isinstance(t, DatabaseStepTask):
+            db_impl = cast('DatabaseStepTask[Any, Any, Any]', t)
+            runner, is_blocking = wrap_database_step_body(db_impl)
+            db_steps_map[db_impl.name] = {'is_blocking': is_blocking, 'body': runner}
+            value_types.append({'kind': 'TASK_INPUT', 'name': db_impl.name, 'check': _make_value_checker(db_impl._input_type)})
+            value_types.append({'kind': 'TASK_OUTCOME', 'name': db_impl.name, 'check': _make_value_checker(db_impl._ok_type)})
+
+    for wf in definitions._workflows:
+        wf_impl = cast('Workflow[Any, Any, Any]', wf)
+        value_types.append(
+            {'kind': 'WORKFLOW_INPUT', 'name': wf.name, 'version': wf.version, 'check': _make_value_checker(wf_impl._input_type)}
+        )
+        value_types.append(
+            {'kind': 'WORKFLOW_OUTCOME', 'name': wf.name, 'version': wf.version, 'check': _make_value_checker(wf_impl._ok_type)}
+        )
+        if isinstance(wf, DurableFunction):
+            df_impl = cast('DurableFunction[Any, Any, Any]', wf)
+            durable_list.append(
+                {
+                    'workflow_name': wf.name,
+                    'version': wf.version,
+                    'max_steps_per_segment': df_impl._max_steps_per_segment,
+                    'is_blocking': not df_impl._is_async,
+                    'body': wrap_async_durable_body(df_impl) if df_impl._is_async else wrap_blocking_durable_body(df_impl),
+                }
+            )
+        elif isinstance(wf, Graph):
+            gr_impl = cast('Graph[Any, Any]', wf)
+            graph_list.append(
+                {
+                    'workflow_name': wf.name,
+                    'version': wf.version,
+                    'builder': _wrap_graph_builder(gr_impl),
+                }
+            )
+
+    child_start: list[dict[str, object]] = []
+    if worker is not None and worker._child_process_start is not None:
+        hook_fn = worker._child_process_start._function
+        if inspect.iscoroutinefunction(hook_fn):
+
+            async def _async_hook(_kind: str) -> None:
+                await hook_fn()
+
+            child_start.append({'name': 'child_process_start', 'is_blocking': False, 'hook': _async_hook})
+        else:
+
+            def _sync_hook(_kind: str) -> None:
+                res = hook_fn()
+                if inspect.isawaitable(res):
+                    import asyncio
+
+                    async def _await_res() -> None:
+                        await res
+
+                    asyncio.run(_await_res())
+
+            child_start.append({'name': 'child_process_start', 'is_blocking': True, 'hook': _sync_hook})
+
+    return {
+        'event_loop': event_loop,
+        'tasks': tasks_map,
+        'database_steps': db_steps_map,
+        'workflows': {'durable': durable_list, 'graphs': graph_list},
+        'value_types': value_types,
+        'child_start': child_start,
+        'value_codec': None if value_codec is None else ValueCodecBridgeAdapter(value_codec),
+    }
+
+
+def compile_database_config(db: Database) -> dict[str, object]:
+    return {
+        'url': db._url,
+        'pooler_session_url': db._pooler_session_url,
+        'pool_size': db._pool_size,
+        'acquire_timeout_us': _td_us(db._acquire_timeout),
+        'recycle_after_us': _td_us(db._recycle_after),
+        'tcp_user_timeout_us': _td_us(db._tcp_user_timeout),
+    }
+
+
+def _default_child_launch() -> dict[str, object]:
+    app_locator = os.environ.get('HORSIES_APP_LOCATOR', '')
+    child_args = ['-m', 'horsies.core.worker.child_main']
+    if app_locator:
+        child_args.extend(['--app', app_locator])
+    return {
+        'command': {'program': sys.executable, 'args': child_args},
+        'preload': None,
+        'log_level': 'INFO',
+    }
+
+
+def compile_client_config(
+    definitions: Definitions,
+    *,
+    database: Database,
+    worker: Worker | None,
+    scheduler: Scheduler | None,
+    app_databases: tuple[AppDatabase, ...],
+    telemetry: Telemetry,
+    refuse_sends_and_starts: bool,
+) -> dict[str, object]:
+    app_dbs: dict[str, dict[str, object]] = {}
+    for adb in app_databases:
+        rw = adb._relay_wake
+        if rw._kind == 'LISTEN_ON_DATABASE_URL':
+            rw_dict: dict[str, object] = {'kind': 'LISTEN_ON_DATABASE_URL'}
+        elif rw._kind == 'LISTEN_ON_SESSION_URL':
+            rw_dict = {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': rw._session_url}
+        else:
+            rw_dict = {'kind': 'POLL', 'every_ms': _td_ms(rw._every) if rw._every is not None else 100}
+        app_dbs[adb._name] = {
+            'kind': 'SEPARATE',
+            'url': adb._url,
+            'schema': adb._schema,
+            'relay_wake': rw_dict,
+        }
+
+    worker_dict: dict[str, object] | None = None
+    if worker is not None:
+        worker_dict = {
+            'name': worker._name,
+            'queues': _collect_queues(definitions),
+            'launch': _default_child_launch(),
+            'isolated': None
+            if worker._isolated is None
+            else {
+                'count': worker._isolated._count,
+                'recycle_after_count': worker._isolated._recycle_after_count,
+                'recycle_above_memory_bytes': worker._isolated._recycle_above_memory_bytes,
+            },
+            'shared_async': None
+            if worker._shared_async is None
+            else {
+                'count': worker._shared_async._count,
+                'seats_per_process': worker._shared_async._seats_per_process,
+                'max_drain_time_us': _td_us(worker._shared_async._max_drain_time),
+                'database_step_connections': worker._shared_async._database_step_connections,
+                'recycle_after_count': worker._shared_async._recycle_after_count,
+                'recycle_above_memory_bytes': worker._shared_async._recycle_above_memory_bytes,
+            },
+            'shared_thread': None
+            if worker._shared_thread is None
+            else {
+                'count': worker._shared_thread._count,
+                'seats_per_process': worker._shared_thread._seats_per_process,
+                'max_drain_time_us': _td_us(worker._shared_thread._max_drain_time),
+                'database_step_connections': worker._shared_thread._database_step_connections,
+                'recycle_after_count': worker._shared_thread._recycle_after_count,
+                'recycle_above_memory_bytes': worker._shared_thread._recycle_above_memory_bytes,
+            },
+            'workflows': None
+            if worker._workflows is None
+            else {
+                'wake_up_crash_limit': worker._workflows._wake_up_crash_limit,
+                'wake_up_time_limit_us': _td_us(worker._workflows._wake_up_time_limit),
+                'wake_up_time_slice_us': _td_us(worker._workflows._wake_up_time_slice),
+                'linger_us': _td_us(worker._workflows._linger),
+            },
+            'prefetch_buffer': 0 if worker._prefetch_buffer is None else worker._prefetch_buffer,
+            'child_process_start_timeout_us': None
+            if worker._child_process_start is None
+            else _td_us(worker._child_process_start._max_duration),
+            'claim_lease_us': _td_us(worker._claim_lease),
+            'beat_interval_us': _td_us(worker._beat_interval),
+            'self_stop_after_us': _td_us(worker._self_stop_after),
+            'liveness_margin_us': _td_us(worker._liveness_margin),
+            'shutdown_wait_limit_us': _td_us(worker._shutdown_wait_limit),
+            'parent_cpu': worker._parent_cpu.value,
+        }
+
+    sched_dict = None if scheduler is None else {'check_interval_us': _td_us(scheduler._check_interval)}
+    tel_dict: dict[str, object] = {
+        'logs': telemetry._logs.value,
+        'metrics_port': telemetry._metrics_port,
+        'otlp_trace': telemetry._otlp_trace_endpoint,
+    }
+    return {
+        'database': compile_database_config(database),
+        'app_databases': app_dbs,
+        'worker': worker_dict,
+        'scheduler': sched_dict,
+        'telemetry': tel_dict,
+        'sends_and_starts_allowed': not refuse_sends_and_starts,
+    }
+
+
+def compile_check_inputs(definitions: Definitions) -> dict[str, object]:
+    app_defs, task_checks = compile_app_definitions(definitions)
+    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    code = compile_app_code(definitions)
+    return {
+        'code': code,
+        'definitions': app_defs,
+        'host_problems': host_problems,
+        'blueprints': blueprints,
+        'task_checks': task_checks,
+        'body_scans': body_scans,
+    }
+
+
+def compile_client_inputs(
+    definitions: Definitions,
+    *,
+    database: Database,
+    worker: Worker | None,
+    scheduler: Scheduler | None,
+    app_databases: tuple[AppDatabase, ...],
+    telemetry: Telemetry,
+    value_codec: ValueCodec | None,
+    refuse_sends_and_starts: bool,
+) -> dict[str, object]:
+    cluster = worker._cluster if worker is not None else None
+    app_defs, task_checks = compile_app_definitions(definitions, cluster=cluster)
+    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
+    config = compile_client_config(
+        definitions,
+        database=database,
+        worker=worker,
+        scheduler=scheduler,
+        app_databases=app_databases,
+        telemetry=telemetry,
+        refuse_sends_and_starts=refuse_sends_and_starts,
+    )
+    return {
+        'config': config,
+        'code': code,
+        'definitions': app_defs,
+        'host_problems': host_problems,
+        'blueprints': blueprints,
+        'task_checks': task_checks,
+        'body_scans': body_scans,
+    }
+
+
+def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
+    app_defs, task_checks = compile_app_definitions(definitions)
+    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    code = compile_app_code(definitions)
+    return {
+        'code': code,
+        'definitions': app_defs,
+        'queues': _collect_queue_declarations(definitions),
+        'host_problems': host_problems,
+        'blueprints': blueprints,
+        'task_checks': task_checks,
+        'body_scans': body_scans,
+    }
+
+
+def decode_invalid_config(raw_problems: object) -> InvalidConfig:
+    from horsies._app import ConfigProblem, InvalidConfig
+
+    items = cast('list[dict[str, str]]', raw_problems)
+    parsed: list[ConfigProblem] = [
+        ConfigProblem(
+            code=CheckProblemCode(p['code']),
+            severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
+            subject=p['subject'],
+            detail=p['detail'],
+        )
+        for p in items
+    ]
+    if not parsed:
+        parsed.append(
+            ConfigProblem(
+                code=CheckProblemCode.VALUE_OUT_OF_BOUND,
+                severity='PROBLEM',
+                subject='config',
+                detail='configuration check failed',
+            )
+        )
+    return InvalidConfig(problems=(parsed[0], *parsed[1:]))

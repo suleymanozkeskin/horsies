@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use horsies_core::client::{
     check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
 };
-use horsies_core::definitions::{fire_times_between, FireTimesError, SchedulePattern};
+use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, FireTimesError};
 use horsies_core::host::parse_graph_blueprint_data as core_parse_graph_blueprint_data;
 use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
@@ -186,7 +186,7 @@ pub fn schedule_fire_times(
     end_micros: i64,
     limit: usize,
 ) -> PyResult<Vec<i64>> {
-    let pattern: SchedulePattern = serde_json::from_str(pattern_json).map_err(|err| {
+    let pattern = parse_schedule_pattern(pattern_json).map_err(|err| {
         PyValueError::new_err(format!("TEXT_FORM_MALFORMED|invalid pattern: {err}"))
     })?;
     let start = timestamp_from_micros("start", start_micros)?;

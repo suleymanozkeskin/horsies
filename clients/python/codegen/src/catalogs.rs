@@ -328,12 +328,11 @@ fn render_enum(spec: &EnumSpec) -> String {
 }
 
 fn render_process_loss_codes() -> String {
-    let mut text =
-        String::from("\n\nPROCESS_LOSS_CODES: Final[frozenset[BuiltInCode]] = frozenset(\n    {\n");
+    let mut text = String::from("\n\nPROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (\n");
     for code in PROCESS_LOSS_CODES {
-        text.push_str(&format!("        BuiltInCode.{},\n", code.as_str()));
+        text.push_str(&format!("    BuiltInCode.{},\n", code.as_str()));
     }
-    text.push_str("    }\n)\n");
+    text.push_str(")\n");
     text
 }
 
@@ -365,7 +364,7 @@ mod tests {
             "class WakeUpEndCode(Enum):",
             "class StateChangeCause(Enum):",
             "class CrashPoint(Enum):",
-            "PROCESS_LOSS_CODES: Final[frozenset[BuiltInCode]]",
+            "PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]]",
         ] {
             assert!(rendered.contains(name), "missing {name}");
         }

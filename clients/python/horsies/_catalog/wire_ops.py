@@ -11519,15 +11519,17 @@ def _enc_SendTaskReqItemRetentionForever(val: SendTaskReqItemRetentionForever, e
 
 
 def _enc_SendTaskReqItemRetention(val: SendTaskReqItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskReqItemRetentionDays):
-        obj = _enc_SendTaskReqItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, SendTaskReqItemRetentionForever):
-        obj = _enc_SendTaskReqItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskReqItemRetention: {type(val).__name__}')
+    match val:
+        case SendTaskReqItemRetentionDays():
+            obj = _enc_SendTaskReqItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case SendTaskReqItemRetentionForever():
+            obj = _enc_SendTaskReqItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskReqItemRetention: {type(val).__name__}')
 
 
 def _enc_SendTaskReqItemDueNow(val: SendTaskReqItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -11548,19 +11550,21 @@ def _enc_SendTaskReqItemDueAfter(val: SendTaskReqItemDueAfter, enc: WireEncoder)
 
 
 def _enc_SendTaskReqItemDue(val: SendTaskReqItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskReqItemDueNow):
-        obj = _enc_SendTaskReqItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, SendTaskReqItemDueAt):
-        obj = _enc_SendTaskReqItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SendTaskReqItemDueAfter):
-        obj = _enc_SendTaskReqItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskReqItemDue: {type(val).__name__}')
+    match val:
+        case SendTaskReqItemDueNow():
+            obj = _enc_SendTaskReqItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case SendTaskReqItemDueAt():
+            obj = _enc_SendTaskReqItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SendTaskReqItemDueAfter():
+            obj = _enc_SendTaskReqItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskReqItemDue: {type(val).__name__}')
 
 
 def _enc_SendTaskReqItemDeadlineAt(val: SendTaskReqItemDeadlineAt, enc: WireEncoder) -> dict[str, object]:
@@ -11578,15 +11582,17 @@ def _enc_SendTaskReqItemDeadlineAfterDue(val: SendTaskReqItemDeadlineAfterDue, e
 
 
 def _enc_SendTaskReqItemDeadline(val: SendTaskReqItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskReqItemDeadlineAt):
-        obj = _enc_SendTaskReqItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SendTaskReqItemDeadlineAfterDue):
-        obj = _enc_SendTaskReqItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskReqItemDeadline: {type(val).__name__}')
+    match val:
+        case SendTaskReqItemDeadlineAt():
+            obj = _enc_SendTaskReqItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SendTaskReqItemDeadlineAfterDue():
+            obj = _enc_SendTaskReqItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskReqItemDeadline: {type(val).__name__}')
 
 
 def _enc_SendTaskReqItemKeyKeepWindow(val: SendTaskReqItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -11601,15 +11607,17 @@ def _enc_SendTaskReqItemKeyKeepForever(val: SendTaskReqItemKeyKeepForever, enc: 
 
 
 def _enc_SendTaskReqItemKeyKeep(val: SendTaskReqItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskReqItemKeyKeepWindow):
-        obj = _enc_SendTaskReqItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, SendTaskReqItemKeyKeepForever):
-        obj = _enc_SendTaskReqItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskReqItemKeyKeep: {type(val).__name__}')
+    match val:
+        case SendTaskReqItemKeyKeepWindow():
+            obj = _enc_SendTaskReqItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case SendTaskReqItemKeyKeepForever():
+            obj = _enc_SendTaskReqItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskReqItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_SendTaskReqItemKey(val: SendTaskReqItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -11640,19 +11648,21 @@ def _enc_SendTaskReqItemRunLimitCreatingRun(val: SendTaskReqItemRunLimitCreating
 
 
 def _enc_SendTaskReqItemRunLimit(val: SendTaskReqItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskReqItemRunLimitWhole):
-        obj = _enc_SendTaskReqItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, SendTaskReqItemRunLimitInputField):
-        obj = _enc_SendTaskReqItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, SendTaskReqItemRunLimitCreatingRun):
-        obj = _enc_SendTaskReqItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskReqItemRunLimit: {type(val).__name__}')
+    match val:
+        case SendTaskReqItemRunLimitWhole():
+            obj = _enc_SendTaskReqItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case SendTaskReqItemRunLimitInputField():
+            obj = _enc_SendTaskReqItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case SendTaskReqItemRunLimitCreatingRun():
+            obj = _enc_SendTaskReqItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskReqItemRunLimit: {type(val).__name__}')
 
 
 def _enc_SendTaskReqItem(val: SendTaskReqItem, enc: WireEncoder) -> dict[str, object]:
@@ -11845,15 +11855,17 @@ def _enc_SendTaskBatchReqItemsItemRetentionForever(val: SendTaskBatchReqItemsIte
 
 
 def _enc_SendTaskBatchReqItemsItemRetention(val: SendTaskBatchReqItemsItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchReqItemsItemRetentionDays):
-        obj = _enc_SendTaskBatchReqItemsItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, SendTaskBatchReqItemsItemRetentionForever):
-        obj = _enc_SendTaskBatchReqItemsItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemRetention: {type(val).__name__}')
+    match val:
+        case SendTaskBatchReqItemsItemRetentionDays():
+            obj = _enc_SendTaskBatchReqItemsItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case SendTaskBatchReqItemsItemRetentionForever():
+            obj = _enc_SendTaskBatchReqItemsItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemRetention: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchReqItemsItemDueNow(val: SendTaskBatchReqItemsItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -11874,19 +11886,21 @@ def _enc_SendTaskBatchReqItemsItemDueAfter(val: SendTaskBatchReqItemsItemDueAfte
 
 
 def _enc_SendTaskBatchReqItemsItemDue(val: SendTaskBatchReqItemsItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchReqItemsItemDueNow):
-        obj = _enc_SendTaskBatchReqItemsItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, SendTaskBatchReqItemsItemDueAt):
-        obj = _enc_SendTaskBatchReqItemsItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SendTaskBatchReqItemsItemDueAfter):
-        obj = _enc_SendTaskBatchReqItemsItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemDue: {type(val).__name__}')
+    match val:
+        case SendTaskBatchReqItemsItemDueNow():
+            obj = _enc_SendTaskBatchReqItemsItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case SendTaskBatchReqItemsItemDueAt():
+            obj = _enc_SendTaskBatchReqItemsItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SendTaskBatchReqItemsItemDueAfter():
+            obj = _enc_SendTaskBatchReqItemsItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemDue: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchReqItemsItemDeadlineAt(val: SendTaskBatchReqItemsItemDeadlineAt, enc: WireEncoder) -> dict[str, object]:
@@ -11904,15 +11918,17 @@ def _enc_SendTaskBatchReqItemsItemDeadlineAfterDue(val: SendTaskBatchReqItemsIte
 
 
 def _enc_SendTaskBatchReqItemsItemDeadline(val: SendTaskBatchReqItemsItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchReqItemsItemDeadlineAt):
-        obj = _enc_SendTaskBatchReqItemsItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SendTaskBatchReqItemsItemDeadlineAfterDue):
-        obj = _enc_SendTaskBatchReqItemsItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemDeadline: {type(val).__name__}')
+    match val:
+        case SendTaskBatchReqItemsItemDeadlineAt():
+            obj = _enc_SendTaskBatchReqItemsItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SendTaskBatchReqItemsItemDeadlineAfterDue():
+            obj = _enc_SendTaskBatchReqItemsItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemDeadline: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchReqItemsItemKeyKeepWindow(val: SendTaskBatchReqItemsItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -11927,15 +11943,17 @@ def _enc_SendTaskBatchReqItemsItemKeyKeepForever(val: SendTaskBatchReqItemsItemK
 
 
 def _enc_SendTaskBatchReqItemsItemKeyKeep(val: SendTaskBatchReqItemsItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchReqItemsItemKeyKeepWindow):
-        obj = _enc_SendTaskBatchReqItemsItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, SendTaskBatchReqItemsItemKeyKeepForever):
-        obj = _enc_SendTaskBatchReqItemsItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemKeyKeep: {type(val).__name__}')
+    match val:
+        case SendTaskBatchReqItemsItemKeyKeepWindow():
+            obj = _enc_SendTaskBatchReqItemsItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case SendTaskBatchReqItemsItemKeyKeepForever():
+            obj = _enc_SendTaskBatchReqItemsItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchReqItemsItemKey(val: SendTaskBatchReqItemsItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -11966,19 +11984,21 @@ def _enc_SendTaskBatchReqItemsItemRunLimitCreatingRun(val: SendTaskBatchReqItems
 
 
 def _enc_SendTaskBatchReqItemsItemRunLimit(val: SendTaskBatchReqItemsItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchReqItemsItemRunLimitWhole):
-        obj = _enc_SendTaskBatchReqItemsItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, SendTaskBatchReqItemsItemRunLimitInputField):
-        obj = _enc_SendTaskBatchReqItemsItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, SendTaskBatchReqItemsItemRunLimitCreatingRun):
-        obj = _enc_SendTaskBatchReqItemsItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemRunLimit: {type(val).__name__}')
+    match val:
+        case SendTaskBatchReqItemsItemRunLimitWhole():
+            obj = _enc_SendTaskBatchReqItemsItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case SendTaskBatchReqItemsItemRunLimitInputField():
+            obj = _enc_SendTaskBatchReqItemsItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case SendTaskBatchReqItemsItemRunLimitCreatingRun():
+            obj = _enc_SendTaskBatchReqItemsItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchReqItemsItemRunLimit: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchReqItemsItem(val: SendTaskBatchReqItemsItem, enc: WireEncoder) -> dict[str, object]:
@@ -12158,15 +12178,17 @@ def _enc_RerunTaskRunReqKeyKeepForever(val: RerunTaskRunReqKeyKeepForever, enc: 
 
 
 def _enc_RerunTaskRunReqKeyKeep(val: RerunTaskRunReqKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, RerunTaskRunReqKeyKeepWindow):
-        obj = _enc_RerunTaskRunReqKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, RerunTaskRunReqKeyKeepForever):
-        obj = _enc_RerunTaskRunReqKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for RerunTaskRunReqKeyKeep: {type(val).__name__}')
+    match val:
+        case RerunTaskRunReqKeyKeepWindow():
+            obj = _enc_RerunTaskRunReqKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case RerunTaskRunReqKeyKeepForever():
+            obj = _enc_RerunTaskRunReqKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for RerunTaskRunReqKeyKeep: {type(val).__name__}')
 
 
 def _enc_RerunTaskRunReqKey(val: RerunTaskRunReqKey, enc: WireEncoder) -> dict[str, object]:
@@ -12409,15 +12431,17 @@ def _enc_StartWorkflowReqItemRetentionForever(val: StartWorkflowReqItemRetention
 
 
 def _enc_StartWorkflowReqItemRetention(val: StartWorkflowReqItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowReqItemRetentionDays):
-        obj = _enc_StartWorkflowReqItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, StartWorkflowReqItemRetentionForever):
-        obj = _enc_StartWorkflowReqItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowReqItemRetention: {type(val).__name__}')
+    match val:
+        case StartWorkflowReqItemRetentionDays():
+            obj = _enc_StartWorkflowReqItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case StartWorkflowReqItemRetentionForever():
+            obj = _enc_StartWorkflowReqItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowReqItemRetention: {type(val).__name__}')
 
 
 def _enc_StartWorkflowReqItemDueNow(val: StartWorkflowReqItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -12438,19 +12462,21 @@ def _enc_StartWorkflowReqItemDueAfter(val: StartWorkflowReqItemDueAfter, enc: Wi
 
 
 def _enc_StartWorkflowReqItemDue(val: StartWorkflowReqItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowReqItemDueNow):
-        obj = _enc_StartWorkflowReqItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, StartWorkflowReqItemDueAt):
-        obj = _enc_StartWorkflowReqItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, StartWorkflowReqItemDueAfter):
-        obj = _enc_StartWorkflowReqItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowReqItemDue: {type(val).__name__}')
+    match val:
+        case StartWorkflowReqItemDueNow():
+            obj = _enc_StartWorkflowReqItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case StartWorkflowReqItemDueAt():
+            obj = _enc_StartWorkflowReqItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case StartWorkflowReqItemDueAfter():
+            obj = _enc_StartWorkflowReqItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowReqItemDue: {type(val).__name__}')
 
 
 def _enc_StartWorkflowReqItemDeadlineOfVersion(val: StartWorkflowReqItemDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -12471,19 +12497,21 @@ def _enc_StartWorkflowReqItemDeadlineAfterDue(val: StartWorkflowReqItemDeadlineA
 
 
 def _enc_StartWorkflowReqItemDeadline(val: StartWorkflowReqItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowReqItemDeadlineOfVersion):
-        obj = _enc_StartWorkflowReqItemDeadlineOfVersion(val, enc)
-        obj['kind'] = 'of_version'
-        return obj
-    elif isinstance(val, StartWorkflowReqItemDeadlineAt):
-        obj = _enc_StartWorkflowReqItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, StartWorkflowReqItemDeadlineAfterDue):
-        obj = _enc_StartWorkflowReqItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowReqItemDeadline: {type(val).__name__}')
+    match val:
+        case StartWorkflowReqItemDeadlineOfVersion():
+            obj = _enc_StartWorkflowReqItemDeadlineOfVersion(val, enc)
+            obj['kind'] = 'of_version'
+            return obj
+        case StartWorkflowReqItemDeadlineAt():
+            obj = _enc_StartWorkflowReqItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case StartWorkflowReqItemDeadlineAfterDue():
+            obj = _enc_StartWorkflowReqItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowReqItemDeadline: {type(val).__name__}')
 
 
 def _enc_StartWorkflowReqItemKeyKeepWindow(val: StartWorkflowReqItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -12498,15 +12526,17 @@ def _enc_StartWorkflowReqItemKeyKeepForever(val: StartWorkflowReqItemKeyKeepFore
 
 
 def _enc_StartWorkflowReqItemKeyKeep(val: StartWorkflowReqItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowReqItemKeyKeepWindow):
-        obj = _enc_StartWorkflowReqItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, StartWorkflowReqItemKeyKeepForever):
-        obj = _enc_StartWorkflowReqItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowReqItemKeyKeep: {type(val).__name__}')
+    match val:
+        case StartWorkflowReqItemKeyKeepWindow():
+            obj = _enc_StartWorkflowReqItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case StartWorkflowReqItemKeyKeepForever():
+            obj = _enc_StartWorkflowReqItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowReqItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_StartWorkflowReqItemKey(val: StartWorkflowReqItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -12537,19 +12567,21 @@ def _enc_StartWorkflowReqItemRunLimitCreatingRun(val: StartWorkflowReqItemRunLim
 
 
 def _enc_StartWorkflowReqItemRunLimit(val: StartWorkflowReqItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowReqItemRunLimitWhole):
-        obj = _enc_StartWorkflowReqItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, StartWorkflowReqItemRunLimitInputField):
-        obj = _enc_StartWorkflowReqItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, StartWorkflowReqItemRunLimitCreatingRun):
-        obj = _enc_StartWorkflowReqItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowReqItemRunLimit: {type(val).__name__}')
+    match val:
+        case StartWorkflowReqItemRunLimitWhole():
+            obj = _enc_StartWorkflowReqItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case StartWorkflowReqItemRunLimitInputField():
+            obj = _enc_StartWorkflowReqItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case StartWorkflowReqItemRunLimitCreatingRun():
+            obj = _enc_StartWorkflowReqItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowReqItemRunLimit: {type(val).__name__}')
 
 
 def _enc_StartWorkflowReqItem(val: StartWorkflowReqItem, enc: WireEncoder) -> dict[str, object]:
@@ -12819,15 +12851,17 @@ def _enc_StartWorkflowBatchReqItemsItemRetentionForever(val: StartWorkflowBatchR
 
 
 def _enc_StartWorkflowBatchReqItemsItemRetention(val: StartWorkflowBatchReqItemsItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchReqItemsItemRetentionDays):
-        obj = _enc_StartWorkflowBatchReqItemsItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, StartWorkflowBatchReqItemsItemRetentionForever):
-        obj = _enc_StartWorkflowBatchReqItemsItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemRetention: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchReqItemsItemRetentionDays():
+            obj = _enc_StartWorkflowBatchReqItemsItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case StartWorkflowBatchReqItemsItemRetentionForever():
+            obj = _enc_StartWorkflowBatchReqItemsItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemRetention: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchReqItemsItemDueNow(val: StartWorkflowBatchReqItemsItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -12848,19 +12882,21 @@ def _enc_StartWorkflowBatchReqItemsItemDueAfter(val: StartWorkflowBatchReqItemsI
 
 
 def _enc_StartWorkflowBatchReqItemsItemDue(val: StartWorkflowBatchReqItemsItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchReqItemsItemDueNow):
-        obj = _enc_StartWorkflowBatchReqItemsItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, StartWorkflowBatchReqItemsItemDueAt):
-        obj = _enc_StartWorkflowBatchReqItemsItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, StartWorkflowBatchReqItemsItemDueAfter):
-        obj = _enc_StartWorkflowBatchReqItemsItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemDue: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchReqItemsItemDueNow():
+            obj = _enc_StartWorkflowBatchReqItemsItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case StartWorkflowBatchReqItemsItemDueAt():
+            obj = _enc_StartWorkflowBatchReqItemsItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case StartWorkflowBatchReqItemsItemDueAfter():
+            obj = _enc_StartWorkflowBatchReqItemsItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemDue: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchReqItemsItemDeadlineOfVersion(val: StartWorkflowBatchReqItemsItemDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -12881,19 +12917,21 @@ def _enc_StartWorkflowBatchReqItemsItemDeadlineAfterDue(val: StartWorkflowBatchR
 
 
 def _enc_StartWorkflowBatchReqItemsItemDeadline(val: StartWorkflowBatchReqItemsItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchReqItemsItemDeadlineOfVersion):
-        obj = _enc_StartWorkflowBatchReqItemsItemDeadlineOfVersion(val, enc)
-        obj['kind'] = 'of_version'
-        return obj
-    elif isinstance(val, StartWorkflowBatchReqItemsItemDeadlineAt):
-        obj = _enc_StartWorkflowBatchReqItemsItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, StartWorkflowBatchReqItemsItemDeadlineAfterDue):
-        obj = _enc_StartWorkflowBatchReqItemsItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemDeadline: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchReqItemsItemDeadlineOfVersion():
+            obj = _enc_StartWorkflowBatchReqItemsItemDeadlineOfVersion(val, enc)
+            obj['kind'] = 'of_version'
+            return obj
+        case StartWorkflowBatchReqItemsItemDeadlineAt():
+            obj = _enc_StartWorkflowBatchReqItemsItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case StartWorkflowBatchReqItemsItemDeadlineAfterDue():
+            obj = _enc_StartWorkflowBatchReqItemsItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemDeadline: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchReqItemsItemKeyKeepWindow(val: StartWorkflowBatchReqItemsItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -12908,15 +12946,17 @@ def _enc_StartWorkflowBatchReqItemsItemKeyKeepForever(val: StartWorkflowBatchReq
 
 
 def _enc_StartWorkflowBatchReqItemsItemKeyKeep(val: StartWorkflowBatchReqItemsItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchReqItemsItemKeyKeepWindow):
-        obj = _enc_StartWorkflowBatchReqItemsItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, StartWorkflowBatchReqItemsItemKeyKeepForever):
-        obj = _enc_StartWorkflowBatchReqItemsItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemKeyKeep: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchReqItemsItemKeyKeepWindow():
+            obj = _enc_StartWorkflowBatchReqItemsItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case StartWorkflowBatchReqItemsItemKeyKeepForever():
+            obj = _enc_StartWorkflowBatchReqItemsItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchReqItemsItemKey(val: StartWorkflowBatchReqItemsItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -12947,19 +12987,21 @@ def _enc_StartWorkflowBatchReqItemsItemRunLimitCreatingRun(val: StartWorkflowBat
 
 
 def _enc_StartWorkflowBatchReqItemsItemRunLimit(val: StartWorkflowBatchReqItemsItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchReqItemsItemRunLimitWhole):
-        obj = _enc_StartWorkflowBatchReqItemsItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, StartWorkflowBatchReqItemsItemRunLimitInputField):
-        obj = _enc_StartWorkflowBatchReqItemsItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, StartWorkflowBatchReqItemsItemRunLimitCreatingRun):
-        obj = _enc_StartWorkflowBatchReqItemsItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemRunLimit: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchReqItemsItemRunLimitWhole():
+            obj = _enc_StartWorkflowBatchReqItemsItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case StartWorkflowBatchReqItemsItemRunLimitInputField():
+            obj = _enc_StartWorkflowBatchReqItemsItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case StartWorkflowBatchReqItemsItemRunLimitCreatingRun():
+            obj = _enc_StartWorkflowBatchReqItemsItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchReqItemsItemRunLimit: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchReqItemsItem(val: StartWorkflowBatchReqItemsItem, enc: WireEncoder) -> dict[str, object]:
@@ -13214,15 +13256,17 @@ def _enc_RerunWorkflowRunReqKeyKeepForever(val: RerunWorkflowRunReqKeyKeepForeve
 
 
 def _enc_RerunWorkflowRunReqKeyKeep(val: RerunWorkflowRunReqKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, RerunWorkflowRunReqKeyKeepWindow):
-        obj = _enc_RerunWorkflowRunReqKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, RerunWorkflowRunReqKeyKeepForever):
-        obj = _enc_RerunWorkflowRunReqKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for RerunWorkflowRunReqKeyKeep: {type(val).__name__}')
+    match val:
+        case RerunWorkflowRunReqKeyKeepWindow():
+            obj = _enc_RerunWorkflowRunReqKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case RerunWorkflowRunReqKeyKeepForever():
+            obj = _enc_RerunWorkflowRunReqKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for RerunWorkflowRunReqKeyKeep: {type(val).__name__}')
 
 
 def _enc_RerunWorkflowRunReqKey(val: RerunWorkflowRunReqKey, enc: WireEncoder) -> dict[str, object]:
@@ -13692,15 +13736,17 @@ def _enc_SignalOrStartWorkflowReqItemRetentionForever(val: SignalOrStartWorkflow
 
 
 def _enc_SignalOrStartWorkflowReqItemRetention(val: SignalOrStartWorkflowReqItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowReqItemRetentionDays):
-        obj = _enc_SignalOrStartWorkflowReqItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowReqItemRetentionForever):
-        obj = _enc_SignalOrStartWorkflowReqItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemRetention: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowReqItemRetentionDays():
+            obj = _enc_SignalOrStartWorkflowReqItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case SignalOrStartWorkflowReqItemRetentionForever():
+            obj = _enc_SignalOrStartWorkflowReqItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemRetention: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowReqItemDueNow(val: SignalOrStartWorkflowReqItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -13721,19 +13767,21 @@ def _enc_SignalOrStartWorkflowReqItemDueAfter(val: SignalOrStartWorkflowReqItemD
 
 
 def _enc_SignalOrStartWorkflowReqItemDue(val: SignalOrStartWorkflowReqItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowReqItemDueNow):
-        obj = _enc_SignalOrStartWorkflowReqItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowReqItemDueAt):
-        obj = _enc_SignalOrStartWorkflowReqItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowReqItemDueAfter):
-        obj = _enc_SignalOrStartWorkflowReqItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemDue: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowReqItemDueNow():
+            obj = _enc_SignalOrStartWorkflowReqItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case SignalOrStartWorkflowReqItemDueAt():
+            obj = _enc_SignalOrStartWorkflowReqItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SignalOrStartWorkflowReqItemDueAfter():
+            obj = _enc_SignalOrStartWorkflowReqItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemDue: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowReqItemDeadlineOfVersion(val: SignalOrStartWorkflowReqItemDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -13754,19 +13802,21 @@ def _enc_SignalOrStartWorkflowReqItemDeadlineAfterDue(val: SignalOrStartWorkflow
 
 
 def _enc_SignalOrStartWorkflowReqItemDeadline(val: SignalOrStartWorkflowReqItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowReqItemDeadlineOfVersion):
-        obj = _enc_SignalOrStartWorkflowReqItemDeadlineOfVersion(val, enc)
-        obj['kind'] = 'of_version'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowReqItemDeadlineAt):
-        obj = _enc_SignalOrStartWorkflowReqItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowReqItemDeadlineAfterDue):
-        obj = _enc_SignalOrStartWorkflowReqItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemDeadline: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowReqItemDeadlineOfVersion():
+            obj = _enc_SignalOrStartWorkflowReqItemDeadlineOfVersion(val, enc)
+            obj['kind'] = 'of_version'
+            return obj
+        case SignalOrStartWorkflowReqItemDeadlineAt():
+            obj = _enc_SignalOrStartWorkflowReqItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SignalOrStartWorkflowReqItemDeadlineAfterDue():
+            obj = _enc_SignalOrStartWorkflowReqItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemDeadline: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowReqItemKeyKeepWindow(val: SignalOrStartWorkflowReqItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -13781,15 +13831,17 @@ def _enc_SignalOrStartWorkflowReqItemKeyKeepForever(val: SignalOrStartWorkflowRe
 
 
 def _enc_SignalOrStartWorkflowReqItemKeyKeep(val: SignalOrStartWorkflowReqItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowReqItemKeyKeepWindow):
-        obj = _enc_SignalOrStartWorkflowReqItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowReqItemKeyKeepForever):
-        obj = _enc_SignalOrStartWorkflowReqItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemKeyKeep: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowReqItemKeyKeepWindow():
+            obj = _enc_SignalOrStartWorkflowReqItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case SignalOrStartWorkflowReqItemKeyKeepForever():
+            obj = _enc_SignalOrStartWorkflowReqItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowReqItemKey(val: SignalOrStartWorkflowReqItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -13820,19 +13872,21 @@ def _enc_SignalOrStartWorkflowReqItemRunLimitCreatingRun(val: SignalOrStartWorkf
 
 
 def _enc_SignalOrStartWorkflowReqItemRunLimit(val: SignalOrStartWorkflowReqItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowReqItemRunLimitWhole):
-        obj = _enc_SignalOrStartWorkflowReqItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowReqItemRunLimitInputField):
-        obj = _enc_SignalOrStartWorkflowReqItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowReqItemRunLimitCreatingRun):
-        obj = _enc_SignalOrStartWorkflowReqItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemRunLimit: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowReqItemRunLimitWhole():
+            obj = _enc_SignalOrStartWorkflowReqItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case SignalOrStartWorkflowReqItemRunLimitInputField():
+            obj = _enc_SignalOrStartWorkflowReqItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case SignalOrStartWorkflowReqItemRunLimitCreatingRun():
+            obj = _enc_SignalOrStartWorkflowReqItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowReqItemRunLimit: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowReqItem(val: SignalOrStartWorkflowReqItem, enc: WireEncoder) -> dict[str, object]:
@@ -15208,15 +15262,17 @@ def _enc_SendTaskInCallerReqDatabaseApp(val: SendTaskInCallerReqDatabaseApp, enc
 
 
 def _enc_SendTaskInCallerReqDatabase(val: SendTaskInCallerReqDatabase, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskInCallerReqDatabaseHorsies):
-        obj = _enc_SendTaskInCallerReqDatabaseHorsies(val, enc)
-        obj['kind'] = 'horsies'
-        return obj
-    elif isinstance(val, SendTaskInCallerReqDatabaseApp):
-        obj = _enc_SendTaskInCallerReqDatabaseApp(val, enc)
-        obj['kind'] = 'app'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskInCallerReqDatabase: {type(val).__name__}')
+    match val:
+        case SendTaskInCallerReqDatabaseHorsies():
+            obj = _enc_SendTaskInCallerReqDatabaseHorsies(val, enc)
+            obj['kind'] = 'horsies'
+            return obj
+        case SendTaskInCallerReqDatabaseApp():
+            obj = _enc_SendTaskInCallerReqDatabaseApp(val, enc)
+            obj['kind'] = 'app'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskInCallerReqDatabase: {type(val).__name__}')
 
 
 def _enc_SendTaskInCallerReqCallTask(val: SendTaskInCallerReqCallTask, enc: WireEncoder) -> dict[str, object]:
@@ -15244,15 +15300,17 @@ def _enc_SendTaskInCallerReqCallItemRetentionForever(val: SendTaskInCallerReqCal
 
 
 def _enc_SendTaskInCallerReqCallItemRetention(val: SendTaskInCallerReqCallItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskInCallerReqCallItemRetentionDays):
-        obj = _enc_SendTaskInCallerReqCallItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, SendTaskInCallerReqCallItemRetentionForever):
-        obj = _enc_SendTaskInCallerReqCallItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemRetention: {type(val).__name__}')
+    match val:
+        case SendTaskInCallerReqCallItemRetentionDays():
+            obj = _enc_SendTaskInCallerReqCallItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case SendTaskInCallerReqCallItemRetentionForever():
+            obj = _enc_SendTaskInCallerReqCallItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemRetention: {type(val).__name__}')
 
 
 def _enc_SendTaskInCallerReqCallItemDueNow(val: SendTaskInCallerReqCallItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -15273,19 +15331,21 @@ def _enc_SendTaskInCallerReqCallItemDueAfter(val: SendTaskInCallerReqCallItemDue
 
 
 def _enc_SendTaskInCallerReqCallItemDue(val: SendTaskInCallerReqCallItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskInCallerReqCallItemDueNow):
-        obj = _enc_SendTaskInCallerReqCallItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, SendTaskInCallerReqCallItemDueAt):
-        obj = _enc_SendTaskInCallerReqCallItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SendTaskInCallerReqCallItemDueAfter):
-        obj = _enc_SendTaskInCallerReqCallItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemDue: {type(val).__name__}')
+    match val:
+        case SendTaskInCallerReqCallItemDueNow():
+            obj = _enc_SendTaskInCallerReqCallItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case SendTaskInCallerReqCallItemDueAt():
+            obj = _enc_SendTaskInCallerReqCallItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SendTaskInCallerReqCallItemDueAfter():
+            obj = _enc_SendTaskInCallerReqCallItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemDue: {type(val).__name__}')
 
 
 def _enc_SendTaskInCallerReqCallItemDeadlineAt(val: SendTaskInCallerReqCallItemDeadlineAt, enc: WireEncoder) -> dict[str, object]:
@@ -15303,15 +15363,17 @@ def _enc_SendTaskInCallerReqCallItemDeadlineAfterDue(val: SendTaskInCallerReqCal
 
 
 def _enc_SendTaskInCallerReqCallItemDeadline(val: SendTaskInCallerReqCallItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskInCallerReqCallItemDeadlineAt):
-        obj = _enc_SendTaskInCallerReqCallItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SendTaskInCallerReqCallItemDeadlineAfterDue):
-        obj = _enc_SendTaskInCallerReqCallItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemDeadline: {type(val).__name__}')
+    match val:
+        case SendTaskInCallerReqCallItemDeadlineAt():
+            obj = _enc_SendTaskInCallerReqCallItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SendTaskInCallerReqCallItemDeadlineAfterDue():
+            obj = _enc_SendTaskInCallerReqCallItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemDeadline: {type(val).__name__}')
 
 
 def _enc_SendTaskInCallerReqCallItemKeyKeepWindow(val: SendTaskInCallerReqCallItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -15326,15 +15388,17 @@ def _enc_SendTaskInCallerReqCallItemKeyKeepForever(val: SendTaskInCallerReqCallI
 
 
 def _enc_SendTaskInCallerReqCallItemKeyKeep(val: SendTaskInCallerReqCallItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskInCallerReqCallItemKeyKeepWindow):
-        obj = _enc_SendTaskInCallerReqCallItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, SendTaskInCallerReqCallItemKeyKeepForever):
-        obj = _enc_SendTaskInCallerReqCallItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemKeyKeep: {type(val).__name__}')
+    match val:
+        case SendTaskInCallerReqCallItemKeyKeepWindow():
+            obj = _enc_SendTaskInCallerReqCallItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case SendTaskInCallerReqCallItemKeyKeepForever():
+            obj = _enc_SendTaskInCallerReqCallItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_SendTaskInCallerReqCallItemKey(val: SendTaskInCallerReqCallItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -15365,19 +15429,21 @@ def _enc_SendTaskInCallerReqCallItemRunLimitCreatingRun(val: SendTaskInCallerReq
 
 
 def _enc_SendTaskInCallerReqCallItemRunLimit(val: SendTaskInCallerReqCallItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskInCallerReqCallItemRunLimitWhole):
-        obj = _enc_SendTaskInCallerReqCallItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, SendTaskInCallerReqCallItemRunLimitInputField):
-        obj = _enc_SendTaskInCallerReqCallItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, SendTaskInCallerReqCallItemRunLimitCreatingRun):
-        obj = _enc_SendTaskInCallerReqCallItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemRunLimit: {type(val).__name__}')
+    match val:
+        case SendTaskInCallerReqCallItemRunLimitWhole():
+            obj = _enc_SendTaskInCallerReqCallItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case SendTaskInCallerReqCallItemRunLimitInputField():
+            obj = _enc_SendTaskInCallerReqCallItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case SendTaskInCallerReqCallItemRunLimitCreatingRun():
+            obj = _enc_SendTaskInCallerReqCallItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskInCallerReqCallItemRunLimit: {type(val).__name__}')
 
 
 def _enc_SendTaskInCallerReqCallItem(val: SendTaskInCallerReqCallItem, enc: WireEncoder) -> dict[str, object]:
@@ -16118,15 +16184,17 @@ def _enc_SendTaskBatchInCallerReqDatabaseApp(val: SendTaskBatchInCallerReqDataba
 
 
 def _enc_SendTaskBatchInCallerReqDatabase(val: SendTaskBatchInCallerReqDatabase, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchInCallerReqDatabaseHorsies):
-        obj = _enc_SendTaskBatchInCallerReqDatabaseHorsies(val, enc)
-        obj['kind'] = 'horsies'
-        return obj
-    elif isinstance(val, SendTaskBatchInCallerReqDatabaseApp):
-        obj = _enc_SendTaskBatchInCallerReqDatabaseApp(val, enc)
-        obj['kind'] = 'app'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqDatabase: {type(val).__name__}')
+    match val:
+        case SendTaskBatchInCallerReqDatabaseHorsies():
+            obj = _enc_SendTaskBatchInCallerReqDatabaseHorsies(val, enc)
+            obj['kind'] = 'horsies'
+            return obj
+        case SendTaskBatchInCallerReqDatabaseApp():
+            obj = _enc_SendTaskBatchInCallerReqDatabaseApp(val, enc)
+            obj['kind'] = 'app'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqDatabase: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchInCallerReqCallTask(val: SendTaskBatchInCallerReqCallTask, enc: WireEncoder) -> dict[str, object]:
@@ -16154,15 +16222,17 @@ def _enc_SendTaskBatchInCallerReqCallItemsItemRetentionForever(val: SendTaskBatc
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemRetention(val: SendTaskBatchInCallerReqCallItemsItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchInCallerReqCallItemsItemRetentionDays):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, SendTaskBatchInCallerReqCallItemsItemRetentionForever):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemRetention: {type(val).__name__}')
+    match val:
+        case SendTaskBatchInCallerReqCallItemsItemRetentionDays():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case SendTaskBatchInCallerReqCallItemsItemRetentionForever():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemRetention: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemDueNow(val: SendTaskBatchInCallerReqCallItemsItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -16183,19 +16253,21 @@ def _enc_SendTaskBatchInCallerReqCallItemsItemDueAfter(val: SendTaskBatchInCalle
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemDue(val: SendTaskBatchInCallerReqCallItemsItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchInCallerReqCallItemsItemDueNow):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, SendTaskBatchInCallerReqCallItemsItemDueAt):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SendTaskBatchInCallerReqCallItemsItemDueAfter):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemDue: {type(val).__name__}')
+    match val:
+        case SendTaskBatchInCallerReqCallItemsItemDueNow():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case SendTaskBatchInCallerReqCallItemsItemDueAt():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SendTaskBatchInCallerReqCallItemsItemDueAfter():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemDue: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemDeadlineAt(val: SendTaskBatchInCallerReqCallItemsItemDeadlineAt, enc: WireEncoder) -> dict[str, object]:
@@ -16213,15 +16285,17 @@ def _enc_SendTaskBatchInCallerReqCallItemsItemDeadlineAfterDue(val: SendTaskBatc
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemDeadline(val: SendTaskBatchInCallerReqCallItemsItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchInCallerReqCallItemsItemDeadlineAt):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SendTaskBatchInCallerReqCallItemsItemDeadlineAfterDue):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemDeadline: {type(val).__name__}')
+    match val:
+        case SendTaskBatchInCallerReqCallItemsItemDeadlineAt():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SendTaskBatchInCallerReqCallItemsItemDeadlineAfterDue():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemDeadline: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow(val: SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -16236,15 +16310,17 @@ def _enc_SendTaskBatchInCallerReqCallItemsItemKeyKeepForever(val: SendTaskBatchI
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemKeyKeep(val: SendTaskBatchInCallerReqCallItemsItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, SendTaskBatchInCallerReqCallItemsItemKeyKeepForever):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemKeyKeep: {type(val).__name__}')
+    match val:
+        case SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case SendTaskBatchInCallerReqCallItemsItemKeyKeepForever():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemKey(val: SendTaskBatchInCallerReqCallItemsItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -16275,19 +16351,21 @@ def _enc_SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun(val: SendTaskB
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItemRunLimit(val: SendTaskBatchInCallerReqCallItemsItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SendTaskBatchInCallerReqCallItemsItemRunLimitWhole):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, SendTaskBatchInCallerReqCallItemsItemRunLimitInputField):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun):
-        obj = _enc_SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemRunLimit: {type(val).__name__}')
+    match val:
+        case SendTaskBatchInCallerReqCallItemsItemRunLimitWhole():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case SendTaskBatchInCallerReqCallItemsItemRunLimitInputField():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun():
+            obj = _enc_SendTaskBatchInCallerReqCallItemsItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SendTaskBatchInCallerReqCallItemsItemRunLimit: {type(val).__name__}')
 
 
 def _enc_SendTaskBatchInCallerReqCallItemsItem(val: SendTaskBatchInCallerReqCallItemsItem, enc: WireEncoder) -> dict[str, object]:
@@ -17039,15 +17117,17 @@ def _enc_RerunTaskRunInCallerReqDatabaseApp(val: RerunTaskRunInCallerReqDatabase
 
 
 def _enc_RerunTaskRunInCallerReqDatabase(val: RerunTaskRunInCallerReqDatabase, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, RerunTaskRunInCallerReqDatabaseHorsies):
-        obj = _enc_RerunTaskRunInCallerReqDatabaseHorsies(val, enc)
-        obj['kind'] = 'horsies'
-        return obj
-    elif isinstance(val, RerunTaskRunInCallerReqDatabaseApp):
-        obj = _enc_RerunTaskRunInCallerReqDatabaseApp(val, enc)
-        obj['kind'] = 'app'
-        return obj
-    raise TypeError(f'unexpected variant for RerunTaskRunInCallerReqDatabase: {type(val).__name__}')
+    match val:
+        case RerunTaskRunInCallerReqDatabaseHorsies():
+            obj = _enc_RerunTaskRunInCallerReqDatabaseHorsies(val, enc)
+            obj['kind'] = 'horsies'
+            return obj
+        case RerunTaskRunInCallerReqDatabaseApp():
+            obj = _enc_RerunTaskRunInCallerReqDatabaseApp(val, enc)
+            obj['kind'] = 'app'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for RerunTaskRunInCallerReqDatabase: {type(val).__name__}')
 
 
 def _enc_RerunTaskRunInCallerReqCallKeyKeepWindow(val: RerunTaskRunInCallerReqCallKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -17062,15 +17142,17 @@ def _enc_RerunTaskRunInCallerReqCallKeyKeepForever(val: RerunTaskRunInCallerReqC
 
 
 def _enc_RerunTaskRunInCallerReqCallKeyKeep(val: RerunTaskRunInCallerReqCallKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, RerunTaskRunInCallerReqCallKeyKeepWindow):
-        obj = _enc_RerunTaskRunInCallerReqCallKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, RerunTaskRunInCallerReqCallKeyKeepForever):
-        obj = _enc_RerunTaskRunInCallerReqCallKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for RerunTaskRunInCallerReqCallKeyKeep: {type(val).__name__}')
+    match val:
+        case RerunTaskRunInCallerReqCallKeyKeepWindow():
+            obj = _enc_RerunTaskRunInCallerReqCallKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case RerunTaskRunInCallerReqCallKeyKeepForever():
+            obj = _enc_RerunTaskRunInCallerReqCallKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for RerunTaskRunInCallerReqCallKeyKeep: {type(val).__name__}')
 
 
 def _enc_RerunTaskRunInCallerReqCallKey(val: RerunTaskRunInCallerReqCallKey, enc: WireEncoder) -> dict[str, object]:
@@ -17870,15 +17952,17 @@ def _enc_StartWorkflowInCallerReqDatabaseApp(val: StartWorkflowInCallerReqDataba
 
 
 def _enc_StartWorkflowInCallerReqDatabase(val: StartWorkflowInCallerReqDatabase, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowInCallerReqDatabaseHorsies):
-        obj = _enc_StartWorkflowInCallerReqDatabaseHorsies(val, enc)
-        obj['kind'] = 'horsies'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqDatabaseApp):
-        obj = _enc_StartWorkflowInCallerReqDatabaseApp(val, enc)
-        obj['kind'] = 'app'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowInCallerReqDatabase: {type(val).__name__}')
+    match val:
+        case StartWorkflowInCallerReqDatabaseHorsies():
+            obj = _enc_StartWorkflowInCallerReqDatabaseHorsies(val, enc)
+            obj['kind'] = 'horsies'
+            return obj
+        case StartWorkflowInCallerReqDatabaseApp():
+            obj = _enc_StartWorkflowInCallerReqDatabaseApp(val, enc)
+            obj['kind'] = 'app'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowInCallerReqDatabase: {type(val).__name__}')
 
 
 def _enc_StartWorkflowInCallerReqCallWorkflow(val: StartWorkflowInCallerReqCallWorkflow, enc: WireEncoder) -> dict[str, object]:
@@ -17908,15 +17992,17 @@ def _enc_StartWorkflowInCallerReqCallItemRetentionForever(val: StartWorkflowInCa
 
 
 def _enc_StartWorkflowInCallerReqCallItemRetention(val: StartWorkflowInCallerReqCallItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowInCallerReqCallItemRetentionDays):
-        obj = _enc_StartWorkflowInCallerReqCallItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqCallItemRetentionForever):
-        obj = _enc_StartWorkflowInCallerReqCallItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemRetention: {type(val).__name__}')
+    match val:
+        case StartWorkflowInCallerReqCallItemRetentionDays():
+            obj = _enc_StartWorkflowInCallerReqCallItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case StartWorkflowInCallerReqCallItemRetentionForever():
+            obj = _enc_StartWorkflowInCallerReqCallItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemRetention: {type(val).__name__}')
 
 
 def _enc_StartWorkflowInCallerReqCallItemDueNow(val: StartWorkflowInCallerReqCallItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -17937,19 +18023,21 @@ def _enc_StartWorkflowInCallerReqCallItemDueAfter(val: StartWorkflowInCallerReqC
 
 
 def _enc_StartWorkflowInCallerReqCallItemDue(val: StartWorkflowInCallerReqCallItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowInCallerReqCallItemDueNow):
-        obj = _enc_StartWorkflowInCallerReqCallItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqCallItemDueAt):
-        obj = _enc_StartWorkflowInCallerReqCallItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqCallItemDueAfter):
-        obj = _enc_StartWorkflowInCallerReqCallItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemDue: {type(val).__name__}')
+    match val:
+        case StartWorkflowInCallerReqCallItemDueNow():
+            obj = _enc_StartWorkflowInCallerReqCallItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case StartWorkflowInCallerReqCallItemDueAt():
+            obj = _enc_StartWorkflowInCallerReqCallItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case StartWorkflowInCallerReqCallItemDueAfter():
+            obj = _enc_StartWorkflowInCallerReqCallItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemDue: {type(val).__name__}')
 
 
 def _enc_StartWorkflowInCallerReqCallItemDeadlineOfVersion(val: StartWorkflowInCallerReqCallItemDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -17970,19 +18058,21 @@ def _enc_StartWorkflowInCallerReqCallItemDeadlineAfterDue(val: StartWorkflowInCa
 
 
 def _enc_StartWorkflowInCallerReqCallItemDeadline(val: StartWorkflowInCallerReqCallItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowInCallerReqCallItemDeadlineOfVersion):
-        obj = _enc_StartWorkflowInCallerReqCallItemDeadlineOfVersion(val, enc)
-        obj['kind'] = 'of_version'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqCallItemDeadlineAt):
-        obj = _enc_StartWorkflowInCallerReqCallItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqCallItemDeadlineAfterDue):
-        obj = _enc_StartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemDeadline: {type(val).__name__}')
+    match val:
+        case StartWorkflowInCallerReqCallItemDeadlineOfVersion():
+            obj = _enc_StartWorkflowInCallerReqCallItemDeadlineOfVersion(val, enc)
+            obj['kind'] = 'of_version'
+            return obj
+        case StartWorkflowInCallerReqCallItemDeadlineAt():
+            obj = _enc_StartWorkflowInCallerReqCallItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case StartWorkflowInCallerReqCallItemDeadlineAfterDue():
+            obj = _enc_StartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemDeadline: {type(val).__name__}')
 
 
 def _enc_StartWorkflowInCallerReqCallItemKeyKeepWindow(val: StartWorkflowInCallerReqCallItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -17997,15 +18087,17 @@ def _enc_StartWorkflowInCallerReqCallItemKeyKeepForever(val: StartWorkflowInCall
 
 
 def _enc_StartWorkflowInCallerReqCallItemKeyKeep(val: StartWorkflowInCallerReqCallItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowInCallerReqCallItemKeyKeepWindow):
-        obj = _enc_StartWorkflowInCallerReqCallItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqCallItemKeyKeepForever):
-        obj = _enc_StartWorkflowInCallerReqCallItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemKeyKeep: {type(val).__name__}')
+    match val:
+        case StartWorkflowInCallerReqCallItemKeyKeepWindow():
+            obj = _enc_StartWorkflowInCallerReqCallItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case StartWorkflowInCallerReqCallItemKeyKeepForever():
+            obj = _enc_StartWorkflowInCallerReqCallItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_StartWorkflowInCallerReqCallItemKey(val: StartWorkflowInCallerReqCallItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -18036,19 +18128,21 @@ def _enc_StartWorkflowInCallerReqCallItemRunLimitCreatingRun(val: StartWorkflowI
 
 
 def _enc_StartWorkflowInCallerReqCallItemRunLimit(val: StartWorkflowInCallerReqCallItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowInCallerReqCallItemRunLimitWhole):
-        obj = _enc_StartWorkflowInCallerReqCallItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqCallItemRunLimitInputField):
-        obj = _enc_StartWorkflowInCallerReqCallItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, StartWorkflowInCallerReqCallItemRunLimitCreatingRun):
-        obj = _enc_StartWorkflowInCallerReqCallItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemRunLimit: {type(val).__name__}')
+    match val:
+        case StartWorkflowInCallerReqCallItemRunLimitWhole():
+            obj = _enc_StartWorkflowInCallerReqCallItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case StartWorkflowInCallerReqCallItemRunLimitInputField():
+            obj = _enc_StartWorkflowInCallerReqCallItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case StartWorkflowInCallerReqCallItemRunLimitCreatingRun():
+            obj = _enc_StartWorkflowInCallerReqCallItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowInCallerReqCallItemRunLimit: {type(val).__name__}')
 
 
 def _enc_StartWorkflowInCallerReqCallItem(val: StartWorkflowInCallerReqCallItem, enc: WireEncoder) -> dict[str, object]:
@@ -18459,15 +18553,17 @@ def _enc_StartWorkflowBatchInCallerReqDatabaseApp(val: StartWorkflowBatchInCalle
 
 
 def _enc_StartWorkflowBatchInCallerReqDatabase(val: StartWorkflowBatchInCallerReqDatabase, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchInCallerReqDatabaseHorsies):
-        obj = _enc_StartWorkflowBatchInCallerReqDatabaseHorsies(val, enc)
-        obj['kind'] = 'horsies'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqDatabaseApp):
-        obj = _enc_StartWorkflowBatchInCallerReqDatabaseApp(val, enc)
-        obj['kind'] = 'app'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqDatabase: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchInCallerReqDatabaseHorsies():
+            obj = _enc_StartWorkflowBatchInCallerReqDatabaseHorsies(val, enc)
+            obj['kind'] = 'horsies'
+            return obj
+        case StartWorkflowBatchInCallerReqDatabaseApp():
+            obj = _enc_StartWorkflowBatchInCallerReqDatabaseApp(val, enc)
+            obj['kind'] = 'app'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqDatabase: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchInCallerReqCallWorkflow(val: StartWorkflowBatchInCallerReqCallWorkflow, enc: WireEncoder) -> dict[str, object]:
@@ -18497,15 +18593,17 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemRetentionForever(val: StartWo
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemRetention(val: StartWorkflowBatchInCallerReqCallItemsItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemRetentionDays):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemRetentionForever):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemRetention: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchInCallerReqCallItemsItemRetentionDays():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemRetentionForever():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemRetention: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemDueNow(val: StartWorkflowBatchInCallerReqCallItemsItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -18526,19 +18624,21 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemDueAfter(val: StartWorkflowBa
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemDue(val: StartWorkflowBatchInCallerReqCallItemsItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemDueNow):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemDueAt):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemDueAfter):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemDue: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchInCallerReqCallItemsItemDueNow():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemDueAt():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemDueAfter():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemDue: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion(val: StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -18559,19 +18659,21 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val: StartWo
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadline(val: StartWorkflowBatchInCallerReqCallItemsItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion(val, enc)
-        obj['kind'] = 'of_version'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemDeadline: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion(val, enc)
+            obj['kind'] = 'of_version'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemDeadline: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow(val: StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -18586,15 +18688,17 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever(val: StartWork
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemKeyKeep(val: StartWorkflowBatchInCallerReqCallItemsItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemKeyKeep: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemKey(val: StartWorkflowBatchInCallerReqCallItemsItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -18625,19 +18729,21 @@ def _enc_StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun(val: Star
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItemRunLimit(val: StartWorkflowBatchInCallerReqCallItemsItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun):
-        obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemRunLimit: {type(val).__name__}')
+    match val:
+        case StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun():
+            obj = _enc_StartWorkflowBatchInCallerReqCallItemsItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for StartWorkflowBatchInCallerReqCallItemsItemRunLimit: {type(val).__name__}')
 
 
 def _enc_StartWorkflowBatchInCallerReqCallItemsItem(val: StartWorkflowBatchInCallerReqCallItemsItem, enc: WireEncoder) -> dict[str, object]:
@@ -19048,15 +19154,17 @@ def _enc_RerunWorkflowRunInCallerReqDatabaseApp(val: RerunWorkflowRunInCallerReq
 
 
 def _enc_RerunWorkflowRunInCallerReqDatabase(val: RerunWorkflowRunInCallerReqDatabase, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, RerunWorkflowRunInCallerReqDatabaseHorsies):
-        obj = _enc_RerunWorkflowRunInCallerReqDatabaseHorsies(val, enc)
-        obj['kind'] = 'horsies'
-        return obj
-    elif isinstance(val, RerunWorkflowRunInCallerReqDatabaseApp):
-        obj = _enc_RerunWorkflowRunInCallerReqDatabaseApp(val, enc)
-        obj['kind'] = 'app'
-        return obj
-    raise TypeError(f'unexpected variant for RerunWorkflowRunInCallerReqDatabase: {type(val).__name__}')
+    match val:
+        case RerunWorkflowRunInCallerReqDatabaseHorsies():
+            obj = _enc_RerunWorkflowRunInCallerReqDatabaseHorsies(val, enc)
+            obj['kind'] = 'horsies'
+            return obj
+        case RerunWorkflowRunInCallerReqDatabaseApp():
+            obj = _enc_RerunWorkflowRunInCallerReqDatabaseApp(val, enc)
+            obj['kind'] = 'app'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for RerunWorkflowRunInCallerReqDatabase: {type(val).__name__}')
 
 
 def _enc_RerunWorkflowRunInCallerReqCallKeyKeepWindow(val: RerunWorkflowRunInCallerReqCallKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -19071,15 +19179,17 @@ def _enc_RerunWorkflowRunInCallerReqCallKeyKeepForever(val: RerunWorkflowRunInCa
 
 
 def _enc_RerunWorkflowRunInCallerReqCallKeyKeep(val: RerunWorkflowRunInCallerReqCallKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, RerunWorkflowRunInCallerReqCallKeyKeepWindow):
-        obj = _enc_RerunWorkflowRunInCallerReqCallKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, RerunWorkflowRunInCallerReqCallKeyKeepForever):
-        obj = _enc_RerunWorkflowRunInCallerReqCallKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for RerunWorkflowRunInCallerReqCallKeyKeep: {type(val).__name__}')
+    match val:
+        case RerunWorkflowRunInCallerReqCallKeyKeepWindow():
+            obj = _enc_RerunWorkflowRunInCallerReqCallKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case RerunWorkflowRunInCallerReqCallKeyKeepForever():
+            obj = _enc_RerunWorkflowRunInCallerReqCallKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for RerunWorkflowRunInCallerReqCallKeyKeep: {type(val).__name__}')
 
 
 def _enc_RerunWorkflowRunInCallerReqCallKey(val: RerunWorkflowRunInCallerReqCallKey, enc: WireEncoder) -> dict[str, object]:
@@ -19756,15 +19866,17 @@ def _enc_SignalWorkflowInCallerReqDatabaseApp(val: SignalWorkflowInCallerReqData
 
 
 def _enc_SignalWorkflowInCallerReqDatabase(val: SignalWorkflowInCallerReqDatabase, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalWorkflowInCallerReqDatabaseHorsies):
-        obj = _enc_SignalWorkflowInCallerReqDatabaseHorsies(val, enc)
-        obj['kind'] = 'horsies'
-        return obj
-    elif isinstance(val, SignalWorkflowInCallerReqDatabaseApp):
-        obj = _enc_SignalWorkflowInCallerReqDatabaseApp(val, enc)
-        obj['kind'] = 'app'
-        return obj
-    raise TypeError(f'unexpected variant for SignalWorkflowInCallerReqDatabase: {type(val).__name__}')
+    match val:
+        case SignalWorkflowInCallerReqDatabaseHorsies():
+            obj = _enc_SignalWorkflowInCallerReqDatabaseHorsies(val, enc)
+            obj['kind'] = 'horsies'
+            return obj
+        case SignalWorkflowInCallerReqDatabaseApp():
+            obj = _enc_SignalWorkflowInCallerReqDatabaseApp(val, enc)
+            obj['kind'] = 'app'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalWorkflowInCallerReqDatabase: {type(val).__name__}')
 
 
 def _enc_SignalWorkflowInCallerReqCallSignal(val: SignalWorkflowInCallerReqCallSignal, enc: WireEncoder) -> dict[str, object]:
@@ -20168,15 +20280,17 @@ def _enc_SignalOrStartWorkflowInCallerReqDatabaseApp(val: SignalOrStartWorkflowI
 
 
 def _enc_SignalOrStartWorkflowInCallerReqDatabase(val: SignalOrStartWorkflowInCallerReqDatabase, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowInCallerReqDatabaseHorsies):
-        obj = _enc_SignalOrStartWorkflowInCallerReqDatabaseHorsies(val, enc)
-        obj['kind'] = 'horsies'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqDatabaseApp):
-        obj = _enc_SignalOrStartWorkflowInCallerReqDatabaseApp(val, enc)
-        obj['kind'] = 'app'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqDatabase: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowInCallerReqDatabaseHorsies():
+            obj = _enc_SignalOrStartWorkflowInCallerReqDatabaseHorsies(val, enc)
+            obj['kind'] = 'horsies'
+            return obj
+        case SignalOrStartWorkflowInCallerReqDatabaseApp():
+            obj = _enc_SignalOrStartWorkflowInCallerReqDatabaseApp(val, enc)
+            obj['kind'] = 'app'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqDatabase: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallWorkflow(val: SignalOrStartWorkflowInCallerReqCallWorkflow, enc: WireEncoder) -> dict[str, object]:
@@ -20206,15 +20320,17 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemRetentionForever(val: SignalOrS
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemRetention(val: SignalOrStartWorkflowInCallerReqCallItemRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowInCallerReqCallItemRetentionDays):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqCallItemRetentionForever):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemRetention: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowInCallerReqCallItemRetentionDays():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemRetentionForever():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemRetention: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemDueNow(val: SignalOrStartWorkflowInCallerReqCallItemDueNow, enc: WireEncoder) -> dict[str, object]:
@@ -20235,19 +20351,21 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemDueAfter(val: SignalOrStartWork
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemDue(val: SignalOrStartWorkflowInCallerReqCallItemDue, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowInCallerReqCallItemDueNow):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDueNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqCallItemDueAt):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDueAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqCallItemDueAfter):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDueAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemDue: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowInCallerReqCallItemDueNow():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDueNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemDueAt():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDueAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemDueAfter():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDueAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemDue: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion(val: SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
@@ -20268,19 +20386,21 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val: SignalOrS
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemDeadline(val: SignalOrStartWorkflowInCallerReqCallItemDeadline, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion(val, enc)
-        obj['kind'] = 'of_version'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqCallItemDeadlineAt):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAt(val, enc)
-        obj['kind'] = 'at'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc)
-        obj['kind'] = 'after_due'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemDeadline: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion(val, enc)
+            obj['kind'] = 'of_version'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemDeadlineAt():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemDeadline: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow(val: SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow, enc: WireEncoder) -> dict[str, object]:
@@ -20295,15 +20415,17 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever(val: SignalOrSta
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemKeyKeep(val: SignalOrStartWorkflowInCallerReqCallItemKeyKeep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow(val, enc)
-        obj['kind'] = 'window'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemKeyKeep: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow(val, enc)
+            obj['kind'] = 'window'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemKeyKeep: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemKey(val: SignalOrStartWorkflowInCallerReqCallItemKey, enc: WireEncoder) -> dict[str, object]:
@@ -20334,19 +20456,21 @@ def _enc_SignalOrStartWorkflowInCallerReqCallItemRunLimitCreatingRun(val: Signal
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItemRunLimit(val: SignalOrStartWorkflowInCallerReqCallItemRunLimit, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, SignalOrStartWorkflowInCallerReqCallItemRunLimitWhole):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRunLimitWhole(val, enc)
-        obj['kind'] = 'whole'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqCallItemRunLimitInputField):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRunLimitInputField(val, enc)
-        obj['kind'] = 'input_field'
-        return obj
-    elif isinstance(val, SignalOrStartWorkflowInCallerReqCallItemRunLimitCreatingRun):
-        obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRunLimitCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemRunLimit: {type(val).__name__}')
+    match val:
+        case SignalOrStartWorkflowInCallerReqCallItemRunLimitWhole():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRunLimitWhole(val, enc)
+            obj['kind'] = 'whole'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemRunLimitInputField():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRunLimitInputField(val, enc)
+            obj['kind'] = 'input_field'
+            return obj
+        case SignalOrStartWorkflowInCallerReqCallItemRunLimitCreatingRun():
+            obj = _enc_SignalOrStartWorkflowInCallerReqCallItemRunLimitCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for SignalOrStartWorkflowInCallerReqCallItemRunLimit: {type(val).__name__}')
 
 
 def _enc_SignalOrStartWorkflowInCallerReqCallItem(val: SignalOrStartWorkflowInCallerReqCallItem, enc: WireEncoder) -> dict[str, object]:
@@ -22676,15 +22800,17 @@ def _enc_ReadStepReqStepNumber(val: ReadStepReqStepNumber, enc: WireEncoder) -> 
 
 
 def _enc_ReadStepReqStep(val: ReadStepReqStep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ReadStepReqStepNode):
-        obj = _enc_ReadStepReqStepNode(val, enc)
-        obj['kind'] = 'node'
-        return obj
-    elif isinstance(val, ReadStepReqStepNumber):
-        obj = _enc_ReadStepReqStepNumber(val, enc)
-        obj['kind'] = 'number'
-        return obj
-    raise TypeError(f'unexpected variant for ReadStepReqStep: {type(val).__name__}')
+    match val:
+        case ReadStepReqStepNode():
+            obj = _enc_ReadStepReqStepNode(val, enc)
+            obj['kind'] = 'node'
+            return obj
+        case ReadStepReqStepNumber():
+            obj = _enc_ReadStepReqStepNumber(val, enc)
+            obj['kind'] = 'number'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ReadStepReqStep: {type(val).__name__}')
 
 
 def _enc_ReadStepReqDefinition(val: ReadStepReqDefinition, enc: WireEncoder) -> dict[str, object]:
@@ -23158,15 +23284,17 @@ def _enc_ReadStepEndHooksReqStepNumber(val: ReadStepEndHooksReqStepNumber, enc: 
 
 
 def _enc_ReadStepEndHooksReqStep(val: ReadStepEndHooksReqStep, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ReadStepEndHooksReqStepNode):
-        obj = _enc_ReadStepEndHooksReqStepNode(val, enc)
-        obj['kind'] = 'node'
-        return obj
-    elif isinstance(val, ReadStepEndHooksReqStepNumber):
-        obj = _enc_ReadStepEndHooksReqStepNumber(val, enc)
-        obj['kind'] = 'number'
-        return obj
-    raise TypeError(f'unexpected variant for ReadStepEndHooksReqStep: {type(val).__name__}')
+    match val:
+        case ReadStepEndHooksReqStepNode():
+            obj = _enc_ReadStepEndHooksReqStepNode(val, enc)
+            obj['kind'] = 'node'
+            return obj
+        case ReadStepEndHooksReqStepNumber():
+            obj = _enc_ReadStepEndHooksReqStepNumber(val, enc)
+            obj['kind'] = 'number'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ReadStepEndHooksReqStep: {type(val).__name__}')
 
 
 def _enc_ReadStepEndHooksReq(val: ReadStepEndHooksReq, enc: WireEncoder) -> dict[str, object]:
@@ -26434,15 +26562,17 @@ def _enc_CreateScheduleReqTargetWorkflow(val: CreateScheduleReqTargetWorkflow, e
 
 
 def _enc_CreateScheduleReqTarget(val: CreateScheduleReqTarget, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, CreateScheduleReqTargetTask):
-        obj = _enc_CreateScheduleReqTargetTask(val, enc)
-        obj['kind'] = 'task'
-        return obj
-    elif isinstance(val, CreateScheduleReqTargetWorkflow):
-        obj = _enc_CreateScheduleReqTargetWorkflow(val, enc)
-        obj['kind'] = 'workflow'
-        return obj
-    raise TypeError(f'unexpected variant for CreateScheduleReqTarget: {type(val).__name__}')
+    match val:
+        case CreateScheduleReqTargetTask():
+            obj = _enc_CreateScheduleReqTargetTask(val, enc)
+            obj['kind'] = 'task'
+            return obj
+        case CreateScheduleReqTargetWorkflow():
+            obj = _enc_CreateScheduleReqTargetWorkflow(val, enc)
+            obj['kind'] = 'workflow'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for CreateScheduleReqTarget: {type(val).__name__}')
 
 
 def _enc_CreateScheduleReqRetentionDays(val: CreateScheduleReqRetentionDays, enc: WireEncoder) -> dict[str, object]:
@@ -26457,15 +26587,17 @@ def _enc_CreateScheduleReqRetentionForever(val: CreateScheduleReqRetentionForeve
 
 
 def _enc_CreateScheduleReqRetention(val: CreateScheduleReqRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, CreateScheduleReqRetentionDays):
-        obj = _enc_CreateScheduleReqRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, CreateScheduleReqRetentionForever):
-        obj = _enc_CreateScheduleReqRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for CreateScheduleReqRetention: {type(val).__name__}')
+    match val:
+        case CreateScheduleReqRetentionDays():
+            obj = _enc_CreateScheduleReqRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case CreateScheduleReqRetentionForever():
+            obj = _enc_CreateScheduleReqRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for CreateScheduleReqRetention: {type(val).__name__}')
 
 
 def _enc_CreateScheduleReq(val: CreateScheduleReq, enc: WireEncoder) -> dict[str, object]:
@@ -26515,15 +26647,17 @@ def _enc_ChangeScheduleReqTargetWorkflow(val: ChangeScheduleReqTargetWorkflow, e
 
 
 def _enc_ChangeScheduleReqTarget(val: ChangeScheduleReqTarget, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ChangeScheduleReqTargetTask):
-        obj = _enc_ChangeScheduleReqTargetTask(val, enc)
-        obj['kind'] = 'task'
-        return obj
-    elif isinstance(val, ChangeScheduleReqTargetWorkflow):
-        obj = _enc_ChangeScheduleReqTargetWorkflow(val, enc)
-        obj['kind'] = 'workflow'
-        return obj
-    raise TypeError(f'unexpected variant for ChangeScheduleReqTarget: {type(val).__name__}')
+    match val:
+        case ChangeScheduleReqTargetTask():
+            obj = _enc_ChangeScheduleReqTargetTask(val, enc)
+            obj['kind'] = 'task'
+            return obj
+        case ChangeScheduleReqTargetWorkflow():
+            obj = _enc_ChangeScheduleReqTargetWorkflow(val, enc)
+            obj['kind'] = 'workflow'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ChangeScheduleReqTarget: {type(val).__name__}')
 
 
 def _enc_ChangeScheduleReqRetentionDays(val: ChangeScheduleReqRetentionDays, enc: WireEncoder) -> dict[str, object]:
@@ -26538,15 +26672,17 @@ def _enc_ChangeScheduleReqRetentionForever(val: ChangeScheduleReqRetentionForeve
 
 
 def _enc_ChangeScheduleReqRetention(val: ChangeScheduleReqRetention, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ChangeScheduleReqRetentionDays):
-        obj = _enc_ChangeScheduleReqRetentionDays(val, enc)
-        obj['kind'] = 'days'
-        return obj
-    elif isinstance(val, ChangeScheduleReqRetentionForever):
-        obj = _enc_ChangeScheduleReqRetentionForever(val, enc)
-        obj['kind'] = 'forever'
-        return obj
-    raise TypeError(f'unexpected variant for ChangeScheduleReqRetention: {type(val).__name__}')
+    match val:
+        case ChangeScheduleReqRetentionDays():
+            obj = _enc_ChangeScheduleReqRetentionDays(val, enc)
+            obj['kind'] = 'days'
+            return obj
+        case ChangeScheduleReqRetentionForever():
+            obj = _enc_ChangeScheduleReqRetentionForever(val, enc)
+            obj['kind'] = 'forever'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ChangeScheduleReqRetention: {type(val).__name__}')
 
 
 def _enc_ChangeScheduleReq(val: ChangeScheduleReq, enc: WireEncoder) -> dict[str, object]:
@@ -27316,23 +27452,25 @@ def _enc_ListLimitRunsReqKeyCreatedByNoRun(val: ListLimitRunsReqKeyCreatedByNoRu
 
 
 def _enc_ListLimitRunsReqKey(val: ListLimitRunsReqKey, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListLimitRunsReqKeyEveryKey):
-        obj = _enc_ListLimitRunsReqKeyEveryKey(val, enc)
-        obj['kind'] = 'every_key'
-        return obj
-    elif isinstance(val, ListLimitRunsReqKeyInputValue):
-        obj = _enc_ListLimitRunsReqKeyInputValue(val, enc)
-        obj['kind'] = 'input_value'
-        return obj
-    elif isinstance(val, ListLimitRunsReqKeyCreatingRun):
-        obj = _enc_ListLimitRunsReqKeyCreatingRun(val, enc)
-        obj['kind'] = 'creating_run'
-        return obj
-    elif isinstance(val, ListLimitRunsReqKeyCreatedByNoRun):
-        obj = _enc_ListLimitRunsReqKeyCreatedByNoRun(val, enc)
-        obj['kind'] = 'created_by_no_run'
-        return obj
-    raise TypeError(f'unexpected variant for ListLimitRunsReqKey: {type(val).__name__}')
+    match val:
+        case ListLimitRunsReqKeyEveryKey():
+            obj = _enc_ListLimitRunsReqKeyEveryKey(val, enc)
+            obj['kind'] = 'every_key'
+            return obj
+        case ListLimitRunsReqKeyInputValue():
+            obj = _enc_ListLimitRunsReqKeyInputValue(val, enc)
+            obj['kind'] = 'input_value'
+            return obj
+        case ListLimitRunsReqKeyCreatingRun():
+            obj = _enc_ListLimitRunsReqKeyCreatingRun(val, enc)
+            obj['kind'] = 'creating_run'
+            return obj
+        case ListLimitRunsReqKeyCreatedByNoRun():
+            obj = _enc_ListLimitRunsReqKeyCreatedByNoRun(val, enc)
+            obj['kind'] = 'created_by_no_run'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListLimitRunsReqKey: {type(val).__name__}')
 
 
 def _enc_ListLimitRunsReq(val: ListLimitRunsReq, enc: WireEncoder) -> dict[str, object]:
@@ -27550,19 +27688,21 @@ def _enc_RegisterFeedReaderReqStartAfter(val: RegisterFeedReaderReqStartAfter, e
 
 
 def _enc_RegisterFeedReaderReqStart(val: RegisterFeedReaderReqStart, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, RegisterFeedReaderReqStartNow):
-        obj = _enc_RegisterFeedReaderReqStartNow(val, enc)
-        obj['kind'] = 'now'
-        return obj
-    elif isinstance(val, RegisterFeedReaderReqStartOldest):
-        obj = _enc_RegisterFeedReaderReqStartOldest(val, enc)
-        obj['kind'] = 'oldest'
-        return obj
-    elif isinstance(val, RegisterFeedReaderReqStartAfter):
-        obj = _enc_RegisterFeedReaderReqStartAfter(val, enc)
-        obj['kind'] = 'after'
-        return obj
-    raise TypeError(f'unexpected variant for RegisterFeedReaderReqStart: {type(val).__name__}')
+    match val:
+        case RegisterFeedReaderReqStartNow():
+            obj = _enc_RegisterFeedReaderReqStartNow(val, enc)
+            obj['kind'] = 'now'
+            return obj
+        case RegisterFeedReaderReqStartOldest():
+            obj = _enc_RegisterFeedReaderReqStartOldest(val, enc)
+            obj['kind'] = 'oldest'
+            return obj
+        case RegisterFeedReaderReqStartAfter():
+            obj = _enc_RegisterFeedReaderReqStartAfter(val, enc)
+            obj['kind'] = 'after'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for RegisterFeedReaderReqStart: {type(val).__name__}')
 
 
 def _enc_RegisterFeedReaderReq(val: RegisterFeedReaderReq, enc: WireEncoder) -> dict[str, object]:
@@ -27689,15 +27829,17 @@ def _enc_ListRunsReqFilterTaskRunsTargetTask(val: ListRunsReqFilterTaskRunsTarge
 
 
 def _enc_ListRunsReqFilterTaskRunsTarget(val: ListRunsReqFilterTaskRunsTarget, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListRunsReqFilterTaskRunsTargetEveryTask):
-        obj = _enc_ListRunsReqFilterTaskRunsTargetEveryTask(val, enc)
-        obj['kind'] = 'every_task'
-        return obj
-    elif isinstance(val, ListRunsReqFilterTaskRunsTargetTask):
-        obj = _enc_ListRunsReqFilterTaskRunsTargetTask(val, enc)
-        obj['kind'] = 'task'
-        return obj
-    raise TypeError(f'unexpected variant for ListRunsReqFilterTaskRunsTarget: {type(val).__name__}')
+    match val:
+        case ListRunsReqFilterTaskRunsTargetEveryTask():
+            obj = _enc_ListRunsReqFilterTaskRunsTargetEveryTask(val, enc)
+            obj['kind'] = 'every_task'
+            return obj
+        case ListRunsReqFilterTaskRunsTargetTask():
+            obj = _enc_ListRunsReqFilterTaskRunsTargetTask(val, enc)
+            obj['kind'] = 'task'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListRunsReqFilterTaskRunsTarget: {type(val).__name__}')
 
 
 def _enc_ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted(val: ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted, enc: WireEncoder) -> dict[str, object]:
@@ -27719,19 +27861,21 @@ def _enc_ListRunsReqFilterTaskRunsScopeNotCompleted(val: ListRunsReqFilterTaskRu
 
 
 def _enc_ListRunsReqFilterTaskRunsScope(val: ListRunsReqFilterTaskRunsScope, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted):
-        obj = _enc_ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted(val, enc)
-        obj['kind'] = 'open_and_not_completed'
-        return obj
-    elif isinstance(val, ListRunsReqFilterTaskRunsScopeOpenInState):
-        obj = _enc_ListRunsReqFilterTaskRunsScopeOpenInState(val, enc)
-        obj['kind'] = 'open_in_state'
-        return obj
-    elif isinstance(val, ListRunsReqFilterTaskRunsScopeNotCompleted):
-        obj = _enc_ListRunsReqFilterTaskRunsScopeNotCompleted(val, enc)
-        obj['kind'] = 'not_completed'
-        return obj
-    raise TypeError(f'unexpected variant for ListRunsReqFilterTaskRunsScope: {type(val).__name__}')
+    match val:
+        case ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted():
+            obj = _enc_ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted(val, enc)
+            obj['kind'] = 'open_and_not_completed'
+            return obj
+        case ListRunsReqFilterTaskRunsScopeOpenInState():
+            obj = _enc_ListRunsReqFilterTaskRunsScopeOpenInState(val, enc)
+            obj['kind'] = 'open_in_state'
+            return obj
+        case ListRunsReqFilterTaskRunsScopeNotCompleted():
+            obj = _enc_ListRunsReqFilterTaskRunsScopeNotCompleted(val, enc)
+            obj['kind'] = 'not_completed'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListRunsReqFilterTaskRunsScope: {type(val).__name__}')
 
 
 def _enc_ListRunsReqFilterTaskRuns(val: ListRunsReqFilterTaskRuns, enc: WireEncoder) -> dict[str, object]:
@@ -27762,19 +27906,21 @@ def _enc_ListRunsReqFilterWorkflowRunsTargetOneVersion(val: ListRunsReqFilterWor
 
 
 def _enc_ListRunsReqFilterWorkflowRunsTarget(val: ListRunsReqFilterWorkflowRunsTarget, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListRunsReqFilterWorkflowRunsTargetEveryWorkflow):
-        obj = _enc_ListRunsReqFilterWorkflowRunsTargetEveryWorkflow(val, enc)
-        obj['kind'] = 'every_workflow'
-        return obj
-    elif isinstance(val, ListRunsReqFilterWorkflowRunsTargetAllVersions):
-        obj = _enc_ListRunsReqFilterWorkflowRunsTargetAllVersions(val, enc)
-        obj['kind'] = 'all_versions'
-        return obj
-    elif isinstance(val, ListRunsReqFilterWorkflowRunsTargetOneVersion):
-        obj = _enc_ListRunsReqFilterWorkflowRunsTargetOneVersion(val, enc)
-        obj['kind'] = 'one_version'
-        return obj
-    raise TypeError(f'unexpected variant for ListRunsReqFilterWorkflowRunsTarget: {type(val).__name__}')
+    match val:
+        case ListRunsReqFilterWorkflowRunsTargetEveryWorkflow():
+            obj = _enc_ListRunsReqFilterWorkflowRunsTargetEveryWorkflow(val, enc)
+            obj['kind'] = 'every_workflow'
+            return obj
+        case ListRunsReqFilterWorkflowRunsTargetAllVersions():
+            obj = _enc_ListRunsReqFilterWorkflowRunsTargetAllVersions(val, enc)
+            obj['kind'] = 'all_versions'
+            return obj
+        case ListRunsReqFilterWorkflowRunsTargetOneVersion():
+            obj = _enc_ListRunsReqFilterWorkflowRunsTargetOneVersion(val, enc)
+            obj['kind'] = 'one_version'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListRunsReqFilterWorkflowRunsTarget: {type(val).__name__}')
 
 
 def _enc_ListRunsReqFilterWorkflowRunsScopeEveryRun(val: ListRunsReqFilterWorkflowRunsScopeEveryRun, enc: WireEncoder) -> dict[str, object]:
@@ -27795,19 +27941,21 @@ def _enc_ListRunsReqFilterWorkflowRunsScopeEndedAs(val: ListRunsReqFilterWorkflo
 
 
 def _enc_ListRunsReqFilterWorkflowRunsScope(val: ListRunsReqFilterWorkflowRunsScope, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListRunsReqFilterWorkflowRunsScopeEveryRun):
-        obj = _enc_ListRunsReqFilterWorkflowRunsScopeEveryRun(val, enc)
-        obj['kind'] = 'every_run'
-        return obj
-    elif isinstance(val, ListRunsReqFilterWorkflowRunsScopeInState):
-        obj = _enc_ListRunsReqFilterWorkflowRunsScopeInState(val, enc)
-        obj['kind'] = 'in_state'
-        return obj
-    elif isinstance(val, ListRunsReqFilterWorkflowRunsScopeEndedAs):
-        obj = _enc_ListRunsReqFilterWorkflowRunsScopeEndedAs(val, enc)
-        obj['kind'] = 'ended_as'
-        return obj
-    raise TypeError(f'unexpected variant for ListRunsReqFilterWorkflowRunsScope: {type(val).__name__}')
+    match val:
+        case ListRunsReqFilterWorkflowRunsScopeEveryRun():
+            obj = _enc_ListRunsReqFilterWorkflowRunsScopeEveryRun(val, enc)
+            obj['kind'] = 'every_run'
+            return obj
+        case ListRunsReqFilterWorkflowRunsScopeInState():
+            obj = _enc_ListRunsReqFilterWorkflowRunsScopeInState(val, enc)
+            obj['kind'] = 'in_state'
+            return obj
+        case ListRunsReqFilterWorkflowRunsScopeEndedAs():
+            obj = _enc_ListRunsReqFilterWorkflowRunsScopeEndedAs(val, enc)
+            obj['kind'] = 'ended_as'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListRunsReqFilterWorkflowRunsScope: {type(val).__name__}')
 
 
 def _enc_ListRunsReqFilterWorkflowRuns(val: ListRunsReqFilterWorkflowRuns, enc: WireEncoder) -> dict[str, object]:
@@ -27838,19 +27986,21 @@ def _enc_ListRunsReqFilterQuarantinedTargetOneVersion(val: ListRunsReqFilterQuar
 
 
 def _enc_ListRunsReqFilterQuarantinedTarget(val: ListRunsReqFilterQuarantinedTarget, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListRunsReqFilterQuarantinedTargetEveryWorkflow):
-        obj = _enc_ListRunsReqFilterQuarantinedTargetEveryWorkflow(val, enc)
-        obj['kind'] = 'every_workflow'
-        return obj
-    elif isinstance(val, ListRunsReqFilterQuarantinedTargetAllVersions):
-        obj = _enc_ListRunsReqFilterQuarantinedTargetAllVersions(val, enc)
-        obj['kind'] = 'all_versions'
-        return obj
-    elif isinstance(val, ListRunsReqFilterQuarantinedTargetOneVersion):
-        obj = _enc_ListRunsReqFilterQuarantinedTargetOneVersion(val, enc)
-        obj['kind'] = 'one_version'
-        return obj
-    raise TypeError(f'unexpected variant for ListRunsReqFilterQuarantinedTarget: {type(val).__name__}')
+    match val:
+        case ListRunsReqFilterQuarantinedTargetEveryWorkflow():
+            obj = _enc_ListRunsReqFilterQuarantinedTargetEveryWorkflow(val, enc)
+            obj['kind'] = 'every_workflow'
+            return obj
+        case ListRunsReqFilterQuarantinedTargetAllVersions():
+            obj = _enc_ListRunsReqFilterQuarantinedTargetAllVersions(val, enc)
+            obj['kind'] = 'all_versions'
+            return obj
+        case ListRunsReqFilterQuarantinedTargetOneVersion():
+            obj = _enc_ListRunsReqFilterQuarantinedTargetOneVersion(val, enc)
+            obj['kind'] = 'one_version'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListRunsReqFilterQuarantinedTarget: {type(val).__name__}')
 
 
 def _enc_ListRunsReqFilterQuarantined(val: ListRunsReqFilterQuarantined, enc: WireEncoder) -> dict[str, object]:
@@ -27881,19 +28031,21 @@ def _enc_ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(val: ListRuns
 
 
 def _enc_ListRunsReqFilterNotCompletedWorkflowRunsTarget(val: ListRunsReqFilterNotCompletedWorkflowRunsTarget, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow):
-        obj = _enc_ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow(val, enc)
-        obj['kind'] = 'every_workflow'
-        return obj
-    elif isinstance(val, ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions):
-        obj = _enc_ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions(val, enc)
-        obj['kind'] = 'all_versions'
-        return obj
-    elif isinstance(val, ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion):
-        obj = _enc_ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(val, enc)
-        obj['kind'] = 'one_version'
-        return obj
-    raise TypeError(f'unexpected variant for ListRunsReqFilterNotCompletedWorkflowRunsTarget: {type(val).__name__}')
+    match val:
+        case ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow():
+            obj = _enc_ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow(val, enc)
+            obj['kind'] = 'every_workflow'
+            return obj
+        case ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions():
+            obj = _enc_ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions(val, enc)
+            obj['kind'] = 'all_versions'
+            return obj
+        case ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion():
+            obj = _enc_ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(val, enc)
+            obj['kind'] = 'one_version'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListRunsReqFilterNotCompletedWorkflowRunsTarget: {type(val).__name__}')
 
 
 def _enc_ListRunsReqFilterNotCompletedWorkflowRuns(val: ListRunsReqFilterNotCompletedWorkflowRuns, enc: WireEncoder) -> dict[str, object]:
@@ -27918,15 +28070,17 @@ def _enc_ListRunsReqFilterLiveTaskRunsTargetTask(val: ListRunsReqFilterLiveTaskR
 
 
 def _enc_ListRunsReqFilterLiveTaskRunsTarget(val: ListRunsReqFilterLiveTaskRunsTarget, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListRunsReqFilterLiveTaskRunsTargetEveryTask):
-        obj = _enc_ListRunsReqFilterLiveTaskRunsTargetEveryTask(val, enc)
-        obj['kind'] = 'every_task'
-        return obj
-    elif isinstance(val, ListRunsReqFilterLiveTaskRunsTargetTask):
-        obj = _enc_ListRunsReqFilterLiveTaskRunsTargetTask(val, enc)
-        obj['kind'] = 'task'
-        return obj
-    raise TypeError(f'unexpected variant for ListRunsReqFilterLiveTaskRunsTarget: {type(val).__name__}')
+    match val:
+        case ListRunsReqFilterLiveTaskRunsTargetEveryTask():
+            obj = _enc_ListRunsReqFilterLiveTaskRunsTargetEveryTask(val, enc)
+            obj['kind'] = 'every_task'
+            return obj
+        case ListRunsReqFilterLiveTaskRunsTargetTask():
+            obj = _enc_ListRunsReqFilterLiveTaskRunsTargetTask(val, enc)
+            obj['kind'] = 'task'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListRunsReqFilterLiveTaskRunsTarget: {type(val).__name__}')
 
 
 def _enc_ListRunsReqFilterLiveTaskRuns(val: ListRunsReqFilterLiveTaskRuns, enc: WireEncoder) -> dict[str, object]:
@@ -27963,39 +28117,41 @@ def _enc_ListRunsReqFilterRerunsOf(val: ListRunsReqFilterRerunsOf, enc: WireEnco
 
 
 def _enc_ListRunsReqFilter(val: ListRunsReqFilter, enc: WireEncoder) -> dict[str, object]:
-    if isinstance(val, ListRunsReqFilterTaskRuns):
-        obj = _enc_ListRunsReqFilterTaskRuns(val, enc)
-        obj['kind'] = 'task_runs'
-        return obj
-    elif isinstance(val, ListRunsReqFilterWorkflowRuns):
-        obj = _enc_ListRunsReqFilterWorkflowRuns(val, enc)
-        obj['kind'] = 'workflow_runs'
-        return obj
-    elif isinstance(val, ListRunsReqFilterQuarantined):
-        obj = _enc_ListRunsReqFilterQuarantined(val, enc)
-        obj['kind'] = 'quarantined'
-        return obj
-    elif isinstance(val, ListRunsReqFilterNotCompletedWorkflowRuns):
-        obj = _enc_ListRunsReqFilterNotCompletedWorkflowRuns(val, enc)
-        obj['kind'] = 'not_completed_workflow_runs'
-        return obj
-    elif isinstance(val, ListRunsReqFilterLiveTaskRuns):
-        obj = _enc_ListRunsReqFilterLiveTaskRuns(val, enc)
-        obj['kind'] = 'live_task_runs'
-        return obj
-    elif isinstance(val, ListRunsReqFilterChildrenOf):
-        obj = _enc_ListRunsReqFilterChildrenOf(val, enc)
-        obj['kind'] = 'children_of'
-        return obj
-    elif isinstance(val, ListRunsReqFilterStepsOf):
-        obj = _enc_ListRunsReqFilterStepsOf(val, enc)
-        obj['kind'] = 'steps_of'
-        return obj
-    elif isinstance(val, ListRunsReqFilterRerunsOf):
-        obj = _enc_ListRunsReqFilterRerunsOf(val, enc)
-        obj['kind'] = 'reruns_of'
-        return obj
-    raise TypeError(f'unexpected variant for ListRunsReqFilter: {type(val).__name__}')
+    match val:
+        case ListRunsReqFilterTaskRuns():
+            obj = _enc_ListRunsReqFilterTaskRuns(val, enc)
+            obj['kind'] = 'task_runs'
+            return obj
+        case ListRunsReqFilterWorkflowRuns():
+            obj = _enc_ListRunsReqFilterWorkflowRuns(val, enc)
+            obj['kind'] = 'workflow_runs'
+            return obj
+        case ListRunsReqFilterQuarantined():
+            obj = _enc_ListRunsReqFilterQuarantined(val, enc)
+            obj['kind'] = 'quarantined'
+            return obj
+        case ListRunsReqFilterNotCompletedWorkflowRuns():
+            obj = _enc_ListRunsReqFilterNotCompletedWorkflowRuns(val, enc)
+            obj['kind'] = 'not_completed_workflow_runs'
+            return obj
+        case ListRunsReqFilterLiveTaskRuns():
+            obj = _enc_ListRunsReqFilterLiveTaskRuns(val, enc)
+            obj['kind'] = 'live_task_runs'
+            return obj
+        case ListRunsReqFilterChildrenOf():
+            obj = _enc_ListRunsReqFilterChildrenOf(val, enc)
+            obj['kind'] = 'children_of'
+            return obj
+        case ListRunsReqFilterStepsOf():
+            obj = _enc_ListRunsReqFilterStepsOf(val, enc)
+            obj['kind'] = 'steps_of'
+            return obj
+        case ListRunsReqFilterRerunsOf():
+            obj = _enc_ListRunsReqFilterRerunsOf(val, enc)
+            obj['kind'] = 'reruns_of'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for ListRunsReqFilter: {type(val).__name__}')
 
 
 def _enc_ListRunsReq(val: ListRunsReq, enc: WireEncoder) -> dict[str, object]:

@@ -1742,17 +1742,15 @@ class CrashPoint(Enum):
 WorkflowStateChangeCause = StateChangeCause
 
 
-PROCESS_LOSS_CODES: Final[frozenset[BuiltInCode]] = frozenset(
-    {
-        BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
-        BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
-        BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
-        BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
-        BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
-        BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
-        BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
-        BuiltInCode.NEIGHBOUR_STUCK,
-    }
+PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
+    BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+    BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+    BuiltInCode.ATTEMPT_LOST_WITH_WORKER,
+    BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN,
+    BuiltInCode.ATTEMPT_LOST_SEAT_LEASE_EXPIRED,
+    BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+    BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+    BuiltInCode.NEIGHBOUR_STUCK,
 )
 
 
