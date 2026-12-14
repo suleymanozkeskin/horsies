@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 171] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 172] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -127,6 +127,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 171] = [
     "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
     "WAIT_NEEDS_UNTIL",
     "WAIT_ALL_SIGNAL_NOT_EARLY",
+    "TIME_BEFORE_MINIMUM",
     "KEY_CONFLICT",
     "RUN_LIMIT_FULL",
     "RUN_OF_ANOTHER_DEFINITION",
@@ -547,7 +548,7 @@ pub(crate) const V9_DEPLOY_CODES: [&str; 55] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const V9_INVALID_CALL_CODES: [&str; 44] = [
+pub(crate) const V9_INVALID_CALL_CODES: [&str; 45] = [
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -592,4 +593,5 @@ pub(crate) const V9_INVALID_CALL_CODES: [&str; 44] = [
     "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
     "WAIT_NEEDS_UNTIL",
     "WAIT_ALL_SIGNAL_NOT_EARLY",
+    "TIME_BEFORE_MINIMUM",
 ];

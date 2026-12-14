@@ -54,6 +54,46 @@ fn a_blocking_call_on_a_runtime_thread_that_is_no_blocking_body_is_the_blocking_
 }
 
 #[test]
+fn a_blocking_call_on_the_own_runtime_of_the_client_passes_on_a_runtime_thread() {
+    let facts = GuardFacts {
+        runtime: RuntimeOnThread::Current,
+        thread: ThreadRole::Other,
+        ..quiet_facts()
+    };
+    assert_eq!(
+        check_call_guards(facts, CallForm::Blocking(HostLoopOnThread::NoLoop)),
+        Err(DefectCause::BlockingClientOnEventLoop),
+        "the calling thread of the client is checked before it enters its runtime"
+    );
+    assert_eq!(
+        check_call_guards(facts, CallForm::BlockingOnOwnRuntime),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_blocking_call_on_the_own_runtime_still_meets_the_process_and_callback_guards() {
+    let in_child = GuardFacts {
+        process: ProcessRole::RunsTaskBodies,
+        runtime: RuntimeOnThread::Current,
+        ..quiet_facts()
+    };
+    assert_eq!(
+        check_call_guards(in_child, CallForm::BlockingOnOwnRuntime),
+        Err(DefectCause::AppCallInsideWorkerChildProcess)
+    );
+    let in_callback = GuardFacts {
+        callback: HostCallbackOnThread::Running,
+        runtime: RuntimeOnThread::Current,
+        ..quiet_facts()
+    };
+    assert_eq!(
+        check_call_guards(in_callback, CallForm::BlockingOnOwnRuntime),
+        Err(DefectCause::ClientCallInsideHostCallback)
+    );
+}
+
+#[test]
 fn a_blocking_call_in_a_blocking_task_body_passes() {
     let facts = GuardFacts {
         runtime: RuntimeOnThread::Current,

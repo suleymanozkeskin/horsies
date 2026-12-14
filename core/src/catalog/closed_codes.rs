@@ -931,7 +931,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (44 variants)
+// 8. InvalidCallCode (45 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -982,10 +982,11 @@ pub enum InvalidCallCode {
     RunLimitKeyOnEndHookTarget,
     WaitNeedsUntil,
     WaitAllSignalNotEarly,
+    TimeBeforeMinimum,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1030,6 +1031,7 @@ impl InvalidCallCode {
         Self::RunLimitKeyOnEndHookTarget,
         Self::WaitNeedsUntil,
         Self::WaitAllSignalNotEarly,
+        Self::TimeBeforeMinimum,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1078,6 +1080,7 @@ impl InvalidCallCode {
             Self::RunLimitKeyOnEndHookTarget => "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
             Self::WaitNeedsUntil => "WAIT_NEEDS_UNTIL",
             Self::WaitAllSignalNotEarly => "WAIT_ALL_SIGNAL_NOT_EARLY",
+            Self::TimeBeforeMinimum => "TIME_BEFORE_MINIMUM",
         }
     }
 
@@ -1127,6 +1130,7 @@ impl InvalidCallCode {
             "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" => Some(Self::RunLimitKeyOnEndHookTarget),
             "WAIT_NEEDS_UNTIL" => Some(Self::WaitNeedsUntil),
             "WAIT_ALL_SIGNAL_NOT_EARLY" => Some(Self::WaitAllSignalNotEarly),
+            "TIME_BEFORE_MINIMUM" => Some(Self::TimeBeforeMinimum),
             _ => None,
         }
     }
@@ -2851,7 +2855,7 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
         assert_eq!(DeployCode::ALL.len(), 55);
-        assert_eq!(InvalidCallCode::ALL.len(), 44);
+        assert_eq!(InvalidCallCode::ALL.len(), 45);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

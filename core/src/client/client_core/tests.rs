@@ -874,6 +874,20 @@ async fn a_blocking_call_where_the_host_loop_runs_is_a_defect_before_any_connect
 }
 
 #[tokio::test]
+async fn a_blocking_call_on_the_own_runtime_of_a_client_runs_where_a_runtime_is_current() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+
+    let answer = client
+        .run(ProbeWait, CallForm::BlockingOnOwnRuntime)
+        .await
+        .expect("the call runs: its thread belongs to the runtime of the client");
+    assert_ne!(answer, 0, "the probe answers the address of the connection");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn a_call_inside_a_host_callback_is_a_defect_before_any_connect() {
     let database = TestDatabase::create().await;
     let client = client_on(database.url());

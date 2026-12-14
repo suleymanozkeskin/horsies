@@ -49,17 +49,34 @@ fn a_length_at_the_wire_maximum_is_read() {
 
 #[test]
 fn an_instant_outside_the_wire_range_is_a_refusal_and_not_a_shape_failure() {
-    for micros in [
-        JSON_INTEGER_MAXIMUM + 1,
-        -JSON_INTEGER_MAXIMUM - 1,
-        i64::MAX,
-    ] {
+    for micros in [JSON_INTEGER_MAXIMUM + 1, i64::MAX] {
         assert_eq!(
             refused_code(read::<chrono::DateTime<Utc>>(&json!(micros))),
             InvalidCallCode::DueTimeOverMaximum,
             "{micros}"
         );
     }
+}
+
+#[test]
+fn an_instant_before_the_unix_epoch_is_refused_time_before_minimum() {
+    for micros in [-1, -JSON_INTEGER_MAXIMUM - 1, i64::MIN] {
+        assert_eq!(
+            refused_code(read::<chrono::DateTime<Utc>>(&json!(micros))),
+            InvalidCallCode::TimeBeforeMinimum,
+            "{micros}"
+        );
+    }
+    assert_eq!(
+        read::<chrono::DateTime<Utc>>(&json!(0)).expect("the epoch is inside"),
+        chrono::DateTime::<Utc>::UNIX_EPOCH
+    );
+    assert_eq!(
+        micros_of_instant(chrono::DateTime::<Utc>::UNIX_EPOCH - chrono::Duration::seconds(1)),
+        Err(InstantRefused::BeforeMinimum {
+            micros: -1_000_000
+        })
+    );
 }
 
 #[test]
@@ -113,6 +130,6 @@ fn an_instant_with_a_part_below_one_microsecond_is_refused_and_a_whole_one_is_ke
     );
     assert!(matches!(
         instant_of_micros(i64::MAX),
-        Err(InstantRefused::OutsideWireRange { .. })
+        Err(InstantRefused::AboveMaximum { .. })
     ));
 }

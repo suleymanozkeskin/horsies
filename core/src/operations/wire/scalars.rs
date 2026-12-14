@@ -329,9 +329,7 @@ impl ReadWire for DateTime<Utc> {
         let micros = from.wide_integer()?;
         match instant_of_micros(micros) {
             Ok(instant) => Ok(instant),
-            Err(refused) => {
-                Err(from.refuse(InvalidCallCode::DueTimeOverMaximum, refused.to_string()))
-            }
+            Err(refused) => Err(from.refuse(refused.invalid_call(), refused.to_string())),
         }
     }
 }
@@ -343,28 +341,46 @@ impl WriteWire for DateTime<Utc> {
 }
 
 /// An instant that the wire cannot carry. The reader of the wire refuses it
-/// with `DUE_TIME_OVER_MAXIMUM`.
+/// with the code of [`InstantRefused::invalid_call`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InstantRefused {
     /// The instant has a part below one microsecond.
     #[error("the instant has a part below one microsecond")]
     PartBelowMicrosecond,
-    /// The instant is outside the wire range, about the years 1684 to 2255.
-    #[error("{micros} microseconds since the epoch are outside -{limit}..={limit}", limit = JSON_INTEGER_MAXIMUM)]
-    OutsideWireRange { micros: i64 },
+    /// The instant is before the Unix epoch, the lower bound of the wire.
+    #[error("{micros} microseconds since the epoch are before the Unix epoch")]
+    BeforeMinimum { micros: i64 },
+    /// The instant is above the upper bound of the wire, about the year 2255.
+    #[error("{micros} microseconds since the epoch are above {JSON_INTEGER_MAXIMUM}")]
+    AboveMaximum { micros: i64 },
+}
+
+impl InstantRefused {
+    /// The `InvalidCall` code of the refusal: `TIME_BEFORE_MINIMUM` below the
+    /// epoch, `DUE_TIME_OVER_MAXIMUM` above the upper bound and for a part
+    /// below one microsecond (v9 has no code for that part).
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::BeforeMinimum { .. } => InvalidCallCode::TimeBeforeMinimum,
+            Self::PartBelowMicrosecond | Self::AboveMaximum { .. } => {
+                InvalidCallCode::DueTimeOverMaximum
+            }
+        }
+    }
 }
 
 /// The instant of `micros` whole microseconds since the Unix epoch.
 ///
-/// Errors: [`InstantRefused::OutsideWireRange`] for a count outside the wire
-/// range. Pure.
+/// Errors: [`InstantRefused::BeforeMinimum`] for a count below 0;
+/// [`InstantRefused::AboveMaximum`] for a count above the wire maximum. Pure.
 pub fn instant_of_micros(micros: i64) -> Result<DateTime<Utc>, InstantRefused> {
-    match micros.unsigned_abs() <= JSON_INTEGER_MAXIMUM.unsigned_abs() {
-        true => Utc
+    match micros {
+        i64::MIN..=-1 => Err(InstantRefused::BeforeMinimum { micros }),
+        0..=JSON_INTEGER_MAXIMUM => Utc
             .timestamp_micros(micros)
             .single()
-            .ok_or(InstantRefused::OutsideWireRange { micros }),
-        false => Err(InstantRefused::OutsideWireRange { micros }),
+            .ok_or(InstantRefused::AboveMaximum { micros }),
+        _ => Err(InstantRefused::AboveMaximum { micros }),
     }
 }
 

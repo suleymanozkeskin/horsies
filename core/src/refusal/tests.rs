@@ -616,7 +616,6 @@ fn one_of_each_cause() -> Vec<DefectCause> {
         DefectCause::NoticeHandlerAfterServeStarted,
         DefectCause::DurableContextCallWhileAnotherRuns,
         DefectCause::SuspendTokenWithoutSuspend,
-        DefectCause::AttemptOutputInInlineStep,
         DefectCause::AttemptPublishInInlineStep,
         DefectCause::NodeValueUsedOutsideInput,
         DefectCause::DeclaredErrorNotInUnion,

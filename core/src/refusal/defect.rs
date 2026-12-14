@@ -313,8 +313,6 @@ pub enum DefectCause {
     DurableContextCallWhileAnotherRuns,
     /// A body ended with the suspend token, and no suspend was armed.
     SuspendTokenWithoutSuspend,
-    /// An inline step wrote output, and an inline step has no output stream.
-    AttemptOutputInInlineStep,
     /// An inline step published a value, and an inline step has no queue entry to publish for.
     AttemptPublishInInlineStep,
     /// A graph node value was used outside the input of a node.
@@ -368,8 +366,6 @@ pub enum DefectCauseCode {
     DurableContextCallWhileAnotherRuns,
     /// A body ended with the suspend token, and no suspend was armed.
     SuspendTokenWithoutSuspend,
-    /// An inline step wrote output, and an inline step has no output stream.
-    AttemptOutputInInlineStep,
     /// An inline step published a value, and an inline step has no queue entry to publish for.
     AttemptPublishInInlineStep,
     /// A graph node value was used outside the input of a node.
@@ -409,7 +405,6 @@ impl DefectCause {
                 DefectCauseCode::DurableContextCallWhileAnotherRuns
             }
             Self::SuspendTokenWithoutSuspend => DefectCauseCode::SuspendTokenWithoutSuspend,
-            Self::AttemptOutputInInlineStep => DefectCauseCode::AttemptOutputInInlineStep,
             Self::AttemptPublishInInlineStep => DefectCauseCode::AttemptPublishInInlineStep,
             Self::NodeValueUsedOutsideInput => DefectCauseCode::NodeValueUsedOutsideInput,
             Self::DeclaredErrorNotInUnion => DefectCauseCode::DeclaredErrorNotInUnion,
@@ -439,7 +434,6 @@ impl DefectCause {
             Self::NoticeHandlerAfterServeStarted => "a notice handler was registered after serve started".to_owned(),
             Self::DurableContextCallWhileAnotherRuns => "a durable context call was made while another context call runs".to_owned(),
             Self::SuspendTokenWithoutSuspend => "a body ended with the suspend token, and no suspend was armed".to_owned(),
-            Self::AttemptOutputInInlineStep => "an inline step wrote output, and an inline step has no output stream".to_owned(),
             Self::AttemptPublishInInlineStep => "an inline step published a value, and an inline step has no queue entry to publish for".to_owned(),
             Self::NodeValueUsedOutsideInput => "a graph node value was used outside the input of a node".to_owned(),
             Self::DeclaredErrorNotInUnion => "a body returned a declared error that its error union does not hold".to_owned(),

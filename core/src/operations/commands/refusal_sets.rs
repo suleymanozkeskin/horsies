@@ -98,7 +98,7 @@ const DEPLOY_CODES: [RefusalCode; 55] = [
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
-const INVALID_CALL_CODES: [RefusalCode; 44] = [
+const INVALID_CALL_CODES: [RefusalCode; 45] = [
     RefusalCode::InputRefused,
     RefusalCode::PayloadRefused,
     RefusalCode::ValueTooLarge,
@@ -143,6 +143,7 @@ const INVALID_CALL_CODES: [RefusalCode; 44] = [
     RefusalCode::RunLimitKeyOnEndHookTarget,
     RefusalCode::WaitNeedsUntil,
     RefusalCode::WaitAllSignalNotEarly,
+    RefusalCode::TimeBeforeMinimum,
 ];
 
 /// Joins two code lists into one array of length `N`. Evaluated at compile
@@ -171,7 +172,7 @@ pub(crate) const fn join<const N: usize>(
 
 const SERVICE_JOINED: [RefusalCode; 70] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
 
-const INFRASTRUCTURE_JOINED: [RefusalCode; 114] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+const INFRASTRUCTURE_JOINED: [RefusalCode; 115] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
 
 /// `DeployError | TransientError`: the refusals of a call with no validated
 /// input.
