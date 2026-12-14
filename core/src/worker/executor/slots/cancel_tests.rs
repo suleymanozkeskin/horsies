@@ -831,3 +831,72 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     );
     stop_shared(pool, spawner).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_live_dispatches_refuses_the_task_at_its_child() {
+    use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, SelfStopReason};
+
+    let claimed = task(1, ExecutionMode::Isolated);
+    let script = format!(
+        "{}{}",
+        boot(&isolated_init()),
+        act_on_runs(&[(&claimed, "sleep 60".to_owned())], 1),
+    );
+    let spawner = Spawner::start().expect("spawner starts");
+    let live = LiveDispatches::default();
+    assert_eq!(
+        live.kill_held_children(&SelfStopReason::BeatWriterDied, Duration::from_secs(1)),
+        ChildKillOutcome::AllExited { killed: 0 }
+    );
+    let (pool, _board) =
+        start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
+
+    let receiver = submit_isolated(&pool, &claimed, IsolatedDeadline::NoDeadline);
+
+    assert_eq!(
+        answer_of(receiver).await,
+        AttemptEnd::NotDispatched(NotRunCause::RunnerBeatsFailedClosed)
+    );
+    assert!(live.held_task_ids().is_empty());
+    let _report = pool.stop(Duration::from_secs(5)).await;
+    let _spawner = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_killed_at_its_deadline_is_no_longer_held() {
+    use crate::worker::executor::slots::{RetryPlacement, TimeoutSeen};
+
+    let claimed = task(1, ExecutionMode::Isolated);
+    let script = format!(
+        "{}{}",
+        boot(&isolated_init()),
+        act_on_runs(&[(&claimed, "exec sleep 60".to_owned())], 1),
+    );
+    let spawner = Spawner::start().expect("spawner starts");
+    let live = LiveDispatches::default();
+    let (pool, _board) =
+        start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
+    let timeout = timeout_ms(1_000);
+    let receiver = submit_isolated(&pool, &claimed, IsolatedDeadline::After(timeout));
+
+    until("the task is held while running", STATE_WAIT, &[], || {
+        live.held_task_ids().contains(&claimed.task_id)
+    })
+    .await;
+    let end = answer_of(receiver).await;
+    assert_eq!(
+        end,
+        AttemptEnd::TimedOut {
+            timeout,
+            retry: RetryPlacement::SameClass,
+            cancel: TimeoutCancel::NoSignal,
+            seen: TimeoutSeen::AtKill,
+        }
+    );
+    assert!(
+        live.held_task_ids().is_empty(),
+        "killed task must leave LiveDispatches"
+    );
+    let _report = pool.stop(Duration::from_secs(5)).await;
+    let _spawner = spawner.stop(SPAWNER_STOP_WAIT);
+}

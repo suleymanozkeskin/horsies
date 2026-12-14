@@ -513,3 +513,110 @@ fn the_scheduler_of_the_manifest_is_planned_with_its_check_interval() {
     };
     assert_eq!(config.check_interval_seconds, 7);
 }
+
+/// Installs a trigger on `horsies_attempt_queue` that fails the first claim
+/// `UPDATE` with `serialization_failure` (40001) and allows later claims.
+async fn install_fail_first_claim_trigger(database: &TestDatabase) {
+    database
+        .client()
+        .batch_execute(
+            "CREATE SEQUENCE horsies.test_claim_tries;
+             CREATE FUNCTION horsies.test_fail_first_claim() RETURNS trigger
+             LANGUAGE plpgsql AS $body$
+             BEGIN
+                 IF nextval('horsies.test_claim_tries') = 1 THEN
+                     RAISE EXCEPTION 'transient claim failure'
+                         USING ERRCODE = 'serialization_failure';
+                 END IF;
+                 RETURN NEW;
+             END
+             $body$;
+             CREATE TRIGGER test_fail_first_claim
+                 BEFORE UPDATE ON horsies.horsies_attempt_queue
+                 FOR EACH ROW WHEN (OLD.state = 1 AND NEW.state = 2)
+                 EXECUTE FUNCTION horsies.test_fail_first_claim();",
+        )
+        .await
+        .expect("install claim failure trigger");
+}
+
+/// A claim turn that hits a transient database failure is logged and counted
+/// as failed, and the claim loop claims the task on a later turn.
+#[tokio::test]
+async fn a_claim_error_that_can_clear_is_logged_and_the_loop_claims_again() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let capture = crate::test_support::LogCapture::new();
+    let guard = capture.set_default();
+    let worker = RunningWorker::start(
+        parsed(&worker_document_on(database.url(), &command)),
+        definitions(),
+    );
+    let class = registered_class(&database).await;
+    install_fail_first_claim_trigger(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+
+    let task_id = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    let record = ended_run(&pool, task_id).await;
+    pool.close();
+    let stopped = worker.stop().await;
+    drop(guard);
+
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let tries: i64 = database
+        .client()
+        .query_one("SELECT last_value FROM horsies.test_claim_tries", &[])
+        .await
+        .expect("read claim tries")
+        .get(0);
+    assert!(tries >= 2, "the claim was tried again: {tries}");
+    assert!(
+        capture
+            .events()
+            .iter()
+            .any(|event| event.level == tracing::Level::WARN
+                && event.message.contains("a claim turn of the worker failed")),
+        "expected a warning for the failed claim turn"
+    );
+    assert_stopped_clean(&stopped);
+    database.drop().await;
+}
+
+/// When a 1-seat worker finishes an attempt and drops its held end,
+/// `settle_attempt` wakes the claim wait via `freed` so a second waiting task
+/// starts immediately, well before `CLAIM_POLL_INTERVAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_attempt_wakes_the_claim_wait_before_the_poll_interval() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let worker = RunningWorker::start(
+        parsed(&worker_document_on(database.url(), &command)),
+        definitions(),
+    );
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+
+    // Send two tasks before the first finishes: the 1-seat worker takes the
+    // first, consumes its send doorbell, and must wake via `freed` once the
+    // first attempt ends and drops its held end.
+    let first = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    let second = send_when_open(&pool, class, br#"{"n":2}"#).await;
+    let _r1 = ended_run(&pool, first).await;
+    let after_first = std::time::Instant::now();
+    let r2 = ended_run(&pool, second).await;
+    let gap = after_first.elapsed();
+    pool.close();
+
+    assert_eq!(r2.outcome, RunEndKind::Completed);
+    assert!(
+        gap < crate::worker::config::CLAIM_POLL_INTERVAL,
+        "second task waited {gap:?}, past CLAIM_POLL_INTERVAL"
+    );
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    database.drop().await;
+}

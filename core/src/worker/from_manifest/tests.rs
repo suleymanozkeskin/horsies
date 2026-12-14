@@ -616,3 +616,145 @@ fn an_attempt_that_replaces_a_loss_in_a_reused_child_needs_a_fresh_isolated_chil
     assert!(!last_try_on(ExecutionMode::SharedAsync).needs_fresh_isolated_child());
     assert!(!last_try_on(ExecutionMode::SharedThread).needs_fresh_isolated_child());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_start_records_the_client_family_of_its_caller() {
+    for (family, expected) in [
+        (ClientFamily::Python, "PYTHON"),
+        (ClientFamily::Rust, "RUST"),
+    ] {
+        let database = TestDatabase::create_empty().await;
+        let dir = TestDir::new();
+        let pid_file = dir.file("child.pid");
+        let command = idle_child_recording_pid(Path::new(&pid_file));
+        let self_stopped = Arc::new(AtomicBool::new(false));
+        let start = WorkerStart {
+            family,
+            ..start_of(worker_manifest_on(database.url(), &command), &self_stopped)
+        };
+        let stop = CancellationToken::new();
+        let worker = tokio::spawn(run_worker(start, stop.clone()));
+
+        let _class = registered_class(&database).await;
+        let recorded: String = database
+            .client()
+            .query_one("SELECT family FROM horsies.horsies_client_family", &[])
+            .await
+            .expect("read client family")
+            .get(0);
+        assert_eq!(recorded, expected);
+
+        stop.cancel();
+        let _ended = tokio::time::timeout(STOP_WAIT, worker)
+            .await
+            .expect("worker stops")
+            .expect("join")
+            .expect("started");
+        database.drop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_start_uses_the_self_stop_hook_of_its_caller() {
+    use crate::worker::runner_beats::SelfStopReason;
+
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = idle_child_recording_pid(Path::new(&pid_file));
+    let mut document = worker_document_on(database.url(), &command);
+    document["recovery"]["beat_interval_ms"] = json!(1_000);
+    document["recovery"]["self_stop_after_ms"] = json!(2_000);
+    let reason_slot = Arc::new(std::sync::Mutex::new(None::<SelfStopReason>));
+    let reason_clone = Arc::clone(&reason_slot);
+    let stop = CancellationToken::new();
+    let stop_on_trigger = stop.clone();
+    let start = WorkerStart {
+        self_stop: Arc::new(FnSelfStopHook(
+            move |trigger: crate::worker::runner_beats::SelfStopTrigger| {
+                *reason_clone.lock().expect("lock") = Some(trigger.reason);
+                stop_on_trigger.cancel();
+            },
+        )),
+        ..start_of(parsed(&document), &Arc::new(AtomicBool::new(false)))
+    };
+    let worker = tokio::spawn(run_worker(start, stop.clone()));
+
+    let _class = registered_class(&database).await;
+    // Declaring the worker dead fires the caller's self_stop hook via StartedBeats.
+    database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now()",
+            &[],
+        )
+        .await
+        .expect("declare worker dead");
+
+    until("caller self_stop hook called", BOOT_WAIT, || {
+        let slot = Arc::clone(&reason_slot);
+        async move { slot.lock().expect("lock").is_some() }
+    })
+    .await;
+    let reason = reason_slot.lock().expect("lock").clone().expect("reason");
+    assert!(
+        matches!(reason, SelfStopReason::DeclaredDead { .. }),
+        "{reason:?}"
+    );
+    let _ended = tokio::time::timeout(STOP_WAIT, worker)
+        .await
+        .expect("worker stops")
+        .expect("join")
+        .expect("started");
+    database.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_stopped_while_children_boot_stops_its_spawned_children() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    // Child writes its pid and sleeps without ever sending Ready, so boot waits in child start.
+    let command = ChildCommand {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            format!(
+                "echo $$ > '{pid}.tmp' && mv '{pid}.tmp' '{pid}'; exec sleep 60",
+                pid = pid_file
+            )
+            .into(),
+        ],
+    };
+    let self_stopped = Arc::new(AtomicBool::new(false));
+    let start = start_of(worker_manifest_on(database.url(), &command), &self_stopped);
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(run_worker(start, stop.clone()));
+
+    until("child wrote its pid during boot", BOOT_WAIT, || {
+        let path = pid_file.clone();
+        async move { Path::new(&path).exists() }
+    })
+    .await;
+    let pid = recorded_pid(Path::new(&pid_file));
+    stop.cancel();
+
+    let ended = tokio::time::timeout(STOP_WAIT, worker)
+        .await
+        .expect("start ends within stop wait")
+        .expect("join")
+        .expect("stopped during boot is Ok");
+    assert!(
+        matches!(
+            ended,
+            WorkerRunEnd::StoppedDuringBoot(ref boot)
+                if matches!(boot, StoppedDuringBoot::Children(_))
+        ),
+        "expected StoppedDuringBoot::Children, got {ended:?}"
+    );
+    assert!(
+        process_ended(pid),
+        "child {pid} must be stopped when boot ends stopped"
+    );
+    database.drop().await;
+}
