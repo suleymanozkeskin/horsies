@@ -610,6 +610,7 @@ fn one_of_each_cause() -> Vec<DefectCause> {
         DefectCause::LostReplyNotArmable,
         DefectCause::NoticeHandlerWithoutWorker,
         DefectCause::NoticeHandlerAfterServeStarted,
+        DefectCause::NoticeHandlerLimitReached,
         DefectCause::DurableContextCallWhileAnotherRuns,
         DefectCause::SuspendTokenWithoutSuspend,
         DefectCause::AttemptOutputInInlineStep,
