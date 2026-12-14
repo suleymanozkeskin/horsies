@@ -41,5 +41,11 @@ pub async fn drop_expired_feed_leaves(
     log: StatementLog,
     options: &DropOptions,
 ) -> Result<Vec<FeedLeafDropOutcome>, HistoryError> {
-    retirement::drop_expired_feed_leaves(pool, log, options).await
+    let dropped = retirement::drop_expired_feed_leaves(pool, log, options).await?;
+    match dropped.failures.first() {
+        Some(failure) => Err(HistoryError::contract(format!(
+            "a feed leaf failed to drop: {failure:?}"
+        ))),
+        None => Ok(dropped.outcomes),
+    }
 }

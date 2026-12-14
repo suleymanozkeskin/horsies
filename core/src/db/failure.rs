@@ -545,6 +545,19 @@ impl StatementFailure {
         }
     }
 
+    /// Whether the statement was not sent because the pool was closed on
+    /// purpose: the worker or the handle stops, and no later statement of
+    /// that pool can run. Pure.
+    pub fn pool_is_closed(&self) -> bool {
+        matches!(
+            self,
+            StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(CheckoutFailure::PoolClosed { .. }),
+                ..
+            }
+        )
+    }
+
     /// Whether the server refused the statement because it names a function
     /// or a table that the database does not have (SQLSTATE `42883` or
     /// `42P01`), or names it in a schema that the database does not have

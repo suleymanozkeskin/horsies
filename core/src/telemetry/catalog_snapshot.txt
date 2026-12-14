@@ -112,8 +112,8 @@ horsies.recovery.pass.failures
   kind: counter
   unit: 1
   recorder: worker
-  help: Reaper passes of the worker that stopped at a failure, by the part that failed.
-  label step (horsies.recovery.step): "database_steps" "partition_maintenance" "relay" "purge"
+  help: Recovery pass steps of the worker that failed, by step
+  label step (horsies.recovery.step): "declare_dead" "reap_dead_workers" "lease_expiry" "task_deadlines" "wake_up_deadlines" "task_arrivals" "workflow_arrivals" "limit_grow" "idle_limit_keys" "partition_coverage" "partition_close" "partition_drop" "partition_analyze" "operational_sweeps" "relay" "change_waiters" "purge"
 horsies.workflow.wake_ups
   prometheus: horsies_workflow_wake_ups_total
   kind: counter

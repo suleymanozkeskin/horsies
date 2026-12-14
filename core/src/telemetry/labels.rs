@@ -775,13 +775,26 @@ closed_label! {
 }
 
 closed_label! {
-    /// The part of a reaper pass that failed (the `step` label of
-    /// `horsies.recovery.pass.failures`). The pass stops at its first
-    /// failure, and its error names one of these parts.
-    PassFailure, 4 {
-        DatabaseSteps => "database_steps",
-        PartitionMaintenance => "partition_maintenance",
+    /// The step of a reaper pass that failed (the `step` label of
+    /// `horsies.recovery.pass.failures`). One value for each
+    /// [`crate::worker::recovery::RecoveryStep`], with the name of that step.
+    PassFailure, 17 {
+        DeclareDead => "declare_dead",
+        ReapDeadWorkers => "reap_dead_workers",
+        LeaseExpiry => "lease_expiry",
+        TaskDeadlines => "task_deadlines",
+        WakeUpDeadlines => "wake_up_deadlines",
+        TaskArrivals => "task_arrivals",
+        WorkflowArrivals => "workflow_arrivals",
+        LimitGrow => "limit_grow",
+        IdleLimitKeys => "idle_limit_keys",
+        PartitionCoverage => "partition_coverage",
+        PartitionClose => "partition_close",
+        PartitionDrop => "partition_drop",
+        PartitionAnalyze => "partition_analyze",
+        OperationalSweeps => "operational_sweeps",
         Relay => "relay",
+        ChangeWaiters => "change_waiters",
         Purge => "purge",
     }
 }

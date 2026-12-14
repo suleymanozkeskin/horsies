@@ -14,6 +14,8 @@ use std::time::Instant;
 
 use super::engine::{Worker, OWNER_DEATH_SPAN};
 use crate::core::history::purge::{PurgePassReport, RangePurgeOutcome};
+use tokio_util::sync::CancellationToken;
+
 use crate::worker::recovery::ReaperPassReport;
 use crate::worker::worker::WorkerCoordinatorError;
 
@@ -74,17 +76,36 @@ pub(crate) fn report_did_work(report: &ReaperPassReport) -> bool {
 /// changed rows.
 pub(crate) async fn recover_dead_peers(worker: &Worker) -> Result<(), WorkerCoordinatorError> {
     let first = Instant::now();
-    let _observed = worker.coordinator.run_recovery_turn(first).await?;
-    let _declared = worker
-        .coordinator
-        .run_recovery_turn(first + OWNER_DEATH_SPAN)
-        .await?;
+    let never_stopped = CancellationToken::new();
+    let _observed = recovery_turn_without_failed_step(worker, first, &never_stopped).await?;
+    let _declared =
+        recovery_turn_without_failed_step(worker, first + OWNER_DEATH_SPAN, &never_stopped).await?;
     // The reap of a worker declared dead runs in the pass after its declaration.
-    let _reaped = worker
-        .coordinator
-        .run_recovery_turn(first + OWNER_DEATH_SPAN)
-        .await?;
+    let _reaped =
+        recovery_turn_without_failed_step(worker, first + OWNER_DEATH_SPAN, &never_stopped).await?;
     Ok(())
+}
+
+/// Runs one recovery turn of `worker` and refuses a turn in which a step
+/// failed: the in-process runtime stops at it, where a served worker logs it
+/// and runs the next turn.
+///
+/// Errors: [`WorkerCoordinatorError::RecoveryStepFailed`] with the first
+/// failed step. The other steps of the turn ran.
+pub(crate) async fn recovery_turn_without_failed_step(
+    worker: &Worker,
+    now: Instant,
+    stop: &CancellationToken,
+) -> Result<ReaperPassReport, WorkerCoordinatorError> {
+    let report = worker.coordinator.run_recovery_turn(now, stop).await;
+    match report.failures.first() {
+        Some(failure) => Err(WorkerCoordinatorError::RecoveryStepFailed {
+            step: failure.step,
+            cause: failure.cause.clone(),
+            failed_steps: report.failures.len(),
+        }),
+        None => Ok(report),
+    }
 }
 
 #[cfg(test)]

@@ -226,6 +226,9 @@ fn a_reaper_pass_with_a_purge_counts_the_purge_rows_and_one_without_rows_counts_
         relay: None,
         change_waiter_pass: None,
         purge,
+        failures: Vec::new(),
+        succeeded: Vec::new(),
+        end: Default::default(),
     };
     let watched = WatchedTelemetry::new();
     watched.telemetry.reaper_pass(&pass(Some(PurgePassReport {
@@ -257,16 +260,17 @@ fn a_reaper_pass_with_a_purge_counts_the_purge_rows_and_one_without_rows_counts_
 /// the next pass that handles the same rows counts each of them once.
 #[test]
 fn a_failed_relay_pass_counts_one_failure_and_no_command_and_the_next_pass_counts_the_rows() {
-    use crate::broker::error::BrokerError;
-    use crate::worker::recovery::ReaperPassError;
-    use crate::worker::relay::{RelayError, RelayPassReport};
+    use crate::worker::recovery::{ReaperPassReport, RecoveryStep, RecoveryStepFailure};
+    use crate::worker::relay::RelayPassReport;
     let watched = WatchedTelemetry::new();
 
-    watched
-        .telemetry
-        .reaper_pass_failed(&ReaperPassError::Relay(RelayError::Broker(
-            BrokerError::InvalidStatus("the relay read failed before a row lock".to_owned()),
-        )));
+    watched.telemetry.reaper_pass(&ReaperPassReport {
+        failures: vec![RecoveryStepFailure {
+            step: RecoveryStep::Relay,
+            cause: "the relay read failed before a row lock".to_owned(),
+        }],
+        ..ReaperPassReport::default()
+    });
     assert_eq!(
         counters(&watched, MetricId::RecoveryPassFailures),
         vec![(vec!["relay".to_owned()], 1)]
