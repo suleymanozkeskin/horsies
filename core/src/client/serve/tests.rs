@@ -47,7 +47,7 @@ fn one_isolated_child() -> Value {
 pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
     let mut document = manifest(&json!({ "only": one_isolated_child() }), &named("only"));
     document["database"]["database_url"] = json!(url);
-    document["database"]["pool_timeout_seconds"] = json!(10);
+    document["database"]["pool_timeout_ms"] = json!(10_000);
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
     document["claim"]["cluster_wide_cap"] = json!({"kind": "NO_LIMIT"});
     document["retention"]["queue_retention"] = json!({});

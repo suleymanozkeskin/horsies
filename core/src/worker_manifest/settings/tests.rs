@@ -347,3 +347,43 @@ fn the_shutdown_wait_limit_is_the_drain_time_that_a_stop_waits() {
     assert_eq!(manifest.profiles["batch"].drain_timeout_ms.get(), 45_000);
     assert_eq!(manifest.recovery.shutdown_wait_limit_ms.0.get(), 45_000);
 }
+
+#[test]
+fn the_worker_manifest_keeps_subsecond_database_durations() {
+    let worker = settings();
+    let database = DatabaseSettings {
+        acquire_timeout: Duration::from_millis(500),
+        recycle_after: Duration::from_millis(1_500),
+        ..DatabaseSettings::with_defaults(core_database_url("postgresql://u@h/d"))
+    };
+    let connect = ConnectInputs::parse(&database, PoolProfile::Worker).expect("valid database");
+    let manifest = WorkerManifest::of_settings(&WorkerManifestParts {
+        worker: &worker,
+        database: &database,
+        connect: connect.config(),
+        app_databases: &AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
+        scheduler: &SchedulerSettings::NoScheduler,
+        telemetry: &TelemetrySettings {
+            logs: LogFormat::Text,
+            metrics: MetricsPort::Off,
+            otlp_trace: OtlpEndpoint::Off,
+        },
+        cluster: &cluster(),
+    })
+    .expect("sub-second database durations build a worker manifest");
+    assert_eq!(manifest.database.pool_timeout_ms.get(), 500);
+    assert_eq!(
+        manifest.database.pool_recycle,
+        crate::manifest::PoolRecycle::after_millis(1_500)
+    );
+    let selected = manifest.selected_profile().expect("profile selects");
+    let broker_config = manifest.app_broker_config(&selected);
+    assert_eq!(
+        broker_config.pool_timeout.as_duration(),
+        Duration::from_millis(500)
+    );
+    assert_eq!(
+        broker_config.pool_recycle,
+        crate::manifest::PoolRecycle::after_millis(1_500)
+    );
+}

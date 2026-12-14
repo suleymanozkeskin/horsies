@@ -51,7 +51,7 @@ use crate::core::PostgresConfig;
 use crate::events::EventTypeName;
 use crate::manifest::{
     parse_manifest, DatabaseUrl, ManifestRefused, PoolRecycle, SendManifest, SessionDatabase,
-    WholeSeconds,
+    WholeMilliseconds,
 };
 use crate::manifest_schema::{IntBound, ItemType, ManifestValue, ValueType};
 use crate::telemetry::listen::{ListenAddress, ListenHost, ListenPort};
@@ -541,8 +541,9 @@ pub struct WorkerDatabaseManifest {
     /// The same rule for the pool of the worker process
     /// (`PostgresConfig.worker_pool_pre_ping`).
     pub worker_pool_pre_ping: bool,
-    /// The longest a checkout waits for a free connection; 0 does not wait.
-    pub pool_timeout_seconds: WholeSeconds,
+    /// The longest a checkout waits for a free connection, in whole
+    /// milliseconds; 0 does not wait.
+    pub pool_timeout_ms: WholeMilliseconds,
     pub pool_recycle: PoolRecycle,
     /// Log every statement through the log bridge.
     pub echo: bool,
@@ -1107,7 +1108,7 @@ impl WorkerManifest {
             pool_size: selected.profile.resolved_parent_pool().get(),
             max_overflow: 0,
             retain_rerun_input_default: self.send.retain_rerun_input_default,
-            pool_timeout_seconds: database.pool_timeout_seconds.get(),
+            pool_timeout: database.pool_timeout_ms,
             pool_recycle: database.pool_recycle,
             echo: database.echo,
             tcp_keepalives: database.tcp_keepalives.into(),

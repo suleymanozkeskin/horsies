@@ -11,7 +11,7 @@ use crate::core::{PostgresConfig, SessionDatabase as ConfigSessionDatabase};
 
 use super::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
-    SendManifest, SessionDatabase, WholeSeconds,
+    SendManifest, SessionDatabase,
 };
 
 /// The URL scheme that the core's connection layer reads.
@@ -143,7 +143,7 @@ fn database_manifest(
                 pool_pre_ping: config.pool_pre_ping,
                 pool_size,
                 max_overflow,
-                pool_timeout_seconds: WholeSeconds::from_secs(config.pool_timeout_seconds),
+                pool_timeout_ms: config.pool_timeout,
                 pool_recycle: config.pool_recycle,
                 echo: config.echo,
                 tcp_keepalives,
@@ -190,7 +190,7 @@ mod tests {
             },
             pool_size: 7,
             max_overflow: 0,
-            pool_timeout_seconds: 0,
+            pool_timeout: crate::manifest::WholeMilliseconds::from_millis(0),
             pool_recycle: PoolRecycle::Never,
             retain_rerun_input_default: true,
             tcp_keepalives: TcpKeepalivesConfig::Off,
@@ -212,7 +212,7 @@ mod tests {
         );
         assert_eq!(database.pool_size.get(), 7);
         assert_eq!(database.max_overflow.get(), 0);
-        assert_eq!(database.pool_timeout_seconds.get(), 0);
+        assert_eq!(database.pool_timeout_ms.get(), 0);
         assert_eq!(database.pool_recycle, PoolRecycle::Never);
         assert!(manifest.send.retain_rerun_input_default);
     }

@@ -67,8 +67,8 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "session_database": {"kind": "SAME_AS_DATABASE_URL"},
             "pool_pre_ping": true,
             "worker_pool_pre_ping": false,
-            "pool_timeout_seconds": 30,
-            "pool_recycle": {"kind": "AFTER_SECONDS", "seconds": 1800},
+            "pool_timeout_ms": 30_000,
+            "pool_recycle": {"kind": "AFTER_MILLISECONDS", "milliseconds": 1_800_000},
             "echo": false,
             "tcp_keepalives": {
                 "kind": "ON",

@@ -910,7 +910,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "WHOLE_SECONDS",
+                "WHOLE_MILLISECONDS",
                 "KEEPALIVE_SECONDS",
                 "KEEPALIVE_PROBES",
                 "TCP_USER_TIMEOUT_MS",
@@ -932,12 +932,12 @@ mod tests {
         assert_eq!(
             names,
             [
-                "WHOLE_SECONDS",
+                "WHOLE_MILLISECONDS",
                 "KEEPALIVE_SECONDS",
                 "KEEPALIVE_PROBES",
                 "TCP_USER_TIMEOUT_MS",
                 "TASK_LIMIT",
-                "MEMORY_LIMIT_MB",
+                "MEMORY_LIMIT_BYTES",
                 "CHILD_POOL_CONNECTIONS",
                 "DEFAULT_EXECUTOR_THREADS",
                 "CHILD_POOL_MIN_SIZE",

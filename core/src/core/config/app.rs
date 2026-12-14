@@ -694,7 +694,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -900,7 +900,7 @@ mod tests {
                 pool_size: 30,
                 max_overflow: 30,
                 retain_rerun_input_default: false,
-                pool_timeout_seconds: 30,
+                pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
                 pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
                 echo: false,
                 tcp_keepalives: Default::default(),
@@ -1040,7 +1040,7 @@ mod tests {
                 pool_size: 30,
                 max_overflow: 30,
                 retain_rerun_input_default: false,
-                pool_timeout_seconds: 30,
+                pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
                 pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
                 echo: false,
                 tcp_keepalives: Default::default(),
@@ -1644,8 +1644,8 @@ EXTRA
 [database]
 database_url = \"postgresql://localhost/db\"
 [database.pool_recycle]
-kind = \"AFTER_SECONDS\"
-seconds = 1800
+kind = \"AFTER_MILLISECONDS\"
+milliseconds = 1800000
 EXTRA
 ",
         ),

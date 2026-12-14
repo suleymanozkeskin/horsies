@@ -64,7 +64,7 @@ use crate::core::config::worker_profile::{ParentCpu, ProfileRequest, MAX_MEMORY_
 use crate::core::config::{PayloadPolicy, PostgresConfig, RecoveryConfig, RetentionConfig};
 use crate::core::defaults::MAX_CLAIM_RENEW_AGE_MS;
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
-use crate::manifest::{SendManifest, SessionDatabase, WholeSeconds};
+use crate::manifest::{SendManifest, SessionDatabase};
 use crate::telemetry::listen::{ListenHost, ListenPort};
 use crate::worker::executor::supervisor::spawner::ChildCommand;
 use crate::worker_manifest::{SchedulerCheckIntervalSeconds, SchedulerChoice};
@@ -786,7 +786,7 @@ fn database_of(database: &DatabaseSettings, connect: &PostgresConfig) -> WorkerD
         },
         pool_pre_ping: connect.pool_pre_ping,
         worker_pool_pre_ping: connect.worker_pool_pre_ping,
-        pool_timeout_seconds: WholeSeconds::from_secs(connect.pool_timeout_seconds),
+        pool_timeout_ms: connect.pool_timeout,
         pool_recycle: connect.pool_recycle,
         echo: connect.echo,
         tcp_keepalives: default_inside(connect.tcp_keepalives.checked(), "TCP keepalives"),

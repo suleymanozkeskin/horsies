@@ -566,7 +566,9 @@ pub(super) fn child_broker_config(
     PostgresConfig {
         session_database,
         pool_pre_ping: pool.check,
-        pool_timeout_seconds: CHILD_POOL_CHECKOUT_WAIT_SECONDS,
+        pool_timeout: crate::manifest::WholeMilliseconds::from_secs(
+            CHILD_POOL_CHECKOUT_WAIT_SECONDS,
+        ),
         pool_recycle: CHILD_POOL_MAX_AGE,
         tcp_keepalives: connection.tcp_keepalives.into(),
         tcp_user_timeout: connection.tcp_user_timeout.into(),
@@ -1612,7 +1614,10 @@ mod tests {
         assert_eq!(config.pool_size, 7);
         assert_eq!(config.max_overflow, 0);
         assert!(!config.pool_pre_ping);
-        assert_eq!(config.pool_timeout_seconds, 30);
+        assert_eq!(
+            config.pool_timeout,
+            crate::manifest::WholeMilliseconds::from_secs(30)
+        );
         assert_eq!(config.pool_recycle, PoolRecycle::after_seconds(300));
         assert!(config.validate().is_ok());
     }
