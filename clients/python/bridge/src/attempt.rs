@@ -379,5 +379,7 @@ fn cancel_cause_name(cause: CancelCause) -> &'static str {
         CancelCause::Deadline => "DEADLINE",
         CancelCause::Operator => "OPERATOR",
         CancelCause::ClaimLost => "CLAIM_LOST",
+        CancelCause::WakeUpTimeLimit => "WAKE_UP_TIME_LIMIT",
+        CancelCause::WorkerDraining => "WORKER_DRAINING",
     }
 }

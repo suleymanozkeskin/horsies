@@ -353,3 +353,40 @@ fn a_priority_outside_one_to_one_hundred_of_a_child_run_is_refused() {
         Some(CallField::Priority)
     );
 }
+
+#[test]
+fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
+    use std::time::Duration;
+
+    use crate::workflow_engine::durable::DurableChildRequest;
+    use crate::workflow_engine::start::WorkflowStartDeadline;
+
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let members = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+        "deadline": {"kind": "after_due", "duration": 45_000_000},
+    });
+    let call = read_record::<ChildCall>(&members, &out.into_values()).expect("child call");
+    let req: DurableChildRequest = call.into();
+    assert_eq!(
+        req.deadline,
+        WorkflowStartDeadline::AfterDue(Duration::from_secs(45))
+    );
+
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let members_default = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+    });
+    let call_default =
+        read_record::<ChildCall>(&members_default, &out.into_values()).expect("default child call");
+    let req_default: DurableChildRequest = call_default.into();
+    assert_eq!(req_default.deadline, WorkflowStartDeadline::OfVersion);
+}

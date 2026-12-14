@@ -169,7 +169,7 @@ impl TaskSendFixture {
                         run_limit: None,
                     },
                     options: TaskOptionsSpec::from_encoded(
-                        br#"{"task_name":"retrying_task","retry_policy":{"max_retries":2,"intervals_seconds":[1,1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["TRANSIENT"]}}"#
+                        br#"{"task_name":"retrying_task","retry_policy":{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["TRANSIENT"]}}"#
                             .to_vec(),
                     ),
                     published_value_names: vec![],

@@ -66,7 +66,7 @@ fn one_shared_async_child(max_drain_time_ms: u64) -> Value {
             "kind": "CHILDREN",
             "count": 1,
             "seats": 2,
-            "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
+            "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
             "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
             "executor": {"kind": "THREADS", "threads": 1},
             "max_drain_time_ms": max_drain_time_ms,
@@ -212,7 +212,7 @@ async fn a_shared_child_that_dies_with_two_occupants_records_one_incident_and_pu
     let command = shared_child_dying_with_its_runs(Path::new(&pid_file), 2);
     let profile = one_shared_async_child(15_000);
     let manifest = manifest_with(database.url(), &command, &profile, "SHARED_ASYNC", 0);
-    let retry = r#"{"max_retries":2,"intervals_seconds":[1,1],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"]}"#;
+    let retry = r#"{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"]}"#;
     let definitions = definitions_with(ExecutionMode::SharedAsync, &shared_async_options(retry));
     let worker = RunningWorker::start(manifest, definitions);
 

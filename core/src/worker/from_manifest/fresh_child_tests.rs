@@ -41,7 +41,7 @@ use crate::worker::executor::slots::scripted::{
 /// The stored options of an isolated task whose retry policy retries the
 /// loss in a reused child twice, 600 s apart: no retry comes due while a
 /// test waits, so the test moves the due time of the retry itself.
-const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_seconds":[600,600],"backoff_strategy":"fixed","jitter":false,"max_delay_seconds":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
+const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
 
 /// Counts the end of the run `$1`, and the superseded row of its attempt 2
 /// (its retry lost again).

@@ -144,6 +144,11 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 rustls-native-certs = "=0.8.5"
 whoami = "2.1"
 tracing = "0.1"
+# OTLP trace exporter for worker-ended spans. Exact pins: an OpenTelemetry
+# crate update is a reviewed change.
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["trace", "http-proto", "reqwest-client", "reqwest-rustls"] }
 sha2 = "0.10"
 log = "0.4"
 rand = "0.10"

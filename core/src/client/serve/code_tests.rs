@@ -75,7 +75,7 @@ async fn a_session_url_that_keeps_no_session_state_is_refused_with_its_own_code(
         PostgresConfig::from_pgbouncer_urls(main.url().to_owned(), session.url().to_owned());
     config.pool_size = 4;
     config.max_overflow = 0;
-    config.pool_timeout_seconds = 5;
+    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(5);
 
     let session_url = session.url().to_owned();
     let refused = serve_refused_on(config, empty_definitions(), |document| {

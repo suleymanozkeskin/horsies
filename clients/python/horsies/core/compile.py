@@ -78,24 +78,24 @@ def _retry_dict(retry: Retry | None) -> dict[str, object] | None:
     if retry is None or retry._kind == 'NONE':
         return None
     codes = _retry_code_strings(retry)
-    jitter = retry._jitter_pct > 0
+    max_retries = max(1, retry._max_attempts - 1)
     if retry._kind == 'FIXED':
-        delay_sec = max(1, int(retry._delay.total_seconds())) if retry._delay is not None else 1
-        retries = max(1, retry._max_attempts - 1)
+        delay_us = _td_us(retry._delay) if retry._delay is not None else 1_000_000
         return {
             'kind': 'FIXED',
-            'intervals_seconds': [delay_sec] * retries,
-            'jitter': jitter,
+            'intervals_us': [delay_us],
+            'max_retries': max_retries,
+            'jitter_pct': retry._jitter_pct,
             'retry_for': codes,
         }
-    base_sec = max(1, int(retry._base.total_seconds())) if retry._base is not None else 1
-    max_delay_sec = int(retry._max_delay.total_seconds()) if retry._max_delay is not None else None
+    base_us = _td_us(retry._base) if retry._base is not None else 1_000_000
+    max_delay_us = _td_us(retry._max_delay) if retry._max_delay is not None else None
     return {
         'kind': 'EXPONENTIAL',
-        'base_seconds': base_sec,
-        'max_retries': max(1, retry._max_attempts - 1),
-        'jitter': jitter,
-        'max_delay_seconds': max_delay_sec,
+        'base_us': base_us,
+        'max_retries': max_retries,
+        'jitter_pct': retry._jitter_pct,
+        'max_delay_us': max_delay_us,
         'retry_for': codes,
     }
 

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use super::error::TaskErrorCode;
@@ -6,7 +8,7 @@ use crate::core::python_text::python_isoformat_utc;
 
 /// The cancel grace of a `SHARED_ASYNC` task that names none, in
 /// milliseconds (Python `DEFAULT_CANCEL_GRACE_MS`).
-pub const DEFAULT_CANCEL_GRACE_MS: u32 = 1_000;
+pub const DEFAULT_CANCEL_GRACE_MS: u64 = 1_000;
 
 /// A cancel grace outside its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -14,7 +16,7 @@ pub const DEFAULT_CANCEL_GRACE_MS: u32 = 1_000;
     "cancel_grace_ms must be from {MIN_CANCEL_GRACE_MS} to {MAX_CANCEL_GRACE_MS} ms, got {value}"
 )]
 pub struct CancelGraceOutOfRange {
-    pub value: u32,
+    pub value: u64,
 }
 
 /// The cancel grace `milliseconds` when it is from [`MIN_CANCEL_GRACE_MS`]
@@ -22,8 +24,10 @@ pub struct CancelGraceOutOfRange {
 /// when it registers or declares the task. Pure.
 ///
 /// Errors: [`CancelGraceOutOfRange`] outside the bounds.
-pub fn check_cancel_grace_ms(milliseconds: u32) -> Result<u32, CancelGraceOutOfRange> {
-    match (MIN_CANCEL_GRACE_MS..=MAX_CANCEL_GRACE_MS).contains(&i64::from(milliseconds)) {
+pub fn check_cancel_grace_ms(milliseconds: u64) -> Result<u64, CancelGraceOutOfRange> {
+    let within = i64::try_from(milliseconds)
+        .is_ok_and(|ms| (MIN_CANCEL_GRACE_MS..=MAX_CANCEL_GRACE_MS).contains(&ms));
+    match within {
         true => Ok(milliseconds),
         false => Err(CancelGraceOutOfRange {
             value: milliseconds,
@@ -43,163 +47,28 @@ pub const MAX_MAX_ATTEMPTS: i16 = 32_767;
 /// Default jitter percentage for fixed-delay retry policies (`0` = deterministic delays).
 pub const DEFAULT_FIXED_JITTER_PERCENT: u8 = 0;
 
-/// Codes-only retry configuration aligned with `horsies_task_runs.max_attempts` (`1..=32,767`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RetryConfig {
-    /// Run at most once (`max_attempts = 1`).
-    None,
-    /// Retry up to `intervals_seconds.len() + 1` attempts (`2..=32,767`) for listed
-    /// error codes only. Fixed policies default to `jitter_percent = 0`.
-    Fixed {
-        intervals_seconds: Vec<u32>,
-        jitter_percent: u8,
-        codes: Vec<String>,
-    },
-    /// Exponential backoff (`base_seconds * 2^(attempt-1)`), capped optionally
-    /// by `max_delay_seconds`, up to `max_attempts` (`2..=32,767`), for listed error
-    /// codes only.
-    Exponential {
-        base_seconds: u32,
-        max_attempts: i16,
-        jitter_percent: u8,
-        max_delay_seconds: Option<u32>,
-        codes: Vec<String>,
-    },
-}
+/// Minimum retry interval in microseconds (1 second = `RECLAIM_FLOOR`).
+pub const MIN_RETRY_INTERVAL_MICROS: u64 = 1_000_000;
 
-/// Validation failure constructing a [`RetryConfig`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RetryConfigError {
-    #[error("max_attempts must be between 2 and {MAX_MAX_ATTEMPTS} for a retry policy, got {0}")]
-    MaxAttemptsOutOfRange(i16),
-    #[error("fixed retry policy must specify between 1 and {MAX_RETRIES} intervals, got {0}")]
-    FixedIntervalsCountOutOfRange(usize),
-    #[error("retry interval must be between 1 and 86400 seconds, got {0}")]
-    IntervalOutOfRange(u32),
-    #[error("jitter_percent must be between 0 and 100, got {0}")]
-    JitterOutOfRange(u8),
-    #[error("max_delay_seconds must be positive when set")]
-    NonPositiveMaxDelay,
-    #[error("retry policy must name at least one retryable error code")]
-    EmptyRetryCodes,
-    #[error("retry code {0:?} cannot be empty or non-retryable")]
-    InvalidRetryCode(String),
-}
+/// Maximum retry duration in microseconds (`i64::MAX`, matching PostgreSQL `interval`).
+pub const MAX_RETRY_DURATION_MICROS: u64 = i64::MAX as u64;
 
-impl RetryConfig {
-    /// No retries (`max_attempts = 1`).
-    pub const fn none() -> Self {
-        Self::None
-    }
+/// Maximum symmetric jitter percentage (`±100%`).
+pub const MAX_JITTER_PERCENT: u8 = 100;
 
-    /// Fixed-delay codes-only retry policy with default jitter `0` (`DEFAULT_FIXED_JITTER_PERCENT`).
-    pub fn fixed(
-        intervals_seconds: Vec<u32>,
-        codes: Vec<String>,
-    ) -> Result<Self, RetryConfigError> {
-        let cfg = Self::Fixed {
-            intervals_seconds,
-            jitter_percent: DEFAULT_FIXED_JITTER_PERCENT,
-            codes,
-        };
-        cfg.validate()?;
-        Ok(cfg)
-    }
+/// Nanoseconds per microsecond.
+const NANOS_PER_MICRO: u32 = 1_000;
 
-    /// Exponential-backoff codes-only retry policy (`max_attempts` in `2..=32,767`).
-    pub fn exponential(
-        base_seconds: u32,
-        max_attempts: i16,
-        jitter_percent: u8,
-        max_delay_seconds: Option<u32>,
-        codes: Vec<String>,
-    ) -> Result<Self, RetryConfigError> {
-        let cfg = Self::Exponential {
-            base_seconds,
-            max_attempts,
-            jitter_percent,
-            max_delay_seconds,
-            codes,
-        };
-        cfg.validate()?;
-        Ok(cfg)
+/// Convert a [`Duration`] to whole microseconds within [`MAX_RETRY_DURATION_MICROS`]. Pure.
+pub(crate) fn duration_to_whole_micros(duration: Duration) -> Result<u64, RetryPolicyError> {
+    if !duration.subsec_nanos().is_multiple_of(NANOS_PER_MICRO) {
+        return Err(RetryPolicyError::SubMicrosecondDuration);
     }
-
-    /// Total attempts (`1..=32,767`) written to `horsies_task_runs.max_attempts`.
-    pub fn max_attempts(&self) -> i16 {
-        match self {
-            Self::None => MIN_MAX_ATTEMPTS,
-            Self::Fixed {
-                intervals_seconds, ..
-            } => i16::try_from(intervals_seconds.len() + 1).unwrap_or(MAX_MAX_ATTEMPTS),
-            Self::Exponential { max_attempts, .. } => *max_attempts,
-        }
+    let micros = duration.as_micros();
+    match micros > u128::from(MAX_RETRY_DURATION_MICROS) {
+        true => Err(RetryPolicyError::DurationTooLarge),
+        false => Ok(micros as u64),
     }
-
-    /// Validate bounds and codes-only retry rules.
-    pub fn validate(&self) -> Result<(), RetryConfigError> {
-        match self {
-            Self::None => Ok(()),
-            Self::Fixed {
-                intervals_seconds,
-                jitter_percent,
-                codes,
-            } => {
-                if intervals_seconds.is_empty() || intervals_seconds.len() > MAX_RETRIES as usize {
-                    return Err(RetryConfigError::FixedIntervalsCountOutOfRange(
-                        intervals_seconds.len(),
-                    ));
-                }
-                for &secs in intervals_seconds {
-                    if secs == 0 || secs > 86_400 {
-                        return Err(RetryConfigError::IntervalOutOfRange(secs));
-                    }
-                }
-                if *jitter_percent > 100 {
-                    return Err(RetryConfigError::JitterOutOfRange(*jitter_percent));
-                }
-                validate_retry_code_list(codes)
-            }
-            Self::Exponential {
-                base_seconds,
-                max_attempts,
-                jitter_percent,
-                max_delay_seconds,
-                codes,
-            } => {
-                if *base_seconds == 0 || *base_seconds > 86_400 {
-                    return Err(RetryConfigError::IntervalOutOfRange(*base_seconds));
-                }
-                if !(2..=MAX_MAX_ATTEMPTS).contains(max_attempts) {
-                    return Err(RetryConfigError::MaxAttemptsOutOfRange(*max_attempts));
-                }
-                if *jitter_percent > 100 {
-                    return Err(RetryConfigError::JitterOutOfRange(*jitter_percent));
-                }
-                if let Some(0) = max_delay_seconds {
-                    return Err(RetryConfigError::NonPositiveMaxDelay);
-                }
-                validate_retry_code_list(codes)
-            }
-        }
-    }
-}
-
-fn validate_retry_code_list(codes: &[String]) -> Result<(), RetryConfigError> {
-    if codes.is_empty() {
-        return Err(RetryConfigError::EmptyRetryCodes);
-    }
-    for code in codes {
-        if code.trim().is_empty() {
-            return Err(RetryConfigError::InvalidRetryCode(code.clone()));
-        }
-        if let Some(built_in) = crate::catalog::BuiltInCode::from_str_code(code) {
-            if !built_in.is_retryable_by_policy() {
-                return Err(RetryConfigError::InvalidRetryCode(code.clone()));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The class of a task whose options name none.
@@ -211,48 +80,56 @@ fn isolated() -> ExecutionMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackoffStrategy {
-    /// Uses the `intervals_seconds` list exactly as specified.
+    /// Uses `intervals_micros` as specified (a single delay repeated, or one per retry).
     Fixed,
-    /// Uses `intervals_seconds[0]` as base, exponentially increases: base * 2^(attempt-1).
+    /// Uses `intervals_micros[0]` as base, exponentially increases: `base * 2^(attempt-1)`.
     Exponential,
 }
 
 /// Retry policy configuration for tasks.
 ///
 /// Two strategies supported:
-/// 1. Fixed: uses the `intervals_seconds` list exactly as specified
-/// 2. Exponential: uses a single base interval, exponentially increases
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 1. Fixed: uses `intervals_micros` (one constant delay repeated, or one per retry).
+/// 2. Exponential: uses a single base interval, doubling on each retry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetryPolicy {
     /// Maximum number of retry attempts (1 to [`MAX_RETRIES`]). Initial send not counted.
     pub max_retries: u32,
-    /// Delay intervals in seconds between retry attempts.
-    pub intervals_seconds: Vec<u32>,
+    /// Delay intervals in microseconds between retry attempts (each at least 1 second).
+    pub intervals_micros: Vec<u64>,
     /// Backoff strategy.
     pub backoff_strategy: BackoffStrategy,
-    /// Whether to add +/-25% randomization to delays.
-    pub jitter: bool,
-    /// Optional maximum retry delay in seconds, applied after backoff and
-    /// jitter. When unset, exponential backoff is unbounded. Omitted from
-    /// serialized task options when `None`.
+    /// Symmetric jitter percentage (`0..=100`): each delay varies by `±jitter_percent%`.
+    pub jitter_percent: u8,
+    /// Optional maximum retry delay in microseconds, applied before jitter
+    /// and the 1-second floor. Omitted from serialized task options when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_delay_seconds: Option<u32>,
+    pub max_delay_micros: Option<u64>,
 }
 
-/// Validation error for RetryPolicy construction.
-#[derive(Debug, Clone, thiserror::Error)]
+/// Validation error for [`RetryPolicy`] construction.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RetryPolicyError {
     #[error("max_retries must be between 1 and {MAX_RETRIES}, got {0}")]
     MaxRetriesOutOfRange(u32),
 
-    #[error("intervals_seconds must not be empty")]
+    #[error("intervals_micros must not be empty")]
     EmptyIntervals,
 
-    #[error("interval values must be between 1 and 86400, got {0}")]
-    IntervalOutOfRange(u32),
+    #[error("interval must be at least {MIN_RETRY_INTERVAL_MICROS} microseconds (1 s), got {0}")]
+    IntervalBelowMinimum(u64),
+
+    #[error("retry duration must be a whole number of microseconds")]
+    SubMicrosecondDuration,
+
+    #[error("retry duration exceeds maximum of {MAX_RETRY_DURATION_MICROS} microseconds")]
+    DurationTooLarge,
+
+    #[error("jitter_percent must be between 0 and {MAX_JITTER_PERCENT}, got {0}")]
+    JitterOutOfRange(u8),
 
     #[error(
-        "fixed backoff requires intervals_seconds length ({intervals_len}) to match max_retries ({max_retries})"
+        "fixed backoff requires 1 interval or intervals_micros length ({intervals_len}) to match max_retries ({max_retries})"
     )]
     FixedIntervalsMismatch {
         intervals_len: usize,
@@ -262,63 +139,110 @@ pub enum RetryPolicyError {
     #[error("exponential backoff requires exactly one base interval, got {0}")]
     ExponentialMultipleIntervals(usize),
 
-    #[error("max_delay_seconds must be greater than 0 when set")]
+    #[error("max_delay_micros must be greater than 0 when set")]
     NonPositiveMaxDelay,
 }
 
 impl RetryPolicy {
-    /// Create a fixed backoff policy where the length of `intervals_seconds`
-    /// defines max_retries.
-    pub fn fixed(intervals_seconds: Vec<u32>, jitter: bool) -> Result<Self, RetryPolicyError> {
-        if intervals_seconds.is_empty() {
+    /// Create a fixed backoff policy with `intervals` (either one constant delay
+    /// repeated for `max_retries` or one delay per retry) and symmetric `jitter_percent`.
+    pub fn fixed(
+        intervals: Vec<Duration>,
+        max_retries: u32,
+        jitter_percent: u8,
+    ) -> Result<Self, RetryPolicyError> {
+        if max_retries == 0 || max_retries > MAX_RETRIES {
+            return Err(RetryPolicyError::MaxRetriesOutOfRange(max_retries));
+        }
+        if intervals.is_empty() {
             return Err(RetryPolicyError::EmptyIntervals);
         }
-        for &interval in &intervals_seconds {
-            if interval == 0 || interval > 86400 {
-                return Err(RetryPolicyError::IntervalOutOfRange(interval));
-            }
+        if intervals.len() != 1 && intervals.len() != max_retries as usize {
+            return Err(RetryPolicyError::FixedIntervalsMismatch {
+                intervals_len: intervals.len(),
+                max_retries,
+            });
         }
-        let max_retries = intervals_seconds.len() as u32;
-        if max_retries > MAX_RETRIES {
-            return Err(RetryPolicyError::MaxRetriesOutOfRange(max_retries));
+        if jitter_percent > MAX_JITTER_PERCENT {
+            return Err(RetryPolicyError::JitterOutOfRange(jitter_percent));
+        }
+        let mut intervals_micros = Vec::with_capacity(intervals.len());
+        for duration in intervals {
+            let micros = duration_to_whole_micros(duration)?;
+            if micros < MIN_RETRY_INTERVAL_MICROS {
+                return Err(RetryPolicyError::IntervalBelowMinimum(micros));
+            }
+            intervals_micros.push(micros);
         }
         Ok(Self {
             max_retries,
-            intervals_seconds,
+            intervals_micros,
             backoff_strategy: BackoffStrategy::Fixed,
-            jitter,
-            max_delay_seconds: None,
+            jitter_percent,
+            max_delay_micros: None,
         })
+    }
+
+    /// Create a fixed backoff policy repeating one constant `delay` for `max_retries`.
+    pub fn fixed_constant(
+        delay: Duration,
+        max_retries: u32,
+        jitter_percent: u8,
+    ) -> Result<Self, RetryPolicyError> {
+        Self::fixed(vec![delay], max_retries, jitter_percent)
+    }
+
+    /// Create a fixed backoff policy where `intervals.len()` defines `max_retries`.
+    pub fn fixed_intervals(
+        intervals: Vec<Duration>,
+        jitter_percent: u8,
+    ) -> Result<Self, RetryPolicyError> {
+        let max_retries = u32::try_from(intervals.len()).unwrap_or(u32::MAX);
+        Self::fixed(intervals, max_retries, jitter_percent)
     }
 
     /// Create an exponential backoff policy using a single base interval.
     ///
-    /// Delay per attempt: base_seconds * 2^(attempt-1).
+    /// Delay before attempt `n` (`n >= 2`): `min(base * 2^(n-2), max_delay)`,
+    /// varied symmetrically by `±jitter_percent%`, with a 1-second floor.
     pub fn exponential(
-        base_seconds: u32,
+        base: Duration,
         max_retries: u32,
-        jitter: bool,
+        jitter_percent: u8,
     ) -> Result<Self, RetryPolicyError> {
-        if base_seconds == 0 || base_seconds > 86400 {
-            return Err(RetryPolicyError::IntervalOutOfRange(base_seconds));
+        let base_micros = duration_to_whole_micros(base)?;
+        if base_micros < MIN_RETRY_INTERVAL_MICROS {
+            return Err(RetryPolicyError::IntervalBelowMinimum(base_micros));
         }
         if max_retries == 0 || max_retries > MAX_RETRIES {
             return Err(RetryPolicyError::MaxRetriesOutOfRange(max_retries));
         }
+        if jitter_percent > MAX_JITTER_PERCENT {
+            return Err(RetryPolicyError::JitterOutOfRange(jitter_percent));
+        }
         Ok(Self {
             max_retries,
-            intervals_seconds: vec![base_seconds],
+            intervals_micros: vec![base_micros],
             backoff_strategy: BackoffStrategy::Exponential,
-            jitter,
-            max_delay_seconds: None,
+            jitter_percent,
+            max_delay_micros: None,
         })
     }
 
-    /// Set an opt-in maximum retry delay (seconds), applied after backoff and
-    /// jitter. Caps unbounded exponential growth.
-    pub fn with_max_delay_seconds(mut self, max_delay_seconds: u32) -> Self {
-        self.max_delay_seconds = Some(max_delay_seconds);
-        self
+    /// Set an opt-in maximum retry delay, applied before symmetric jitter and
+    /// the 1-second floor.
+    pub fn with_max_delay(mut self, max_delay: Duration) -> Result<Self, RetryPolicyError> {
+        let micros = duration_to_whole_micros(max_delay)?;
+        if micros == 0 {
+            return Err(RetryPolicyError::NonPositiveMaxDelay);
+        }
+        self.max_delay_micros = Some(micros);
+        Ok(self)
+    }
+
+    /// Total attempts (`2..=32,767`) allowed by this policy (`max_retries + 1`).
+    pub fn max_attempts(&self) -> i16 {
+        i16::try_from(self.max_retries.saturating_add(1)).unwrap_or(MAX_MAX_ATTEMPTS)
     }
 
     /// Validate internal consistency (used after deserialization).
@@ -326,33 +250,46 @@ impl RetryPolicy {
         if self.max_retries == 0 || self.max_retries > MAX_RETRIES {
             return Err(RetryPolicyError::MaxRetriesOutOfRange(self.max_retries));
         }
-        if self.intervals_seconds.is_empty() {
+        if self.intervals_micros.is_empty() {
             return Err(RetryPolicyError::EmptyIntervals);
         }
-        for &interval in &self.intervals_seconds {
-            if interval == 0 || interval > 86400 {
-                return Err(RetryPolicyError::IntervalOutOfRange(interval));
+        for &interval in &self.intervals_micros {
+            if interval < MIN_RETRY_INTERVAL_MICROS {
+                return Err(RetryPolicyError::IntervalBelowMinimum(interval));
             }
+            if interval > MAX_RETRY_DURATION_MICROS {
+                return Err(RetryPolicyError::DurationTooLarge);
+            }
+        }
+        if self.jitter_percent > MAX_JITTER_PERCENT {
+            return Err(RetryPolicyError::JitterOutOfRange(self.jitter_percent));
         }
         match self.backoff_strategy {
             BackoffStrategy::Fixed => {
-                if self.intervals_seconds.len() != self.max_retries as usize {
+                if self.intervals_micros.len() != 1
+                    && self.intervals_micros.len() != self.max_retries as usize
+                {
                     return Err(RetryPolicyError::FixedIntervalsMismatch {
-                        intervals_len: self.intervals_seconds.len(),
+                        intervals_len: self.intervals_micros.len(),
                         max_retries: self.max_retries,
                     });
                 }
             }
             BackoffStrategy::Exponential => {
-                if self.intervals_seconds.len() != 1 {
+                if self.intervals_micros.len() != 1 {
                     return Err(RetryPolicyError::ExponentialMultipleIntervals(
-                        self.intervals_seconds.len(),
+                        self.intervals_micros.len(),
                     ));
                 }
             }
         }
-        if let Some(0) = self.max_delay_seconds {
-            return Err(RetryPolicyError::NonPositiveMaxDelay);
+        if let Some(cap) = self.max_delay_micros {
+            if cap == 0 {
+                return Err(RetryPolicyError::NonPositiveMaxDelay);
+            }
+            if cap > MAX_RETRY_DURATION_MICROS {
+                return Err(RetryPolicyError::DurationTooLarge);
+            }
         }
         Ok(())
     }
@@ -422,7 +359,7 @@ pub struct TaskOptions {
     /// `SHARED_THREAD`, a `SHARED_ASYNC` task without one, and a grace
     /// outside the bounds (`stored_execution`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel_grace_ms: Option<u32>,
+    pub cancel_grace_ms: Option<u64>,
 }
 
 impl TaskOptions {
@@ -431,15 +368,15 @@ impl TaskOptions {
     /// one layout the core reads at enqueue and at dispatch:
     ///
     /// ```json
-    /// {"retry_policy": {"max_retries": 3, "intervals_seconds": [60, 300, 900],
-    ///                   "backoff_strategy": "fixed", "jitter": true,
+    /// {"retry_policy": {"max_retries": 3, "intervals_micros": [60000000, 300000000, 900000000],
+    ///                   "backoff_strategy": "fixed", "jitter_percent": 25,
     ///                   "retry_for": ["STORAGE_ERROR"]},
     ///  "good_until": null, "timeout_ms": 2000, "execution": "ISOLATED",
     ///  "cancel_grace_ms": null}
     /// ```
     ///
     /// - `retry_policy` holds the policy with `retry_for` inside it, and
-    ///   `max_delay_seconds` only when set; it is `null` with no policy. Codes
+    ///   `max_delay_micros` only when set; it is `null` with no policy. Codes
     ///   without a policy are not stored: with no policy a task has no retry.
     /// - `good_until` is `null`: a task has no deadline of its own. A send
     ///   with a deadline stores [`Self::stored_send_options_text`]; a workflow
@@ -473,11 +410,11 @@ impl TaskOptions {
         let stored = StoredTaskOptions {
             retry_policy: self.retry_policy.as_ref().map(|policy| StoredRetryPolicy {
                 max_retries: policy.max_retries,
-                intervals_seconds: &policy.intervals_seconds,
+                intervals_micros: &policy.intervals_micros,
                 backoff_strategy: policy.backoff_strategy,
-                jitter: policy.jitter,
-                max_delay_seconds: policy.max_delay_seconds,
-                // Python stores each code as its plain name; the tagged serde
+                jitter_percent: policy.jitter_percent,
+                max_delay_micros: policy.max_delay_micros,
+                // Store each code as its plain name; the tagged serde
                 // form of a built-in code is refused by the reader.
                 retry_for: self
                     .retry_for
@@ -518,10 +455,10 @@ impl DatabaseStepOptions {
         let stored = StoredDatabaseStepOptions {
             retry_policy: self.retry_policy.as_ref().map(|policy| StoredRetryPolicy {
                 max_retries: policy.max_retries,
-                intervals_seconds: &policy.intervals_seconds,
+                intervals_micros: &policy.intervals_micros,
                 backoff_strategy: policy.backoff_strategy,
-                jitter: policy.jitter,
-                max_delay_seconds: policy.max_delay_seconds,
+                jitter_percent: policy.jitter_percent,
+                max_delay_micros: policy.max_delay_micros,
                 retry_for: self
                     .retry_for
                     .as_deref()
@@ -555,18 +492,18 @@ struct StoredTaskOptions<'a> {
     good_until: Option<String>,
     timeout_ms: Option<u32>,
     execution: &'static str,
-    cancel_grace_ms: Option<u32>,
+    cancel_grace_ms: Option<u64>,
 }
 
-/// Python's `RetryPolicy.model_dump(mode="json", exclude_none=True)`.
+/// Stored retry policy object inside `task_options`.
 #[derive(Serialize)]
 struct StoredRetryPolicy<'a> {
     max_retries: u32,
-    intervals_seconds: &'a [u32],
+    intervals_micros: &'a [u64],
     backoff_strategy: BackoffStrategy,
-    jitter: bool,
+    jitter_percent: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
-    max_delay_seconds: Option<u32>,
+    max_delay_micros: Option<u64>,
     retry_for: Vec<String>,
 }
 
@@ -576,59 +513,116 @@ mod tests {
 
     #[test]
     fn fixed_retry_policy() {
-        let policy = RetryPolicy::fixed(vec![60, 300, 900], true).unwrap();
+        let policy = RetryPolicy::fixed_intervals(
+            vec![
+                Duration::from_secs(60),
+                Duration::from_secs(300),
+                Duration::from_secs(900),
+            ],
+            25,
+        )
+        .unwrap();
         assert_eq!(policy.max_retries, 3);
+        assert_eq!(
+            policy.intervals_micros,
+            vec![60_000_000, 300_000_000, 900_000_000]
+        );
         assert_eq!(policy.backoff_strategy, BackoffStrategy::Fixed);
+        assert_eq!(policy.jitter_percent, 25);
         assert!(policy.validate().is_ok());
+
+        // Single constant delay with arbitrary max_retries, sub-second fraction, and > 1 day.
+        let constant = RetryPolicy::fixed_constant(Duration::from_millis(1_500), 10, 0).unwrap();
+        assert_eq!(constant.max_retries, 10);
+        assert_eq!(constant.intervals_micros, vec![1_500_000]);
+        assert!(constant.validate().is_ok());
+
+        let two_days = RetryPolicy::fixed_constant(Duration::from_secs(2 * 86_400), 2, 10).unwrap();
+        assert_eq!(two_days.intervals_micros, vec![172_800_000_000]);
+        assert!(two_days.validate().is_ok());
     }
 
     #[test]
     fn exponential_retry_policy() {
-        let policy = RetryPolicy::exponential(30, 5, false).unwrap();
+        let policy = RetryPolicy::exponential(Duration::from_secs(30), 5, 0).unwrap();
         assert_eq!(policy.max_retries, 5);
-        assert_eq!(policy.intervals_seconds, vec![30]);
+        assert_eq!(policy.intervals_micros, vec![30_000_000]);
         assert_eq!(policy.backoff_strategy, BackoffStrategy::Exponential);
+        assert_eq!(policy.jitter_percent, 0);
         assert!(policy.validate().is_ok());
+
+        // Sub-second resolution and > 1 day base accepted.
+        let sub = RetryPolicy::exponential(Duration::from_micros(1_250_000), 3, 50).unwrap();
+        assert_eq!(sub.intervals_micros, vec![1_250_000]);
+        assert!(sub.validate().is_ok());
+
+        let long = RetryPolicy::exponential(Duration::from_secs(100_000), 2, 100).unwrap();
+        assert_eq!(long.intervals_micros, vec![100_000_000_000]);
+        assert!(long.validate().is_ok());
     }
 
     #[test]
-    fn fixed_mismatch_rejected() {
-        // Directly construct an invalid policy and validate
+    fn fixed_mismatch_and_invalid_bounds_rejected() {
         let policy = RetryPolicy {
             max_retries: 3,
-            intervals_seconds: vec![60, 300],
+            intervals_micros: vec![60_000_000, 300_000_000],
             backoff_strategy: BackoffStrategy::Fixed,
-            jitter: true,
-            max_delay_seconds: None,
+            jitter_percent: 25,
+            max_delay_micros: None,
         };
-        assert!(policy.validate().is_err());
+        assert!(matches!(
+            policy.validate(),
+            Err(RetryPolicyError::FixedIntervalsMismatch {
+                intervals_len: 2,
+                max_retries: 3
+            })
+        ));
+        assert_eq!(
+            RetryPolicy::fixed_constant(Duration::from_millis(999), 1, 0),
+            Err(RetryPolicyError::IntervalBelowMinimum(999_000))
+        );
+        assert_eq!(
+            RetryPolicy::fixed_constant(Duration::from_nanos(1_000_000_500), 1, 0),
+            Err(RetryPolicyError::SubMicrosecondDuration)
+        );
+        assert_eq!(
+            RetryPolicy::fixed_constant(Duration::from_secs(2), 1, 101),
+            Err(RetryPolicyError::JitterOutOfRange(101))
+        );
     }
 
     #[test]
     fn exponential_multiple_intervals_rejected() {
         let policy = RetryPolicy {
             max_retries: 3,
-            intervals_seconds: vec![30, 60],
+            intervals_micros: vec![30_000_000, 60_000_000],
             backoff_strategy: BackoffStrategy::Exponential,
-            jitter: true,
-            max_delay_seconds: None,
+            jitter_percent: 25,
+            max_delay_micros: None,
         };
         assert!(policy.validate().is_err());
     }
 
     #[test]
     fn zero_max_retries_rejected() {
-        let result = RetryPolicy::exponential(30, 0, true);
+        let result = RetryPolicy::exponential(Duration::from_secs(30), 0, 25);
         assert!(result.is_err());
     }
 
     #[test]
     fn serde_round_trip() {
-        let policy = RetryPolicy::fixed(vec![60, 300, 900], true).unwrap();
+        let policy = RetryPolicy::fixed_intervals(
+            vec![
+                Duration::from_secs(60),
+                Duration::from_secs(300),
+                Duration::from_secs(900),
+            ],
+            25,
+        )
+        .unwrap();
         let json = serde_json::to_string(&policy).unwrap();
         let back: RetryPolicy = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.max_retries, policy.max_retries);
-        assert_eq!(back.intervals_seconds, policy.intervals_seconds);
+        assert_eq!(back, policy);
         assert!(back.validate().is_ok());
     }
 
@@ -643,7 +637,17 @@ mod tests {
             retry_for: Some(vec![TaskErrorCode::Custom(
                 CustomCode::parse("STORAGE_ERROR").unwrap(),
             )]),
-            retry_policy: Some(RetryPolicy::fixed(vec![60, 300, 900], true).unwrap()),
+            retry_policy: Some(
+                RetryPolicy::fixed_intervals(
+                    vec![
+                        Duration::from_secs(60),
+                        Duration::from_secs(300),
+                        Duration::from_secs(900),
+                    ],
+                    25,
+                )
+                .unwrap(),
+            ),
             timeout_ms: None,
             execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
@@ -652,16 +656,14 @@ mod tests {
         let json = opts.stored_options_text();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
 
-        // Python's layout: retry_for inside retry_policy, the five keys of
-        // serialize_task_options, and no identity fields.
         assert_eq!(
             parsed,
             serde_json::json!({
                 "retry_policy": {
                     "max_retries": 3,
-                    "intervals_seconds": [60, 300, 900],
+                    "intervals_micros": [60_000_000, 300_000_000, 900_000_000],
                     "backoff_strategy": "fixed",
-                    "jitter": true,
+                    "jitter_percent": 25,
                     "retry_for": ["STORAGE_ERROR"],
                 },
                 "good_until": null,
@@ -672,7 +674,7 @@ mod tests {
         );
     }
 
-    /// A built-in code is stored as its plain name, as Python stores it.
+    /// A built-in code is stored as its plain name.
     #[test]
     fn a_builtin_retry_code_is_stored_as_its_name() {
         use super::super::error::{BuiltInTaskCode, OutcomeCode, TaskErrorCode};
@@ -684,7 +686,7 @@ mod tests {
             retry_for: Some(vec![TaskErrorCode::BuiltIn(BuiltInTaskCode::Outcome(
                 OutcomeCode::TaskTimeout,
             ))]),
-            retry_policy: Some(RetryPolicy::exponential(30, 2, false).unwrap()),
+            retry_policy: Some(RetryPolicy::exponential(Duration::from_secs(30), 2, 0).unwrap()),
             timeout_ms: Some(5_000),
             execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
@@ -716,9 +718,13 @@ mod tests {
                 CustomCode::parse("STORAGE_ERROR").unwrap(),
             )]),
             retry_policy: Some(
-                RetryPolicy::fixed(vec![60, 300], true)
-                    .unwrap()
-                    .with_max_delay_seconds(600),
+                RetryPolicy::fixed_intervals(
+                    vec![Duration::from_secs(60), Duration::from_secs(300)],
+                    25,
+                )
+                .unwrap()
+                .with_max_delay(Duration::from_secs(600))
+                .unwrap(),
             ),
             timeout_ms: Some(2_000),
             execution: ExecutionMode::Isolated,
@@ -738,7 +744,7 @@ mod tests {
 
     fn options_of(
         execution: ExecutionMode,
-        cancel_grace_ms: Option<u32>,
+        cancel_grace_ms: Option<u64>,
         timeout_ms: Option<u32>,
     ) -> TaskOptions {
         TaskOptions {
@@ -844,10 +850,17 @@ mod tests {
     fn a_cancel_grace_is_above_zero_with_no_maximum_below_the_stored_width() {
         assert_eq!(check_cancel_grace_ms(1), Ok(1));
         assert_eq!(check_cancel_grace_ms(10_001), Ok(10_001));
-        assert_eq!(check_cancel_grace_ms(u32::MAX), Ok(u32::MAX));
+        assert_eq!(check_cancel_grace_ms(5_184_000_000), Ok(5_184_000_000));
+        assert_eq!(check_cancel_grace_ms(i64::MAX as u64), Ok(i64::MAX as u64));
         assert_eq!(
             check_cancel_grace_ms(0),
             Err(CancelGraceOutOfRange { value: 0 })
+        );
+        assert_eq!(
+            check_cancel_grace_ms((i64::MAX as u64) + 1),
+            Err(CancelGraceOutOfRange {
+                value: (i64::MAX as u64) + 1
+            })
         );
         assert_eq!(check_cancel_grace_ms(DEFAULT_CANCEL_GRACE_MS), Ok(1_000));
     }
@@ -915,45 +928,40 @@ mod tests {
         assert_eq!(parsed["timeout_ms"], 2000);
     }
 
-    // Parity with horsies PR #44: opt-in max retry delay cap.
-
     #[test]
-    fn with_max_delay_seconds_sets_cap() {
-        let policy = RetryPolicy::exponential(60, 5, false)
+    fn with_max_delay_sets_cap() {
+        let policy = RetryPolicy::exponential(Duration::from_secs(60), 5, 0)
             .unwrap()
-            .with_max_delay_seconds(600);
-        assert_eq!(policy.max_delay_seconds, Some(600));
+            .with_max_delay(Duration::from_secs(600))
+            .unwrap();
+        assert_eq!(policy.max_delay_micros, Some(600_000_000));
         assert!(policy.validate().is_ok());
     }
 
     #[test]
-    fn zero_max_delay_seconds_rejected() {
-        let policy = RetryPolicy::exponential(60, 5, false)
+    fn zero_max_delay_rejected() {
+        let err = RetryPolicy::exponential(Duration::from_secs(60), 5, 0)
             .unwrap()
-            .with_max_delay_seconds(0);
-        assert!(matches!(
-            policy.validate(),
-            Err(RetryPolicyError::NonPositiveMaxDelay)
-        ));
+            .with_max_delay(Duration::ZERO);
+        assert_eq!(err, Err(RetryPolicyError::NonPositiveMaxDelay));
     }
 
     #[test]
-    fn max_delay_seconds_omitted_when_unset() {
-        // An uncapped policy must not serialize the key (matches Python exclude_none).
-        let policy = RetryPolicy::exponential(60, 5, false).unwrap();
+    fn max_delay_micros_omitted_when_unset() {
+        let policy = RetryPolicy::exponential(Duration::from_secs(60), 5, 0).unwrap();
         let value = serde_json::to_value(&policy).unwrap();
-        assert!(value.get("max_delay_seconds").is_none());
+        assert!(value.get("max_delay_micros").is_none());
     }
 
     #[test]
-    fn max_delay_seconds_serialized_when_set() {
-        let policy = RetryPolicy::exponential(60, 5, false)
+    fn max_delay_micros_serialized_when_set() {
+        let policy = RetryPolicy::exponential(Duration::from_secs(60), 5, 0)
             .unwrap()
-            .with_max_delay_seconds(600);
+            .with_max_delay(Duration::from_millis(600_500))
+            .unwrap();
         let value = serde_json::to_value(&policy).unwrap();
-        assert_eq!(value["max_delay_seconds"], 600);
+        assert_eq!(value["max_delay_micros"], 600_500_000);
 
-        // Round-trips through task_options JSON.
         let opts = TaskOptions {
             task_name: "capped".to_owned(),
             queue: None,
@@ -966,6 +974,6 @@ mod tests {
         };
         let json = opts.stored_options_text();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed["retry_policy"]["max_delay_seconds"], 600);
+        assert_eq!(parsed["retry_policy"]["max_delay_micros"], 600_500_000);
     }
 }

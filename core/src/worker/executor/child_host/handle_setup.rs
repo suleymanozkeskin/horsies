@@ -12,7 +12,7 @@ use crate::broker::PoolProfile;
 use crate::core::config::app_databases::AppDatabases;
 use crate::manifest::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
-    SendManifest, SessionDatabase, WholeSeconds,
+    SendManifest, SessionDatabase, WholeMilliseconds,
 };
 use crate::worker::executor::protocol::{InitFrame, ServerSessions};
 
@@ -71,7 +71,7 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, ChildHan
                 pool_pre_ping: pool.check,
                 pool_size: connections,
                 max_overflow: no_overflow,
-                pool_timeout_seconds: WholeSeconds::from_secs(CHILD_POOL_CHECKOUT_WAIT_SECONDS),
+                pool_timeout_ms: WholeMilliseconds::from_secs(CHILD_POOL_CHECKOUT_WAIT_SECONDS),
                 pool_recycle: CHILD_POOL_MAX_AGE,
                 echo: false,
                 tcp_keepalives: database.connection.tcp_keepalives,
@@ -155,8 +155,8 @@ mod tests {
         assert_eq!(database.pool_size.get(), 3);
         assert_eq!(database.max_overflow.get(), 0);
         assert_eq!(
-            database.pool_timeout_seconds.get(),
-            CHILD_POOL_CHECKOUT_WAIT_SECONDS
+            database.pool_timeout_ms,
+            WholeMilliseconds::from_secs(CHILD_POOL_CHECKOUT_WAIT_SECONDS)
         );
         assert_eq!(database.pool_recycle, CHILD_POOL_MAX_AGE);
         assert_eq!(database.tcp_keepalives, TcpKeepalivesConfig::default());

@@ -30,8 +30,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use crate::broker::registries::{
-    register_worker, ExecutionMode, QueueDeclaration, RegisteredIds, RegistrationError,
-    RegistrationRequest, TaskKind, WorkerIdentity,
+    register_worker, register_worker_with_codec, ExecutionMode, QueueDeclaration, RegisteredIds,
+    RegistrationError, RegistrationRequest, TaskKind, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
 use crate::catalog::engine_written_error_codes;
@@ -139,9 +139,10 @@ impl Worker {
         let pools = handle.pools().map_err(WorkerBootRefused::Pools)?;
         let mut direct = DirectConnection::open(inputs.plan).await?;
         let request = registration_of(inputs);
-        let ids = register_worker(direct.client_mut(), &request)
-            .await
-            .map_err(WorkerBootRefused::Registration)?;
+        let ids =
+            register_worker_with_codec(direct.client_mut(), &request, inputs.codec.as_deref())
+                .await
+                .map_err(WorkerBootRefused::Registration)?;
         let pool = pools.pools().main_shared();
         ensure_partition_coverage(&pool, StatementLog::Off, &CoverageOptions::default())
             .await

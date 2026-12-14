@@ -506,7 +506,7 @@ pub fn prepare_task_rerun_from_source(
                 KeyKeepWindowError::MicrosOverflow
                 | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
                     SendValidationError::KeyWindowOutOfRange {
-                        keep_secs: once.keep_secs.unwrap_or(u64::MAX),
+                        keep_micros: once.keep_micros.unwrap_or(u64::MAX),
                     }
                 }
             })?;

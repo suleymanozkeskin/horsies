@@ -184,6 +184,10 @@ __all__ = [
     'CtxRunChildReqEndHooksItemTask',
     'CtxRunChildReqEndHooksItemWorkflowVersion',
     'CtxRunChildReqEndHooksItem',
+    'CtxRunChildReqDeadlineOfVersion',
+    'CtxRunChildReqDeadlineAt',
+    'CtxRunChildReqDeadlineAfterDue',
+    'CtxRunChildReqDeadline',
     'CtxRunChildReq',
     'CtxRunChildAnsSucceeded',
     'CtxRunChildAnsFailed',
@@ -196,6 +200,10 @@ __all__ = [
     'CtxStartChildReqEndHooksItemTask',
     'CtxStartChildReqEndHooksItemWorkflowVersion',
     'CtxStartChildReqEndHooksItem',
+    'CtxStartChildReqDeadlineOfVersion',
+    'CtxStartChildReqDeadlineAt',
+    'CtxStartChildReqDeadlineAfterDue',
+    'CtxStartChildReqDeadline',
     'CtxStartChildReq',
     'CtxStartChildAns',
     'CtxSleepReqTargetAfterDuration',
@@ -1200,6 +1208,24 @@ type CtxRunChildReqEndHooksItem = CtxRunChildReqEndHooksItemTask | CtxRunChildRe
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRunChildReqDeadlineOfVersion:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRunChildReqDeadlineAt:
+    instant: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxRunChildReqDeadlineAfterDue:
+    duration: timedelta
+
+
+type CtxRunChildReqDeadline = CtxRunChildReqDeadlineOfVersion | CtxRunChildReqDeadlineAt | CtxRunChildReqDeadlineAfterDue
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRunChildReq:
     workflow_name: str
     version: int | None = None
@@ -1208,6 +1234,7 @@ class CtxRunChildReq:
     when_parent_ends: Literal['CANCEL', 'KEEP_RUNNING']
     limit_key_text: bytes | None = None
     end_hooks: Sequence[CtxRunChildReqEndHooksItem]
+    deadline: CtxRunChildReqDeadline | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1264,6 +1291,24 @@ type CtxStartChildReqEndHooksItem = CtxStartChildReqEndHooksItemTask | CtxStartC
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxStartChildReqDeadlineOfVersion:
+    pass
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxStartChildReqDeadlineAt:
+    instant: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxStartChildReqDeadlineAfterDue:
+    duration: timedelta
+
+
+type CtxStartChildReqDeadline = CtxStartChildReqDeadlineOfVersion | CtxStartChildReqDeadlineAt | CtxStartChildReqDeadlineAfterDue
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxStartChildReq:
     workflow_name: str
     version: int | None = None
@@ -1272,6 +1317,7 @@ class CtxStartChildReq:
     when_parent_ends: Literal['CANCEL', 'KEEP_RUNNING']
     limit_key_text: bytes | None = None
     end_hooks: Sequence[CtxStartChildReqEndHooksItem]
+    deadline: CtxStartChildReqDeadline | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1487,7 +1533,7 @@ class CtxSendReqOnceKeepForever:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSendReqOnceKeepAfterEnd:
-    seconds: int
+    micros: int
 
 
 type CtxSendReqOnceKeep = CtxSendReqOnceKeepForever | CtxSendReqOnceKeepAfterEnd
@@ -1692,7 +1738,7 @@ class CtxStartReqOnceKeepForever:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxStartReqOnceKeepAfterEnd:
-    seconds: int
+    micros: int
 
 
 type CtxStartReqOnceKeep = CtxStartReqOnceKeepForever | CtxStartReqOnceKeepAfterEnd
@@ -2038,7 +2084,7 @@ class CtxSignalOrStartReqStartOnceKeepForever:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxSignalOrStartReqStartOnceKeepAfterEnd:
-    seconds: int
+    micros: int
 
 
 type CtxSignalOrStartReqStartOnceKeep = CtxSignalOrStartReqStartOnceKeepForever | CtxSignalOrStartReqStartOnceKeepAfterEnd
@@ -4676,6 +4722,41 @@ def _enc_CtxRunChildReqEndHooksItem(val: CtxRunChildReqEndHooksItem, enc: WireEn
             raise TypeError(f'unexpected variant for CtxRunChildReqEndHooksItem: {type(val).__name__}')
 
 
+def _enc_CtxRunChildReqDeadlineOfVersion(val: CtxRunChildReqDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxRunChildReqDeadlineAt(val: CtxRunChildReqDeadlineAt, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['instant'] = enc.epoch_micros(val.instant)
+    return obj
+
+
+def _enc_CtxRunChildReqDeadlineAfterDue(val: CtxRunChildReqDeadlineAfterDue, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['duration'] = enc.micros(val.duration)
+    return obj
+
+
+def _enc_CtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxRunChildReqDeadlineOfVersion():
+            obj = _enc_CtxRunChildReqDeadlineOfVersion(val, enc)
+            obj['kind'] = 'of_version'
+            return obj
+        case CtxRunChildReqDeadlineAt():
+            obj = _enc_CtxRunChildReqDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case CtxRunChildReqDeadlineAfterDue():
+            obj = _enc_CtxRunChildReqDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for CtxRunChildReqDeadline: {type(val).__name__}')
+
+
 def _enc_CtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['workflow_name'] = val.workflow_name
@@ -4688,6 +4769,8 @@ def _enc_CtxRunChildReq(val: CtxRunChildReq, enc: WireEncoder) -> dict[str, obje
     if (v := val.limit_key_text) is not None:
         obj['limit_key_text'] = enc.slot(v)
     obj['end_hooks'] = [_enc_CtxRunChildReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
+    if (v := val.deadline) is not None:
+        obj['deadline'] = _enc_CtxRunChildReqDeadline(v, enc)
     return obj
 
 
@@ -4796,6 +4879,41 @@ def _enc_CtxStartChildReqEndHooksItem(val: CtxStartChildReqEndHooksItem, enc: Wi
             raise TypeError(f'unexpected variant for CtxStartChildReqEndHooksItem: {type(val).__name__}')
 
 
+def _enc_CtxStartChildReqDeadlineOfVersion(val: CtxStartChildReqDeadlineOfVersion, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    return obj
+
+
+def _enc_CtxStartChildReqDeadlineAt(val: CtxStartChildReqDeadlineAt, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['instant'] = enc.epoch_micros(val.instant)
+    return obj
+
+
+def _enc_CtxStartChildReqDeadlineAfterDue(val: CtxStartChildReqDeadlineAfterDue, enc: WireEncoder) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    obj['duration'] = enc.micros(val.duration)
+    return obj
+
+
+def _enc_CtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEncoder) -> dict[str, object]:
+    match val:
+        case CtxStartChildReqDeadlineOfVersion():
+            obj = _enc_CtxStartChildReqDeadlineOfVersion(val, enc)
+            obj['kind'] = 'of_version'
+            return obj
+        case CtxStartChildReqDeadlineAt():
+            obj = _enc_CtxStartChildReqDeadlineAt(val, enc)
+            obj['kind'] = 'at'
+            return obj
+        case CtxStartChildReqDeadlineAfterDue():
+            obj = _enc_CtxStartChildReqDeadlineAfterDue(val, enc)
+            obj['kind'] = 'after_due'
+            return obj
+        case _:
+            raise TypeError(f'unexpected variant for CtxStartChildReqDeadline: {type(val).__name__}')
+
+
 def _enc_CtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['workflow_name'] = val.workflow_name
@@ -4808,6 +4926,8 @@ def _enc_CtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder) -> dict[str, 
     if (v := val.limit_key_text) is not None:
         obj['limit_key_text'] = enc.slot(v)
     obj['end_hooks'] = [_enc_CtxStartChildReqEndHooksItem(item_0, enc) for item_0 in val.end_hooks]
+    if (v := val.deadline) is not None:
+        obj['deadline'] = _enc_CtxStartChildReqDeadline(v, enc)
     return obj
 
 
@@ -5202,7 +5322,7 @@ def _enc_CtxSendReqOnceKeepForever(val: CtxSendReqOnceKeepForever, enc: WireEnco
 
 def _enc_CtxSendReqOnceKeepAfterEnd(val: CtxSendReqOnceKeepAfterEnd, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['seconds'] = str(val.seconds)
+    obj['micros'] = str(val.micros)
     return obj
 
 
@@ -5635,7 +5755,7 @@ def _enc_CtxStartReqOnceKeepForever(val: CtxStartReqOnceKeepForever, enc: WireEn
 
 def _enc_CtxStartReqOnceKeepAfterEnd(val: CtxStartReqOnceKeepAfterEnd, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['seconds'] = str(val.seconds)
+    obj['micros'] = str(val.micros)
     return obj
 
 
@@ -6375,7 +6495,7 @@ def _enc_CtxSignalOrStartReqStartOnceKeepForever(val: CtxSignalOrStartReqStartOn
 
 def _enc_CtxSignalOrStartReqStartOnceKeepAfterEnd(val: CtxSignalOrStartReqStartOnceKeepAfterEnd, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
-    obj['seconds'] = str(val.seconds)
+    obj['micros'] = str(val.micros)
     return obj
 
 

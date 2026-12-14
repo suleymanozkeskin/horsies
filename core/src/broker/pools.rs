@@ -641,7 +641,7 @@ pub(crate) fn pool_plan(
     Ok(PoolPlan {
         role,
         sizing: PoolSizing::new(size, reserve)?,
-        checkout_wait: Duration::from_secs(u64::from(config.pool_timeout_seconds)),
+        checkout_wait: config.pool_timeout.as_duration(),
         idle_ping: match config.pool_pre_ping {
             true => IdlePing::AfterIdle(DEFAULT_IDLE_PING_AFTER),
             false => IdlePing::Off,
@@ -652,12 +652,12 @@ pub(crate) fn pool_plan(
 }
 
 /// The age at which a pool replaces a connection: never, or after the
-/// recycle seconds. Pure.
+/// recycle milliseconds. Pure.
 fn connection_age(recycle: PoolRecycle) -> ConnectionAge {
     match recycle {
         PoolRecycle::Never => ConnectionAge::Unlimited,
-        PoolRecycle::AfterSeconds { seconds } => {
-            ConnectionAge::ReplaceAfter(Duration::from_secs(u64::from(seconds.get())))
+        PoolRecycle::AfterMilliseconds { milliseconds } => {
+            ConnectionAge::ReplaceAfter(milliseconds.as_duration())
         }
     }
 }
@@ -685,7 +685,7 @@ pub(crate) fn app_outbox_relay_pool(
         role,
         sizing: PoolSizing::new(APP_OUTBOX_RELAY_CONNECTIONS, Reserve::NoReserve)
             .map_err(|cause| PoolSettingsError::Sizing { role, cause })?,
-        checkout_wait: Duration::from_secs(u64::from(config.pool_timeout_seconds)),
+        checkout_wait: config.pool_timeout.as_duration(),
         idle_ping: match config.pool_pre_ping {
             true => IdlePing::AfterIdle(DEFAULT_IDLE_PING_AFTER),
             false => IdlePing::Off,
@@ -820,7 +820,7 @@ pub(crate) fn session_core_pool_for_test_url_with_timeout(
     pool_timeout_seconds: u32,
 ) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
-    config.pool_timeout_seconds = pool_timeout_seconds;
+    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(pool_timeout_seconds);
     session_core_pool_for_test_config(config, size)
 }
 
@@ -857,7 +857,7 @@ pub(crate) fn worker_main_pool_for_test_url(
     pool_timeout_seconds: u32,
 ) -> CorePool {
     let mut config = PostgresConfig::from_database_url(url);
-    config.pool_timeout_seconds = pool_timeout_seconds;
+    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(pool_timeout_seconds);
     let pools = BrokerPools::open_with_loops(
         &config,
         PoolProfile::Worker,
@@ -918,7 +918,7 @@ mod tests {
             PostgresConfig::from_database_url("postgresql://horsies:secret@db.example:5432/app");
         config.pool_size = 5;
         config.max_overflow = 3;
-        config.pool_timeout_seconds = 7;
+        config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(7);
         config.pool_recycle = PoolRecycle::after_seconds(1800);
         config.pool_pre_ping = true;
         config

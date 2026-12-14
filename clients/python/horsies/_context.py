@@ -1729,8 +1729,7 @@ class AsyncWorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> RunEnd[T, E]:
-        _ = deadline
-        meta, values = self._eng.encode_run_child(workflow, input, end_hooks)
+        meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
         return await self._eng._call_async(
             meta,
             values,
@@ -1749,8 +1748,7 @@ class AsyncWorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> Pending[RunEnd[T, E]]:
-        _ = deadline
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, end_hooks)
+        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
 
         def _dec(m: bytes, v: bytes) -> Pending[RunEnd[T, E]]:
             ans = wc.decode_ctx_start_child_answer(m, v)
@@ -2568,8 +2566,7 @@ class WorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> RunEnd[T, E]:
-        _ = deadline
-        meta, values = self._eng.encode_run_child(workflow, input, end_hooks)
+        meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
         return self._eng._call_blocking(
             meta,
             values,
@@ -2588,8 +2585,7 @@ class WorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> Pending[RunEnd[T, E]]:
-        _ = deadline
-        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, end_hooks)
+        meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
 
         def _dec(m: bytes, v: bytes) -> Pending[RunEnd[T, E]]:
             ans = wc.decode_ctx_start_child_answer(m, v)
@@ -3508,9 +3504,8 @@ class GraphBuilder:
         publish_as: PublishedValue[T] | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> WorkNode[T, E]:
-        _ = deadline
         seq = self._state.add_task(
-            node_id, task, input, waits_for=waits_for, publish_as=publish_as, end_hooks=end_hooks
+            node_id, task, input, waits_for=waits_for, deadline=deadline, publish_as=publish_as, end_hooks=end_hooks
         )
         return WorkNode(node_id, seq, self._state.builder_id)
 
@@ -3524,8 +3519,9 @@ class GraphBuilder:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> WorkNode[T, E | EndJoinNotMet]:
-        _ = deadline
-        seq = self._state.add_child(node_id, workflow, input, waits_for=waits_for, end_hooks=end_hooks)
+        seq = self._state.add_child(
+            node_id, workflow, input, waits_for=waits_for, deadline=deadline, end_hooks=end_hooks
+        )
         return WorkNode(node_id, seq, self._state.builder_id)
 
     def signal_wait[S: Signal[Never]](

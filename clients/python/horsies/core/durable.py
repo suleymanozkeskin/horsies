@@ -736,8 +736,14 @@ class DurableContextEngine:
         self,
         workflow: Workflow[Any, Any, Any],
         input_val: object,
+        deadline: timedelta | None,
         end_hooks: Sequence[EndHook],
     ) -> tuple[bytes, bytes]:
+        dl: wc.CtxRunChildReqDeadline = (
+            wc.CtxRunChildReqDeadlineOfVersion()
+            if deadline is None
+            else wc.CtxRunChildReqDeadlineAfterDue(duration=deadline)
+        )
         req = wc.CtxRunChildReq(
             workflow_name=workflow.name,
             version=workflow.version,
@@ -752,6 +758,7 @@ class DurableContextEngine:
                 wc.CtxRunChildReqEndHooksItemTaskDeadlineAfterEnd,
                 wc.CtxRunChildReqEndHooksItemTaskDeadlineNoDeadline,
             ),
+            deadline=dl,
         )
         return wc.encode_ctx_run_child(req)
 
@@ -760,8 +767,14 @@ class DurableContextEngine:
         workflow: Workflow[Any, Any, Any],
         input_val: object,
         when_parent_ends: ChildAtParentEnd,
+        deadline: timedelta | None,
         end_hooks: Sequence[EndHook],
     ) -> tuple[bytes, bytes]:
+        dl: wc.CtxStartChildReqDeadline = (
+            wc.CtxStartChildReqDeadlineOfVersion()
+            if deadline is None
+            else wc.CtxStartChildReqDeadlineAfterDue(duration=deadline)
+        )
         req = wc.CtxStartChildReq(
             workflow_name=workflow.name,
             version=workflow.version,
@@ -776,6 +789,7 @@ class DurableContextEngine:
                 wc.CtxStartChildReqEndHooksItemTaskDeadlineAfterEnd,
                 wc.CtxStartChildReqEndHooksItemTaskDeadlineNoDeadline,
             ),
+            deadline=dl,
         )
         return wc.encode_ctx_start_child(req)
 
@@ -813,7 +827,9 @@ class DurableContextEngine:
             keep: wc.CtxSendReqOnceKeep = (
                 wc.CtxSendReqOnceKeepForever()
                 if key._keep is None
-                else wc.CtxSendReqOnceKeepAfterEnd(seconds=int(key._keep.total_seconds()))
+                else wc.CtxSendReqOnceKeepAfterEnd(
+                    micros=(key._keep.days * 86_400 + key._keep.seconds) * 1_000_000 + key._keep.microseconds
+                )
             )
             once_wire = wc.CtxSendReqOnce(key=key._key, keep=keep)
         declared_rl = _encode_ctx_declared_limit_send(task._run_limit, input_val)
@@ -885,7 +901,9 @@ class DurableContextEngine:
             keep: wc.CtxStartReqOnceKeep = (
                 wc.CtxStartReqOnceKeepForever()
                 if key._keep is None
-                else wc.CtxStartReqOnceKeepAfterEnd(seconds=int(key._keep.total_seconds()))
+                else wc.CtxStartReqOnceKeepAfterEnd(
+                    micros=(key._keep.days * 86_400 + key._keep.seconds) * 1_000_000 + key._keep.microseconds
+                )
             )
             once_wire = wc.CtxStartReqOnce(key=key._key, keep=keep)
         declared_rl = _encode_ctx_declared_limit_start(workflow._run_limit, input_val)
@@ -1001,7 +1019,9 @@ class DurableContextEngine:
         keep: wc.CtxSignalOrStartReqStartOnceKeep = (
             wc.CtxSignalOrStartReqStartOnceKeepForever()
             if key._keep is None
-            else wc.CtxSignalOrStartReqStartOnceKeepAfterEnd(seconds=int(key._keep.total_seconds()))
+            else wc.CtxSignalOrStartReqStartOnceKeepAfterEnd(
+                micros=(key._keep.days * 86_400 + key._keep.seconds) * 1_000_000 + key._keep.microseconds
+            )
         )
         declared_rl = _encode_ctx_declared_limit_sos(workflow._run_limit, input_val)
         mk: wc.CtxSignalOrStartReqMatchKey = (

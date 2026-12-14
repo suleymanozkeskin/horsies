@@ -15,13 +15,12 @@ use crate::core::history::enqueue::{
     prepare_task_send, PrepareSendConfig, TaskSendDeadline, TaskSendItem,
 };
 use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
-use crate::core::task::options::RetryConfig;
 use crate::core::task::DeadlineScope;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::retry::{
-    compute_retry_config_delay, evaluate_retry_config_with_jitter, retry_condition_is_transient,
-    RetryConfigDecision, RetryConfigRejection, RECLAIM_FLOOR,
+    evaluate_retry_with_jitter, read_stored_options, retry_condition_is_transient, RetryDecision,
+    RetryRejection, RECLAIM_FLOOR,
 };
 
 async fn seed_retry_codes(fx: &TaskSendFixture) {
@@ -299,18 +298,35 @@ async fn deadline_guard_and_non_retryable_seat_end_codes_force_terminal_end() {
 
 #[test]
 fn retry_delay_floor_codes_only_and_retry_condition_rules() {
-    let cfg = RetryConfig::fixed(vec![1, 5], vec!["RETRY_ME".to_owned()]).unwrap();
+    let stored = read_stored_options(Some(
+        r#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,5000000],"backoff_strategy":"fixed","jitter_percent":0,"retry_for":["RETRY_ME"]}}"#,
+    ));
+    let retry = stored.retry();
     let now = Utc::now();
 
     // 1-second delay floor always enforced even if retry_after is shorter.
-    let delay = compute_retry_config_delay(&cfg, 1, Some(Duration::from_millis(10)), 0.0);
-    assert!(delay >= RECLAIM_FLOOR);
-    assert_eq!(delay, Duration::from_secs(1));
+    assert_eq!(
+        evaluate_retry_with_jitter(
+            retry,
+            1,
+            3,
+            SeatEndCode::BodyEnded,
+            "RETRY_ME",
+            Some(Duration::from_millis(10)),
+            now,
+            None,
+            0.0,
+        ),
+        RetryDecision::Retry {
+            next_attempt: 2,
+            delay: RECLAIM_FLOOR,
+        }
+    );
 
     // Listed code admitted; unlisted code rejected.
     assert_eq!(
-        evaluate_retry_config_with_jitter(
-            &cfg,
+        evaluate_retry_with_jitter(
+            retry,
             1,
             3,
             SeatEndCode::BodyEnded,
@@ -320,14 +336,14 @@ fn retry_delay_floor_codes_only_and_retry_condition_rules() {
             None,
             0.0,
         ),
-        RetryConfigDecision::Retry {
+        RetryDecision::Retry {
             next_attempt: 2,
             delay: Duration::from_secs(1),
         }
     );
     assert_eq!(
-        evaluate_retry_config_with_jitter(
-            &cfg,
+        evaluate_retry_with_jitter(
+            retry,
             1,
             3,
             SeatEndCode::BodyEnded,
@@ -337,7 +353,7 @@ fn retry_delay_floor_codes_only_and_retry_condition_rules() {
             None,
             0.0,
         ),
-        RetryConfigDecision::Terminal(RetryConfigRejection::CodeNotListed)
+        RetryDecision::Terminal(RetryRejection::CodeNotListed)
     );
 
     // RetryCondition classification for transient vs non-transient call refusals.

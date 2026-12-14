@@ -455,6 +455,11 @@ pub enum CancelRunCause {
     RunCancel,
     /// The claim fence of the attempt was lost.
     ClaimLost,
+    /// The wake-up reached its `wake_up_time_limit`.
+    WakeUpTimeLimit,
+    /// The worker is draining; cooperative task code may finish cleanly
+    /// before `shutdown_wait_limit`.
+    WorkerDraining,
 }
 
 impl CancelRunCause {
@@ -465,6 +470,8 @@ impl CancelRunCause {
             Self::WorkflowStopSteps => "workflow_stop_steps",
             Self::RunCancel => "run_cancel",
             Self::ClaimLost => "claim_lost",
+            Self::WakeUpTimeLimit => "wake_up_time_limit",
+            Self::WorkerDraining => "worker_draining",
         }
     }
 }
@@ -886,7 +893,7 @@ struct PoolWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MemoryLimitWire {
     Off,
-    AtMb { mb: u64 },
+    AtBytes { bytes: u64 },
 }
 
 #[derive(Serialize)]
@@ -1011,7 +1018,7 @@ fn pool_wire(pool: ChildPool) -> PoolWire {
 fn memory_limit_wire(limit: MemoryLimit) -> MemoryLimitWire {
     match limit {
         MemoryLimit::Off => MemoryLimitWire::Off,
-        MemoryLimit::AtMb(mb) => MemoryLimitWire::AtMb { mb: mb.get() },
+        MemoryLimit::AtBytes(bytes) => MemoryLimitWire::AtBytes { bytes: bytes.get() },
     }
 }
 
@@ -1470,6 +1477,8 @@ fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, Malfor
         "workflow_stop_steps" => Ok(CancelRunCause::WorkflowStopSteps),
         "run_cancel" => Ok(CancelRunCause::RunCancel),
         "claim_lost" => Ok(CancelRunCause::ClaimLost),
+        "wake_up_time_limit" => Ok(CancelRunCause::WakeUpTimeLimit),
+        "worker_draining" => Ok(CancelRunCause::WorkerDraining),
         _ => Err(fields.broken_rule(
             "cause",
             "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost",
@@ -1731,10 +1740,12 @@ fn decode_memory_limit(limit: &Fields<'_>) -> Result<MemoryLimit, MalformedFrame
             limit.only(&["kind"])?;
             Ok(MemoryLimit::Off)
         }
-        "at_mb" => {
-            limit.only(&["kind", "mb"])?;
-            let mb: NonZeroU32 = config_count(limit, "mb")?;
-            Ok(MemoryLimit::AtMb(NonZeroU64::from(mb)))
+        "at_bytes" => {
+            limit.only(&["kind", "bytes"])?;
+            let bytes = limit.whole("bytes")?;
+            let bytes = crate::core::config::worker_profile::MemoryBytes::try_from(bytes)
+                .map_err(|_| limit.out_of_bounds("bytes"))?;
+            Ok(MemoryLimit::AtBytes(NonZeroU64::from(bytes)))
         }
         other => Err(limit.unknown_kind(other)),
     }

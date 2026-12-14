@@ -201,7 +201,7 @@ fn an_idempotency_key_of_no_bytes_or_over_its_bound_is_refused_with_its_length()
     for length in [0, KEY_TEXT_PLAIN_MAXIMUM + 1] {
         let once = SendOnce {
             key: "k".repeat(length),
-            keep_secs: None,
+            keep_micros: None,
         };
         match prepared_with(b"{}", Some(once)) {
             Err(TaskRerunError::Validation(SendValidationError::InvalidKey { actual_bytes })) => {
@@ -213,7 +213,7 @@ fn an_idempotency_key_of_no_bytes_or_over_its_bound_is_refused_with_its_length()
 
     let at_the_bound = SendOnce {
         key: "k".repeat(KEY_TEXT_PLAIN_MAXIMUM),
-        keep_secs: None,
+        keep_micros: None,
     };
     let prepared = prepared_with(b"{}", Some(at_the_bound)).expect("a key at the bound");
     assert!(prepared.send.once.is_some());

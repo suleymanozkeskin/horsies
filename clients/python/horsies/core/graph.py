@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from horsies._context import GraphEnd, Join, Node, WorkNode
     from horsies._definitions import (
         AnyPublishedValue,
+        Deadline,
         EndHook,
         KeyedRunLimit,
         RunLimit,
@@ -46,6 +47,30 @@ def _encode_timer(until: timedelta | datetime) -> dict[str, object]:
     utc_dt = until.astimezone(timezone.utc)
     iso = utc_dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     return {'UNTIL': {'instant': iso}}
+
+
+def _encode_task_deadline(deadline: Deadline | None) -> dict[str, object] | None:
+    if deadline is None:
+        return None
+    scope = 'BEFORE_FIRST_ATTEMPT' if deadline._scope == 'FIRST_ATTEMPT' else 'BEFORE_EVERY_ATTEMPT'
+    start_by = deadline._start_by
+    if isinstance(start_by, timedelta):
+        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(start_by)), 'scope': scope}}
+    if start_by.tzinfo is None or start_by.utcoffset() is None:
+        raise ValueError('graph task deadline datetime must be timezone-aware')
+    iso = start_by.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    return {'AT': {'instant': iso, 'scope': scope}}
+
+
+def _encode_child_deadline(deadline: timedelta | datetime | None) -> object:
+    if deadline is None:
+        return 'OF_VERSION'
+    if isinstance(deadline, timedelta):
+        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(deadline))}}
+    if deadline.tzinfo is None or deadline.utcoffset() is None:
+        raise ValueError('graph child deadline datetime must be timezone-aware')
+    iso = deadline.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    return {'AT': {'instant': iso}}
 
 
 def _encode_hooks(hooks: Sequence[EndHook]) -> list[dict[str, object]]:
@@ -247,6 +272,7 @@ class GraphBuildState:
         input_val: object,
         *,
         waits_for: Join | None,
+        deadline: Deadline | None = None,
         publish_as: AnyPublishedValue | None,
         end_hooks: Sequence[EndHook],
     ) -> int:
@@ -276,6 +302,7 @@ class GraphBuildState:
                         'end_hooks': _encode_hooks(end_hooks),
                         'run_limit_key_field': key_field,
                         'static_limit_key_text': static_limit_key,
+                        'deadline': _encode_task_deadline(deadline),
                     }
                 },
             }
@@ -290,6 +317,7 @@ class GraphBuildState:
         input_val: object,
         *,
         waits_for: Join | None,
+        deadline: timedelta | datetime | None = None,
         end_hooks: Sequence[EndHook],
     ) -> int:
         edges, rule = self._compile_join(waits_for)
@@ -317,6 +345,7 @@ class GraphBuildState:
                         'when_parent_ends': 'CANCEL',
                         'run_limit_key_field': key_field,
                         'static_limit_key_text': static_limit_key,
+                        'deadline': _encode_child_deadline(deadline),
                     }
                 },
             }

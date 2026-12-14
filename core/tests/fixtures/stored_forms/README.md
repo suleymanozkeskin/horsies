@@ -266,8 +266,8 @@ through `outcome_of_record`.
 
 `{"retry_policy": <policy or null>, "good_until": <instant or null>,
 "timeout_ms": <ms or null>, "execution": <class>, "cancel_grace_ms": <ms or
-null>}`, in this order; the policy holds `max_retries`, `intervals_seconds`,
-`backoff_strategy`, `jitter`, `max_delay_seconds` (only when set) and
+null>}`, in this order; the policy holds `max_retries`, `intervals_micros`,
+`backoff_strategy`, `jitter_percent`, `max_delay_micros` (only when set) and
 `retry_for`, codes by name. Every task stores the text, nulls included.
 A vector's `kind` is `task` (the options of a task), `send` (a send with a
 deadline: the task's text with the deadline in `good_until`, in

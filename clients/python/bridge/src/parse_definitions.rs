@@ -12,36 +12,30 @@
 
 use std::time::Duration;
 
-use chrono::{Timelike, Utc};
 use horsies_core::catalog::{BuiltInCode, CodeEnum};
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity, DurableBodyScan,
     RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
-    fire_times_after_anchor, parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration,
-    ClusterSettingsDeclaration, CodeScheduleDeclaration, DeclaredDatabaseStepOptions,
-    DeclaredMaxDelay, DeclaredMilliseconds, DeclaredRetry, DeclaredTaskOptions, EndHookDeadline,
-    ExecutionMode, HookTargetSpec, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RetryCodeScope, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, SchedulePattern, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,
+    CodeScheduleDeclaration, DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMilliseconds,
+    DeclaredRetry, DeclaredTaskOptions, EndHookDeadline, ExecutionMode, HookTargetSpec,
+    QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope,
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
+    SegmentStepLimit, SignalDeclaration, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+    WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration,
 };
 use horsies_core::host::parse_graph_blueprint_data;
-use horsies_core::values::digest_plain_bytes;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
-use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::parse_config::{
-    micros_duration, opt_dict, opt_str, opt_u32, opt_u64, req_bool, req_dict, req_item, req_list,
-    req_str, req_u32, req_u64,
+    micros_duration, opt_dict, opt_str, opt_u64, req_dict, req_item, req_list, req_str, req_u32,
+    req_u64,
 };
-
-const DOMAIN_SCHEDULE_REQUEST_DIGEST: &[u8] = b"horsies:0.9:schedule_request";
 
 /// Parse `AppDefinitions` from Python dict.
 pub fn parse_app_definitions(dict: &Bound<'_, PyDict>) -> PyResult<AppDefinitions> {
@@ -353,11 +347,11 @@ fn parse_single_task(d: &Bound<'_, PyDict>) -> PyResult<TaskDeclaration> {
             let queue_name = req_str(d, "queue_name")?;
             let execution_mode = parse_execution_mode(&req_str(d, "execution_mode")?)?;
             let run_limit = parse_run_limit_binding(opt_dict(d, "run_limit")?.as_ref())?;
-            let timeout_ms = match opt_u32(d, "timeout_ms")? {
+            let timeout_ms = match opt_u64(d, "timeout_ms")? {
                 Some(ms) => DeclaredMilliseconds::Set(ms),
                 None => DeclaredMilliseconds::NotSet,
             };
-            let cancel_grace_ms = match opt_u32(d, "cancel_grace_ms")? {
+            let cancel_grace_ms = match opt_u64(d, "cancel_grace_ms")? {
                 Some(ms) => DeclaredMilliseconds::Set(ms),
                 None => DeclaredMilliseconds::NotSet,
             };
@@ -421,29 +415,31 @@ fn parse_declared_retry(dict: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredRe
         return Ok(DeclaredRetry::NoRetry);
     };
     let retry_for = extract_str_list(&req_list(d, "retry_for")?)?;
-    let jitter = req_bool(d, "jitter")?;
+    let jitter_percent = req_u8(d, "jitter_pct")?;
+    let max_retries = req_u32(d, "max_retries")?;
     match req_str(d, "kind")?.as_str() {
         "FIXED" => {
-            let list = req_list(d, "intervals_seconds")?;
-            let mut intervals_seconds = Vec::with_capacity(list.len());
+            let list = req_list(d, "intervals_us")?;
+            let mut intervals = Vec::with_capacity(list.len());
             for item in list.iter() {
-                intervals_seconds.push(item.extract::<u32>()?);
+                intervals.push(micros_duration(item.extract::<u64>()?));
             }
             Ok(DeclaredRetry::Fixed {
-                intervals_seconds,
-                jitter,
+                intervals,
+                max_retries,
+                jitter_percent,
                 retry_for,
             })
         }
         "EXPONENTIAL" => {
-            let max_delay = match opt_u32(d, "max_delay_seconds")? {
-                Some(s) => DeclaredMaxDelay::Seconds(s),
+            let max_delay = match opt_u64(d, "max_delay_us")? {
+                Some(us) => DeclaredMaxDelay::Duration(micros_duration(us)),
                 None => DeclaredMaxDelay::NoCap,
             };
             Ok(DeclaredRetry::Exponential {
-                base_seconds: req_u32(d, "base_seconds")?,
-                max_retries: req_u32(d, "max_retries")?,
-                jitter,
+                base: micros_duration(req_u64(d, "base_us")?),
+                max_retries,
+                jitter_percent,
                 max_delay,
                 retry_for,
             })
@@ -607,35 +603,19 @@ fn parse_single_code_schedule(d: &Bound<'_, PyDict>) -> PyResult<CodeScheduleDec
     let target_dict = req_dict(d, "target")?;
     let target = parse_schedule_target(&target_dict)?;
     let pattern_json = req_str(d, "pattern_json")?;
+    let pattern = parse_schedule_pattern(&pattern_json).map_err(|err| {
+        PyValueError::new_err(format!("invalid schedule pattern {pattern_json:?}: {err}"))
+    })?;
     let time_zone = req_str(d, "time_zone")?;
     let catch_up = req_i32(d, "catch_up")?;
     let input = req_bytes(d, "input")?;
-
-    let parsed_pattern: Option<SchedulePattern> = parse_schedule_pattern(&pattern_json).ok();
-    let config_hash = match &parsed_pattern {
-        Some(pat) => compute_schedule_config_hash(pat, &time_zone),
-        None => Sha256::digest(format!("{pattern_json}|{time_zone}").as_bytes()).into(),
-    };
-    let now = Utc::now();
-    let window_end = now + chrono::Duration::days(366 * 5);
-    let next_fire_at = match &parsed_pattern {
-        Some(pat) => fire_times_after_anchor(pat, &time_zone, now, (now, window_end), 1)
-            .ok()
-            .and_then(|v| v.into_iter().next())
-            .unwrap_or(now),
-        None => now,
-    };
-    let request_digest = compute_schedule_request_digest(&target, &input);
     Ok(CodeScheduleDeclaration {
         name,
         target,
-        pattern: pattern_json,
+        pattern,
         time_zone,
         catch_up,
         input,
-        request_digest,
-        next_fire_at,
-        config_hash,
     })
 }
 
@@ -656,130 +636,6 @@ fn parse_schedule_target(d: &Bound<'_, PyDict>) -> PyResult<ScheduleTargetSpec> 
         other => Err(PyValueError::new_err(format!(
             "unknown schedule target kind {other:?}"
         ))),
-    }
-}
-
-fn compute_schedule_request_digest(target: &ScheduleTargetSpec, plain_input: &[u8]) -> Uuid {
-    match target {
-        ScheduleTargetSpec::Task {
-            task_name,
-            priority,
-            deadline_after,
-            retention,
-        } => {
-            let mut opts = Vec::with_capacity(16);
-            opts.push(1_u8);
-            opts.extend_from_slice(&retention.code().to_be_bytes());
-            opts.extend_from_slice(&retention.period_days().unwrap_or(0).to_be_bytes());
-            match priority {
-                Some(p) => {
-                    opts.push(1);
-                    opts.extend_from_slice(&p.to_be_bytes());
-                }
-                None => opts.push(0),
-            }
-            match deadline_after {
-                Some(d) => {
-                    let us = i64::try_from(d.as_micros()).unwrap_or(i64::MAX);
-                    opts.push(1);
-                    opts.extend_from_slice(&us.to_be_bytes());
-                }
-                None => opts.push(0),
-            }
-            digest_plain_bytes(
-                DOMAIN_SCHEDULE_REQUEST_DIGEST,
-                &[task_name.as_bytes(), plain_input, &opts],
-            )
-        }
-        ScheduleTargetSpec::Workflow {
-            workflow_name,
-            version,
-            retention,
-        } => {
-            let mut opts = Vec::with_capacity(8);
-            opts.push(2_u8);
-            opts.extend_from_slice(&version.to_be_bytes());
-            opts.extend_from_slice(&retention.code().to_be_bytes());
-            opts.extend_from_slice(&retention.period_days().unwrap_or(0).to_be_bytes());
-            digest_plain_bytes(
-                DOMAIN_SCHEDULE_REQUEST_DIGEST,
-                &[workflow_name.as_bytes(), plain_input, &opts],
-            )
-        }
-    }
-}
-
-fn compute_schedule_config_hash(pattern: &SchedulePattern, timezone: &str) -> [u8; 32] {
-    let pattern_val = match pattern {
-        SchedulePattern::Interval(iv) => {
-            let secs = iv.every.as_secs();
-            let part = |v: u64| if v == 0 { None } else { Some(v) };
-            serde_json::json!({
-                "type": "interval",
-                "seconds": part(secs % 60),
-                "minutes": part((secs % 3600) / 60),
-                "hours": part((secs % 86400) / 3600),
-                "days": part(secs / 86400),
-            })
-        }
-        SchedulePattern::Hourly(h) => serde_json::json!({
-            "type": "hourly",
-            "minute": h.minute,
-            "second": h.second,
-        }),
-        SchedulePattern::Daily(d) => serde_json::json!({
-            "type": "daily",
-            "time": format_python_time(d.time),
-        }),
-        SchedulePattern::Weekly(w) => serde_json::json!({
-            "type": "weekly",
-            "days": w.weekdays,
-            "time": format_python_time(w.time),
-        }),
-        SchedulePattern::Monthly(m) => serde_json::json!({
-            "type": "monthly",
-            "day": m.day_of_month,
-            "time": format_python_time(m.time),
-        }),
-        SchedulePattern::Cron(c) => {
-            let map = match serde_json::to_value(c) {
-                Ok(serde_json::Value::Object(m)) => m,
-                Ok(_) | Err(_) => serde_json::Map::new(),
-            };
-            let mut ordered = serde_json::Map::new();
-            let _prev = ordered.insert(
-                "type".to_owned(),
-                serde_json::Value::String("cron".to_owned()),
-            );
-            for (k, v) in map {
-                let _prev = ordered.insert(k, v);
-            }
-            serde_json::Value::Object(ordered)
-        }
-    };
-    let doc = serde_json::json!({
-        "pattern": pattern_val,
-        "timezone": timezone,
-    });
-    let text = serde_json::to_string(&doc).unwrap_or_default();
-    Sha256::digest(text.as_bytes()).into()
-}
-
-fn format_python_time(time: chrono::NaiveTime) -> String {
-    let us = (time.nanosecond() % 1_000_000_000) / 1_000;
-    match us {
-        0 => format!(
-            "{:02}:{:02}:{:02}",
-            time.hour(),
-            time.minute(),
-            time.second()
-        ),
-        _ => format!(
-            "{:02}:{:02}:{:02}.{us:06}",
-            time.hour(),
-            time.minute(),
-            time.second()
-        ),
     }
 }
 
@@ -827,6 +683,10 @@ fn req_bytes(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<u8>> {
         .cast::<PyBytes>()
         .map_err(|_| PyValueError::new_err(format!("key {key:?} must be bytes")))?;
     Ok(bytes.as_bytes().to_vec())
+}
+
+fn req_u8(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<u8> {
+    req_item(dict, key)?.extract()
 }
 
 fn req_i16(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<i16> {

@@ -122,9 +122,9 @@ fn sent_types_of(handlers: &EventHandlers) -> SentEventTypes {
 /// Whether the worker starts a handler child: the app has an event handler,
 /// or it asked for the spans of the attempts that the worker ends. Pure.
 fn handler_child_wanted(manifest: &crate::worker_manifest::WorkerManifest) -> bool {
-    match (&manifest.handlers, manifest.worker_ended_spans) {
+    match (&manifest.handlers, &manifest.worker_ended_spans) {
         (EventHandlers::Handlers { .. }, _) => true,
-        (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::MakeSpans) => true,
+        (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::MakeSpans { .. }) => true,
         (EventHandlers::NoHandlers, ManifestWorkerEndedSpans::NoSpans) => false,
     }
 }
@@ -194,8 +194,8 @@ fn with_handler_child(
         Err(refused) => panic!("a worker registry holds the metrics of the points: {refused}"),
     };
     let (link, spans) = span_link();
-    let ended_spans = match start.manifest.worker_ended_spans {
-        ManifestWorkerEndedSpans::MakeSpans => WorkerEndedSpans::ToHandlerChild {
+    let ended_spans = match &start.manifest.worker_ended_spans {
+        ManifestWorkerEndedSpans::MakeSpans { .. } => WorkerEndedSpans::ToHandlerChild {
             link,
             worker_id: match WorkerIdText::new(worker_id.to_string()) {
                 Ok(text) => text,

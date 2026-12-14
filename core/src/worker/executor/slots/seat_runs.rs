@@ -885,7 +885,7 @@ pub enum CloseReason {
 impl fmt::Display for CloseReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TaskCount => f.write_str("the task limit per seat was reached"),
+            Self::TaskCount => f.write_str("the task limit per child was reached"),
             Self::MemoryLimit => f.write_str("the memory limit was reached"),
             Self::PoolStopping => f.write_str("the worker is stopping"),
             Self::SecondCancel => f.write_str("a task needed a second cancel"),
@@ -1364,25 +1364,22 @@ pub enum Recycle {
     Close(CloseReason),
 }
 
-/// Why a shared child closes after a task (Python `shared_recycle_reason`):
-/// the tasks that ended on it reached `per_seat x seats`, or the RSS it
-/// reported reached the memory limit. An unreadable RSS never recycles.
+/// Why a shared child closes after a task: the tasks that ended on this child
+/// process reached `after`, or the RSS it reported reached the memory limit
+/// in bytes. An unreadable RSS never recycles.
 pub fn shared_recycle(
-    per_seat: TaskLimit,
+    after: TaskLimit,
     memory: MemoryLimit,
-    seats: NonZeroUsize,
     tasks_done: u64,
     rss: RssReading,
 ) -> Recycle {
-    let seat_count = u64::try_from(seats.get()).unwrap_or(u64::MAX);
-    let count_reached = match per_seat {
+    let count_reached = match after {
         TaskLimit::Off => false,
-        TaskLimit::After(per_seat) => tasks_done >= per_seat.get().saturating_mul(seat_count),
+        TaskLimit::After(limit) => tasks_done >= limit.get(),
     };
     let memory_reached = match (memory, rss) {
-        // The limit is a whole number of MiB; the RSS a finite number.
-        (MemoryLimit::AtMb(limit), RssReading::Mb(rss)) => rss.get() >= limit.get() as f64,
-        (MemoryLimit::Off, _) | (MemoryLimit::AtMb(_), RssReading::Unreadable) => false,
+        (MemoryLimit::AtBytes(limit), RssReading::Mb(rss)) => rss.bytes() >= limit.get() as f64,
+        (MemoryLimit::Off, _) | (MemoryLimit::AtBytes(_), RssReading::Unreadable) => false,
     };
     match (count_reached, memory_reached) {
         (true, _) => Recycle::Close(CloseReason::TaskCount),
