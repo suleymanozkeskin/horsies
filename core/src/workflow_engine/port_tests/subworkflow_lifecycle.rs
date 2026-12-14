@@ -427,6 +427,19 @@ async fn a_paused_child_run_that_expires_fails_its_parent_step_and_its_parent_ru
     h.teardown().await;
 }
 
+/// The same for a child run that is active and asleep when its deadline
+/// passes.
+#[tokio::test]
+async fn an_active_child_run_that_expires_fails_its_parent_step_and_its_parent_run() {
+    let (h, run, child) = parent_of_an_expiring_child().await;
+
+    h.advance_clock(31).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+
+    assert_the_parent_failed_with_its_expired_child(&h, run, child).await;
+    h.teardown().await;
+}
+
 /// The expiry of a child run commits on its own: it writes the end of the
 /// child, the parent's inbox item and the parent's wake-up in one
 /// transaction, before the parent's wake-up runs, so a parent that cannot
