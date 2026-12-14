@@ -530,7 +530,7 @@ impl ProfileValueRefused {
 
     /// The config refusal: `CONFIG_INVALID_WORKER_PROFILE`, with the path
     /// and the bound of the value in the message and the bound in the help.
-    pub fn to_horsies_error(&self) -> HorsiesError {
+    pub(crate) fn to_horsies_error(&self) -> HorsiesError {
         let help = match self {
             Self::OutOfBounds { refused, .. } => {
                 format!("set a value from {} to {}", refused.min, refused.max)
