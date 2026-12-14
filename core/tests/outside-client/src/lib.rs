@@ -23,8 +23,8 @@ use std::sync::Arc;
 use horsies_core::client::{
     AppDatabasesManifest, AppDatabasesRefused, ChildLaunchSettings, ClientConfigData,
     DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort, OtlpEndpoint,
-    PreloadSettings, QueueCapSettings, QueueSettings, RecycleSettings, SchedulerSettings, SendsAndStarts,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    PreloadSettings, QueueCapSettings, QueueSettings, RecycleSettings, SchedulerSettings,
+    SendsAndStarts, TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterSettingsDeclaration, DeclaredMilliseconds, DeclaredOptionRefusal,

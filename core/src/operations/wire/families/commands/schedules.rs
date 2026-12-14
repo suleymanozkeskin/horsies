@@ -179,7 +179,10 @@ impl WriteWire for ScheduleTargetArgs {
                 "workflow",
                 vec![
                     ("name", Value::String(workflow_name.clone())),
-                    ("version", SmallInt::<MIN_WORKFLOW_VERSION, MAX_WORKFLOW_VERSION>(*version).write(out)),
+                    (
+                        "version",
+                        SmallInt::<MIN_WORKFLOW_VERSION, MAX_WORKFLOW_VERSION>(*version).write(out),
+                    ),
                 ],
             ),
         }

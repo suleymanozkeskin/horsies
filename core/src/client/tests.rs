@@ -23,6 +23,7 @@ use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::config::CheckedWorker;
+use crate::client::SchedulerSettings;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::value_codec::NoValueCodec;
 use crate::core::{PostgresConfig, PostgresConfigError};
@@ -32,7 +33,6 @@ use crate::refusal::NameKind;
 use crate::refusal::RefusalKind;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::client::SchedulerSettings;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);

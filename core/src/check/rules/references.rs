@@ -123,7 +123,10 @@ pub(crate) fn listed_problems(defs: &AppDefinitions, found: &mut Found) {
                 workflow_name,
                 version,
                 ..
-            } if !listed.versions.contains(&(workflow_name.as_str(), *version)) => {
+            } if !listed
+                .versions
+                .contains(&(workflow_name.as_str(), *version)) =>
+            {
                 not_listed(
                     found,
                     &owner,

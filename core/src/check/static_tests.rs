@@ -29,6 +29,7 @@ use crate::broker::registries::{
     TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::BuiltInCode;
+use crate::client::SchedulerSettings;
 use crate::client::{
     ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, QueueCapSettings,
     QueueSettings, RecycleSettings, SharedProcessSettings, SharedProcessesSettings,
@@ -48,7 +49,6 @@ use crate::host::{
 use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::client::SchedulerSettings;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::durable::DurableBodyResult;
 use crate::workflow_engine::graph_blueprint_data::{

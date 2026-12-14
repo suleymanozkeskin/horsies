@@ -81,6 +81,7 @@ use crate::check::{
     check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
     InvalidConfig, TaskCheckDeclaration,
 };
+use crate::client::SchedulerSettings;
 use crate::client::{
     CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
@@ -97,7 +98,6 @@ use crate::operations::ops::replay_test::{ReplayReport, ReplayTest};
 use crate::refusal::{Refusal, RegisteredName};
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::client::SchedulerSettings;
 
 /// The wake-up crash limit of a test runtime that does not set one: a test
 /// value, not a production default.

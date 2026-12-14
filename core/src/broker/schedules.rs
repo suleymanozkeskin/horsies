@@ -2044,7 +2044,12 @@ async fn resolve_target_and_class_in_tx(
             };
             let workflow_id: i32 =
                 column(&row, &LOOKUP_WORKFLOW_TARGET, "workflow_id").map_err(BrokerError::from)?;
-            Ok((SCHEDULE_TARGET_WORKFLOW, None, Some(workflow_id), Some(*version)))
+            Ok((
+                SCHEDULE_TARGET_WORKFLOW,
+                None,
+                Some(workflow_id),
+                Some(*version),
+            ))
         }
     }
 }
@@ -2631,14 +2636,15 @@ pub(crate) async fn create_data_schedule(
         .map_err(BrokerError::from)?;
         check_cluster_value_limit(def.encoded_input.len(), stored_value_limit)?;
 
-        let (target_kind, task_name_id, workflow_id, workflow_version) = resolve_target_and_class_in_tx(
-            &mut tx,
-            log,
-            &def.target,
-            def.retention_class_id,
-            deadline,
-        )
-        .await?;
+        let (target_kind, task_name_id, workflow_id, workflow_version) =
+            resolve_target_and_class_in_tx(
+                &mut tx,
+                log,
+                &def.target,
+                def.retention_class_id,
+                deadline,
+            )
+            .await?;
 
         let name_rows = query_in(
             &mut tx,
@@ -2934,14 +2940,15 @@ pub(crate) async fn update_data_schedule(
         .map_err(BrokerError::from)?;
         check_cluster_value_limit(def.encoded_input.len(), stored_value_limit)?;
 
-        let (target_kind, task_name_id, workflow_id, workflow_version) = resolve_target_and_class_in_tx(
-            &mut tx,
-            log,
-            &def.target,
-            def.retention_class_id,
-            deadline,
-        )
-        .await?;
+        let (target_kind, task_name_id, workflow_id, workflow_version) =
+            resolve_target_and_class_in_tx(
+                &mut tx,
+                log,
+                &def.target,
+                def.retention_class_id,
+                deadline,
+            )
+            .await?;
 
         let _ = execute_in(
             &mut tx,

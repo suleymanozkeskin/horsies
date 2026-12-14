@@ -66,7 +66,7 @@ use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MI
 use crate::manifest::{SendManifest, SessionDatabase, WholeSeconds};
 use crate::telemetry::listen::{ListenHost, ListenPort};
 use crate::worker::executor::supervisor::spawner::ChildCommand;
-use crate::worker_manifest::{SchedulerChoice, SchedulerCheckIntervalSeconds};
+use crate::worker_manifest::{SchedulerCheckIntervalSeconds, SchedulerChoice};
 
 /// The bytes of one MiB: the unit of the memory limit of a child process.
 const MIB: u64 = 1_048_576;

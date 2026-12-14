@@ -22,6 +22,7 @@ use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, empty_definitions, small_config};
 use crate::client::config::CheckedWorker;
+use crate::client::SchedulerSettings;
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, FaultSeam, IdClock,
     LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
@@ -33,7 +34,6 @@ use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::from_manifest::AppCodec;
-use crate::client::SchedulerSettings;
 
 /// A client of the family Rust on the database `url`, with the app databases
 /// `app_databases`, no worker and plain values.

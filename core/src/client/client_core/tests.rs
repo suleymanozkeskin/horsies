@@ -16,6 +16,7 @@ use super::*;
 use crate::broker::migrations::install_lock_key;
 use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
+use crate::client::SchedulerSettings;
 use crate::client::{
     ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread,
     LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
@@ -29,7 +30,6 @@ use crate::refusal::{RefusalCode, SubjectTarget};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::client::SchedulerSettings;
 
 /// The refusals that the test operations may answer: the refusals of a
 /// connect, and the refusal of turned-off sends and starts.

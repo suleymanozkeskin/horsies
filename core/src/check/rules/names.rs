@@ -15,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::found::{repeated, Found};
 use crate::broker::registries::{
-    ScheduleTargetSpec, WorkflowDeclaration, WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES,
-    SCHEDULE_TIME_ZONE_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
+    ScheduleTargetSpec, WorkflowDeclaration, WorkflowForm, QUEUE_NAME_MAX_BYTES,
+    REGISTRY_NAME_MAX_BYTES, SCHEDULE_TIME_ZONE_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::check::CheckProblemCode;
 use crate::core::task::error::{CustomCode, CustomCodeRefused};

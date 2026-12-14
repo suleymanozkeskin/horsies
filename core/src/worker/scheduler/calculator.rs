@@ -566,7 +566,9 @@ pub fn fire_times_after_anchor(
     let first = match start <= anchor {
         true => anchor,
         false => {
-            let behind = (start - anchor).num_microseconds().ok_or_else(out_of_range)?;
+            let behind = (start - anchor)
+                .num_microseconds()
+                .ok_or_else(out_of_range)?;
             let steps = behind.div_euclid(step_micros) + i64::from(behind % step_micros != 0);
             let skipped = step.checked_mul(i32::try_from(steps).map_err(|_| out_of_range())?);
             anchor

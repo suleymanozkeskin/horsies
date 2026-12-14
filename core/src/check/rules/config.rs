@@ -20,8 +20,8 @@ use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, Worke
 use crate::core::PostgresConfigError;
 use crate::worker::from_manifest::AppDefinitions;
 use crate::worker_manifest::{
-    ClusterWideCap, CustomQueueManifest, Isolated, QueueConcurrency, Queues,
-    SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerManifest, WorkerManifestParts,
+    ClusterWideCap, CustomQueueManifest, Isolated, QueueConcurrency, Queues, SharedAsync,
+    SharedThread, WakeUpCrashLimitChoice, WorkerManifest, WorkerManifestParts,
     WorkerProfileManifest,
 };
 
