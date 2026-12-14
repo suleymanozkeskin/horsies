@@ -55,8 +55,8 @@ use crate::core::history::identity::keys::{
 };
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
-    RECORDED_VALUE_MAXIMUM,
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, RECORDED_VALUE_MAXIMUM,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -1226,7 +1226,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
@@ -1814,7 +1814,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
@@ -4316,7 +4316,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             plain_bytes,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::RecordedValue,
             },
             Some(max_bytes),
@@ -5488,7 +5488,7 @@ fn result_exceeds_limit(ctx: &DurableContext, plain_output: &[u8]) -> bool {
             Some(ctx.codec.as_ref()),
             plain_output,
             &CodecContext {
-                root: ctx.root_workflow_run_id,
+                root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                 role: CodecRole::Output,
             },
             Some(ctx.stored_value_limit),
@@ -5524,7 +5524,7 @@ async fn settle_durable_terminal_return(
                     Some(ctx.codec.as_ref()),
                     plain,
                     &CodecContext {
-                        root: ctx.root_workflow_run_id,
+                        root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                         role: CodecRole::Output,
                     },
                     Some(ctx.stored_value_limit),
@@ -5548,7 +5548,7 @@ async fn settle_durable_terminal_return(
                 Some(ctx.codec.as_ref()),
                 plain,
                 &CodecContext {
-                    root: ctx.root_workflow_run_id,
+                    root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                     role: CodecRole::ErrorData,
                 },
                 Some(ctx.stored_value_limit),

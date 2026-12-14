@@ -1214,6 +1214,7 @@ mod tests {
     };
     use crate::catalog::{ChildProcessExitKind, RunEndKind};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::core::value_codec::CodecRoot;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::worker::retry::read_stored_options;
@@ -1374,7 +1375,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"step-1-log".to_vec(),
-                codec_root: fence0.task_run_id,
+                codec_root: CodecRoot::task_run(fence0.task_run_id),
             },
             None,
         )
@@ -1389,7 +1390,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id,
                 value: b"\"halfway\"".to_vec(),
-                codec_root: fence0.task_run_id,
+                codec_root: CodecRoot::task_run(fence0.task_run_id),
                 stored_value_limit: None,
             },
             None,
@@ -1402,7 +1403,7 @@ mod tests {
             a0.retention_class_id,
             Some(b"\"final\"".to_vec()),
         )
-        .with_codec_root(a0.rerun_root_task_run_id);
+        .with_codec_root(a0.rerun_root_task_run_id.map(CodecRoot::task_run));
         let ok0 = write_held_end(coord.batcher(), &coord.held_ends, completed).await;
         assert!(matches!(
             ok0,
@@ -1503,7 +1504,7 @@ mod tests {
                 let attempt = by_id[&facts.task_run_id].clone();
                 let task = ClaimedTask {
                     task_id: attempt.task_run_id,
-                    tree_root: attempt.task_run_id,
+                    tree_root: attempt.tree_root,
                     operation_chain_root: attempt.task_run_id,
                     task_name: attempt.task_name.clone(),
                     queue_name: "default".to_owned(),

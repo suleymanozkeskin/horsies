@@ -30,7 +30,9 @@ use crate::broker::workflow_reads::{WorkflowRunDetail, WorkflowStepKind};
 use crate::catalog::{
     RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause,
 };
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
 use crate::feed::decode::failed_end_cause_of_code;
 use crate::feed::event::{
     FeedField, RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
@@ -408,7 +410,10 @@ fn signal_event(
 ) -> Result<WorkflowRunEvent, HistoryBuildError> {
     let run = detail.run.workflow_run_id;
     if row.name == crate::broker::registries::RESERVED_END_REQUEST_SIGNAL {
-        let context = CodecContext::new(CodecRole::SignalPayload, detail.run.root_workflow_run_id);
+        let context = CodecContext::new(
+            CodecRole::SignalPayload,
+            CodecRoot::workflow_run(detail.run.root_workflow_run_id),
+        );
         let plain = match decode_stored_bytes(codec, &row.payload, &context) {
             Ok(plain) => plain,
             Err(crate::core::value_codec::ValueCodecError::Erased(erased)) => {

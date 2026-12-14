@@ -26,7 +26,7 @@ use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_C
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PayloadFilter, Row, Transaction, TypedStatement,
@@ -354,7 +354,7 @@ fn decode_reply(
     receiver_root: Uuid,
 ) -> Result<ReplyWaitAnswer, ReplyWaitError> {
     let context = CodecContext {
-        root: receiver_root,
+        root: CodecRoot::workflow_run(receiver_root),
         role: CodecRole::Reply,
     };
     decode_stored_bytes(codec, stored, &context)

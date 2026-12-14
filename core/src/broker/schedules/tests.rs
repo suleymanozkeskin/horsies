@@ -15,7 +15,9 @@ use crate::core::history::commands::CloseOptions;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::history::reads::{DecodedValue, TaskListCursor, TaskReadOutcome};
-use crate::core::value_codec::{CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN};
+use crate::core::value_codec::{
+    CodecContext, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN,
+};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -26,8 +28,9 @@ impl RootKeyedXorCodec {
         Self(AtomicU8::new(10))
     }
 
-    fn root_mask(root: Uuid) -> u8 {
-        root.as_bytes()[0] ^ root.as_bytes()[15]
+    fn root_mask(root: CodecRoot) -> u8 {
+        let bytes = root.uuid().into_bytes();
+        bytes[0] ^ bytes[15]
     }
 }
 

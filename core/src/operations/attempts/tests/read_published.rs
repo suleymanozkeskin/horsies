@@ -88,7 +88,9 @@ async fn a_value_whose_codec_key_was_erased_is_refused_as_erased() {
         attempt.fixture.pool.url(),
         Arc::new(XorCodec {
             key: 0x21,
-            erased_root: Some(attempt.fence.task_run_id),
+            erased_root: Some(crate::core::value_codec::CodecRoot::task_run(
+                attempt.fence.task_run_id,
+            )),
         }),
     );
     let handle = crate::client::AttemptHandle::direct(

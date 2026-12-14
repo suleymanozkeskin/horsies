@@ -25,7 +25,7 @@ use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowReadOutcome, WorkflowRunLocation,
 };
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::refusal::{KeyText, KeyTextRefused, RunKey};
@@ -182,7 +182,7 @@ fn decode_run_key(
     let Some(stored) = stored else {
         return Ok(RunKey::Unkeyed);
     };
-    let context = CodecContext::new(CodecRole::KeyText, workflow_run_id);
+    let context = CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(workflow_run_id));
     let plain = match decode_stored_bytes(codec, &stored, &context) {
         Ok(plain) => plain,
         Err(ValueCodecError::Erased(_)) => return Ok(RunKey::Erased),

@@ -27,7 +27,8 @@ use crate::core::history::reads::{
 };
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{
-    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodecError, ValueErased,
+    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodecError,
+    ValueErased,
 };
 use crate::db::StatementFailure;
 
@@ -50,9 +51,9 @@ pub struct TaskRerunRequest {
     pub source_task_run_id: Uuid,
     /// Optional hint naming the source's retention class for O(1) leaf lookup.
     pub source_retention_class_id: Option<i16>,
-    /// Optional override for the [`crate::ValueCodec`] root UUID used to decode
+    /// Optional override for the [`crate::ValueCodec`] root used to decode
     /// the source's stored input when `input_override` is `None`.
-    pub source_codec_root_override: Option<Uuid>,
+    pub source_codec_root_override: Option<CodecRoot>,
     /// Family-1 (Task) retention class ID for the new rerun task run (`origin = 3`).
     pub retention_class_id: i16,
     /// Operator reason recorded on `horsies_operator_commands` (`1..=1,024` UTF-8 bytes).

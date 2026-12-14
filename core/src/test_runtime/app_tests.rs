@@ -24,7 +24,7 @@ use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutp
 use crate::broker::registries::RetentionFamily;
 use crate::catalog::CodeEnum;
 use crate::client::AttemptHandle;
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
@@ -509,12 +509,12 @@ fn a_step_failure_is_a_transient_refusal_or_a_defect() {
 /// value reads back only under the root that wrote it, and that can erase one
 /// root.
 struct RootFramedCodec {
-    erased: Mutex<Option<Uuid>>,
+    erased: Mutex<Option<CodecRoot>>,
 }
 
 impl crate::core::value_codec::ValueCodec for RootFramedCodec {
     fn encode(&self, data: &[u8], context: &crate::core::value_codec::CodecContext) -> Vec<u8> {
-        let mut framed = context.root.as_bytes().to_vec();
+        let mut framed = format!("{}|", context.root.to_text()).into_bytes();
         framed.extend_from_slice(data);
         framed
     }
@@ -527,9 +527,10 @@ impl crate::core::value_codec::ValueCodec for RootFramedCodec {
         let erased = *self.erased.lock().unwrap_or_else(PoisonError::into_inner);
         match erased == Some(context.root) {
             true => None,
-            false => data
-                .strip_prefix(context.root.as_bytes().as_slice())
-                .map(<[u8]>::to_vec),
+            false => {
+                let prefix = format!("{}|", context.root.to_text());
+                data.strip_prefix(prefix.as_bytes()).map(<[u8]>::to_vec)
+            }
         }
     }
 }
@@ -613,7 +614,8 @@ async fn a_stand_in_attempt_in_a_child_workflow_tree_writes_its_values_under_the
         "the value reads back under the tree root"
     );
 
-    *codec.erased.lock().unwrap_or_else(PoisonError::into_inner) = Some(tree_root);
+    *codec.erased.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(CodecRoot::workflow_run(tree_root));
     let record = refused(app_call(&runtime, "read_task_published", read, &[]).await);
     assert_eq!(record["class"], "ValueErased", "{record}");
     runtime.close().await.expect("close");
@@ -675,7 +677,8 @@ async fn a_stand_in_attempt_in_a_rerun_chain_writes_its_values_under_the_chain_r
         "the value reads back under the root of the chain"
     );
 
-    *codec.erased.lock().unwrap_or_else(PoisonError::into_inner) = Some(tree_root);
+    *codec.erased.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(CodecRoot::task_run(tree_root));
     let record = refused(app_call(&runtime, "read_task_published", read, &[]).await);
     assert_eq!(record["class"], "ValueErased", "{record}");
     runtime.close().await.expect("close");

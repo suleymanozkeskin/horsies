@@ -41,7 +41,7 @@ use crate::core::lifecycle::attempt::{AttemptQueueState, MAX_TASK_ATTEMPTS};
 use crate::core::task::error::ErrorCodeText as CoreErrorCodeText;
 use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 use crate::core::task::send_types::DeadlineScope;
-use crate::core::value_codec::{CodecRole, ValueErased};
+use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
 use crate::operations::reads::public_state::{
     OperationKey, PublicLiveAttempt, PublicTaskAttempt, PublicTaskAttempts, PublicTaskRunEnd,
@@ -52,6 +52,7 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Items, RawBytes, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::refusal::{TaskRunId, WorkflowRunId};
 use crate::telemetry::trace_carrier::TraceIdHex;
 use crate::{wire_answer, wire_answer_rw, wire_union_rw};
 
@@ -133,9 +134,24 @@ pub fn text<const MAX: usize>(value: &str) -> Text<MAX> {
     Text(value.to_owned())
 }
 
+wire_union_rw!(CodecRoot, "kind", {
+    CodecRoot::TaskRun(id) => "task_run" {
+        id: TaskRunId = *id,
+    } => CodecRoot::TaskRun(id),
+    CodecRoot::WorkflowRun(id) => "workflow_run" {
+        id: WorkflowRunId = *id,
+    } => CodecRoot::WorkflowRun(id),
+    CodecRoot::Schedule(id) => "schedule" {
+        id: Uuid = *id,
+    } => CodecRoot::Schedule(id),
+    CodecRoot::HeldCall(id) => "held_call" {
+        id: Uuid = *id,
+    } => CodecRoot::HeldCall(id),
+});
+
 wire_answer_rw!(ValueErased {
     role: Code<CodecRole> = |erased| Code(erased.role),
-    root: Uuid = |erased| erased.root,
+    root: CodecRoot = |erased| erased.root,
 } reads ValueErased { role: role.0, root });
 
 wire_union_rw!(DecodedValue, "kind", {

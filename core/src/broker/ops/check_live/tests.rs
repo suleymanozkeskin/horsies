@@ -36,7 +36,7 @@ use crate::core::config::worker_profile::{
 };
 use crate::core::config::AppConfig;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{TestDatabase, TEST_KEY_HORIZON};
@@ -552,7 +552,7 @@ async fn check_live_bounded_decode_and_codec_check() {
 }
 
 /// A codec that decodes a value with one root of its context, and fails with any other.
-struct RootCodec(uuid::Uuid);
+struct RootCodec(CodecRoot);
 
 impl ValueCodec for RootCodec {
     fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
@@ -608,13 +608,13 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
         .await
         .expect("store a custom-encoded result");
     assert_eq!(stored, 1);
-    let own_root = RootCodec(chain_root);
+    let own_root = RootCodec(CodecRoot::task_run(chain_root));
     assert_eq!(
         codec_findings_of(&fixture, Some(&own_root), 10).await,
         0,
         "the result of a rerun decodes with the root of its chain"
     );
-    let other_root = RootCodec(task_run_id);
+    let other_root = RootCodec(CodecRoot::task_run(task_run_id));
     assert_eq!(
         codec_findings_of(&fixture, Some(&other_root), 10).await,
         1,

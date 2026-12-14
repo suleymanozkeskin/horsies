@@ -51,7 +51,9 @@ use crate::core::defaults::{
 use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, input_field_limit_key_digest, whole_limit_key_digest,
 };
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec, CODEC_HEADER_PLAIN};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, CODEC_HEADER_PLAIN,
+};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
     WorkDeadline,
@@ -3129,7 +3131,7 @@ async fn advance_graph_state_in(
                         cancel_items.push(EndTaskRunItem {
                             task_run_id: tid,
                             retention_class_id: begun.retention_class_id,
-                            codec_root: Some(run.root_workflow_run_id),
+                            codec_root: Some(CodecRoot::workflow_run(run.root_workflow_run_id)),
                             ended_by: AttemptEndedBy::WorkflowRunEnding,
                             fence: None,
                             seat_end: None,

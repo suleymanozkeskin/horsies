@@ -42,7 +42,7 @@ use crate::core::lifecycle::{
     MAX_SUSPECT_COUNT,
 };
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
     STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
 };
 use crate::db::{
@@ -265,7 +265,7 @@ pub struct EndTaskRunItem {
     /// ([`crate::core::value_codec::value_tree_root`]) that the producer knows.
     /// `None` is for an item that writes no stored value, or for a task run
     /// that is its own root.
-    pub codec_root: Option<Uuid>,
+    pub codec_root: Option<CodecRoot>,
     pub kind: EndTaskRunKind,
 }
 
@@ -414,8 +414,8 @@ impl EndTaskRunItem {
         self
     }
 
-    /// Sets an explicit run-tree root UUID for [`ValueCodec`] framing.
-    pub fn with_codec_root(mut self, root: Option<Uuid>) -> Self {
+    /// Sets an explicit run-tree codec root for [`ValueCodec`] framing.
+    pub fn with_codec_root(mut self, root: Option<CodecRoot>) -> Self {
         self.codec_root = root;
         self
     }
@@ -701,7 +701,9 @@ fn prepare_items(
             Some(f) => (Some(f.kind.to_db_code()), f.value),
             None => (None, None),
         };
-        let codec_root = item.codec_root.unwrap_or(item.task_run_id);
+        let codec_root = item
+            .codec_root
+            .unwrap_or_else(|| CodecRoot::task_run(item.task_run_id));
 
         let mut converted_to_result_too_large = false;
         let mut dropped_oversized_error_data = false;
@@ -911,7 +913,7 @@ fn validate_error_code(task_run_id: Uuid, code: &str) -> Result<(), Terminalizat
 fn encode_optional_error_data(
     codec: Option<&dyn ValueCodec>,
     task_run_id: Uuid,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
     plain: Option<&[u8]>,
     effective_limit: usize,
     dropped_flag: &mut bool,
@@ -1768,7 +1770,10 @@ mod tests {
         let decoded = decode_stored_bytes(
             Some(&codec),
             &stored_res,
-            &CodecContext::new(CodecRole::Output, fences[0].task_run_id),
+            &CodecContext::new(
+                CodecRole::Output,
+                CodecRoot::task_run(fences[0].task_run_id),
+            ),
         )
         .unwrap();
         assert_eq!(decoded, b"ok-0".to_vec());

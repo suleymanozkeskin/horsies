@@ -31,7 +31,7 @@ use crate::broker::terminalization::{
 };
 use crate::catalog::SeatEndCode;
 use crate::core::lifecycle::{AttemptFence, ExitFacts};
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
 /// Where a retried task attempt executes next.
@@ -57,7 +57,7 @@ pub struct FinishAttemptSuccess {
     pub retention_class_id: i16,
     pub result: Option<Vec<u8>>,
     pub key_digest: Option<Uuid>,
-    pub codec_root: Option<Uuid>,
+    pub codec_root: Option<CodecRoot>,
 }
 
 /// Request to finish a running attempt as failed or retryable (`RunEndKind::Failed`).
@@ -72,7 +72,7 @@ pub struct FinishAttemptFailure {
     pub error_data: Option<Vec<u8>>,
     pub retry: Option<EndTaskRunRetry>,
     pub key_digest: Option<Uuid>,
-    pub codec_root: Option<Uuid>,
+    pub codec_root: Option<CodecRoot>,
 }
 
 /// Finishes one running attempt as succeeded via `horsies_end_task_run`.

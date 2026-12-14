@@ -25,7 +25,8 @@ use crate::broker::workflow_reads::{
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::MATCH_KEY_STORED_MAXIMUM;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError, STORED_VALUE_MAXIMUM,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    STORED_VALUE_MAXIMUM,
 };
 use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::signals::matching::{
@@ -390,7 +391,7 @@ async fn encode_signal(
     let limit_bytes = usize::try_from(limit)
         .unwrap_or(STORED_VALUE_MAXIMUM)
         .min(STORED_VALUE_MAXIMUM);
-    let root = facts.root_workflow_run_id;
+    let root = CodecRoot::workflow_run(facts.root_workflow_run_id);
     let payload = match encode_value(
         codec,
         &prepared.payload_plain,
@@ -430,7 +431,7 @@ async fn encode_signal(
 fn encode_value(
     codec: Option<&dyn ValueCodec>,
     plain: &[u8],
-    root: Uuid,
+    root: CodecRoot,
     role: CodecRole,
     limit_bytes: usize,
 ) -> Result<Vec<u8>, ValueCodecError> {

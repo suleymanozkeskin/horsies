@@ -25,10 +25,13 @@ pub const DOMAIN_SCHEDULE_CODEC_ROOT: &[u8] = b"horsies:0.9:schedule_codec_root"
 /// Domain tag for schedule target + constant plain input 128-bit request digests.
 pub const DOMAIN_SCHEDULE_REQUEST_DIGEST: &[u8] = b"horsies:0.9:schedule_request";
 
-/// Derive the deterministic synthetic `CodecContext.root` UUID for a schedule's
-/// stored constant input (`CodecRole::StoredScheduleInput`).
-pub fn schedule_codec_root(schedule_name: &str) -> Uuid {
-    digest_plain_bytes(DOMAIN_SCHEDULE_CODEC_ROOT, &[schedule_name.as_bytes()])
+/// Derive the deterministic [`crate::core::value_codec::CodecRoot::Schedule`]
+/// for a schedule's stored constant input (`CodecRole::StoredScheduleInput`).
+pub fn schedule_codec_root(schedule_name: &str) -> crate::core::value_codec::CodecRoot {
+    crate::core::value_codec::CodecRoot::Schedule(digest_plain_bytes(
+        DOMAIN_SCHEDULE_CODEC_ROOT,
+        &[schedule_name.as_bytes()],
+    ))
 }
 
 /// Compute the 128-bit domain-separated `request_digest` for a task-targeted

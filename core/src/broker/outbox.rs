@@ -616,10 +616,9 @@ pub enum CallRefusedAtApply {
         target_id: Uuid,
     },
     /// A stored value of the call could not be read: the codec key of `root`
-    /// was destroyed (for a held signal, `root` is the call id: the synthetic
-    /// root of its payload and match key text).
+    /// was destroyed (for a held signal, `root` is `CodecRoot::HeldCall(call_id)`).
     ValueErased {
-        root: Uuid,
+        root: crate::core::value_codec::CodecRoot,
     },
     /// The receiving run, or the key's run, refused a held signal.
     Signal(SignalRefusedAtApply),
@@ -1547,7 +1546,14 @@ pub(crate) fn encode_refused_answer(
         }
         CallRefusedAtApply::ValueErased { root } => {
             buf.push(REFUSAL_TAG_VALUE_ERASED);
-            buf.extend_from_slice(root.as_bytes());
+            let kind: u8 = match root {
+                crate::core::value_codec::CodecRoot::TaskRun(_) => 1,
+                crate::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
+                crate::core::value_codec::CodecRoot::Schedule(_) => 3,
+                crate::core::value_codec::CodecRoot::HeldCall(_) => 4,
+            };
+            buf.push(kind);
+            buf.extend_from_slice(root.uuid().as_bytes());
         }
         CallRefusedAtApply::Signal(refusal) => {
             buf.push(REFUSAL_TAG_SIGNAL);
@@ -1785,9 +1791,22 @@ pub(crate) fn decode_command_answer(
                         target_id: read_uuid_detail(&mut reader)?,
                     }
                 }
-                REFUSAL_TAG_VALUE_ERASED => CallRefusedAtApply::ValueErased {
-                    root: read_uuid_detail(&mut reader)?,
-                },
+                REFUSAL_TAG_VALUE_ERASED => {
+                    let kind = read_u8_detail(&mut reader)?;
+                    let id = read_uuid_detail(&mut reader)?;
+                    let root = match kind {
+                        1 => crate::core::value_codec::CodecRoot::task_run(id),
+                        2 => crate::core::value_codec::CodecRoot::workflow_run(id),
+                        3 => crate::core::value_codec::CodecRoot::Schedule(id),
+                        4 => crate::core::value_codec::CodecRoot::HeldCall(id),
+                        other => {
+                            return Err(OutboxError::CorruptCommandRecord {
+                                reason: format!("unknown codec root kind {other}"),
+                            });
+                        }
+                    };
+                    CallRefusedAtApply::ValueErased { root }
+                }
                 REFUSAL_TAG_SIGNAL => CallRefusedAtApply::Signal(
                     held_signal_answers::read_signal_refusal(&mut reader)?,
                 ),

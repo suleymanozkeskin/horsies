@@ -41,7 +41,7 @@ struct ContextKeyedCodec;
 
 impl ContextKeyedCodec {
     fn mask(ctx: &CodecContext) -> u8 {
-        let root = ctx.root.as_bytes();
+        let root = ctx.root.uuid().into_bytes();
         root[0] ^ root[15] ^ ctx.role.as_str().as_bytes()[0] ^ 0x5a
     }
 }

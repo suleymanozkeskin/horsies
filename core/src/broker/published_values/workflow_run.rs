@@ -28,7 +28,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::workflow_engine::durable::DurableStepKind;
@@ -294,7 +294,10 @@ fn published_of_row(
         .into());
     };
     let root: Uuid = column(row, "root_workflow_run_id")?;
-    let context = CodecContext::new(stored_role(workflow_run_id, step_seq, kind_code)?, root);
+    let context = CodecContext::new(
+        stored_role(workflow_run_id, step_seq, kind_code)?,
+        CodecRoot::workflow_run(root),
+    );
     let value = match decode_stored_bytes(codec, &stored, &context) {
         Ok(plain) => PublishedValueData::Decoded(plain),
         Err(ValueCodecError::Erased(erased)) => PublishedValueData::Erased(erased),

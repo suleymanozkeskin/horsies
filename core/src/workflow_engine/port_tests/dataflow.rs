@@ -10,7 +10,9 @@ use serde_json::json;
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec, CODEC_HEADER_CUSTOM};
+use crate::core::value_codec::{
+    CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM,
+};
 use crate::workflow_engine::args_merge::{NodeInputBinding, UpstreamStepOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -215,7 +217,7 @@ async fn custom_value_codec_bytes_are_copied_opaquely_without_engine_decoding() 
         .expect("consumer observed opaque bytes");
     let expected_cipher = codec.encode(
         secret_payload,
-        &CodecContext::new(CodecRole::Output, run_id),
+        &CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(run_id)),
     );
     assert_eq!(copied[0], CODEC_HEADER_CUSTOM);
     assert_eq!(&copied[1..], expected_cipher.as_slice());

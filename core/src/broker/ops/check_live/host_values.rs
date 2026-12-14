@@ -20,7 +20,9 @@ use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
-use crate::core::value_codec::{decode_stored_bytes, value_tree_root, CodecContext, CodecRole};
+use crate::core::value_codec::{
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot,
+};
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use crate::host::{StoredValueOwner, WorkflowCodeKey};
@@ -172,7 +174,7 @@ async fn outcome_findings(
             let run_id: Uuid = column(row, &WORKFLOW_OUTCOME_SAMPLE, "id")?;
             let root: Uuid = column(row, &WORKFLOW_OUTCOME_SAMPLE, "root_workflow_run_id")?;
             let stored: Vec<u8> = column(row, &WORKFLOW_OUTCOME_SAMPLE, "result_or_error")?;
-            let context = CodecContext::new(CodecRole::Output, root);
+            let context = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(root));
             findings.extend(mismatch_finding(
                 inputs,
                 &*check,

@@ -34,6 +34,7 @@ use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
 use crate::core::mask_database_url;
 use crate::core::task::fencing::TaskAttempt;
+use crate::core::value_codec::CodecRoot;
 use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
 
 /// The database URL a child connects with. It holds a password, so it
@@ -376,6 +377,16 @@ impl RunFrame {
             self.max_retries,
         )
     }
+
+    /// The typed codec root of this run's tree: workflow-owned origins (`4`,
+    /// `5`, `6`) root at a workflow run; all other task origins root at a task
+    /// run.
+    pub const fn codec_root(&self) -> CodecRoot {
+        match self.origin {
+            4 | 5 | 6 => CodecRoot::workflow_run(self.tree_root),
+            _ => CodecRoot::task_run(self.tree_root),
+        }
+    }
 }
 
 /// Run one already-begun attempt on a free seat of a shared child. Every frame
@@ -411,6 +422,16 @@ pub struct SharedRunFrame {
     /// As [`RunFrame::trace`].
     pub trace: RunTrace,
     pub input: TaskInputText,
+}
+
+impl SharedRunFrame {
+    /// The typed codec root of this run's tree: as [`RunFrame::codec_root`].
+    pub const fn codec_root(&self) -> CodecRoot {
+        match self.origin {
+            4 | 5 | 6 => CodecRoot::workflow_run(self.tree_root),
+            _ => CodecRoot::task_run(self.tree_root),
+        }
+    }
 }
 
 /// Lifecycle events for a handler child, in the order that the core emitted

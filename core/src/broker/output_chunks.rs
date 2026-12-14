@@ -33,8 +33,8 @@ use crate::core::defaults::{
 };
 use crate::core::lifecycle::{AttemptFence, MAX_TASK_ATTEMPTS};
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
-    ValueErased,
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, ValueErased,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
@@ -78,10 +78,10 @@ pub struct AppendOutputChunkRequest {
     pub seq: i32,
     /// Plain chunk bytes prior to [`ValueCodec`] framing (must be non-empty).
     pub data: Vec<u8>,
-    /// Root UUID passed to [`ValueCodec`]: the codec root of the task run's
+    /// Codec root passed to [`ValueCodec`]: the codec root of the task run's
     /// tree ([`crate::core::value_codec::value_tree_root`]). The attempt
     /// carries it, so the append reads no statement for it.
-    pub codec_root: Uuid,
+    pub codec_root: CodecRoot,
 }
 
 /// Request to append an explicit end-of-output marker (`kind = 2`) for a running attempt.
@@ -132,9 +132,9 @@ pub struct ReadOutputChunksRequest {
     pub max_chunks: usize,
     /// Maximum total decoded+stored payload bytes returned in one call (`1..=OUTPUT_READ_BYTES_MAXIMUM`).
     pub max_bytes: usize,
-    /// Root UUID passed to [`ValueCodec`]. `None` reads the task run's codec root
+    /// Codec root passed to [`ValueCodec`]. `None` reads the task run's codec root
     /// ([`crate::core::value_codec::value_tree_root`]) from its rows.
-    pub codec_root: Option<Uuid>,
+    pub codec_root: Option<CodecRoot>,
 }
 
 impl ReadOutputChunksRequest {
@@ -825,7 +825,7 @@ mod tests {
 
     struct XorCodec {
         key: u8,
-        erased_root: Option<Uuid>,
+        erased_root: Option<CodecRoot>,
     }
 
     impl ValueCodec for XorCodec {
@@ -900,7 +900,7 @@ mod tests {
                     retention_class_id: fx.period_14d_class,
                     seq: 1,
                     data: Vec::new(),
-                    codec_root: fence.task_run_id,
+                    codec_root: CodecRoot::task_run(fence.task_run_id),
                 },
                 Some(&codec),
             )
@@ -916,7 +916,7 @@ mod tests {
                     retention_class_id: fx.period_14d_class,
                     seq: 0,
                     data: b"x".to_vec(),
-                    codec_root: fence.task_run_id,
+                    codec_root: CodecRoot::task_run(fence.task_run_id),
                 },
                 Some(&codec),
             )
@@ -933,7 +933,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"hello ".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             Some(&codec),
         )
@@ -963,7 +963,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"hello ".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             Some(&codec),
         )
@@ -988,7 +988,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 3,
                 data: b"skipped".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             Some(&codec),
         )
@@ -1005,7 +1005,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 2,
                 data: b"world!".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             Some(&codec),
         )
@@ -1052,7 +1052,7 @@ mod tests {
         // Read with erased key reports ValueErased per chunk without failing.
         let erased_codec = XorCodec {
             key: 0x5A,
-            erased_root: Some(task_run_id),
+            erased_root: Some(CodecRoot::task_run(task_run_id)),
         };
         let erased_read = read_output_chunks(
             &fx.core,
@@ -1093,7 +1093,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"stale".to_vec(),
-                codec_root: wrong_gen.task_run_id,
+                codec_root: CodecRoot::task_run(wrong_gen.task_run_id),
             },
             None,
         )
@@ -1120,7 +1120,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"final-flush".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             None,
         )
@@ -1162,7 +1162,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 2,
                 data: b"too-late".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             None,
         )
@@ -1212,7 +1212,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: vec![b'z'; max_plain_len + 1],
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             None,
         )
@@ -1240,7 +1240,7 @@ mod tests {
                     retention_class_id: fx.period_14d_class,
                     seq,
                     data: full_chunk.clone(),
-                    codec_root: fence.task_run_id,
+                    codec_root: CodecRoot::task_run(fence.task_run_id),
                 },
                 None,
             )
@@ -1324,7 +1324,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 262,
                 data: b"after-end".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             None,
         )
@@ -1348,7 +1348,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"ghost".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             None,
         )

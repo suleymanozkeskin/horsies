@@ -100,7 +100,7 @@ pub(super) async fn make_claimed_task(
     let now = Utc::now();
     ClaimedTask {
         task_id,
-        tree_root: task_id,
+        tree_root: crate::core::value_codec::CodecRoot::task_run(task_id),
         operation_chain_root: task_id,
         task_name: "plain_task".to_owned(),
         queue_name: "default".to_owned(),

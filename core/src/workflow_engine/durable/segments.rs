@@ -34,7 +34,7 @@ use crate::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM,
 };
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
@@ -202,7 +202,7 @@ pub(crate) async fn commit_new_segment(
         Some(codec),
         &req.carry_bytes,
         &CodecContext {
-            root: req.root_workflow_run_id,
+            root: CodecRoot::workflow_run(req.root_workflow_run_id),
             role: CodecRole::Input,
         },
         Some(req.stored_value_limit),

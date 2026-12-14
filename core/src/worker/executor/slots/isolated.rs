@@ -964,7 +964,7 @@ async fn run_one(
             claim_generation: frame.claim_generation,
             worker_id: frame.worker_id,
             attempt: frame.attempt,
-            tree_root: frame.tree_root,
+            tree_root: frame.codec_root(),
         },
     );
     answer.child_took_it(channel.pid());

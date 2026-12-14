@@ -53,7 +53,7 @@ use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::periods::aligned_range_for_date;
-use crate::core::value_codec::value_tree_root;
+use crate::core::value_codec::{value_tree_root, CodecRoot};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, RefusalCause, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
@@ -650,7 +650,7 @@ pub struct TaskRunInputRow {
     /// The codec root of the task run's tree
     /// ([`crate::core::value_codec::value_tree_root`]): the root workflow run
     /// of its owning workflow run, or its rerun chain root, or itself.
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
     /// The name of the schedule that fired the task run (origin 2): its
     /// stored input is under the schedule's synthetic codec root.
     pub schedule_name: Option<String>,

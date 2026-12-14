@@ -45,7 +45,7 @@ use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::lifecycle::ExitFacts;
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -298,7 +298,7 @@ where
         Some(codec),
         &req.plain_input,
         &CodecContext {
-            root: req.root_workflow_run_id,
+            root: CodecRoot::workflow_run(req.root_workflow_run_id),
             role: CodecRole::Input,
         },
         Some(req.config.stored_value_limit),
@@ -460,7 +460,7 @@ where
                     Some(codec),
                     &plain_output,
                     &CodecContext {
-                        root: req.root_workflow_run_id,
+                        root: CodecRoot::workflow_run(req.root_workflow_run_id),
                         role: CodecRole::Output,
                     },
                     Some(req.config.stored_value_limit),
@@ -1170,7 +1170,7 @@ async fn finish_inline_failure_tx(
             Some(codec),
             plain,
             &CodecContext {
-                root: req.root_workflow_run_id,
+                root: CodecRoot::workflow_run(req.root_workflow_run_id),
                 role: CodecRole::ErrorData,
             },
             Some(req.config.stored_value_limit),

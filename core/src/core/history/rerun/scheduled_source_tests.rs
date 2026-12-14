@@ -31,7 +31,7 @@ use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::history::enqueue::PrepareSendConfig;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::history::reads::{DecodedValue, TaskReadOutcome};
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot, ValueCodec};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
 const SCHEDULE: &str = "rerun.schedule";
@@ -46,7 +46,7 @@ struct RecordingCodec {
 
 impl RecordingCodec {
     fn mask(context: &CodecContext) -> u8 {
-        let root = context.root.as_bytes();
+        let root = context.root.uuid().into_bytes();
         root[0] ^ root[15] ^ context.role.as_str().as_bytes()[0] ^ 0x69
     }
 
@@ -188,7 +188,9 @@ async fn the_rerun_of_a_scheduled_task_run_decodes_its_source_input_under_the_sc
         "the source's input is decoded under the schedule's synthetic root: {decoded_under:?}"
     );
     assert!(
-        decoded_under.iter().all(|context| context.root != source),
+        decoded_under
+            .iter()
+            .all(|context| context.root != CodecRoot::task_run(source)),
         "nothing is decoded under the source's own root: {decoded_under:?}"
     );
 
@@ -208,7 +210,10 @@ async fn the_rerun_of_a_scheduled_task_run_decodes_its_source_input_under_the_sc
     assert_eq!(read.input, DecodedValue::Decoded(PLAIN_INPUT.to_vec()));
     assert_eq!(
         codec.decoded_under().last(),
-        Some(&CodecContext::new(CodecRole::Input, source)),
+        Some(&CodecContext::new(
+            CodecRole::Input,
+            CodecRoot::task_run(source),
+        )),
         "the rerun stores the input under the root of its chain"
     );
     assert_the_rerun_packs_its_source(&fx, new_task_run_id, source).await;

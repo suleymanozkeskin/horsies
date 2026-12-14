@@ -305,8 +305,13 @@ struct ContextKeyedCodec;
 
 impl ContextKeyedCodec {
     fn mask(context: &CodecContext) -> u8 {
-        let root = context.root.as_bytes();
-        root[0] ^ root[15] ^ context.role.as_str().as_bytes()[0] ^ 0x3c
+        let root_fold = context
+            .root
+            .to_text()
+            .as_bytes()
+            .iter()
+            .fold(0u8, |acc, &byte| acc ^ byte);
+        root_fold ^ context.role.as_str().as_bytes()[0] ^ 0x3c
     }
 }
 

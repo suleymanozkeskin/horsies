@@ -58,7 +58,8 @@ use crate::core::history::reads::{
 use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
 use crate::core::value_codec::{
-    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, ToSql, Transaction,
@@ -481,7 +482,7 @@ async fn tree_root_in(
     meta: RetentionClassMeta,
     facts: TaskRunTreeFacts,
     deadline: WorkDeadline,
-) -> Result<Uuid, BrokerError> {
+) -> Result<CodecRoot, BrokerError> {
     let Some(workflow_run_id) = facts.workflow_run_id else {
         return Ok(root_of_task_run(task_run_id, facts, None));
     };
@@ -524,7 +525,7 @@ async fn read_task_run_tree_root_in(
     class_id: i16,
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
-) -> Result<Uuid, BrokerError> {
+) -> Result<CodecRoot, BrokerError> {
     let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
     let sql = task_run_tree_facts_sql(&leaf);
     match probe_leaf_with_savepoint(
@@ -635,7 +636,7 @@ fn decode_value_with_codec(
     codec: Option<&dyn ValueCodec>,
     stored: &[u8],
     role: CodecRole,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
 ) -> Result<DecodedValue, ValueCodecError> {
     let ctx = CodecContext::new(role, codec_root);
     match decode_stored_bytes(codec, stored, &ctx) {
@@ -884,7 +885,7 @@ fn decode_end_cause(
 fn decode_task_run_end_row(
     row: &Row,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
 ) -> Result<TaskRunEndRecord, TaskReadError> {
     const STMT: &str = "history_reads_task_run_end_by_id";
     let origin_raw: i16 = decode_col(row, STMT, "origin")?;
@@ -961,7 +962,7 @@ fn decode_task_run_end_row(
 fn decode_superseded_attempt_row(
     row: &Row,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
 ) -> Result<TaskRunAttemptEntry, TaskReadError> {
     const STMT: &str = "history_reads_superseded_attempts_by_id";
     let ended_by_raw: i16 = decode_col(row, STMT, "ended_by")?;
@@ -1013,7 +1014,7 @@ fn decode_superseded_attempt_row(
 struct LocatedTaskRun {
     class_id: i16,
     meta: RetentionClassMeta,
-    root: Uuid,
+    root: CodecRoot,
     facts: TaskRunTreeFacts,
 }
 
@@ -1075,7 +1076,7 @@ struct EndedRunInClass {
     class_id: i16,
     meta: RetentionClassMeta,
     facts: TaskRunTreeFacts,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
 }
 
 /// Puts the result, the error message and the error data of a step task run
@@ -1169,7 +1170,7 @@ pub async fn read_task_run_detail(
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskRunDetail>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -1428,7 +1429,7 @@ pub async fn read_task_run_input(
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskInputRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -1556,7 +1557,7 @@ pub async fn read_task_run_end(
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskEndRead>, TaskReadError> {
     let read = read_task_run_end_checked(
         pool,
@@ -1596,7 +1597,7 @@ pub async fn read_task_run_attempts(
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskAttemptsRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -1976,7 +1977,7 @@ pub async fn read_task_run_published_value(
     retention_class_id: i16,
     value_name_id: i32,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Option<Uuid>,
+    codec_root: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskPublishedValueRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -2067,7 +2068,7 @@ pub async fn read_task_run_published_values(
     task_run_id: Uuid,
     retention_class_id: i16,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Option<Uuid>,
+    codec_root: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskPublishedValuesRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -2402,7 +2403,7 @@ mod tests {
 
     impl ValueCodec for ToggleEraseCodec {
         fn encode(&self, plain: &[u8], ctx: &CodecContext) -> Vec<u8> {
-            let salt = self.key ^ ctx.root.as_bytes()[15];
+            let salt = self.key ^ ctx.root.uuid().as_bytes()[15];
             plain.iter().map(|b| b ^ salt).collect()
         }
 
@@ -2410,7 +2411,7 @@ mod tests {
             if self.erased.load(Ordering::SeqCst) {
                 return None;
             }
-            let salt = self.key ^ ctx.root.as_bytes()[15];
+            let salt = self.key ^ ctx.root.uuid().as_bytes()[15];
             Some(encoded.iter().map(|b| b ^ salt).collect())
         }
     }
@@ -2538,7 +2539,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"chunk-1".to_vec(),
-                codec_root: fence1.task_run_id,
+                codec_root: CodecRoot::task_run(fence1.task_run_id),
             },
             Some(&codec),
         )
@@ -2558,7 +2559,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: 501,
                 value: b"{\"pct\":50}".to_vec(),
-                codec_root: fence1.task_run_id,
+                codec_root: CodecRoot::task_run(fence1.task_run_id),
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -2576,7 +2577,7 @@ mod tests {
         let err_data_1 = encode_stored_bytes(
             Some(&codec),
             b"{\"attempt\":1}",
-            &CodecContext::new(CodecRole::ErrorData, run_id),
+            &CodecContext::new(CodecRole::ErrorData, CodecRoot::task_run(run_id)),
             None,
         )
         .unwrap();
@@ -2630,7 +2631,7 @@ mod tests {
         let encoded_output = encode_stored_bytes(
             Some(&codec),
             b"{\"result\":\"ok\"}",
-            &CodecContext::new(CodecRole::Output, run_id),
+            &CodecContext::new(CodecRole::Output, CodecRoot::task_run(run_id)),
             None,
         )
         .unwrap();
@@ -3237,7 +3238,7 @@ mod tests {
     async fn a_stored_end_row_decodes_into_typed_values_and_a_broken_one_is_refused() {
         let pool = crate::test_support::migrated_pool().await;
         let client = crate::test_support::connect(pool.url()).await;
-        let root = Uuid::new_v4();
+        let root = CodecRoot::task_run(Uuid::new_v4());
 
         let completed =
             decode_task_run_end_row(&EndWire::completed().row(&client).await, None, root)

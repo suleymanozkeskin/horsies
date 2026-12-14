@@ -536,7 +536,7 @@ fn publish_request(
         retention_class_id: running.claimed.retention_class_id,
         value_name_id,
         value: b"1".to_vec(),
-        codec_root: running.claimed.task_run_id,
+        codec_root: running.ctx.tree_root,
         stored_value_limit: None,
     }
 }

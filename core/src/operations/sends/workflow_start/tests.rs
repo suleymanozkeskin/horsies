@@ -26,7 +26,7 @@ use crate::client::FaultSeam;
 use crate::core::history::rerun::{
     RerunKey, WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal,
 };
-use crate::core::value_codec::{CodecRole, ValueErased};
+use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use crate::operations::dispatch::dispatch;
 use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
@@ -446,7 +446,7 @@ fn each_rerun_refusal_answers_the_refusal_code_of_its_v9_class() {
         (
             WorkflowRerunRefusal::SourceInputErased(ValueErased {
                 role: CodecRole::Input,
-                root: Uuid::nil(),
+                root: CodecRoot::workflow_run(Uuid::nil()),
             }),
             RefusalCode::RunValueUnreadable,
         ),

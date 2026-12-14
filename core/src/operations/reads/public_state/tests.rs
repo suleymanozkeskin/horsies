@@ -26,7 +26,7 @@ use crate::broker::workflow_reads::{WorkflowRunFailureCause, WorkflowRunFailureR
 use crate::catalog::{BuiltInCode, CancelCause, DeadlineCause};
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText, RunQueue};
 use crate::core::task::error::ErrorCodeText;
-use crate::core::value_codec::{CodecRole, ValueErased};
+use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
 use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::families::reads::codes::WireCode;
@@ -55,7 +55,7 @@ pub(super) fn any<T: WireCode>(index: usize) -> T {
 pub(super) fn erased() -> ValueErased {
     ValueErased {
         role: any::<CodecRole>(2),
-        root: id(77),
+        root: CodecRoot::task_run(id(77)),
     }
 }
 

@@ -25,7 +25,7 @@ use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::{DecodedValue, TaskReadOutcome, TaskRunLifecycleState};
 use crate::core::history::rerun::{rerun_task, TaskRerunAnswer, TaskRerunRequest};
-use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -38,13 +38,13 @@ const WRONG_ROOT_MARKER: &[u8] = b"decoded-with-another-root";
 /// Frames a value with its root. Destroyed roots answer `None`.
 #[derive(Default)]
 struct TreeKeyCodec {
-    destroyed: Mutex<HashSet<Uuid>>,
+    destroyed: Mutex<HashSet<CodecRoot>>,
 }
 
 impl TreeKeyCodec {
     /// Destroys the key of `root`: every value that was encoded under it
     /// reads as erased.
-    fn destroy(&self, root: Uuid) {
+    fn destroy(&self, root: CodecRoot) {
         self.destroyed
             .lock()
             .expect("the set of destroyed roots")
@@ -54,7 +54,8 @@ impl TreeKeyCodec {
 
 impl ValueCodec for TreeKeyCodec {
     fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
-        let mut framed = context.root.as_bytes().to_vec();
+        let mut framed = context.root.to_text().into_bytes();
+        framed.push(b':');
         framed.extend_from_slice(data);
         framed
     }
@@ -64,7 +65,9 @@ impl ValueCodec for TreeKeyCodec {
         if destroyed.contains(&context.root) {
             return None;
         }
-        match data.strip_prefix(context.root.as_bytes().as_slice()) {
+        let mut prefix = context.root.to_text().into_bytes();
+        prefix.push(b':');
+        match data.strip_prefix(prefix.as_slice()) {
             Some(plain) => Some(plain.to_vec()),
             None => Some(WRONG_ROOT_MARKER.to_vec()),
         }
@@ -221,7 +224,7 @@ async fn the_value_of_a_run_inside_a_tree_reads_as_erased_after_the_erasure_of_t
         decoded(b"\"hooked\"")
     );
 
-    codec.destroy(tree.root);
+    codec.destroy(CodecRoot::workflow_run(tree.root));
 
     assert!(is_erased(&result_of(&h, &codec, tree.hook_task).await));
     h.teardown().await;
@@ -233,7 +236,7 @@ async fn the_erasure_of_the_owning_child_workflow_erases_no_value_of_the_tree() 
     let codec = TreeKeyCodec::default();
     let tree = drive_tree(&h, &codec).await;
 
-    codec.destroy(tree.child);
+    codec.destroy(CodecRoot::workflow_run(tree.child));
 
     assert_eq!(
         result_of(&h, &codec, tree.hook_task).await,
@@ -273,9 +276,9 @@ async fn a_value_of_a_top_level_task_run_is_encoded_under_its_own_id() {
     let _ = h.drive_until_quiescent(Some(&codec), 20).await;
 
     assert_eq!(result_of(&h, &codec, task).await, decoded(b"\"alone\""));
-    codec.destroy(Uuid::new_v4());
+    codec.destroy(CodecRoot::task_run(Uuid::new_v4()));
     assert_eq!(result_of(&h, &codec, task).await, decoded(b"\"alone\""));
-    codec.destroy(task);
+    codec.destroy(CodecRoot::task_run(task));
     assert!(is_erased(&result_of(&h, &codec, task).await));
     h.teardown().await;
 }
@@ -329,7 +332,7 @@ async fn the_values_of_a_rerun_read_as_erased_after_the_erasure_of_its_chain_roo
     };
     assert_eq!(input.input, DecodedValue::Decoded(b"{\"n\":1}".to_vec()));
 
-    codec.destroy(source);
+    codec.destroy(CodecRoot::task_run(source));
 
     assert!(is_erased(&result_of(&h, &codec, rerun).await));
     let erased_input =
