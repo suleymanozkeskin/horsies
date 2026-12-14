@@ -38,6 +38,9 @@ pub(crate) struct TaskRunTreeFacts {
     pub workflow_run_id: Option<Uuid>,
     /// The first task run of the rerun chain (origin 3).
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The step of the owning workflow run that the task run is the work of
+    /// (origin 4).
+    pub step_seq: Option<i32>,
 }
 
 /// The answer of [`read_task_run_tree_root_on`].
@@ -58,7 +61,7 @@ pub(crate) enum TreeRootRead {
 /// key columns.
 pub(crate) fn task_run_tree_facts_sql(task_runs_leaf: &str) -> String {
     format!(
-        "SELECT t.workflow_run_id, t.rerun_root_task_run_id \
+        "SELECT t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq \
          FROM horsies.{task_runs_leaf} t \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
@@ -159,6 +162,13 @@ async fn read_tree_facts_on(
             TASK_RUN_TREE_FACTS_STATEMENT,
             "rerun_root_task_run_id",
         )?,
+        step_seq: row.try_get("step_seq").map_err(|cause| {
+            BrokerError::RowDecode(RowDecodeError::Column {
+                statement: TASK_RUN_TREE_FACTS_STATEMENT,
+                column: "step_seq",
+                cause,
+            })
+        })?,
     }))
 }
 
@@ -366,6 +376,7 @@ mod tests {
         let facts = TaskRunTreeFacts {
             workflow_run_id: Some(id(2)),
             rerun_root_task_run_id: None,
+            step_seq: None,
         };
         assert_eq!(root_of_task_run(id(1), facts, Some(id(3))), id(3));
     }
@@ -375,6 +386,7 @@ mod tests {
         let facts = TaskRunTreeFacts {
             workflow_run_id: None,
             rerun_root_task_run_id: Some(id(4)),
+            step_seq: None,
         };
         assert_eq!(root_of_task_run(id(1), facts, None), id(4));
     }
@@ -384,6 +396,7 @@ mod tests {
         let facts = TaskRunTreeFacts {
             workflow_run_id: None,
             rerun_root_task_run_id: None,
+            step_seq: None,
         };
         assert_eq!(root_of_task_run(id(1), facts, None), id(1));
     }
