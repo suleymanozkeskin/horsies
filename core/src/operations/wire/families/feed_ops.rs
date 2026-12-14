@@ -74,7 +74,7 @@ impl WireOperation for ReadFeed {
     /// A read waits for the connect at most as long as it waits for an
     /// event.
     fn connect_wait(request: &Self) -> ConnectWait {
-        ConnectWait::UpTo(request.max_wait)
+        ConnectWait::UpTo(request.max_wait.get())
     }
 
     fn build<'a>(request: Self, _context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {

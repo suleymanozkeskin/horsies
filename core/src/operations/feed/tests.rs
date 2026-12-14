@@ -61,7 +61,7 @@ fn read(name: &str, after: FeedPositionText, wait: Duration) -> ReadFeed {
     ReadFeed {
         name: reader(name),
         after,
-        max_wait: wait,
+        max_wait: MaxWait(wait),
     }
 }
 

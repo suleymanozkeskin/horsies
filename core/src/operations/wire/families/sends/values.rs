@@ -24,12 +24,15 @@ pub use crate::core::history::enqueue::{DeclaredRunLimit, TaskSendDeadline, Task
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 pub use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Int, RawBytes, Span, Text, UserJson};
+use crate::operations::wire::scalars::{
+    RawBytes, SmallInt, Span, Text, TextAboveBound, UserJson, UserJsonRefused,
+};
 use crate::operations::wire::shape::{
     WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::RegisteredName;
+use crate::values::STORED_VALUE_MAXIMUM;
 pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
 /// The member that names the variant of a tagged union.
@@ -99,14 +102,14 @@ fn unknown_variant(from: &Reader<'_>) -> ReadFailure {
 }
 
 /// The days of a period retention: 1 to [`RETENTION_PERIOD_MAXIMUM`].
-type RetentionDays = Int<1, { RETENTION_PERIOD_MAXIMUM as i64 }>;
+pub type RetentionDays = SmallInt<1, RETENTION_PERIOD_MAXIMUM>;
 
 /// How long the record of an ended run is kept, as v9 `Retention` states it:
 /// `{"kind": "days", "days": n}` or `{"kind": "forever"}`. The build reads
 /// the id of its class from the registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RetentionWire {
-    Days(i16),
+    Days(RetentionDays),
     Forever,
 }
 
@@ -129,12 +132,7 @@ impl WireShape for RetentionWire {
 impl ReadWire for RetentionWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         match union_tag(from, Self::SHAPE)? {
-            "days" => {
-                let days: RetentionDays = inner(from, "days")?;
-                i16::try_from(days.0)
-                    .map(Self::Days)
-                    .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
-            }
+            "days" => inner::<RetentionDays>(from, "days").map(Self::Days),
             "forever" => Ok(Self::Forever),
             _ => Err(unknown_variant(from)),
         }
@@ -144,13 +142,7 @@ impl ReadWire for RetentionWire {
 impl WriteWire for RetentionWire {
     fn write(&self, out: &mut WireOut) -> Value {
         match self {
-            Self::Days(days) => tagged_json(
-                "days",
-                vec![(
-                    "days",
-                    Int::<1, { RETENTION_PERIOD_MAXIMUM as i64 }>(i64::from(*days)).write(out),
-                )],
-            ),
+            Self::Days(days) => tagged_json("days", vec![("days", days.write(out))]),
             Self::Forever => tagged_json("forever", Vec::new()),
         }
     }
@@ -595,11 +587,38 @@ impl WriteWire for RunLimitWire {
 
 /// The trace of the caller's span: `{"trace_id": uuid, "carrier": slot}`.
 /// The carrier is UTF-8 text of at most [`TRACE_CARRIER_MAXIMUM`] bytes in a
-/// raw value slot, so the metadata bound stays small.
+/// raw value slot, so the metadata bound stays small. Only [`TraceWire::new`]
+/// and the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceWire {
-    pub trace_id: Uuid,
-    pub carrier: String,
+    pub(crate) trace_id: Uuid,
+    pub(crate) carrier: String,
+}
+
+impl TraceWire {
+    /// The trace `trace_id` with the carrier text `carrier`.
+    ///
+    /// Errors: [`TextAboveBound`] for a carrier above
+    /// [`TRACE_CARRIER_MAXIMUM`] bytes.
+    pub fn new(trace_id: Uuid, carrier: String) -> Result<Self, TextAboveBound> {
+        match carrier.len() > TRACE_CARRIER_MAXIMUM {
+            true => Err(TextAboveBound {
+                bytes: carrier.len(),
+                maximum: TRACE_CARRIER_MAXIMUM,
+            }),
+            false => Ok(Self { trace_id, carrier }),
+        }
+    }
+
+    /// The trace id.
+    pub const fn trace_id(&self) -> Uuid {
+        self.trace_id
+    }
+
+    /// The carrier text.
+    pub fn carrier(&self) -> &str {
+        &self.carrier
+    }
 }
 
 impl WireShape for TraceWire {
@@ -614,18 +633,13 @@ impl ReadWire for TraceWire {
         from.only_members(&["trace_id", "carrier"])?;
         let trace_id: Uuid = inner(from, "trace_id")?;
         let slot = from.member("carrier")?;
-        let bytes = slot
-            .slot(TRACE_CARRIER_MAXIMUM)
-            .map_err(|failure| match failure {
-                ReadFailure::Value(_) => slot.refuse(
-                    InvalidCallCode::TextSizeOutOfRange,
-                    format!("a trace carrier is at most {TRACE_CARRIER_MAXIMUM} bytes"),
-                ),
-                ReadFailure::Shape(shape) => ReadFailure::Shape(shape),
-            })?;
+        // The slot is read at the wire maximum, so the carrier bound is the
+        // one refusal of a long carrier (`TEXT_SIZE_OUT_OF_RANGE`).
+        let bytes = slot.slot(usize::MAX)?;
         let carrier =
             String::from_utf8(bytes.to_vec()).map_err(|_| slot.shape(ShapeCause::SlotNotUtf8))?;
-        Ok(Self { trace_id, carrier })
+        Self::new(trace_id, carrier)
+            .map_err(|refused| slot.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 
@@ -639,9 +653,46 @@ impl WriteWire for TraceWire {
 }
 
 /// The payload of a signal: a user value in a slot, as [`UserJson`], refused
-/// with the code of a payload (`PAYLOAD_REFUSED`).
+/// with the code of a payload (`PAYLOAD_REFUSED`). Only [`PayloadWire::new`]
+/// and the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PayloadWire(pub Vec<u8>);
+pub struct PayloadWire(pub(crate) Vec<u8>);
+
+/// Why a text is not the payload of a signal: the refusal of a user value,
+/// with the code of a payload.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(transparent)]
+pub struct PayloadRefused(pub UserJsonRefused);
+
+impl PayloadRefused {
+    /// The `InvalidCall` code of the refusal: `PAYLOAD_REFUSED` for a text
+    /// that is not a user value, `BYTE_SIZE_OUT_OF_RANGE` for a text above
+    /// the bound.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match &self.0 {
+            UserJsonRefused::AboveBound(above) => above.invalid_call(),
+            UserJsonRefused::NotJson(_) | UserJsonRefused::NotUserValue(_) => {
+                InvalidCallCode::PayloadRefused
+            }
+        }
+    }
+}
+
+impl PayloadWire {
+    /// The payload of the JSON text `text`.
+    ///
+    /// Errors: [`PayloadRefused`] for a text that [`UserJson::new`] refuses.
+    pub fn new(text: String) -> Result<Self, PayloadRefused> {
+        UserJson::new(text)
+            .map(|value| Self(value.into_bytes()))
+            .map_err(PayloadRefused)
+    }
+
+    /// The checked JSON text, as bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 impl WireShape for PayloadWire {
     const SHAPE: WireType = UserJson::SHAPE;
@@ -649,20 +700,10 @@ impl WireShape for PayloadWire {
 
 impl ReadWire for PayloadWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        match UserJson::read(from) {
-            Ok(value) => Ok(Self(value.0)),
-            Err(ReadFailure::Value(refused)) => {
-                let code = if refused.code == InvalidCallCode::InputRefused {
-                    InvalidCallCode::PayloadRefused
-                } else {
-                    refused.code
-                };
-                Err(ReadFailure::Value(
-                    crate::operations::wire::read::ValueRefused { code, ..refused },
-                ))
-            }
-            Err(ReadFailure::Shape(shape)) => Err(ReadFailure::Shape(shape)),
-        }
+        let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
+        Self::new(text.to_owned())
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 

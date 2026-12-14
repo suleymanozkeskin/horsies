@@ -78,7 +78,7 @@ macro_rules! wire_read {
             type Request = Self;
 
             fn connect_wait(request: &Self) -> crate::client::ConnectWait {
-                crate::client::ConnectWait::UpTo(request.max_wait)
+                crate::client::ConnectWait::UpTo(request.max_wait.get())
             }
 
             fn build<'a>(

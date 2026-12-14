@@ -25,6 +25,7 @@ use crate::operations::wire::shape::{Presence, ValueSlot, WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{RegisteredName, RunId, TaskRunId, WorkflowRunId};
 use crate::values::STORED_VALUE_MAXIMUM;
+use crate::values::{StrictJsonError, UserValueRefused};
 
 impl WireShape for bool {
     const SHAPE: WireType = WireType::Bool;
@@ -42,10 +43,146 @@ impl WriteWire for bool {
     }
 }
 
-/// A text of at most `MAX` UTF-8 bytes. A longer text is refused with
-/// `TextSizeOutOfRange`.
+/// A text above the bound of its type. The reader of the wire refuses it
+/// with `TEXT_SIZE_OUT_OF_RANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{bytes} bytes are above the bound of {maximum}")]
+pub struct TextAboveBound {
+    pub bytes: usize,
+    pub maximum: usize,
+}
+
+impl TextAboveBound {
+    /// The `InvalidCall` code of the refusal.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        InvalidCallCode::TextSizeOutOfRange
+    }
+}
+
+/// An integer outside the range of its type. The reader of the wire refuses
+/// it with `COUNT_OUT_OF_RANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{given} is outside {minimum}..={maximum}")]
+pub struct IntegerOutsideRange {
+    pub given: i64,
+    pub minimum: i64,
+    pub maximum: i64,
+}
+
+impl IntegerOutsideRange {
+    /// The `InvalidCall` code of the refusal.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        InvalidCallCode::CountOutOfRange
+    }
+}
+
+/// A length of time above the bound of its type. The reader of the wire
+/// refuses it with `DURATION_OUT_OF_RANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{micros} microseconds are outside 0..={maximum}")]
+pub struct DurationAboveBound {
+    pub micros: u128,
+    pub maximum: i64,
+}
+
+impl DurationAboveBound {
+    /// The `InvalidCall` code of the refusal.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        InvalidCallCode::DurationOutOfRange
+    }
+}
+
+/// A list above the bound of its type. The reader of the wire refuses it
+/// with `COUNT_OUT_OF_RANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{items} items are above the bound of {maximum}")]
+pub struct ItemsAboveBound {
+    pub items: usize,
+    pub maximum: usize,
+}
+
+impl ItemsAboveBound {
+    /// The `InvalidCall` code of the refusal.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        InvalidCallCode::CountOutOfRange
+    }
+}
+
+/// Bytes above the bound of their slot. The reader of the wire refuses them
+/// with `BYTE_SIZE_OUT_OF_RANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{bytes} bytes are above the bound of {maximum}")]
+pub struct BytesAboveBound {
+    pub bytes: usize,
+    pub maximum: usize,
+}
+
+impl BytesAboveBound {
+    /// The `InvalidCall` code of the refusal.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        InvalidCallCode::ByteSizeOutOfRange
+    }
+}
+
+/// Why a text is not a user value of a value slot.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UserJsonRefused {
+    /// The text is above [`STORED_VALUE_MAXIMUM`] bytes:
+    /// `BYTE_SIZE_OUT_OF_RANGE`.
+    #[error(transparent)]
+    AboveBound(BytesAboveBound),
+    /// The text is not strict JSON: `INPUT_REFUSED`.
+    #[error(transparent)]
+    NotJson(StrictJsonError),
+    /// The JSON is not a user value (a reserved key, a depth above the
+    /// bound): `INPUT_REFUSED`.
+    #[error(transparent)]
+    NotUserValue(UserValueRefused),
+}
+
+impl UserJsonRefused {
+    /// The `InvalidCall` code of the refusal.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::AboveBound(above) => above.invalid_call(),
+            Self::NotJson(_) | Self::NotUserValue(_) => InvalidCallCode::InputRefused,
+        }
+    }
+}
+
+/// The value refusal of `refused` at the member of `from`. Pure.
+fn bound_refusal(
+    from: &Reader<'_>,
+    code: InvalidCallCode,
+    refused: &impl std::fmt::Display,
+) -> ReadFailure {
+    from.refuse(code, refused.to_string())
+}
+
+/// A text of at most `MAX` UTF-8 bytes. Only [`Text::new`] and the reader of
+/// the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Text<const MAX: usize>(pub String);
+pub struct Text<const MAX: usize>(pub(crate) String);
+
+impl<const MAX: usize> Text<MAX> {
+    /// The text `text`.
+    ///
+    /// Errors: [`TextAboveBound`] for a text above `MAX` bytes.
+    pub fn new(text: String) -> Result<Self, TextAboveBound> {
+        match text.len() > MAX {
+            true => Err(TextAboveBound {
+                bytes: text.len(),
+                maximum: MAX,
+            }),
+            false => Ok(Self(text)),
+        }
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl<const MAX: usize> WireShape for Text<MAX> {
     const SHAPE: WireType = WireType::Text { max_bytes: MAX };
@@ -53,14 +190,8 @@ impl<const MAX: usize> WireShape for Text<MAX> {
 
 impl<const MAX: usize> ReadWire for Text<MAX> {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let text = from.text()?;
-        match text.len() > MAX {
-            true => Err(from.refuse(
-                InvalidCallCode::TextSizeOutOfRange,
-                format!("{} bytes are above the bound of {MAX}", text.len()),
-            )),
-            false => Ok(Self(text.to_owned())),
-        }
+        Self::new(from.text()?.to_owned())
+            .map_err(|refused| bound_refusal(from, refused.invalid_call(), &refused))
     }
 }
 
@@ -76,10 +207,39 @@ impl<const MAX: usize> From<Text<MAX>> for String {
     }
 }
 
-/// An integer inside `MIN..=MAX` (both inside the JSON integer range). A value
-/// outside is refused with `CountOutOfRange`.
+/// The value of `given` in `MIN..=MAX`. Pure.
+const fn in_range<const MIN: i64, const MAX: i64>(given: i64) -> Result<i64, IntegerOutsideRange> {
+    match given >= MIN && given <= MAX {
+        true => Ok(given),
+        false => Err(IntegerOutsideRange {
+            given,
+            minimum: MIN,
+            maximum: MAX,
+        }),
+    }
+}
+
+/// An integer inside `MIN..=MAX` (both inside the JSON integer range). Only
+/// [`Int::new`] and the reader of the wire make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Int<const MIN: i64, const MAX: i64>(pub i64);
+pub struct Int<const MIN: i64, const MAX: i64>(pub(crate) i64);
+
+impl<const MIN: i64, const MAX: i64> Int<MIN, MAX> {
+    /// The integer `given`.
+    ///
+    /// Errors: [`IntegerOutsideRange`] for an integer outside `MIN..=MAX`.
+    pub const fn new(given: i64) -> Result<Self, IntegerOutsideRange> {
+        match in_range::<MIN, MAX>(given) {
+            Ok(value) => Ok(Self(value)),
+            Err(refused) => Err(refused),
+        }
+    }
+
+    /// The integer.
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
 
 impl<const MIN: i64, const MAX: i64> WireShape for Int<MIN, MAX> {
     const SHAPE: WireType = WireType::Integer { min: MIN, max: MAX };
@@ -87,14 +247,8 @@ impl<const MIN: i64, const MAX: i64> WireShape for Int<MIN, MAX> {
 
 impl<const MIN: i64, const MAX: i64> ReadWire for Int<MIN, MAX> {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let number = from.integer()?;
-        match (MIN..=MAX).contains(&number) {
-            true => Ok(Self(number)),
-            false => Err(from.refuse(
-                InvalidCallCode::CountOutOfRange,
-                format!("{number} is outside {MIN}..={MAX}"),
-            )),
-        }
+        Self::new(from.integer()?)
+            .map_err(|refused| bound_refusal(from, refused.invalid_call(), &refused))
     }
 }
 
@@ -104,9 +258,27 @@ impl<const MIN: i64, const MAX: i64> WriteWire for Int<MIN, MAX> {
     }
 }
 
-/// An integer inside `MIN..=MAX` that can pass `2^53 - 1`: decimal text.
+/// An integer inside `MIN..=MAX` that can pass `2^53 - 1`: decimal text on
+/// the wire. Only [`Decimal::new`] and the reader of the wire make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Decimal<const MIN: i64, const MAX: i64>(pub i64);
+pub struct Decimal<const MIN: i64, const MAX: i64>(pub(crate) i64);
+
+impl<const MIN: i64, const MAX: i64> Decimal<MIN, MAX> {
+    /// The integer `given`.
+    ///
+    /// Errors: [`IntegerOutsideRange`] for an integer outside `MIN..=MAX`.
+    pub const fn new(given: i64) -> Result<Self, IntegerOutsideRange> {
+        match in_range::<MIN, MAX>(given) {
+            Ok(value) => Ok(Self(value)),
+            Err(refused) => Err(refused),
+        }
+    }
+
+    /// The integer.
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
 
 impl<const MIN: i64, const MAX: i64> WireShape for Decimal<MIN, MAX> {
     const SHAPE: WireType = WireType::DecimalText { min: MIN, max: MAX };
@@ -114,14 +286,8 @@ impl<const MIN: i64, const MAX: i64> WireShape for Decimal<MIN, MAX> {
 
 impl<const MIN: i64, const MAX: i64> ReadWire for Decimal<MIN, MAX> {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let number = from.decimal()?;
-        match (MIN..=MAX).contains(&number) {
-            true => Ok(Self(number)),
-            false => Err(from.refuse(
-                InvalidCallCode::CountOutOfRange,
-                format!("{number} is outside {MIN}..={MAX}"),
-            )),
-        }
+        Self::new(from.decimal()?)
+            .map_err(|refused| bound_refusal(from, refused.invalid_call(), &refused))
     }
 }
 
@@ -171,10 +337,31 @@ impl WriteWire for DateTime<Utc> {
     }
 }
 
-/// A length of time of at most `MAX_MICROS` microseconds. A longer one is
-/// refused with `DurationOutOfRange`.
+/// A length of time of at most `MAX_MICROS` microseconds. Only [`Span::new`]
+/// and the reader of the wire make one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span<const MAX_MICROS: i64>(pub Duration);
+pub struct Span<const MAX_MICROS: i64>(pub(crate) Duration);
+
+impl<const MAX_MICROS: i64> Span<MAX_MICROS> {
+    /// The length `length`.
+    ///
+    /// Errors: [`DurationAboveBound`] for a length above `MAX_MICROS`
+    /// microseconds.
+    pub fn new(length: Duration) -> Result<Self, DurationAboveBound> {
+        match length.as_micros() > u128::from(MAX_MICROS.unsigned_abs()) {
+            true => Err(DurationAboveBound {
+                micros: length.as_micros(),
+                maximum: MAX_MICROS,
+            }),
+            false => Ok(Self(length)),
+        }
+    }
+
+    /// The length.
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+}
 
 impl<const MAX_MICROS: i64> WireShape for Span<MAX_MICROS> {
     const SHAPE: WireType = WireType::Micros {
@@ -186,12 +373,15 @@ impl<const MAX_MICROS: i64> WireShape for Span<MAX_MICROS> {
 impl<const MAX_MICROS: i64> ReadWire for Span<MAX_MICROS> {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         let micros = from.integer()?;
+        let refused = DurationAboveBound {
+            micros: u128::from(micros.unsigned_abs()),
+            maximum: MAX_MICROS,
+        };
         match u64::try_from(micros) {
-            Ok(micros) if micros <= MAX_MICROS.unsigned_abs() => {
-                Ok(Self(Duration::from_micros(micros)))
-            }
-            Ok(_) | Err(_) => Err(from.refuse(
-                InvalidCallCode::DurationOutOfRange,
+            Ok(micros) => Self::new(Duration::from_micros(micros))
+                .map_err(|above| bound_refusal(from, above.invalid_call(), &above)),
+            Err(_) => Err(from.refuse(
+                refused.invalid_call(),
                 format!("{micros} microseconds are outside 0..={MAX_MICROS}"),
             )),
         }
@@ -231,10 +421,35 @@ impl<T: WriteWire> WriteWire for Option<T> {
     }
 }
 
-/// A list of at most `MAX` items. A longer list is refused with
-/// `CountOutOfRange`.
+/// A list of at most `MAX` items. Only [`Items::new`] and the reader of the
+/// wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Items<T, const MAX: usize>(pub Vec<T>);
+pub struct Items<T, const MAX: usize>(pub(crate) Vec<T>);
+
+impl<T, const MAX: usize> Items<T, MAX> {
+    /// The list `items`.
+    ///
+    /// Errors: [`ItemsAboveBound`] for a list of more than `MAX` items.
+    pub fn new(items: Vec<T>) -> Result<Self, ItemsAboveBound> {
+        match items.len() > MAX {
+            true => Err(ItemsAboveBound {
+                items: items.len(),
+                maximum: MAX,
+            }),
+            false => Ok(Self(items)),
+        }
+    }
+
+    /// The items.
+    pub fn items(&self) -> &[T] {
+        &self.0
+    }
+
+    /// The items, owned.
+    pub fn into_items(self) -> Vec<T> {
+        self.0
+    }
+}
 
 impl<T: WireShape, const MAX: usize> WireShape for Items<T, MAX> {
     const SHAPE: WireType = WireType::List {
@@ -246,17 +461,18 @@ impl<T: WireShape, const MAX: usize> WireShape for Items<T, MAX> {
 impl<T: ReadWire, const MAX: usize> ReadWire for Items<T, MAX> {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         let readers = from.items()?;
-        match readers.len() > MAX {
-            true => Err(from.refuse(
-                InvalidCallCode::CountOutOfRange,
-                format!("{} items are above the bound of {MAX}", readers.len()),
-            )),
-            false => readers
-                .iter()
-                .map(T::read)
-                .collect::<Result<Vec<T>, ReadFailure>>()
-                .map(Self),
+        if readers.len() > MAX {
+            let refused = ItemsAboveBound {
+                items: readers.len(),
+                maximum: MAX,
+            };
+            return Err(bound_refusal(from, refused.invalid_call(), &refused));
         }
+        readers
+            .iter()
+            .map(T::read)
+            .collect::<Result<Vec<T>, ReadFailure>>()
+            .map(Self)
     }
 }
 
@@ -268,8 +484,38 @@ impl<T: WriteWire, const MAX: usize> WriteWire for Items<T, MAX> {
 
 /// A user value: plain JSON text in a value slot, checked as a user value.
 /// Bounded by `STORED_VALUE_MAXIMUM`. The bytes are the checked JSON text.
+/// Only [`UserJson::new`] and the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserJson(pub Vec<u8>);
+pub struct UserJson(pub(crate) Vec<u8>);
+
+impl UserJson {
+    /// The user value of the JSON text `text`.
+    ///
+    /// Errors: [`UserJsonRefused`] for a text above the bound, a text that
+    /// is not strict JSON, and JSON that is not a user value.
+    pub fn new(text: String) -> Result<Self, UserJsonRefused> {
+        if text.len() > STORED_VALUE_MAXIMUM {
+            return Err(UserJsonRefused::AboveBound(BytesAboveBound {
+                bytes: text.len(),
+                maximum: STORED_VALUE_MAXIMUM,
+            }));
+        }
+        let checked = JsonText::parse(&text).map_err(UserJsonRefused::NotJson)?;
+        check_user_value_text(&checked, MAX_VALUE_JSON_DEPTH)
+            .map_err(UserJsonRefused::NotUserValue)?;
+        Ok(Self(text.into_bytes()))
+    }
+
+    /// The checked JSON text, as bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The checked JSON text, as owned bytes.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
 
 impl WireShape for UserJson {
     const SHAPE: WireType = WireType::Slot {
@@ -282,11 +528,8 @@ impl ReadWire for UserJson {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
         let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
-        let checked = JsonText::parse(text)
-            .map_err(|error| from.refuse(InvalidCallCode::InputRefused, error.to_string()))?;
-        check_user_value_text(&checked, MAX_VALUE_JSON_DEPTH)
-            .map_err(|error| from.refuse(InvalidCallCode::InputRefused, error.to_string()))?;
-        Ok(Self(bytes.to_vec()))
+        Self::new(text.to_owned())
+            .map_err(|refused| bound_refusal(from, refused.invalid_call(), &refused))
     }
 }
 
@@ -296,10 +539,35 @@ impl WriteWire for UserJson {
     }
 }
 
-/// Raw bytes of at most `MAX` bytes in a value slot, never parsed. A longer
-/// slot is refused with `ByteSizeOutOfRange`.
+/// Raw bytes of at most `MAX` bytes in a value slot, never parsed. Only
+/// [`RawBytes::new`] and the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RawBytes<const MAX: usize>(pub Vec<u8>);
+pub struct RawBytes<const MAX: usize>(pub(crate) Vec<u8>);
+
+impl<const MAX: usize> RawBytes<MAX> {
+    /// The bytes `bytes`.
+    ///
+    /// Errors: [`BytesAboveBound`] for more than `MAX` bytes.
+    pub fn new(bytes: Vec<u8>) -> Result<Self, BytesAboveBound> {
+        match bytes.len() > MAX {
+            true => Err(BytesAboveBound {
+                bytes: bytes.len(),
+                maximum: MAX,
+            }),
+            false => Ok(Self(bytes)),
+        }
+    }
+
+    /// The bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The bytes, owned.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
 
 impl<const MAX: usize> WireShape for RawBytes<MAX> {
     const SHAPE: WireType = WireType::Slot {
@@ -317,6 +585,61 @@ impl<const MAX: usize> ReadWire for RawBytes<MAX> {
 impl<const MAX: usize> WriteWire for RawBytes<MAX> {
     fn write(&self, out: &mut WireOut) -> Value {
         out.slot(&self.0)
+    }
+}
+
+/// An integer of a `smallint` column inside `MIN..=MAX` (a priority, a count
+/// of retention days). Only [`SmallInt::new`] and the reader of the wire
+/// make one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SmallInt<const MIN: i16, const MAX: i16>(pub(crate) i16);
+
+impl<const MIN: i16, const MAX: i16> SmallInt<MIN, MAX> {
+    /// The integer `given`.
+    ///
+    /// Errors: [`IntegerOutsideRange`] for an integer outside `MIN..=MAX`.
+    pub const fn new(given: i16) -> Result<Self, IntegerOutsideRange> {
+        match given >= MIN && given <= MAX {
+            true => Ok(Self(given)),
+            false => Err(IntegerOutsideRange {
+                given: given as i64,
+                minimum: MIN as i64,
+                maximum: MAX as i64,
+            }),
+        }
+    }
+
+    /// The integer.
+    pub const fn get(self) -> i16 {
+        self.0
+    }
+}
+
+impl<const MIN: i16, const MAX: i16> WireShape for SmallInt<MIN, MAX> {
+    const SHAPE: WireType = WireType::Integer {
+        min: MIN as i64,
+        max: MAX as i64,
+    };
+}
+
+impl<const MIN: i16, const MAX: i16> ReadWire for SmallInt<MIN, MAX> {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let number = from.integer()?;
+        let refused = IntegerOutsideRange {
+            given: number,
+            minimum: i64::from(MIN),
+            maximum: i64::from(MAX),
+        };
+        match i16::try_from(number).map(Self::new) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(_)) | Err(_) => Err(bound_refusal(from, refused.invalid_call(), &refused)),
+        }
+    }
+}
+
+impl<const MIN: i16, const MAX: i16> WriteWire for SmallInt<MIN, MAX> {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        json!(self.0)
     }
 }
 
@@ -412,3 +735,6 @@ impl WriteWire for RegisteredName {
         Value::String(self.as_str().to_owned())
     }
 }
+
+#[cfg(test)]
+mod tests;

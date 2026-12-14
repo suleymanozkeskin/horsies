@@ -85,7 +85,7 @@ pub(crate) async fn retention_class_id(
     let deadline = pool.caller_work_deadline();
     let family_code = family.as_i16();
     let kind = match retention {
-        RetentionWire::Days(days) => RetentionKind::Period { days },
+        RetentionWire::Days(days) => RetentionKind::Period { days: days.get() },
         RetentionWire::Forever => RetentionKind::Forever,
     };
     let kind_code = kind.code();

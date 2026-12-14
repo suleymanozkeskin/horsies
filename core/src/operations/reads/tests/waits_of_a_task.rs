@@ -28,6 +28,7 @@ use crate::client::Connected;
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::*;
+use crate::operations::wire::families::reads::{MaxWait, OutputPosition};
 use crate::refusal::{CallField, DefectCause, RefusalKind, RegisteredName, TaskRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -42,7 +43,7 @@ fn wait_for_end(run: TaskRunId, max_wait: Duration) -> WaitTaskRun {
     WaitTaskRun {
         run,
         expected: ExpectedDefinition::Any,
-        max_wait,
+        max_wait: MaxWait(max_wait),
     }
 }
 
@@ -137,7 +138,7 @@ async fn a_wait_for_an_unknown_run_or_a_run_of_another_definition_is_refused() {
     let wrong = WaitTaskRun {
         run: id,
         expected: ExpectedDefinition::Named(named("shared_task")),
-        max_wait: LONG_WAIT,
+        max_wait: MaxWait(LONG_WAIT),
     };
     assert!(matches!(
         refusal_of(&on, wrong).await,
@@ -175,7 +176,7 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_the_token_names_the
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        max_wait: LONG_WAIT,
+        max_wait: MaxWait(LONG_WAIT),
     };
     let waiting = {
         let on = Arc::clone(&on);
@@ -203,7 +204,7 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_the_token_names_the
         expected: ExpectedDefinition::Any,
         value: named("progress"),
         after: seen.token,
-        max_wait: Duration::from_millis(300),
+        max_wait: MaxWait(Duration::from_millis(300)),
     };
     assert_eq!(
         run(&on, after).await.expect("the wait after the token"),
@@ -226,7 +227,7 @@ async fn a_published_wait_of_an_ended_run_with_no_newer_value_times_out_at_once_
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        max_wait: LONG_WAIT,
+        max_wait: MaxWait(LONG_WAIT),
     };
     assert_eq!(
         run(&on, wait).await.expect("the wait"),
@@ -248,7 +249,7 @@ async fn a_published_wait_refuses_a_token_of_another_run_another_kind_or_another
         expected: ExpectedDefinition::Any,
         value: named("progress"),
         after,
-        max_wait: Duration::from_millis(300),
+        max_wait: MaxWait(Duration::from_millis(300)),
     };
     assert_eq!(
         refusal_of(
@@ -281,7 +282,7 @@ async fn a_published_wait_of_a_name_the_task_does_not_declare_is_published_value
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("nothing"),
-        max_wait: LONG_WAIT,
+        max_wait: MaxWait(LONG_WAIT),
     };
     assert_eq!(
         refusal_of(&on, wait).await,
@@ -307,7 +308,7 @@ async fn a_published_wait_of_a_value_whose_key_is_erased_is_value_erased() {
         run: id,
         expected: ExpectedDefinition::Any,
         value: named("progress"),
-        max_wait: LONG_WAIT,
+        max_wait: MaxWait(LONG_WAIT),
     };
     assert_eq!(refusal_of(&on, wait).await, RefusalKind::ValueErased);
 }
@@ -359,8 +360,8 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
             let wait = WaitOutput {
                 run: id,
                 expected: ExpectedDefinition::Any,
-                after: 0,
-                max_wait: LONG_WAIT,
+                after: OutputPosition(0),
+                max_wait: MaxWait(LONG_WAIT),
             };
             run(&on, wait).await
         })
@@ -410,8 +411,8 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
     let done = WaitOutput {
         run: id,
         expected: ExpectedDefinition::Any,
-        after: 2,
-        max_wait: LONG_WAIT,
+        after: OutputPosition(2),
+        max_wait: MaxWait(LONG_WAIT),
     };
     assert!(matches!(
         run(&on, done).await.expect("the wait"),
@@ -429,8 +430,8 @@ async fn an_output_wait_of_a_run_with_no_chunk_times_out_in_its_state_and_refuse
     let wait = |after: i32, max_wait: Duration| WaitOutput {
         run: id,
         expected: ExpectedDefinition::Any,
-        after,
-        max_wait,
+        after: OutputPosition(after),
+        max_wait: MaxWait(max_wait),
     };
     assert_eq!(
         run(&on, wait(0, Duration::from_millis(300)))
@@ -485,8 +486,8 @@ async fn assert_end_marker_after(on: &Connected, id: TaskRunId, after: i32, mark
     let marked = WaitOutput {
         run: id,
         expected: ExpectedDefinition::Any,
-        after,
-        max_wait: LONG_WAIT,
+        after: OutputPosition(after),
+        max_wait: MaxWait(LONG_WAIT),
     };
     let OutputWaitAnswer::Chunks {
         chunks, end_marker, ..
