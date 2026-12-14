@@ -98,7 +98,7 @@ const DEPLOY_CODES: [RefusalCode; 55] = [
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
-const INVALID_CALL_CODES: [RefusalCode; 37] = [
+const INVALID_CALL_CODES: [RefusalCode; 44] = [
     RefusalCode::InputRefused,
     RefusalCode::PayloadRefused,
     RefusalCode::ValueTooLarge,
