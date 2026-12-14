@@ -184,7 +184,7 @@ pub(crate) fn encode_workflow_rerun_answer(
         } => {
             buf.push(ANSWER_TAG_WORKFLOW_KEY_REPLAYED);
             buf.extend_from_slice(workflow_run_id.as_bytes());
-            write_opt_i16(&mut buf, end_kind);
+            write_opt_i16(&mut buf, end_kind.stored_code());
             write_opt_timestamp(&mut buf, kept_until);
             (CallerCommandAnswerCode::KeyReplayed, buf)
         }
@@ -263,6 +263,8 @@ mod pure_tests {
     use chrono::{DateTime, Utc};
 
     use super::*;
+    use crate::broker::enqueue_task::ReplayedRunEnd;
+    use crate::catalog::RunEndKind;
     use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
     fn command() -> WorkflowRerunCommand {
@@ -336,18 +338,49 @@ mod pure_tests {
                 rerun_root_workflow_run_id: Uuid::from_u128(4),
             })
         );
+        for end_kind in [
+            ReplayedRunEnd::NotEnded,
+            ReplayedRunEnd::Ended(RunEndKind::Completed),
+            ReplayedRunEnd::Ended(RunEndKind::DeadlinePassed),
+        ] {
+            let replayed = StartWorkflowItemOutcome::Replayed {
+                workflow_run_id: Uuid::from_u128(9),
+                end_kind,
+                kept_until: None,
+            };
+            assert_eq!(
+                read_back(&replayed),
+                CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowKeyReplayed {
+                    workflow_run_id: Uuid::from_u128(9),
+                    end_kind,
+                    kept_until: None,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_workflow_answer_with_an_end_code_outside_the_closed_set_is_a_corrupt_record() {
+        let original = command();
         let replayed = StartWorkflowItemOutcome::Replayed {
             workflow_run_id: Uuid::from_u128(9),
-            end_kind: Some(1),
+            end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
             kept_until: None,
         };
-        assert_eq!(
-            read_back(&replayed),
-            CallAnswerOutcome::Applied(AppliedCommandOutcome::WorkflowKeyReplayed {
-                workflow_run_id: Uuid::from_u128(9),
-                end_kind: Some(1),
-                kept_until: None,
-            })
+        let (code, mut detail) = encode_workflow_rerun_answer(&original, &replayed);
+        // version, tag, 16 bytes of run id, presence byte, then the i16 code.
+        assert_eq!(detail[18], 1);
+        detail[19..21].copy_from_slice(&9_i16.to_be_bytes());
+        let read = super::super::decode_command_answer(
+            CallerCommandKind::WorkflowRerun,
+            code.to_db_code(),
+            Some(&detail),
         );
+        match read {
+            Err(OutboxError::CorruptCommandRecord { reason }) => {
+                assert!(reason.contains("end_kind 9"), "{reason}");
+            }
+            other => panic!("expected a corrupt record, got {other:?}"),
+        }
     }
 }

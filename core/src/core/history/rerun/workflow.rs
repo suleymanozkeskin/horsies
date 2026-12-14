@@ -31,6 +31,7 @@ use super::operations::{encode_rerun_operator_detail, OPERATOR_ANSWER_RUN_CREATE
 use crate::broker::core_rows::{
     checkout_batch, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
+use crate::broker::enqueue_task::ReplayedRunEnd;
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::OutboxError;
 use crate::broker::owed_notices::NoticePump;
@@ -130,7 +131,7 @@ pub enum WorkflowRerunAnswer {
     /// A keyed rerun found the run of its key.
     KeyReplayed {
         workflow_run_id: Uuid,
-        end_kind: Option<i16>,
+        end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     /// A copy of this command committed before: its run.

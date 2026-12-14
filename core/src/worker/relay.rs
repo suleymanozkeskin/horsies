@@ -887,7 +887,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::broker::enqueue_task::{send_task, NoticeDrain};
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, ReplayedRunEnd};
     use crate::broker::outbox::{
         call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_batch_in_tx,
         outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx, AppOutbox,
@@ -1054,7 +1054,7 @@ mod tests {
                 .expect("call_answer dup"),
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskKeyReplayed {
                 task_run_id: run_id,
-                end_kind: None,
+                end_kind: ReplayedRunEnd::NotEnded,
                 kept_until: None,
             })
         );

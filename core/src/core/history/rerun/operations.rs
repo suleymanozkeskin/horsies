@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, execute_in, roll_back, StatementLog};
 use crate::broker::enqueue_task::{
-    apply_rerun_item_on_tx, SendItemOutcome, SendLimitDisposition, SendMode, SendTaskError,
+    apply_rerun_item_on_tx, ReplayedRunEnd, RerunLineage, SendItemOutcome, SendLimitDisposition,
+    SendMode, SendTaskError,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{read_task_run_detail, read_task_run_input};
@@ -74,7 +75,7 @@ pub enum TaskRerunAnswer {
         existing_task_run_id: Uuid,
         source_task_run_id: Uuid,
         rerun_root_task_run_id: Uuid,
-        end_kind: Option<i16>,
+        end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     /// Repeated `command_id` found an existing committed `horsies_operator_commands`
@@ -319,35 +320,48 @@ pub(crate) async fn rerun_task(
         }
     }
 
-    match first_outcome {
+    Ok(task_rerun_answer(
+        prepared.command_id,
+        &prepared.lineage,
+        &first_outcome,
+    ))
+}
+
+/// The answer of a committed task rerun for the outcome of its item. Pure.
+fn task_rerun_answer(
+    command_id: Uuid,
+    lineage: &RerunLineage,
+    outcome: &SendItemOutcome,
+) -> TaskRerunAnswer {
+    match *outcome {
         SendItemOutcome::Sent {
             task_run_id,
             due_at,
             deadline,
             route_id,
             limit,
-        } => Ok(TaskRerunAnswer::Enqueued {
-            command_id: prepared.command_id,
+        } => TaskRerunAnswer::Enqueued {
+            command_id,
             new_task_run_id: task_run_id,
-            source_task_run_id: prepared.lineage.rerun_of_task_run_id,
-            rerun_root_task_run_id: prepared.lineage.rerun_root_task_run_id,
+            source_task_run_id: lineage.rerun_of_task_run_id,
+            rerun_root_task_run_id: lineage.rerun_root_task_run_id,
             due_at,
             deadline,
             route_id,
             limit,
-        }),
+        },
         SendItemOutcome::Replayed {
             task_run_id,
             end_kind,
             kept_until,
-        } => Ok(TaskRerunAnswer::KeyReplayed {
-            command_id: prepared.command_id,
+        } => TaskRerunAnswer::KeyReplayed {
+            command_id,
             existing_task_run_id: task_run_id,
-            source_task_run_id: prepared.lineage.rerun_of_task_run_id,
-            rerun_root_task_run_id: prepared.lineage.rerun_root_task_run_id,
+            source_task_run_id: lineage.rerun_of_task_run_id,
+            rerun_root_task_run_id: lineage.rerun_root_task_run_id,
             end_kind,
             kept_until,
-        }),
+        },
     }
 }
 
@@ -488,4 +502,45 @@ fn is_unique_violation(failure: &StatementFailure) -> bool {
             ..
         } if db_err.code().code() == "23505"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::RunEndKind;
+
+    fn lineage() -> RerunLineage {
+        RerunLineage {
+            rerun_of_task_run_id: Uuid::from_u128(2),
+            rerun_root_task_run_id: Uuid::from_u128(3),
+        }
+    }
+
+    #[test]
+    fn a_keyed_task_rerun_that_replayed_a_run_answers_the_closed_end_kind_of_that_run() {
+        let mut ends = vec![ReplayedRunEnd::NotEnded];
+        ends.extend(RunEndKind::ALL.map(ReplayedRunEnd::Ended));
+        for end_kind in ends {
+            let answer = task_rerun_answer(
+                Uuid::from_u128(1),
+                &lineage(),
+                &SendItemOutcome::Replayed {
+                    task_run_id: Uuid::from_u128(9),
+                    end_kind,
+                    kept_until: None,
+                },
+            );
+            assert_eq!(
+                answer,
+                TaskRerunAnswer::KeyReplayed {
+                    command_id: Uuid::from_u128(1),
+                    existing_task_run_id: Uuid::from_u128(9),
+                    source_task_run_id: Uuid::from_u128(2),
+                    rerun_root_task_run_id: Uuid::from_u128(3),
+                    end_kind,
+                    kept_until: None,
+                }
+            );
+        }
+    }
 }

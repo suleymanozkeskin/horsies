@@ -17,7 +17,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::broker::enqueue_task::{
-    SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
+    ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
 };
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::RunEndKind;
@@ -28,8 +28,8 @@ use crate::operations::wire::scalars::{Decimal, Int, Items};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, StoredWhat,
-    TaskRunId, WorkflowRunId,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, TaskRunId,
+    WorkflowRunId,
 };
 use crate::workflow_engine::signals::{
     SentSignalRef, SignalDelivery, SignalOrStartAnswer, SignalSendAnswer,
@@ -115,19 +115,13 @@ pub(crate) fn raise_unwritable() -> ! {
     .raise()
 }
 
-/// The end kind of a stored code (`horsies_idempotency_keys.end_kind`).
-/// A code outside the closed set is the defect `StoredValueCorrupt`.
-pub(crate) fn stored_end(code: Option<i16>) -> Option<RunEndKind> {
-    code.map(|code| match RunEndKind::from_db_code(code) {
-        Some(end) => end,
-        None => HorsiesDefect {
-            subject: DefectSubject::Component(CoreComponent::Conversion),
-            cause: DefectCause::StoredValueCorrupt {
-                what: StoredWhat::RowShape,
-            },
-        }
-        .raise(),
-    })
+/// The end of a replayed run, as the wire member `end`: absent while the run
+/// has not ended.
+pub(crate) fn wire_end_of(end: ReplayedRunEnd) -> Option<RunEndKind> {
+    match end {
+        ReplayedRunEnd::NotEnded => None,
+        ReplayedRunEnd::Ended(kind) => Some(kind),
+    }
 }
 
 /// The `integer` (`int4`) that a bounded wire integer holds. The reader of
@@ -158,9 +152,12 @@ fn raise_unreadable() -> ! {
     .raise()
 }
 
-/// The stored code of an end kind of a replayed item.
-fn end_code_of(end: Option<RunEndKind>) -> Option<i16> {
-    end.map(RunEndKind::to_db_code)
+/// The replayed end that a wire member `end` reads back as.
+fn replayed_end_of(end: Option<RunEndKind>) -> ReplayedRunEnd {
+    match end {
+        None => ReplayedRunEnd::NotEnded,
+        Some(kind) => ReplayedRunEnd::Ended(kind),
+    }
 }
 
 wire_union_rw!(SendLimitDisposition, "kind", {
@@ -217,11 +214,11 @@ wire_union_rw!(SendItemOutcome, "kind", {
     },
     SendItemOutcome::Replayed { task_run_id, end_kind, kept_until } => "replayed" {
         run: TaskRunId = TaskRunId::new(*task_run_id),
-        end: Option<RunEndKind> = stored_end(*end_kind),
+        end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
     } => SendItemOutcome::Replayed {
         task_run_id: run.uuid(),
-        end_kind: end_code_of(end),
+        end_kind: replayed_end_of(end),
         kept_until,
     },
 });
@@ -263,11 +260,11 @@ wire_union_rw!(StartWorkflowItemOutcome, "kind", {
     },
     StartWorkflowItemOutcome::Replayed { workflow_run_id, end_kind, kept_until } => "replayed" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
-        end: Option<RunEndKind> = stored_end(*end_kind),
+        end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
     } => StartWorkflowItemOutcome::Replayed {
         workflow_run_id: run.uuid(),
-        end_kind: end_code_of(end),
+        end_kind: replayed_end_of(end),
         kept_until,
     },
 });
@@ -322,7 +319,7 @@ enum TaskRerunRan {
         existing_task_run_id: uuid::Uuid,
         source_task_run_id: uuid::Uuid,
         rerun_root_task_run_id: uuid::Uuid,
-        end_kind: Option<i16>,
+        end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     AlreadyApplied {
@@ -411,7 +408,7 @@ wire_union!(TaskRerunRan, "kind", {
         run: TaskRunId = TaskRunId::new(*existing_task_run_id),
         source: TaskRunId = TaskRunId::new(*source_task_run_id),
         rerun_root: TaskRunId = TaskRunId::new(*rerun_root_task_run_id),
-        end: Option<RunEndKind> = stored_end(*end_kind),
+        end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
     },
     TaskRerunRan::AlreadyApplied {
@@ -445,7 +442,7 @@ wire_union!(WorkflowRerunAnswer, "kind", {
     },
     WorkflowRerunAnswer::KeyReplayed { workflow_run_id, end_kind, kept_until } => "key_replayed" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
-        end: Option<RunEndKind> = stored_end(*end_kind),
+        end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
     },
     WorkflowRerunAnswer::AlreadyApplied { workflow_run_id } => "already_applied" {

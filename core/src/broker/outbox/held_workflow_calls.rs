@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 use super::{app_outbox_insert_statement, held_caller_command_statement};
 use super::{
-    format_range_ids_csv, read_opt_i16_detail, read_opt_timestamp_detail, read_u32_detail,
+    format_range_ids_csv, read_opt_timestamp_detail, read_replayed_end_detail, read_u32_detail,
     read_u8_detail, read_uuid_detail, write_opt_i16, write_opt_timestamp, AppOutbox,
     AppliedCommandOutcome, CallAnswerOutcome, CallerCommandAnswerCode, CallerCommandKind,
     DeferredCallRecord, DeferredCallStorage, DeferredRunEntry, OutboxError,
@@ -301,7 +301,7 @@ pub(crate) fn encode_workflow_applied_answer(
             }) => {
                 buf.push(ANSWER_TAG_WORKFLOW_KEY_REPLAYED);
                 buf.extend_from_slice(workflow_run_id.as_bytes());
-                write_opt_i16(&mut buf, *end_kind);
+                write_opt_i16(&mut buf, end_kind.stored_code());
                 write_opt_timestamp(&mut buf, *kept_until);
                 CallerCommandAnswerCode::KeyReplayed
             }
@@ -380,7 +380,7 @@ pub(super) fn read_workflow_key_replayed(
     Ok(CallAnswerOutcome::Applied(
         AppliedCommandOutcome::WorkflowKeyReplayed {
             workflow_run_id: read_uuid_detail(reader)?,
-            end_kind: read_opt_i16_detail(reader)?,
+            end_kind: read_replayed_end_detail(reader)?,
             kept_until: read_opt_timestamp_detail(reader)?,
         },
     ))

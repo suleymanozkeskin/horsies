@@ -35,7 +35,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_in, query_on, roll_back, RowDecodeError, StatementLog,
 };
-use crate::broker::enqueue_task::{NoticeDrain, ScheduleFireLineage};
+use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd, ScheduleFireLineage};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
@@ -391,7 +391,7 @@ pub enum StartWorkflowItemOutcome {
     /// same `request_digest`.
     Replayed {
         workflow_run_id: Uuid,
-        end_kind: Option<i16>,
+        end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
 }

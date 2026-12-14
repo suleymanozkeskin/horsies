@@ -28,7 +28,7 @@ use crate::core::config::app_databases::APP_DATABASE_NAME_MAX_BYTES;
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, TEXT_FORM_MAX_DEFERRED_CALL};
 use crate::operations::sends::keyed::CallAnswerState;
 use crate::operations::wire::families::sends::answers::{
-    raise_unwritable, stored_end, unit_union, BatchCount, ClassId, Int8, U32_HIGHEST,
+    raise_unwritable, unit_union, wire_end_of, BatchCount, ClassId, Int8, U32_HIGHEST,
 };
 use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
 use crate::refusal::{TaskRunId, WorkflowRunId};
@@ -130,7 +130,7 @@ wire_union!(AppliedCommandOutcome, "kind", {
     AppliedCommandOutcome::TaskKeyReplayed { task_run_id, end_kind, kept_until } =>
         "task_key_replayed" {
         run: TaskRunId = TaskRunId::new(*task_run_id),
-        end: Option<RunEndKind> = stored_end(*end_kind),
+        end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
     },
     AppliedCommandOutcome::TaskBatchApplied { item_count, sent_count, replayed_count, items } =>
@@ -146,7 +146,7 @@ wire_union!(AppliedCommandOutcome, "kind", {
     AppliedCommandOutcome::WorkflowKeyReplayed { workflow_run_id, end_kind, kept_until } =>
         "workflow_key_replayed" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
-        end: Option<RunEndKind> = stored_end(*end_kind),
+        end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
     },
     AppliedCommandOutcome::WorkflowRerunApplied {

@@ -36,8 +36,8 @@ use super::{
 };
 use crate::broker::core_rows::checkout_batch;
 use crate::broker::enqueue_task::{
-    apply_send_items_with_lineage_on_tx, DurableSendLineage, SendItemOutcome, SendLimitDisposition,
-    SendMode, SendTaskError, SendTaskLineage,
+    apply_send_items_with_lineage_on_tx, DurableSendLineage, ReplayedRunEnd, SendItemOutcome,
+    SendLimitDisposition, SendMode, SendTaskError, SendTaskLineage, UnknownRunEndCode,
 };
 use crate::broker::error::BrokerError;
 use crate::catalog::{DeployCode, RunEndKind};
@@ -166,26 +166,32 @@ pub enum ReplayedRunState {
 }
 
 impl ReplayedRunState {
-    /// From the key row's end kind and keep time; an open run has neither.
+    /// From the stored end kind code and keep time of a key row; a code that
+    /// is not a run end kind is refused.
     fn of_key_row(
         end_kind: Option<i16>,
         kept_until: Option<DateTime<Utc>>,
     ) -> Result<Self, BrokerError> {
+        let end =
+            ReplayedRunEnd::from_stored_code(end_kind).map_err(|UnknownRunEndCode(code)| {
+                BrokerError::HistoryReadContract(format!(
+                    "idempotency key end kind {code} is not a run end kind"
+                ))
+            })?;
+        Ok(Self::of_replayed(end, kept_until))
+    }
+
+    /// From the end and keep time of a replayed item; an open run has neither.
+    fn of_replayed(end: ReplayedRunEnd, kept_until: Option<DateTime<Utc>>) -> Self {
         let kept = match kept_until {
             Some(at) => KeptUntil::Until {
                 at_micros: at.timestamp_micros(),
             },
             None => KeptUntil::Forever,
         };
-        match end_kind {
-            None => Ok(Self::Open),
-            Some(code) => RunEndKind::from_db_code(code)
-                .map(|end_kind| Self::Ended { end_kind, kept })
-                .ok_or_else(|| {
-                    BrokerError::HistoryReadContract(format!(
-                        "idempotency key end kind {code} is not a run end kind"
-                    ))
-                }),
+        match end {
+            ReplayedRunEnd::NotEnded => Self::Open,
+            ReplayedRunEnd::Ended(end_kind) => Self::Ended { end_kind, kept },
         }
     }
 }
@@ -694,7 +700,7 @@ fn send_answer(item: Option<&SendItemOutcome>) -> Result<RecordedSend, DurableBo
             kept_until,
         }) => Ok(RecordedSend::KeyReplayed {
             task_run_id: *task_run_id,
-            run: ReplayedRunState::of_key_row(*end_kind, *kept_until)?,
+            run: ReplayedRunState::of_replayed(*end_kind, *kept_until),
         }),
         None => Err(BrokerError::HistoryReadContract(
             "a recorded send produced no item outcome".to_owned(),
@@ -721,7 +727,7 @@ fn start_answer(
             kept_until,
         }) => Ok(RecordedStart::KeyReplayed {
             workflow_run_id: *workflow_run_id,
-            run: ReplayedRunState::of_key_row(*end_kind, *kept_until)?,
+            run: ReplayedRunState::of_replayed(*end_kind, *kept_until),
         }),
         None => Err(BrokerError::HistoryReadContract(
             "a recorded start produced no item outcome".to_owned(),

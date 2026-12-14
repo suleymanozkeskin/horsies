@@ -15,7 +15,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd};
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
@@ -27,6 +27,7 @@ use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowError, StartWorkflowItemOutcome, WorkflowStartItem, WorkflowStartValidationError,
 };
+use crate::catalog::RunEndKind;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::identity::uuid7::MonotonicUuid7Generator;
 use crate::core::history::periods::aligned_range_for_date;
@@ -173,7 +174,11 @@ async fn a_keyed_start_after_its_run_leaf_is_dropped_replays_the_ended_run() {
             kept_until,
         } => {
             assert_eq!(workflow_run_id, first_id, "the key answers the ended run");
-            assert!(end_kind.is_some(), "the end kind is read from the key row");
+            assert_eq!(
+                end_kind,
+                ReplayedRunEnd::Ended(RunEndKind::Completed),
+                "the end kind is read from the key row"
+            );
             assert_eq!(kept_until, None, "a forever key has no end of keeping");
         }
         other @ StartWorkflowItemOutcome::Started { .. } => {
