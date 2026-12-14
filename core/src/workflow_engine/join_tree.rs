@@ -485,3 +485,7 @@ pub(crate) fn collect_unsatisfied_leaf_steps<F>(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "join_tree_tests.rs"]
+mod tests;

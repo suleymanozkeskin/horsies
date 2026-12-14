@@ -234,22 +234,15 @@ fn every_node_kind_parses_to_its_blueprint() {
             },
         ]
     );
-    assert_eq!(
-        blueprint.nodes[3].waits_for.as_ref().map(|t| t.rule),
-        Some(GraphJoinRule::AllOf)
-    );
-    assert_eq!(
-        blueprint.nodes[4].waits_for.as_ref().map(|t| t.rule),
-        Some(GraphJoinRule::QuorumOf { min_met: 1 })
-    );
+    let rule_of = |i: usize| blueprint.nodes[i].waits_for.as_ref().map(|t| t.rule);
+    assert_eq!(rule_of(3), Some(GraphJoinRule::AllOf));
+    assert_eq!(rule_of(4), Some(GraphJoinRule::QuorumOf { min_met: 1 }));
     assert_eq!(blueprint.nodes[4].kind, GraphNodeKind::Join);
-    assert_eq!(
-        blueprint.end,
-        GraphEndRule::all_of(
-            Some(4),
-            vec![GraphEdge::succeeded(4), GraphEdge::succeeded(5)]
-        )
+    let expected_end = GraphEndRule::all_of(
+        Some(4),
+        vec![GraphEdge::succeeded(4), GraphEdge::succeeded(5)],
     );
+    assert_eq!(blueprint.end, expected_end);
     assert_eq!(validate_graph_blueprint(&blueprint), Ok(()));
 }
 

@@ -73,9 +73,6 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookOwnerRun};
-use crate::workflow_engine::join_tree::{
-    collect_unsatisfied_leaf_steps, evaluate_join_tree, JoinEval,
-};
 use crate::workflow_engine::hooks::read::shape_node_hooks;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::hooks::run_end::{
@@ -84,6 +81,9 @@ use crate::workflow_engine::hooks::run_end::{
 use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::hooks::target_ids::{
     resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
+};
+use crate::workflow_engine::join_tree::{
+    collect_unsatisfied_leaf_steps, evaluate_join_tree, JoinEval,
 };
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
@@ -4472,23 +4472,23 @@ fn initial_steps(
                 | GraphNodeKind::Sleep(_)
                 | GraphNodeKind::Join => None,
             };
-                let dep_count = node
-                    .waits_for
-                    .as_ref()
-                    .map_or(0, |tree| tree.distinct_edges().len());
-                let step = StepRow {
-                    step_seq: node.step_seq,
-                    kind: node.kind.step_kind_code(),
-                    state: WorkflowStepState::Pending as i16,
-                    state_in_leaf: WorkflowStepState::Pending as i16,
-                    task_run_id: None,
-                    child_workflow_run_id: None,
-                    due_at: None,
-                    started_at: None,
-                    ended_at: None,
-                    ended_rank: None,
-                    input_rank_bound: None,
-                    remaining_dependencies: i16::try_from(dep_count).unwrap_or(i16::MAX),
+            let dep_count = node
+                .waits_for
+                .as_ref()
+                .map_or(0, |tree| tree.distinct_edges().len());
+            let step = StepRow {
+                step_seq: node.step_seq,
+                kind: node.kind.step_kind_code(),
+                state: WorkflowStepState::Pending as i16,
+                state_in_leaf: WorkflowStepState::Pending as i16,
+                task_run_id: None,
+                child_workflow_run_id: None,
+                due_at: None,
+                started_at: None,
+                ended_at: None,
+                ended_rank: None,
+                input_rank_bound: None,
+                remaining_dependencies: i16::try_from(dep_count).unwrap_or(i16::MAX),
                 succeeded_dependencies: 0,
                 failed_dependencies: 0,
                 static_input: static_inputs_by_seq.get(&node.step_seq).cloned(),

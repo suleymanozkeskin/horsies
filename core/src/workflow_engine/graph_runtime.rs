@@ -588,11 +588,7 @@ impl GraphNodeSpec {
     }
 
     /// Creates a task-free join node (`step.kind = 17`) from a nested [`GraphJoinTree`].
-    pub fn join_tree(
-        step_seq: i32,
-        node_id: impl Into<String>,
-        waits_for: GraphJoinTree,
-    ) -> Self {
+    pub fn join_tree(step_seq: i32, node_id: impl Into<String>, waits_for: GraphJoinTree) -> Self {
         Self {
             step_seq,
             node_id: node_id.into(),
@@ -1303,7 +1299,8 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
 
     // Validate `g.end(output, completes_when)`.
     let end_problems_before = problems.len();
-    let seen_end_members = validate_end_join_tree(&bp.end.completes_when, &node_by_seq, &mut problems);
+    let seen_end_members =
+        validate_end_join_tree(&bp.end.completes_when, &node_by_seq, &mut problems);
     let end_tree_bounded = !problems[end_problems_before..].iter().any(|p| {
         matches!(
             p,
