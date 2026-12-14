@@ -40,7 +40,7 @@ use crate::broker::workflow_reads::{
     WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
     WorkflowStepKind,
 };
-use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowEventKind};
+use crate::catalog::{ChildProcessExitKind, WakeUpEndCode, WorkflowEventKind};
 use crate::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement, WorkDeadline};
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
 
@@ -142,7 +142,7 @@ pub struct WakeUpRow {
     pub ended_at: DateTime<Utc>,
     pub worker_id: i32,
     pub steps_recorded: i32,
-    pub ended_how: SeatEndCode,
+    pub ended_how: WakeUpEndCode,
     pub exit_kind: Option<ChildProcessExitKind>,
     pub exit_value: Option<i32>,
 }
@@ -442,7 +442,7 @@ async fn read_wake_ups(
     rows.iter()
         .map(|row| {
             let how_raw: i16 = col(row, STMT, "ended_how")?;
-            let ended_how = SeatEndCode::from_db_code(how_raw)
+            let ended_how = WakeUpEndCode::from_db_code(how_raw)
                 .ok_or_else(|| shape(STMT, format!("unknown ended_how {how_raw}")))?;
             let kind_raw: Option<i16> = col(row, STMT, "exit_kind")?;
             let exit_kind = kind_raw

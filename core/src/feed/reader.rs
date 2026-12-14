@@ -53,8 +53,11 @@ use crate::feed::position::{FeedPosition, NegativePosition};
 pub(crate) const READER_NAME_MAX_BYTES: usize = 255;
 
 /// The longest `max_lag`, in seconds. A real constraint of the storage: the
-/// `interval` that the registration builds holds microseconds in 64 bits.
-pub(crate) const MAX_LAG_STORAGE_LIMIT_SECS: u64 = 9_000_000_000_000;
+/// registration builds the `interval` from whole hours (`make_interval`
+/// takes them as a 32-bit integer), whole minutes and the seconds with
+/// their microseconds, so every whole microsecond below this limit is
+/// stored exactly.
+pub(crate) const MAX_LAG_STORAGE_LIMIT_SECS: u64 = 2_147_483_647 * 3_600;
 
 /// The name of a feed reader: 1 to [`READER_NAME_MAX_BYTES`] UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -97,6 +100,8 @@ pub enum FeedMaxLagError {
     BelowMinimum { given: Duration },
     #[error("a feed reader maximum lag is at most {MAX_LAG_STORAGE_LIMIT_SECS} seconds (the interval storage), not {given:?}")]
     OverStorageLimit { given: Duration },
+    #[error("a feed reader maximum lag is a whole number of microseconds, not {given:?}")]
+    NotWholeMicroseconds { given: Duration },
 }
 
 impl FeedMaxLag {
@@ -108,6 +113,9 @@ impl FeedMaxLag {
         if given > Duration::from_secs(MAX_LAG_STORAGE_LIMIT_SECS) {
             return Err(FeedMaxLagError::OverStorageLimit { given });
         }
+        if !given.subsec_nanos().is_multiple_of(1_000) {
+            return Err(FeedMaxLagError::NotWholeMicroseconds { given });
+        }
         Ok(FeedMaxLag(given))
     }
 
@@ -116,8 +124,10 @@ impl FeedMaxLag {
         self.0
     }
 
-    fn seconds(self) -> f64 {
-        self.0.as_secs_f64()
+    /// The lag in whole microseconds. The limit of [`FeedMaxLag::new`]
+    /// keeps it inside 63 bits. Pure.
+    fn micros(self) -> i64 {
+        i64::try_from(self.0.as_micros()).unwrap_or(i64::MAX)
     }
 }
 
@@ -191,11 +201,13 @@ static READ_COUNTER_FOR_REGISTRATION: TypedStatement = TypedStatement::new(
 static INSERT_READER: TypedStatement = TypedStatement::new(
     "feed_register_insert_reader",
     "INSERT INTO horsies.horsies_feed_readers (reader_id, position, moved_at, max_lag, name) \
-     SELECT coalesce(max(reader_id), 0) + 1, $2, horsies.horsies_now(), make_interval(secs => $3), $1 \
+     SELECT coalesce(max(reader_id), 0) + 1, $2, horsies.horsies_now(), make_interval(hours => ($3 / 3600000000)::int4, \
+     mins => (($3 % 3600000000) / 60000000)::int4, \
+     secs => ($3 % 60000000)::float8 / 1000000.0), $1 \
      FROM horsies.horsies_feed_readers \
      ON CONFLICT (name) DO NOTHING \
      RETURNING position",
-    &[ParameterType::Text, ParameterType::Int8, ParameterType::Float8],
+    &[ParameterType::Text, ParameterType::Int8, ParameterType::Int8],
 );
 
 static READ_STORED_POSITION: TypedStatement = TypedStatement::new(
@@ -381,12 +393,12 @@ pub(crate) async fn register_reader(
     let position = checked_start_position(&mut tx, log, start, counter, deadline).await?;
     let next = position.first_group_still_needed();
     let name_text = name.as_str();
-    let lag_seconds = max_lag.seconds();
+    let lag_micros = max_lag.micros();
     let insert = INSERT_READER
         .bind()
         .value(&name_text)
         .value(&next)
-        .value(&lag_seconds)
+        .value(&lag_micros)
         .finish();
     let inserted = query_in(&mut tx, log, &insert, deadline)
         .await

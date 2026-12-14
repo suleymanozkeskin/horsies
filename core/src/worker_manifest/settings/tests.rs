@@ -81,6 +81,14 @@ fn cluster() -> ClusterSettingsDeclaration {
 /// The manifest of `worker` with the default database settings, the
 /// metrics port 9100 and a trace endpoint.
 fn built(worker: &WorkerSettings) -> Result<WorkerManifest, WorkerSettingRefused> {
+    built_with_scheduler(worker, &SchedulerSettings::NoScheduler)
+}
+
+/// [`built`] with `scheduler`.
+fn built_with_scheduler(
+    worker: &WorkerSettings,
+    scheduler: &SchedulerSettings,
+) -> Result<WorkerManifest, WorkerSettingRefused> {
     let database = DatabaseSettings::with_defaults(core_database_url("postgresql://u@h/d"));
     let connect =
         ConnectInputs::parse(&database, PoolProfile::Producer).expect("the settings parse");
@@ -96,7 +104,7 @@ fn built(worker: &WorkerSettings) -> Result<WorkerManifest, WorkerSettingRefused
         database: &database,
         connect: connect.config(),
         app_databases: &AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler,
         telemetry: &telemetry,
         cluster: &cluster(),
     })
@@ -271,4 +279,66 @@ fn a_child_command_that_is_not_utf8_is_refused() {
             cause: WorkerSettingCause::NotUtf8,
         }
     );
+}
+
+#[test]
+fn the_parent_cpu_setting_goes_to_the_profile() {
+    let own_core = WorkerSettings {
+        parent_cpu: ParentCpu::OwnCore,
+        ..settings()
+    };
+    let manifest = built(&own_core).expect("the settings have a manifest");
+    assert_eq!(manifest.profiles["batch"].parent_cpu, ParentCpu::OwnCore);
+    let shared = built(&settings()).expect("the settings have a manifest");
+    assert_eq!(shared.profiles["batch"].parent_cpu, ParentCpu::Shared);
+}
+
+#[test]
+fn the_scheduler_check_interval_is_whole_seconds_from_one_to_sixty() {
+    let at = |length: Duration| {
+        built_with_scheduler(
+            &settings(),
+            &SchedulerSettings::RunScheduler {
+                check_interval: length,
+            },
+        )
+    };
+    for seconds in [1, 60] {
+        let manifest = at(Duration::from_secs(seconds)).expect("a check interval in range");
+        let SchedulerChoice::RunScheduler {
+            check_interval_seconds,
+        } = manifest.scheduler
+        else {
+            panic!("the settings run the scheduler");
+        };
+        assert_eq!(u64::from(check_interval_seconds.0.get()), seconds);
+    }
+    let field = WorkerSettingField::SchedulerCheckInterval;
+    for outside in [Duration::ZERO, Duration::from_secs(61)] {
+        let refused = at(outside).expect_err("outside 1 to 60 seconds");
+        assert_eq!(refused.field, field);
+        assert_eq!(
+            refused.cause,
+            WorkerSettingCause::OutsideBound {
+                minimum: 1,
+                maximum: 60
+            }
+        );
+    }
+    let refused = at(Duration::from_millis(1_500)).expect_err("a part below a second");
+    assert_eq!(refused.field, field);
+    assert_eq!(refused.cause, WorkerSettingCause::NotWholeSeconds);
+    let none = built(&settings()).expect("no scheduler");
+    assert_eq!(none.scheduler, SchedulerChoice::NoScheduler);
+}
+
+#[test]
+fn the_shutdown_wait_limit_is_the_drain_time_that_a_stop_waits() {
+    let worker = WorkerSettings {
+        shutdown_wait_limit: Duration::from_secs(45),
+        ..settings()
+    };
+    let manifest = built(&worker).expect("the settings have a manifest");
+    assert_eq!(manifest.profiles["batch"].drain_timeout_ms.get(), 45_000);
+    assert_eq!(manifest.recovery.shutdown_wait_limit_ms.0.get(), 45_000);
 }

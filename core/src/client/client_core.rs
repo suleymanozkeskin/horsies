@@ -40,6 +40,7 @@ use crate::refusal::{
     RefusalDetail, RefusalKind, RefusalSubject,
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
+use crate::worker::executor::protocol::MAX_EVENT_HANDLERS;
 
 /// The subject of the call, after the guards and the check of turned-off sends
 /// and starts of the client of `shared`.
@@ -287,7 +288,10 @@ impl ClientCore {
     ///
     /// A client with no worker, or a client whose `serve` took the handlers,
     /// is a defect ([`DefectCause::NoticeHandlerWithoutWorker`],
-    /// [`DefectCause::NoticeHandlerAfterServeStarted`]).
+    /// [`DefectCause::NoticeHandlerAfterServeStarted`]). A client that holds
+    /// [`MAX_EVENT_HANDLERS`] handlers already is a defect too
+    /// ([`DefectCause::NoticeHandlerLimitReached`]): the most that an app
+    /// takes is a setup bound, not a refusal of a call.
     pub fn register_notice_handler(
         &self,
         register: impl FnOnce(&mut EventHandlerSet) -> Result<(), EventHandlerRefused>,
@@ -300,6 +304,11 @@ impl ClientCore {
             }
             (NoticeRegistration::Taken, CheckedWorker::Worker(_)) => {
                 raise_defect(subject, DefectCause::NoticeHandlerAfterServeStarted)
+            }
+            (NoticeRegistration::Open(set), CheckedWorker::Worker(_))
+                if set.len() >= MAX_EVENT_HANDLERS =>
+            {
+                raise_defect(subject, DefectCause::NoticeHandlerLimitReached)
             }
             (NoticeRegistration::Open(set), CheckedWorker::Worker(_)) => register(set),
         }

@@ -1380,6 +1380,7 @@ async fn fire_hourly_durable_schedule(
             timezone: "UTC".to_owned(),
             target: ScheduleTarget::Workflow {
                 workflow_name: "dur.sched".to_owned(),
+                version: 1,
             },
             plain_input: b"{}".to_vec(),
             retention_class_id: h.workflow_class_id,

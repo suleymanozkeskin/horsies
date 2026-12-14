@@ -111,7 +111,7 @@ pub(crate) fn task_facts_with_every_fact() -> PublicTaskRunFacts {
         skipped_before: Some(2),
         rerun_of_task_run_id: Some(id(5)),
         rerun_root_task_run_id: Some(id(9)),
-        trace_id: Some(id(6)),
+        trace_id: Some(trace_id(6)),
         sent_at: at(0),
         due_at: at(1),
         deadline: Some(at(100)),
@@ -155,7 +155,6 @@ fn live_attempt(populated: bool) -> PublicLiveAttempt {
     PublicLiveAttempt {
         state: any(2),
         state_code: any(3),
-        limit_place: any(1),
         attempt: 2,
         claims: 1,
         suspect_count: 0,
@@ -197,7 +196,11 @@ pub(super) fn task_end(populated: bool, cause: TaskRunEndCause) -> PublicTaskRun
 }
 
 fn task_state(facts: PublicTaskRunFacts, state: PublicTaskRunLifecycle) -> PublicTaskRunState {
-    PublicTaskRunState { run: facts, state }
+    PublicTaskRunState {
+        run: facts,
+        state,
+        limit_place: any(1),
+    }
 }
 
 /// The state of a live task run with every fact.
@@ -269,6 +272,10 @@ pub(super) fn quarantine() -> PublicQuarantine {
     }
 }
 
+fn trace_id(number: u128) -> crate::telemetry::trace_carrier::TraceIdHex {
+    crate::telemetry::trace_carrier::TraceIdHex::of_uuid(id(number))
+}
+
 fn workflow_facts(populated: bool) -> PublicWorkflowRunFacts {
     let some = |seconds: i64| populated.then(|| at(seconds));
     let uuid = |number: u128| populated.then(|| id(number));
@@ -309,7 +316,7 @@ fn workflow_facts(populated: bool) -> PublicWorkflowRunFacts {
         end_requested_at: some(20),
         intended_end: populated.then(|| any(1)),
         ending_task_policy: populated.then(|| any(1)),
-        trace_id: uuid(10),
+        trace_id: populated.then(|| trace_id(10)),
         started_at: at(0),
         due_at: at(1),
         ended_at: some(40),
@@ -450,4 +457,12 @@ fn a_member_that_the_state_does_not_have_is_a_shape_failure() {
     document["run"]["xact_id"] = json!("12");
     let cause = shape_cause_of(read_failure_of::<PublicTaskRunState>(&document));
     assert_eq!(cause, ShapeCause::MemberUnknown);
+}
+
+#[test]
+fn an_ended_run_that_was_sent_with_a_run_limit_has_released_its_place() {
+    use super::task::ended_limit_place;
+    use crate::catalog::LimitPlace;
+    assert_eq!(ended_limit_place(Some(3)), LimitPlace::PlaceReleased);
+    assert_eq!(ended_limit_place(None), LimitPlace::NoRunLimit);
 }

@@ -228,7 +228,7 @@ pub(super) async fn child_exit_findings(
 ) -> Result<Vec<LiveFinding>, CheckLiveError> {
     let facts = read_worker_facts(pool, log).await?;
     let mut findings = Vec::new();
-    for worker in &facts.reported {
+    for worker in facts.reported() {
         let serving = match worker.state {
             WorkerStateOfRow::Live | WorkerStateOfRow::DrainRequested { .. } => true,
             WorkerStateOfRow::DeclaredDead { .. } => false,

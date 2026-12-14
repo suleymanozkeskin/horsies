@@ -141,7 +141,7 @@ async fn the_state_of_a_schedule_follows_its_pause_and_its_resume() {
     assert_eq!(state.target, "plain_task");
     assert_eq!(state.next_fire_at, Some(first.first_fire_at));
     let paused = run_first(&on, pause("data.state")).await.expect("paused");
-    assert_eq!(paused.effect, CommandEffect::Applied);
+    assert_eq!(paused.effect(), CommandEffect::Applied);
     let state = run_first(
         &on,
         ReadScheduleState {
@@ -157,13 +157,13 @@ async fn the_state_of_a_schedule_follows_its_pause_and_its_resume() {
     let again = run_first(&on, pause("data.state"))
         .await
         .expect("paused already");
-    assert_eq!(again.effect, CommandEffect::AlreadyInTargetState);
+    assert_eq!(again.effect(), CommandEffect::AlreadyInTargetState);
     let resumed = run_first(&on, resume("data.state")).await.expect("resumed");
-    assert_eq!(resumed.effect, CommandEffect::Applied);
+    assert_eq!(resumed.effect(), CommandEffect::Applied);
     let idle = run_first(&on, resume("data.state"))
         .await
         .expect("firing already");
-    assert_eq!(idle.effect, CommandEffect::AlreadyInTargetState);
+    assert_eq!(idle.effect(), CommandEffect::AlreadyInTargetState);
 }
 
 #[tokio::test]
@@ -177,10 +177,10 @@ async fn a_change_applies_and_a_repeat_of_it_answers_the_stored_time() {
     let first = run_first(&on, op.clone())
         .await
         .expect("the change applies");
-    assert_eq!(first.effect, CommandEffect::Applied);
+    assert_eq!(first.effect(), CommandEffect::Applied);
     let repeated = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
-    assert_eq!(repeated.applied_at, first.applied_at);
+    assert_eq!(repeated.effect(), CommandEffect::AlreadyApplied);
+    assert_eq!(repeated.applied_at(), first.applied_at());
 }
 
 #[tokio::test]
@@ -191,7 +191,7 @@ async fn a_removed_schedule_refuses_every_later_command_and_read_with_schedule_w
         .await
         .expect("created");
     let removed = run_first(&on, remove("data.gone")).await.expect("removed");
-    assert_eq!(removed.effect, CommandEffect::Applied);
+    assert_eq!(removed.effect(), CommandEffect::Applied);
     let gone = RefusalKind::ScheduleWasRemoved;
     assert_eq!(
         refusal_of(run_first(&on, pause("data.gone")).await).kind,
@@ -279,7 +279,7 @@ async fn a_schedule_of_the_code_refuses_a_change_and_a_remove_but_takes_a_pause(
     let paused = run_first(&on, pause("code.owned"))
         .await
         .expect("a pause applies");
-    assert_eq!(paused.effect, CommandEffect::Applied);
+    assert_eq!(paused.effect(), CommandEffect::Applied);
 }
 
 #[tokio::test]

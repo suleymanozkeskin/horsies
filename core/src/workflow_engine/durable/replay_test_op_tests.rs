@@ -30,7 +30,7 @@ use crate::host::{
     WorkflowCode, WorkflowCodeKey,
 };
 use crate::operations::ops::replay_test::{
-    ReplayCouldNotTestReason, ReplayReport, ReplayTest, REPLAY_RUNS_MAXIMUM,
+    ReplayCouldNotTestReason, ReplayReachedStep, ReplayReport, ReplayTest, REPLAY_RUNS_MAXIMUM,
 };
 use crate::operations::{dispatch, CallMode};
 use crate::refusal::{RefusalKind, RegisteredName};
@@ -195,7 +195,7 @@ async fn a_version_with_no_body_could_not_be_tested() {
     assert_eq!(group.reason, ReplayCouldNotTestReason::NoBodyInThisBuild);
     assert_eq!(
         (group.step, group.total, group.runs.as_slice()),
-        (1, 1, [run].as_slice())
+        (ReplayReachedStep::NoStepReached, 1, [run].as_slice())
     );
     assert!(!report.clean());
 }

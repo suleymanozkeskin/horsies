@@ -25,6 +25,7 @@ use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 use crate::core::task::send_types::DeadlineScope;
 use crate::feed::event::TaskRunEndCause;
+use crate::telemetry::trace_carrier::TraceIdHex;
 
 /// The operation key of a task run: the id of the first task run of its
 /// operation chain. It is equal across the retries of the run and across the
@@ -75,7 +76,8 @@ pub struct PublicTaskRunFacts {
     pub skipped_before: Option<i32>,
     pub rerun_of_task_run_id: Option<Uuid>,
     pub rerun_root_task_run_id: Option<Uuid>,
-    pub trace_id: Option<Uuid>,
+    /// The trace id as the log records write it: 32 lowercase hex digits.
+    pub trace_id: Option<TraceIdHex>,
     pub sent_at: DateTime<Utc>,
     pub due_at: DateTime<Utc>,
     pub deadline: Option<DateTime<Utc>>,
@@ -87,7 +89,6 @@ pub struct PublicTaskRunFacts {
 pub struct PublicLiveAttempt {
     pub state: AttemptQueueState,
     pub state_code: TaskRunStateCode,
-    pub limit_place: LimitPlace,
     pub attempt: i16,
     pub claims: i16,
     pub suspect_count: i16,
@@ -141,6 +142,28 @@ pub enum PublicTaskRunLifecycle {
 pub struct PublicTaskRunState {
     pub run: PublicTaskRunFacts,
     pub state: PublicTaskRunLifecycle,
+    /// Where the run stands with its run limit: a live run holds a place,
+    /// waits for one or arrives later; an ended run that had a run limit has
+    /// released its place; a run with no run limit has none.
+    pub limit_place: LimitPlace,
+}
+
+/// Where a run stands with its run limit. `run_limit_id` is the limit that
+/// the run was sent with, `live` its live attempt. Pure.
+fn limit_place_of(run: &TaskRunRecord, state: &TaskRunLifecycleState) -> LimitPlace {
+    match state {
+        TaskRunLifecycleState::Live(live) => live.limit_place,
+        TaskRunLifecycleState::Ended(_) => ended_limit_place(run.run_limit_id),
+    }
+}
+
+/// The place of an ended run that was sent with the run limit `run_limit_id`
+/// (none: no run limit). Pure.
+pub(crate) const fn ended_limit_place(run_limit_id: Option<i32>) -> LimitPlace {
+    match run_limit_id {
+        Some(_) => LimitPlace::PlaceReleased,
+        None => LimitPlace::NoRunLimit,
+    }
 }
 
 impl PublicTaskRunLifecycle {
@@ -177,7 +200,7 @@ impl From<&TaskRunRecord> for PublicTaskRunFacts {
             skipped_before: run.skipped_before,
             rerun_of_task_run_id: run.rerun_of_task_run_id,
             rerun_root_task_run_id: run.rerun_root_task_run_id,
-            trace_id: run.trace_id,
+            trace_id: run.trace_id.map(TraceIdHex::of_uuid),
             sent_at: run.sent_at,
             due_at: run.due_at,
             deadline: run.deadline,
@@ -191,7 +214,6 @@ impl From<&LiveAttemptFacts> for PublicLiveAttempt {
         Self {
             state: live.state,
             state_code: live.state_code,
-            limit_place: live.limit_place,
             attempt: live.attempt,
             claims: live.claims,
             suspect_count: live.suspect_count,
@@ -252,6 +274,7 @@ impl From<&TaskRunDetail> for PublicTaskRunState {
         Self {
             run: PublicTaskRunFacts::from(&detail.run),
             state: PublicTaskRunLifecycle::from(&detail.state),
+            limit_place: limit_place_of(&detail.run, &detail.state),
         }
     }
 }

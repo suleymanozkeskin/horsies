@@ -37,7 +37,7 @@ async fn a_task_state_crosses_as_the_run_record_and_its_live_attempt() {
     assert!(answer["run"]["sent_at"].is_i64(), "{answer}");
     assert_eq!(answer["state"]["kind"], "live");
     assert_eq!(answer["state"]["facts"]["state_code"], "WAITING");
-    assert_eq!(answer["state"]["facts"]["limit_place"], "NO_RUN_LIMIT");
+    assert_eq!(answer["limit_place"], "NO_RUN_LIMIT");
 }
 
 #[tokio::test]
@@ -70,9 +70,10 @@ async fn the_attempts_of_a_task_run_cross_in_order_with_the_status_of_each() {
     let (answer, _values) = answered(reply);
     assert_eq!(answer["task_run_id"], id_text(run.uuid()));
     let attempts = answer["attempts"].as_array().expect("a list");
-    assert_eq!(attempts.len(), 1, "{answer}");
-    assert_eq!(attempts[0]["status"]["kind"], "live");
-    assert_eq!(attempts[0]["status"]["state"], "WAITING");
+    assert!(
+        attempts.is_empty(),
+        "a waiting attempt that no worker claimed is no entry: {answer}"
+    );
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, QUARANTINE_DETAIL_MAXIMUM, TEXT_FORM_MAX_FEED_POSITION,
     TEXT_FORM_MAX_PAGE_CURSOR,
 };
-use crate::operations::commands::types::{CommandApplied, CommandEffect};
+use crate::operations::commands::types::{AppliedByRepeat, CommandApplied, CommandEffect};
 use crate::operations::ops::public_runs::PublicRunSummary;
 use crate::operations::reads::public_state::PublicQuarantine;
 use crate::operations::wire::families::sends::answers::int2_of;
@@ -101,15 +101,24 @@ wire_choice!(CommandEffect {
     CommandEffect::AlreadyInTargetState => "ALREADY_IN_TARGET_STATE",
 });
 
-wire_answer_rw!(CommandApplied {
-    applied_at: DateTime<Utc> = |answer| answer.applied_at,
-    effect: CommandEffect = |answer| answer.effect,
-} reads CommandApplied { applied_at, effect });
+wire_choice!(AppliedByRepeat {
+    AppliedByRepeat::ThisCall => "APPLIED",
+    AppliedByRepeat::FirstCopyFound => "ALREADY_APPLIED",
+});
+
+wire_union_rw!(CommandApplied, "kind", {
+    CommandApplied::Applied { applied_at, repeat } => "applied" {
+        applied_at: DateTime<Utc> = *applied_at,
+        effect: AppliedByRepeat = *repeat,
+    } => CommandApplied::Applied { applied_at, repeat: effect },
+    CommandApplied::AlreadyInTargetState => "already_in_target_state" {}
+        => CommandApplied::AlreadyInTargetState,
+});
 
 /// Raises the defect of an answer whose text form cannot be written: every
 /// text form that the core reads back from its own rows fits its bound.
 pub fn unwritable_text(error: &TextFormError) -> ! {
-    tracing::error!(%error, "an answer holds a text form that cannot be written");
+    tracing::error!(%error, "an answer holds a text form that cannot be written: {error}");
     HorsiesDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {

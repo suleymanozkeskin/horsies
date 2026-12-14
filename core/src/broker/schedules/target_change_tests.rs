@@ -58,6 +58,7 @@ impl Target {
             },
             Self::Workflow => ScheduleTarget::Workflow {
                 workflow_name: WORKFLOW.to_owned(),
+                version: 1,
             },
         }
     }

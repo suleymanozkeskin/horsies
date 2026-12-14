@@ -8,6 +8,7 @@ use CronNumericTerm
 use CronSchedule
 use DailySchedule
 use DaySelector
+use DeclaredDatabaseStepOptions
 use DeclaredMaxDelay
 use DeclaredMilliseconds
 use DeclaredOptionRefusal
@@ -17,6 +18,7 @@ use EndHookDeadline
 use ErrorCodeText
 use ErrorCodeTextRefusal
 use ExecutionMode
+use FireTimesError
 use GraceUse
 use HookTargetSpec
 use HourlySchedule
@@ -51,3 +53,5 @@ use WorkflowForm
 use WorkflowRunDeadline
 use WorkflowVersionBody
 use WorkflowVersionDeclaration
+use fire_times_after_anchor
+use fire_times_between

@@ -2,8 +2,8 @@
 //! and its latest snapshot of `horsies_worker_states`, with the queue and
 //! task names resolved.
 //!
-//! A worker that never wrote a snapshot has no snapshot facts: it is listed
-//! apart ([`WorkerFactsRead::not_yet_reported`]) and never filled with
+//! A worker that never wrote a snapshot has no snapshot facts: it is its own
+//! entry of the list ([`WorkerEntry::NotYetReported`]) and never filled with
 //! invented zeros.
 //!
 //! Reads only. A worker row is kept after its death until the reaper writes
@@ -61,6 +61,15 @@ pub struct SeatFacts {
     pub down: u32,
 }
 
+impl SnapshotFacts {
+    /// The seats that hold work: each running attempt holds one seat, and each
+    /// running wake-up holds one. A claimed attempt that has not begun holds
+    /// none. Pure.
+    pub fn seats_busy(&self) -> u32 {
+        self.attempts_running.saturating_add(self.wake_ups_running)
+    }
+}
+
 impl SeatFacts {
     /// The seats of every mode together.
     pub fn total(self) -> u64 {
@@ -115,13 +124,50 @@ pub struct UnreportedWorker {
     pub last_beat_at: DateTime<Utc>,
 }
 
+/// One worker of the list: it reported a snapshot, or it has not yet.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the list holds each worker once, and a boxed snapshot would only move the bytes"
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerEntry {
+    Reported(WorkerFacts),
+    NotYetReported(UnreportedWorker),
+}
+
+impl WorkerEntry {
+    /// The id of the worker.
+    pub const fn worker_id(&self) -> i32 {
+        match self {
+            Self::Reported(worker) => worker.worker_id,
+            Self::NotYetReported(worker) => worker.worker_id,
+        }
+    }
+}
+
 /// The answer of [`read_worker_facts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerFactsRead {
-    /// Workers with a snapshot, by worker id.
-    pub reported: Vec<WorkerFacts>,
-    /// Workers with no snapshot, by worker id.
-    pub not_yet_reported: Vec<UnreportedWorker>,
+    /// Every unreaped worker, by worker id.
+    pub workers: Vec<WorkerEntry>,
+}
+
+impl WorkerFactsRead {
+    /// The workers that reported a snapshot, by worker id.
+    pub fn reported(&self) -> impl Iterator<Item = &WorkerFacts> {
+        self.workers.iter().filter_map(|entry| match entry {
+            WorkerEntry::Reported(worker) => Some(worker),
+            WorkerEntry::NotYetReported(_) => None,
+        })
+    }
+
+    /// The workers that have not reported a snapshot, by worker id.
+    pub fn not_yet_reported(&self) -> impl Iterator<Item = &UnreportedWorker> {
+        self.workers.iter().filter_map(|entry| match entry {
+            WorkerEntry::NotYetReported(worker) => Some(worker),
+            WorkerEntry::Reported(_) => None,
+        })
+    }
 }
 
 /// Why the worker facts cannot be read.
@@ -188,18 +234,15 @@ pub async fn read_worker_facts(
             limit: WORKER_FACTS_MAXIMUM,
         });
     }
-    let mut read = WorkerFactsRead {
-        reported: Vec::with_capacity(rows.len()),
-        not_yet_reported: Vec::new(),
-    };
+    let mut workers = Vec::with_capacity(rows.len());
     for row in &rows {
-        decode_worker(row, &mut read)?;
+        workers.push(decode_worker(row)?);
     }
-    Ok(read)
+    Ok(WorkerFactsRead { workers })
 }
 
-/// Decodes one row into `read`.
-fn decode_worker(row: &Row, read: &mut WorkerFactsRead) -> Result<(), WorkerFactsError> {
+/// Decodes one row into its entry.
+fn decode_worker(row: &Row) -> Result<WorkerEntry, WorkerFactsError> {
     let statement = &READ_WORKER_FACTS;
     let worker_id: i32 = column(row, statement, "worker_id").map_err(BrokerError::from)?;
     let dead_at: Option<DateTime<Utc>> =
@@ -218,24 +261,23 @@ fn decode_worker(row: &Row, read: &mut WorkerFactsRead) -> Result<(), WorkerFact
     let snapshot_at: Option<DateTime<Utc>> =
         column(row, statement, "snapshot_at").map_err(BrokerError::from)?;
     match snapshot_at {
-        None => read.not_yet_reported.push(UnreportedWorker {
+        None => Ok(WorkerEntry::NotYetReported(UnreportedWorker {
             worker_id,
             state,
             started_at,
             last_beat_at,
-        }),
+        })),
         Some(snapshot_at) => {
             let snapshot = decode_snapshot(row, worker_id, snapshot_at)?;
-            read.reported.push(WorkerFacts {
+            Ok(WorkerEntry::Reported(WorkerFacts {
                 worker_id,
                 state,
                 started_at,
                 last_beat_at,
                 snapshot,
-            });
+            }))
         }
     }
-    Ok(())
 }
 
 /// A count column as an unsigned count (the CHECK keeps it at least 0).

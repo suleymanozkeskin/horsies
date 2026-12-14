@@ -142,9 +142,9 @@ impl ReadWire for FeedMaxLag {
             .length_micros()?
             .map_err(|below| refused(format!("{below} microseconds are below zero")))?;
         FeedMaxLag::new(Duration::from_micros(micros)).map_err(|error| match error {
-            FeedMaxLagError::BelowMinimum { .. } | FeedMaxLagError::OverStorageLimit { .. } => {
-                refused(error.to_string())
-            }
+            FeedMaxLagError::BelowMinimum { .. }
+            | FeedMaxLagError::OverStorageLimit { .. }
+            | FeedMaxLagError::NotWholeMicroseconds { .. } => refused(error.to_string()),
         })
     }
 }
@@ -206,7 +206,7 @@ impl WriteWire for NoticeDocument {
 
 wire_answer!(FeedEventRead {
     position: FeedPositionText = |event| event.position,
-    sequenced_at: DateTime<Utc> = |event| event.sequenced_at,
+    at: DateTime<Utc> = |event| event.at,
     notice: NoticeDocument = |event| NoticeDocument(event.notice.clone()),
 });
 

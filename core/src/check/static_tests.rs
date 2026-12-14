@@ -29,6 +29,7 @@ use crate::broker::registries::{
     TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::BuiltInCode;
+use crate::client::SchedulerSettings;
 use crate::client::{
     ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, QueueCapSettings,
     QueueSettings, RecycleSettings, SharedProcessSettings, SharedProcessesSettings,
@@ -48,7 +49,6 @@ use crate::host::{
 use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::SchedulerChoice;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::durable::DurableBodyResult;
 use crate::workflow_engine::graph_blueprint_data::{
@@ -275,7 +275,7 @@ struct Fixture {
     worker: WorkerSettings,
     database_url: String,
     session_url: Option<String>,
-    scheduler: SchedulerChoice,
+    scheduler: SchedulerSettings,
 }
 
 impl Fixture {
@@ -295,7 +295,7 @@ impl Fixture {
             worker: clean_worker(),
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
-            scheduler: SchedulerChoice::NoScheduler,
+            scheduler: SchedulerSettings::NoScheduler,
         }
     }
 
@@ -864,6 +864,14 @@ rule_case!(
 );
 
 rule_case!(
+    a_retry_policy_that_names_no_code_is_retry_policy_has_no_codes,
+    RetryPolicyHasNoCodes,
+    |f| {
+        f.task_checks = vec![retry_check("t.a", &[], Vec::new())];
+    }
+);
+
+rule_case!(
     a_crash_retry_without_every_process_loss_code_is_certain_crash_retry_without_loss_codes,
     CertainCrashRetryWithoutLossCodes,
     |f| {
@@ -952,6 +960,17 @@ rule_case!(
 );
 
 rule_case!(
+    a_signal_declared_with_two_buffer_limits_is_signal_buffer_limit_conflict,
+    SignalBufferLimitConflict,
+    |f| {
+        f.defs.workflows[0].signals.push(SignalDeclaration {
+            name: "go".to_owned(),
+            buffer_limit: 3,
+        });
+    }
+);
+
+rule_case!(
     a_published_name_twice_is_published_value_name_repeated,
     PublishedValueNameRepeated,
     |f| {
@@ -996,8 +1015,25 @@ rule_case!(
     ScheduleNameRepeated,
     |f| {
         f.defs.code_schedules = vec![schedule("s", Vec::new()), schedule("s", Vec::new())];
-        f.scheduler = SchedulerChoice::RunScheduler {
-            check_interval_seconds: serde_json::from_value(json!(5)).expect("an interval"),
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
+        };
+    }
+);
+
+rule_case!(
+    a_schedule_of_a_workflow_version_that_the_definitions_do_not_list_is_definition_referenced_not_listed,
+    DefinitionReferencedNotListed,
+    |f| {
+        let mut declared = schedule("s", Vec::new());
+        declared.target = ScheduleTargetSpec::Workflow {
+            workflow_name: "wf.g".to_owned(),
+            version: 30_000,
+            retention: RetentionKind::Forever,
+        };
+        f.defs.code_schedules = vec![declared];
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
         };
     }
 );
@@ -1619,8 +1655,8 @@ rule_case!(
             retention: RetentionKind::Forever,
         };
         f.defs.code_schedules = vec![declared];
-        f.scheduler = SchedulerChoice::RunScheduler {
-            check_interval_seconds: serde_json::from_value(json!(5)).expect("an interval"),
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
         };
     }
 );
@@ -1647,8 +1683,8 @@ rule_case!(
             retention: RetentionKind::Forever,
         };
         f.defs.code_schedules = vec![declared];
-        f.scheduler = SchedulerChoice::RunScheduler {
-            check_interval_seconds: serde_json::from_value(json!(5)).expect("an interval"),
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
         };
     }
 );

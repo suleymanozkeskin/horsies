@@ -132,15 +132,15 @@ async fn a_drain_applies_once_answers_its_repeat_and_a_second_drain_changes_noth
     let on = app_on(fx.pool.url()).await;
     let op = drain(fx.ids.worker_id);
     let first = run_first(&on, op.clone()).await.expect("the drain applies");
-    assert_eq!(first.effect, CommandEffect::Applied);
+    assert_eq!(first.effect(), CommandEffect::Applied);
     let repeated = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
-    assert_eq!(repeated.applied_at, first.applied_at);
+    assert_eq!(repeated.effect(), CommandEffect::AlreadyApplied);
+    assert_eq!(repeated.applied_at(), first.applied_at());
     let again = run_first(&on, drain(fx.ids.worker_id))
         .await
         .expect("draining already");
-    assert_eq!(again.effect, CommandEffect::AlreadyInTargetState);
-    assert_eq!(again.applied_at, first.applied_at);
+    assert_eq!(again.effect(), CommandEffect::AlreadyInTargetState);
+    assert_eq!(again.applied_at(), None);
 }
 
 #[tokio::test]
@@ -174,7 +174,7 @@ async fn a_lost_reply_of_a_drain_answers_its_record_and_the_repeat_answers_the_s
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
     assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repaired.effect, CommandEffect::AlreadyApplied);
+    assert_eq!(repaired.effect(), CommandEffect::AlreadyApplied);
 }
 
 #[tokio::test]

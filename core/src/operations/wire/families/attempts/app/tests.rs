@@ -196,10 +196,7 @@ fn the_answer_of_a_command_reads_back_for_each_effect() {
         CommandEffect::AlreadyApplied,
         CommandEffect::AlreadyInTargetState,
     ] {
-        round_trip(&CommandApplied {
-            applied_at: at(),
-            effect,
-        });
+        round_trip(&CommandApplied::of_effect(effect, at()));
         round_trip(
             &crate::operations::commands::run_commands::VersionMoveRecorded {
                 version: VersionNumber::new(2).expect("a version"),
@@ -355,10 +352,7 @@ fn repeated_command_answers() -> Vec<RepeatedAnswer> {
         EndRequestRecorded, MaxOpenChanged, ScheduleCreated, ScheduleFired,
     };
 
-    let applied = || CommandApplied {
-        applied_at: at(),
-        effect: CommandEffect::Applied,
-    };
+    let applied = || CommandApplied::committed(at());
     vec![
         RepeatedAnswer::CancelTaskRun(applied()),
         RepeatedAnswer::CancelWorkflowRun(applied()),

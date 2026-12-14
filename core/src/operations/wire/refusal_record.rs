@@ -50,7 +50,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::AttemptLostClaim => "AttemptLostClaim",
         RefusalKind::OutputAfterLimit => "OutputAfterLimit",
         RefusalKind::InlineStepHasNoOutput => "InlineStepHasNoOutput",
-        RefusalKind::SignalAlreadyReplied => "SignalAlreadyReplied",
+        RefusalKind::SignalAlreadyReplied { .. } => "SignalAlreadyReplied",
         RefusalKind::ScheduleWasRemoved => "ScheduleWasRemoved",
         RefusalKind::RepeatRefusedFirstCallNotCommitted => "RepeatRefusedFirstCallNotCommitted",
         RefusalKind::RunLimitFull { .. } => "RunLimitFull",
@@ -185,7 +185,6 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         | RefusalKind::AttemptLostClaim
         | RefusalKind::OutputAfterLimit
         | RefusalKind::InlineStepHasNoOutput
-        | RefusalKind::SignalAlreadyReplied
         | RefusalKind::ScheduleWasRemoved
         | RefusalKind::RepeatRefusedFirstCallNotCommitted
         | RefusalKind::RunNotFoundMayStillCommit
@@ -225,6 +224,7 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
             match run_key {
                 RunKey::Keyed(key) => json!({"kind": "keyed", "key": key.as_str()}),
                 RunKey::Unkeyed => json!({"kind": "unkeyed"}),
+                RunKey::Erased => json!({"kind": "erased"}),
             },
         )],
         RefusalKind::RunLimitFull { limit, max_open } => {
@@ -295,6 +295,9 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         )],
         RefusalKind::WorkerAlreadyDeclaredDead { dead_at } => {
             vec![("dead_at", instant_json(dead_at))]
+        }
+        RefusalKind::SignalAlreadyReplied { replied_at } => {
+            vec![("replied_at", instant_json(replied_at))]
         }
         RefusalKind::KeyRunEnding { run } => vec![("run", workflow_json(run))],
         RefusalKind::KeyRunEndedInsideWindow {

@@ -385,6 +385,23 @@ async fn setup_workflow_class_and_seed_origin_task(
     .await
     .unwrap();
 
+    // The end of a step task run keeps its values in the outcome row of its step.
+    if origin == TaskRunOrigin::WorkflowStep {
+        sql::query(
+            "INSERT INTO horsies.horsies_workflow_run_step_outcomes ( \
+                 workflow_run_id, recorded_at, step_seq, error_code_id, outcome_kind, \
+                 retention_class_id, envelope \
+             ) VALUES ($1, $2, 1, $3, 2, $4, '\\x006e756c6c'::bytea)",
+        )
+        .bind(wf_run_id)
+        .bind(db_now)
+        .bind(err_code_id)
+        .bind(wf_class_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    }
+
     (wf_run_id, task_run_id)
 }
 

@@ -147,7 +147,6 @@ fn payloadless_kind(class: &str) -> Option<RefusalKind> {
         "AttemptLostClaim" => RefusalKind::AttemptLostClaim,
         "OutputAfterLimit" => RefusalKind::OutputAfterLimit,
         "InlineStepHasNoOutput" => RefusalKind::InlineStepHasNoOutput,
-        "SignalAlreadyReplied" => RefusalKind::SignalAlreadyReplied,
         "ScheduleWasRemoved" => RefusalKind::ScheduleWasRemoved,
         "RepeatRefusedFirstCallNotCommitted" => RefusalKind::RepeatRefusedFirstCallNotCommitted,
         "RunNotFoundMayStillCommit" => RefusalKind::RunNotFoundMayStillCommit,
@@ -267,6 +266,9 @@ fn value_payload_kind(
         "VersionMoveDropsBufferedSignal" => RefusalKind::VersionMoveDropsBufferedSignal {
             signal: name_of(record, "signal")?,
         },
+        "SignalAlreadyReplied" => RefusalKind::SignalAlreadyReplied {
+            replied_at: instant_of(record, "replied_at")?,
+        },
         "WorkerAlreadyDeclaredDead" => RefusalKind::WorkerAlreadyDeclaredDead {
             dead_at: instant_of(record, "dead_at")?,
         },
@@ -287,6 +289,7 @@ fn run_key_of(from: &Reader<'_>) -> Result<RunKey, ReadFailure> {
             .map(RunKey::Keyed)
             .map_err(|error| broken(from, &error.to_string())),
         "unkeyed" => Ok(RunKey::Unkeyed),
+        "erased" => Ok(RunKey::Erased),
         _ => Err(kind.shape(ShapeCause::VariantUnknown)),
     }
 }

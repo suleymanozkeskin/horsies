@@ -16,6 +16,7 @@ use super::*;
 use crate::broker::migrations::install_lock_key;
 use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
+use crate::client::SchedulerSettings;
 use crate::client::{
     ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread,
     LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
@@ -29,7 +30,6 @@ use crate::refusal::{RefusalCode, SubjectTarget};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::SchedulerChoice;
 
 /// The refusals that the test operations may answer: the refusals of a
 /// connect, and the refusal of turned-off sends and starts.
@@ -110,7 +110,7 @@ pub(crate) fn checked_with_definitions(
         // The check builds the worker of the settings; this test helper
         // gives the checked worker itself.
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
@@ -1104,6 +1104,33 @@ async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_start
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerAfterServeStarted);
     assert!(client.take_notice_handlers().is_none());
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect() {
+    let database = TestDatabase::create().await;
+    let client = ClientCore::create(checked_on(
+        small_config(database.url()),
+        SendsAndStarts::Allowed,
+        worker_choice(),
+    ));
+    for position in 0..MAX_EVENT_HANDLERS {
+        let registered = client.register_notice_handler(|set| {
+            set.add_blocking::<crate::events::FeedNotice>(format!("handler_{position}"), |_event| {
+                Ok(())
+            })
+        });
+        assert_eq!(registered, Ok(()));
+    }
+
+    let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
+        .await
+        .expect("the registration raises");
+
+    assert_eq!(defect.cause, DefectCause::NoticeHandlerLimitReached);
+    let taken = client.take_notice_handlers().expect("the set is open");
+    assert_eq!(taken.len(), MAX_EVENT_HANDLERS);
     database.drop().await;
 }
 

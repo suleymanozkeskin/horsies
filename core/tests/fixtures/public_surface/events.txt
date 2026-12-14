@@ -31,6 +31,8 @@ use FeedNotice
 use FieldAccess
 use FireRefusalNotice
 use HookNotStartedNotice
+use HookNumber
+use HookNumberField
 use InboxItemNotice
 use IncidentModeNotice
 use IncidentSuspectsNotice
@@ -39,6 +41,7 @@ use ListRefusal
 use LostClaimEnd
 use MAX_ATTEMPT
 use MAX_EVENT_DECLARED_CODE_CHARS
+use MAX_EVENT_HOOK
 use MAX_EVENT_MOVE_DETAIL_CHARS
 use MAX_EVENT_NAME_CHARS
 use MAX_EVENT_QUEUE_NAME_CHARS
@@ -86,6 +89,7 @@ use StepField
 use StepKindField
 use StepKindNotice
 use StepNumber
+use StepStateNotice
 use SuspectGroupList
 use SuspectGroupNotice
 use SuspectRunIds

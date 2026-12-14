@@ -1581,8 +1581,10 @@ fn value_types_hold_their_bounds() {
     assert!(TaskTimeoutMs::new(999).is_none());
     assert!(TaskTimeoutMs::new(4_294_967_295).is_some());
     assert!(TaskTimeoutMs::new(4_294_967_296).is_none());
-    assert!(CancelGraceMs::new(99).is_none());
-    assert!(CancelGraceMs::new(10_001).is_none());
+    assert!(CancelGraceMs::new(0).is_none());
+    assert!(CancelGraceMs::new(1).is_some());
+    assert!(CancelGraceMs::new(4_294_967_295).is_some());
+    assert!(CancelGraceMs::new(4_294_967_296).is_none());
     assert!(AsyncSeats::new(1_001).is_none());
     assert!(ThreadSeats::new(257).is_none());
     assert!(PoolMinSize::new(0).is_some());

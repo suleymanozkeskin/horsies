@@ -29,7 +29,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
+    SeatEndCode, WakeUpEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
@@ -253,7 +253,10 @@ fn a_wake_up_end_reads_its_data_and_an_exit_value_exists_exactly_with_an_exit_ki
     assert_eq!(end.generation, 77);
     assert_eq!(end.worker_id, 7);
     assert_eq!(end.steps_recorded, 3);
-    assert_eq!(end.ended_how, SeatEndCode::CrashedAloneInFreshChildProcess);
+    assert_eq!(
+        end.ended_how,
+        WakeUpEndCode::CrashedAloneInFreshChildProcess
+    );
     assert_eq!(end.exit_kind, Some(ChildProcessExitKind::OsSignal));
     assert_eq!(end.exit_value, Some(-9));
     wake.detail = 0;

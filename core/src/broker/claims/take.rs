@@ -419,7 +419,7 @@ impl ClaimKind for AttemptsPass<'_> {
                 tracing::warn!(
                     %task_run_id,
                     %error,
-                    "a claimed attempt that a refused claim pass read could not be given back"
+                    "a claimed attempt that a refused claim pass read could not be given back: {error}"
                 );
             }
         }
@@ -569,7 +569,7 @@ impl ClaimKind for WakeUpsPass<'_> {
                 tracing::warn!(
                     %workflow_run_id,
                     %error,
-                    "a claimed wake-up that a refused claim pass read could not be given back"
+                    "a claimed wake-up that a refused claim pass read could not be given back: {error}"
                 );
             }
         }

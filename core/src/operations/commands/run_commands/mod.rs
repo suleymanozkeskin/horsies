@@ -176,9 +176,6 @@ impl CancelTaskRun {
             CancelDone::Repeated { at } => (at, CommandEffect::AlreadyApplied),
             CancelDone::AlreadyStopping { at } => (at, CommandEffect::AlreadyInTargetState),
         };
-        Ok(CommandApplied {
-            applied_at: at,
-            effect,
-        })
+        Ok(CommandApplied::of_effect(effect, at))
     }
 }

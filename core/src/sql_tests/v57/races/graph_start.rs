@@ -54,6 +54,7 @@ async fn graph_schedule(h: &GraphTestHarness) -> (i32, DateTime<Utc>) {
         timezone: "UTC".to_owned(),
         target: ScheduleTarget::Workflow {
             workflow_name: GRAPH.to_owned(),
+            version: 1,
         },
         plain_input: b"{}".to_vec(),
         retention_class_id: h.workflow_class_id,

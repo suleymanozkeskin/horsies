@@ -26,8 +26,8 @@ use crate::broker::ops::child_exits::{WorkerChildExits, CHILD_EXIT_GROUPS_MAXIMU
 use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthReport, HealthStatus};
 use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::ops::worker_facts::{
-    ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerFacts, WorkerFactsRead,
-    WorkerStateOfRow, WORKER_FACTS_MAXIMUM,
+    ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerEntry, WorkerFacts,
+    WorkerFactsRead, WorkerStateOfRow, WORKER_FACTS_MAXIMUM,
 };
 use crate::broker::repeat::WorkerIdText;
 use crate::catalog::ChildProcessExitKind;
@@ -194,6 +194,7 @@ wire_answer!(SnapshotFacts {
     attempts_running: UnsignedCount = |snapshot| count(snapshot.attempts_running),
     attempts_claimed: UnsignedCount = |snapshot| count(snapshot.attempts_claimed),
     wake_ups_running: UnsignedCount = |snapshot| count(snapshot.wake_ups_running),
+    seats_busy: UnsignedCount = |snapshot| count(snapshot.seats_busy()),
     seats: SeatFacts = |snapshot| snapshot.seats,
     telemetry: TelemetryStateWire = |snapshot| TelemetryStateWire(snapshot.telemetry),
     handler_child: HandlerChildWire = |snapshot| HandlerChildWire(snapshot.handler_child),
@@ -225,11 +226,17 @@ wire_answer!(UnreportedWorker {
     last_beat_at: DateTime<Utc> = |worker| worker.last_beat_at,
 });
 
-wire_answer!(WorkerFactsRead {
-    reported: Items<WorkerFacts, WORKER_FACTS_MAXIMUM> = |read| Items(read.reported.clone()),
-    not_yet_reported: Items<UnreportedWorker, WORKER_FACTS_MAXIMUM> = |read| {
-        Items(read.not_yet_reported.clone())
+wire_union!(WorkerEntry, "kind", {
+    WorkerEntry::Reported(worker) => "reported" {
+        worker: WorkerFacts = worker.clone(),
     },
+    WorkerEntry::NotYetReported(worker) => "not_yet_reported" {
+        worker: UnreportedWorker = *worker,
+    },
+});
+
+wire_answer!(WorkerFactsRead {
+    workers: Items<WorkerEntry, WORKER_FACTS_MAXIMUM> = |read| Items(read.workers.clone()),
 });
 
 wire_answer!(ExitFacts {

@@ -42,15 +42,16 @@ mod tests;
 
 pub use feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
-    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
-    IncidentSuspectsNotice, MoveDetailText, NameField, NoticeName, OptionalCount, OptionalExitKind,
-    OptionalReason, OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField,
-    SequenceField, SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField,
-    StepKindField, StepKindNotice, StepNumber, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
-    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
-    MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_MOVE_DETAIL_CHARS, MAX_EVENT_NAME_CHARS,
-    MAX_EVENT_REASON_CHARS, MAX_EVENT_SUSPECT_GROUPS, MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES,
-    MAX_EVENT_SUSPECT_RUNS, MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
+    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, HookNumber, HookNumberField,
+    InboxItemNotice, IncidentModeNotice, IncidentSuspectsNotice, MoveDetailText, NameField,
+    NoticeName, OptionalCount, OptionalExitKind, OptionalReason, OptionalStep, OptionalStepField,
+    OriginNotice, ReasonText, RunField, SequenceField, SignalDeliveryNotice, SmallNumber,
+    SmallNumberField, StateField, StepField, StepKindField, StepKindNotice, StepNumber,
+    StepStateNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice,
+    TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
+    MAX_EVENT_DECLARED_CODE_CHARS, MAX_EVENT_HOOK, MAX_EVENT_MOVE_DETAIL_CHARS,
+    MAX_EVENT_NAME_CHARS, MAX_EVENT_REASON_CHARS, MAX_EVENT_SUSPECT_GROUPS,
+    MAX_EVENT_SUSPECT_GROUPS_WIRE_BYTES, MAX_EVENT_SUSPECT_RUNS, MAX_EVENT_SUSPECT_RUNS_WIRE_BYTES,
 };
 pub(crate) use from_feed::notice_of;
 #[cfg(test)]
@@ -73,7 +74,7 @@ pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason};
 
 /// The version of the event contract: its event types, their fields and the
 /// closed types that the fields hold.
-pub const EVENT_CONTRACT_VERSION: u32 = 22;
+pub const EVENT_CONTRACT_VERSION: u32 = 23;
 
 /// The event contract, as `horsies-codegen` renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,11 +111,13 @@ pub const EVENT_VALUE_TYPES: &[NamedType] = &[
     <TimeField as EventNamedValue>::NAMED,
     <RunField as EventNamedValue>::NAMED,
     <StepKindNotice as EventNamedValue>::NAMED,
+    <StepStateNotice as EventNamedValue>::NAMED,
     <StepKindField as EventNamedValue>::NAMED,
     <StepField as EventNamedValue>::NAMED,
     <OptionalStepField as EventNamedValue>::NAMED,
     <SequenceField as EventNamedValue>::NAMED,
     <SmallNumberField as EventNamedValue>::NAMED,
+    <HookNumberField as EventNamedValue>::NAMED,
     <StateField as EventNamedValue>::NAMED,
     <FailureNotice as EventNamedValue>::NAMED,
     <FailureField as EventNamedValue>::NAMED,

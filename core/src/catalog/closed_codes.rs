@@ -1333,14 +1333,17 @@ pub enum LimitPlace {
     HoldsPlace,
     WaitsForPlace,
     ArrivesWhenDue,
+    /// A run that had a run limit ended, and its place is free.
+    PlaceReleased,
 }
 
 impl LimitPlace {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::NoRunLimit,
         Self::HoldsPlace,
         Self::WaitsForPlace,
         Self::ArrivesWhenDue,
+        Self::PlaceReleased,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1349,6 +1352,7 @@ impl LimitPlace {
             Self::HoldsPlace => "HOLDS_PLACE",
             Self::WaitsForPlace => "WAITS_FOR_PLACE",
             Self::ArrivesWhenDue => "ARRIVES_WHEN_DUE",
+            Self::PlaceReleased => "PLACE_RELEASED",
         }
     }
 
@@ -1358,6 +1362,7 @@ impl LimitPlace {
             "HOLDS_PLACE" => Some(Self::HoldsPlace),
             "WAITS_FOR_PLACE" => Some(Self::WaitsForPlace),
             "ARRIVES_WHEN_DUE" => Some(Self::ArrivesWhenDue),
+            "PLACE_RELEASED" => Some(Self::PlaceReleased),
             _ => None,
         }
     }
@@ -1820,6 +1825,148 @@ impl SeatEndCode {
 }
 
 impl_str_code_boilerplate!(SeatEndCode, "SeatEndCode");
+
+/// How a workflow wake-up ended: the 21 seat end codes that a wake-up can
+/// hold (`horsies_workflow_run_wake_ups.ended_how`). It is a [`SeatEndCode`]
+/// that no attempt ends with: the codes of a body that ended, a stop request,
+/// an unreadable input and an inline step stopped by the time limit belong to
+/// attempts only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WakeUpEndCode {
+    Suspended,
+    ReArmed,
+    Yielded,
+    WorkflowRunEnded,
+    QuarantinedWorkflowRun,
+    NewSegment,
+    WorkerShutdownDrainBound,
+    CrashedAloneInFreshChildProcess,
+    TimeLimitAloneInOwnCode,
+    WorkerLost,
+    LostWithSharedChildProcess,
+    KilledAsNeighbourOfBlockedLoop,
+    BlockedSharedEventLoop,
+    StuckChildKilled,
+    EndNotRecorded,
+    LostInReusedChildProcess,
+    TimeLimitOnSharedSeat,
+    TimeLimitInDatabaseCall,
+    KilledAsNeighbourOfStuckOccupant,
+    SeatOccupantLeaseExpired,
+    SeatDefect,
+}
+
+impl WakeUpEndCode {
+    pub const ALL: [Self; 21] = [
+        Self::Suspended,
+        Self::ReArmed,
+        Self::Yielded,
+        Self::WorkflowRunEnded,
+        Self::QuarantinedWorkflowRun,
+        Self::NewSegment,
+        Self::WorkerShutdownDrainBound,
+        Self::CrashedAloneInFreshChildProcess,
+        Self::TimeLimitAloneInOwnCode,
+        Self::WorkerLost,
+        Self::LostWithSharedChildProcess,
+        Self::KilledAsNeighbourOfBlockedLoop,
+        Self::BlockedSharedEventLoop,
+        Self::StuckChildKilled,
+        Self::EndNotRecorded,
+        Self::LostInReusedChildProcess,
+        Self::TimeLimitOnSharedSeat,
+        Self::TimeLimitInDatabaseCall,
+        Self::KilledAsNeighbourOfStuckOccupant,
+        Self::SeatOccupantLeaseExpired,
+        Self::SeatDefect,
+    ];
+
+    /// The seat end code of this wake-up end code.
+    pub const fn seat_end(self) -> SeatEndCode {
+        match self {
+            Self::Suspended => SeatEndCode::Suspended,
+            Self::ReArmed => SeatEndCode::ReArmed,
+            Self::Yielded => SeatEndCode::Yielded,
+            Self::WorkflowRunEnded => SeatEndCode::WorkflowRunEnded,
+            Self::QuarantinedWorkflowRun => SeatEndCode::QuarantinedWorkflowRun,
+            Self::NewSegment => SeatEndCode::NewSegment,
+            Self::WorkerShutdownDrainBound => SeatEndCode::WorkerShutdownDrainBound,
+            Self::CrashedAloneInFreshChildProcess => SeatEndCode::CrashedAloneInFreshChildProcess,
+            Self::TimeLimitAloneInOwnCode => SeatEndCode::TimeLimitAloneInOwnCode,
+            Self::WorkerLost => SeatEndCode::WorkerLost,
+            Self::LostWithSharedChildProcess => SeatEndCode::LostWithSharedChildProcess,
+            Self::KilledAsNeighbourOfBlockedLoop => SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+            Self::BlockedSharedEventLoop => SeatEndCode::BlockedSharedEventLoop,
+            Self::StuckChildKilled => SeatEndCode::StuckChildKilled,
+            Self::EndNotRecorded => SeatEndCode::EndNotRecorded,
+            Self::LostInReusedChildProcess => SeatEndCode::LostInReusedChildProcess,
+            Self::TimeLimitOnSharedSeat => SeatEndCode::TimeLimitOnSharedSeat,
+            Self::TimeLimitInDatabaseCall => SeatEndCode::TimeLimitInDatabaseCall,
+            Self::KilledAsNeighbourOfStuckOccupant => SeatEndCode::KilledAsNeighbourOfStuckOccupant,
+            Self::SeatOccupantLeaseExpired => SeatEndCode::SeatOccupantLeaseExpired,
+            Self::SeatDefect => SeatEndCode::SeatDefect,
+        }
+    }
+
+    /// The wake-up end code of `seat_end`. `None`: the code ends attempts only.
+    pub const fn of_seat_end(seat_end: SeatEndCode) -> Option<Self> {
+        match seat_end {
+            SeatEndCode::Suspended => Some(Self::Suspended),
+            SeatEndCode::ReArmed => Some(Self::ReArmed),
+            SeatEndCode::Yielded => Some(Self::Yielded),
+            SeatEndCode::WorkflowRunEnded => Some(Self::WorkflowRunEnded),
+            SeatEndCode::QuarantinedWorkflowRun => Some(Self::QuarantinedWorkflowRun),
+            SeatEndCode::NewSegment => Some(Self::NewSegment),
+            SeatEndCode::WorkerShutdownDrainBound => Some(Self::WorkerShutdownDrainBound),
+            SeatEndCode::CrashedAloneInFreshChildProcess => {
+                Some(Self::CrashedAloneInFreshChildProcess)
+            }
+            SeatEndCode::TimeLimitAloneInOwnCode => Some(Self::TimeLimitAloneInOwnCode),
+            SeatEndCode::WorkerLost => Some(Self::WorkerLost),
+            SeatEndCode::LostWithSharedChildProcess => Some(Self::LostWithSharedChildProcess),
+            SeatEndCode::KilledAsNeighbourOfBlockedLoop => {
+                Some(Self::KilledAsNeighbourOfBlockedLoop)
+            }
+            SeatEndCode::BlockedSharedEventLoop => Some(Self::BlockedSharedEventLoop),
+            SeatEndCode::StuckChildKilled => Some(Self::StuckChildKilled),
+            SeatEndCode::EndNotRecorded => Some(Self::EndNotRecorded),
+            SeatEndCode::LostInReusedChildProcess => Some(Self::LostInReusedChildProcess),
+            SeatEndCode::TimeLimitOnSharedSeat => Some(Self::TimeLimitOnSharedSeat),
+            SeatEndCode::TimeLimitInDatabaseCall => Some(Self::TimeLimitInDatabaseCall),
+            SeatEndCode::KilledAsNeighbourOfStuckOccupant => {
+                Some(Self::KilledAsNeighbourOfStuckOccupant)
+            }
+            SeatEndCode::SeatOccupantLeaseExpired => Some(Self::SeatOccupantLeaseExpired),
+            SeatEndCode::SeatDefect => Some(Self::SeatDefect),
+            SeatEndCode::BodyEnded
+            | SeatEndCode::StoppedAtStopRequest
+            | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+            | SeatEndCode::StoredInputUnreadable => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.seat_end().as_str()
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        SeatEndCode::from_str_code(raw).and_then(Self::of_seat_end)
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        self.seat_end().to_db_code()
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match SeatEndCode::from_db_code(code) {
+            Some(seat_end) => Self::of_seat_end(seat_end),
+            None => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(WakeUpEndCode, "WakeUpEndCode");
 
 // ---------------------------------------------------------------------------
 // 15. ChildProcessExitKind (5 variants, DB smallint 1..=5)
@@ -2859,7 +3006,7 @@ mod tests {
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
-        assert_eq!(LimitPlace::ALL.len(), 4);
+        assert_eq!(LimitPlace::ALL.len(), 5);
         assert_eq!(AttemptEndedBy::ALL.len(), 8);
         assert_eq!(SeatEndCode::ALL.len(), 25);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);

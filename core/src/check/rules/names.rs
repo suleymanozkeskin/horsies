@@ -15,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::found::{repeated, Found};
 use crate::broker::registries::{
-    ScheduleTargetSpec, WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES,
-    SCHEDULE_TIME_ZONE_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
+    ScheduleTargetSpec, WorkflowDeclaration, WorkflowForm, QUEUE_NAME_MAX_BYTES,
+    REGISTRY_NAME_MAX_BYTES, SCHEDULE_TIME_ZONE_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
 use crate::check::CheckProblemCode;
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
@@ -204,7 +204,7 @@ fn scoped_repeat_problems(defs: &AppDefinitions, found: &mut Found) {
     for workflow in &defs.workflows {
         let owner = format!("workflow {}", workflow.name);
         for name in repeated(workflow.signals.iter().map(|signal| signal.name.as_str())) {
-            repeat_problem(found, CheckProblemCode::SignalNameRepeated, &owner, name);
+            signal_repeat_problem(found, &owner, workflow, name);
         }
         for name in repeated(workflow.published_value_names.iter().map(String::as_str)) {
             repeat_problem(
@@ -234,6 +234,33 @@ fn scoped_repeat_problems(defs: &AppDefinitions, found: &mut Found) {
                 name,
             );
         }
+    }
+}
+
+/// A signal name that a workflow declares more than once: the declarations
+/// give different buffer limits (`SIGNAL_BUFFER_LIMIT_CONFLICT`: the limit
+/// belongs to the workflow and the signal name), or the same limit
+/// (`SIGNAL_NAME_REPEATED`). Pure of everything but `found`.
+fn signal_repeat_problem(
+    found: &mut Found,
+    owner: &str,
+    workflow: &WorkflowDeclaration,
+    name: &str,
+) {
+    let limits: Vec<i32> = workflow
+        .signals
+        .iter()
+        .filter(|signal| signal.name == name)
+        .map(|signal| signal.buffer_limit)
+        .collect();
+    let differ = limits.windows(2).any(|pair| pair[0] != pair[1]);
+    match differ {
+        true => found.add(
+            CheckProblemCode::SignalBufferLimitConflict,
+            owner,
+            &format!("signal `{name}` is declared with the buffer limits {limits:?}"),
+        ),
+        false => repeat_problem(found, CheckProblemCode::SignalNameRepeated, owner, name),
     }
 }
 

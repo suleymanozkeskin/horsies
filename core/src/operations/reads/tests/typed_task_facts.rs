@@ -336,7 +336,7 @@ async fn a_cancelled_and_an_expired_run_read_back_their_cause_in_the_closed_list
     end_waiting(&fx, stopped, 3, 3, "TASK_CANCELLED").await;
     assert_eq!(
         end_cause_of(&on, stopped).await,
-        TaskRunEndCause::StoppedAtStopRequest
+        TaskRunEndCause::Cancel(CancelCause::TaskRunCancelledByOperator)
     );
     let expired = send_task_run(&fx, "plain_task").await;
     end_waiting(&fx, expired, 5, 4, "DEADLINE_PASSED_BEFORE_ATTEMPT").await;

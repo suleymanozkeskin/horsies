@@ -23,8 +23,8 @@ use std::sync::Arc;
 use horsies_core::client::{
     AppDatabasesManifest, AppDatabasesRefused, ChildLaunchSettings, ClientConfigData,
     DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort, OtlpEndpoint,
-    PreloadSettings, QueueCapSettings, QueueSettings, RecycleSettings, SendsAndStarts,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    PreloadSettings, QueueCapSettings, QueueSettings, RecycleSettings, SchedulerSettings,
+    SendsAndStarts, TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterSettingsDeclaration, DeclaredMilliseconds, DeclaredOptionRefusal,
@@ -46,7 +46,7 @@ use horsies_core::host::{
 use horsies_core::manifest::core_database_url;
 use horsies_core::process_exit::ProcessExit;
 use horsies_core::refusal::{RegisteredName, RegisteredNameRefused};
-use horsies_core::worker_manifest::{ChildProgram, SchedulerChoice, WorkerLogLevel};
+use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 /// The task of the app: it returns its input.
 pub const ECHO_TASK: &str = "outside.tasks.echo";
@@ -314,7 +314,7 @@ pub fn client_config(
         database: DatabaseSettings::with_defaults(core_database_url(url)),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())?,
         worker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

@@ -85,7 +85,7 @@ impl ReadWire for LostCallArgument {
         Repeat::of_text(&text)
             .map(|repeat| Self { repeat, text })
             .map_err(|error| {
-                tracing::error!(%error, "the lost call text of a repeat is not readable");
+                tracing::error!(%error, "the lost call text of a repeat is not readable: {error}");
                 from.shape(ShapeCause::LostCallUnreadable)
             })
     }

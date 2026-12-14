@@ -118,6 +118,17 @@ pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
     let terminal_states = terminal_states(settings.terminal_states, &terminal_names, ident)?;
 
     Ok(quote! {
+        impl #ident {
+            /// The wire text of this member. The same text as
+            /// [`CodeEnum::wire_value`](::horsies_core::catalog::CodeEnum::wire_value),
+            /// callable in a `const` context.
+            pub const fn as_text(&self) -> &'static str {
+                match self {
+                    #(Self::#variants => #values,)*
+                }
+            }
+        }
+
         impl ::horsies_core::catalog::CodeEnum for #ident {
             const CATALOG: ::horsies_core::catalog::CodeCatalog =
                 ::horsies_core::catalog::CodeCatalog {
@@ -139,9 +150,7 @@ pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
             const VARIANTS: &'static [Self] = &[#(Self::#variants,)*];
 
             fn wire_value(&self) -> &'static str {
-                match self {
-                    #(Self::#variants => #values,)*
-                }
+                self.as_text()
             }
         }
     })

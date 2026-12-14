@@ -56,7 +56,8 @@ use crate::workflow_engine::start_statement::{
     StartWorkflowItemOutcome,
 };
 
-/// The newest registered version of a workflow and its run limit facts.
+/// The version of a workflow that the schedule declares, and its run limit
+/// facts.
 static LOAD_WORKFLOW_FIRE_TARGET: TypedStatement = TypedStatement::new(
     "schedules_load_workflow_fire_target",
     "SELECT w.name AS workflow_name, wv.version, wv.run_limit_scope, \
@@ -64,14 +65,12 @@ static LOAD_WORKFLOW_FIRE_TARGET: TypedStatement = TypedStatement::new(
      FROM horsies.horsies_workflows w \
      JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
      LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = wv.run_limit_id \
-     WHERE w.workflow_id = $1 \
-     ORDER BY wv.version DESC \
-     LIMIT 1",
-    &[ParameterType::Int4],
+     WHERE w.workflow_id = $1 AND wv.version = $2",
+    &[ParameterType::Int4, ParameterType::Int2],
 );
 
 /// The workflow that a schedule fires: the run starts this version (the
-/// newest one at the fire's read), so the run limit read with it is the
+/// version that the schedule declares), so the run limit read with it is the
 /// version's own.
 pub(super) struct WorkflowFireTarget {
     workflow_name: String,
@@ -298,16 +297,20 @@ async fn load_target_runs_in_tx(
     kind: FireTargetKind,
     deadline: WorkDeadline,
 ) -> Result<TargetRuns, ScheduleError> {
-    let runs = match (kind, def.task_name_id, def.workflow_id) {
+    let runs = match (
+        kind,
+        def.task_name_id,
+        def.workflow_id.zip(def.workflow_version),
+    ) {
         (FireTargetKind::Task, Some(task_name_id), None) => {
             TargetRuns::Task(load_task_fire_metadata_in_tx(tx, log, task_name_id, deadline).await?)
         }
-        (FireTargetKind::Workflow, None, Some(workflow_id)) => TargetRuns::Workflow(
-            load_workflow_fire_target_in_tx(tx, log, workflow_id, deadline).await?,
+        (FireTargetKind::Workflow, None, Some((workflow_id, version))) => TargetRuns::Workflow(
+            load_workflow_fire_target_in_tx(tx, log, (workflow_id, version), deadline).await?,
         ),
         (FireTargetKind::Task | FireTargetKind::Workflow, task, workflow) => panic!(
-            "schedule {:?}: target kind {kind:?} with task {task:?} and workflow {workflow:?} \
-             breaks its definition CHECK",
+            "schedule {:?}: target kind {kind:?} with task {task:?} and workflow and version \
+             {workflow:?} breaks its definition CHECK",
             def.name
         ),
     };
@@ -317,19 +320,20 @@ async fn load_target_runs_in_tx(
 async fn load_workflow_fire_target_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    workflow_id: i32,
+    (workflow_id, declared_version): (i32, i16),
     deadline: WorkDeadline,
 ) -> Result<WorkflowFireTarget, ScheduleError> {
     let statement = LOAD_WORKFLOW_FIRE_TARGET
         .bind()
         .value(&workflow_id)
+        .value(&declared_version)
         .finish();
     let rows = query_in(tx, log, &statement, deadline)
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {
         return Err(ScheduleError::ScheduleTargetNotRegistered {
-            target_name: format!("workflow_id={workflow_id}"),
+            target_name: format!("workflow_id={workflow_id} version {declared_version}"),
         });
     };
     let read = |name: &'static str| -> Result<Option<String>, BrokerError> {

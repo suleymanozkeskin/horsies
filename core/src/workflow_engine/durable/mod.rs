@@ -56,6 +56,8 @@ mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
 mod step_retry;
+#[cfg(test)]
+mod step_run_read_tests;
 pub use step_retry::StepRetry;
 #[cfg(test)]
 pub use step_retry::StepRetryPolicy;

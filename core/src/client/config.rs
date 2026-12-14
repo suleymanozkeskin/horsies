@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::broker::pools::main_pool_plan;
 use crate::broker::PoolProfile;
 use crate::client::defaults::CLIENT_DEFAULTS;
-use crate::client::worker_settings::WorkerSettings;
+use crate::client::worker_settings::{SchedulerSettings, WorkerSettings};
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
@@ -27,7 +27,7 @@ use crate::core::PostgresConfigError;
 use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizingError, UrlError};
 use crate::manifest::{DatabaseUrl, PoolRecycle};
 use crate::worker::from_manifest::AppCodec;
-use crate::worker_manifest::{SchedulerChoice, WorkerManifest};
+use crate::worker_manifest::WorkerManifest;
 
 /// The most bytes of the OTLP trace endpoint of the telemetry settings.
 pub const OTLP_ENDPOINT_MAXIMUM_BYTES: usize = 2_048;
@@ -218,7 +218,9 @@ pub struct ClientConfigData {
     pub database: DatabaseSettings,
     pub app_databases: AppDatabasesManifest,
     pub worker: WorkerChoice,
-    pub scheduler: SchedulerChoice,
+    /// Read when the config has a worker: a process with no worker runs no
+    /// scheduler.
+    pub scheduler: SchedulerSettings,
     pub telemetry: TelemetrySettings,
     pub codec: AppCodec,
     pub sends_and_starts: SendsAndStarts,
@@ -366,7 +368,6 @@ pub struct ClientConfig {
     pub(crate) connect: ConnectInputs,
     pub(crate) app_databases: AppDatabasesManifest,
     pub(crate) worker: CheckedWorker,
-    pub(crate) scheduler: SchedulerChoice,
     pub(crate) telemetry: TelemetrySettings,
     pub(crate) codec: AppCodec,
     pub(crate) sends_and_starts: SendsAndStarts,
@@ -384,7 +385,6 @@ impl ClientConfig {
             connect,
             app_databases: data.app_databases,
             worker,
-            scheduler: data.scheduler,
             telemetry: data.telemetry,
             codec: data.codec,
             sends_and_starts: data.sends_and_starts,

@@ -154,7 +154,7 @@ fn queue_command_fields(
 }
 
 fn applied(applied_at: DateTime<Utc>, effect: CommandEffect) -> CommandApplied {
-    CommandApplied { applied_at, effect }
+    CommandApplied::of_effect(effect, applied_at)
 }
 
 /// Stops new claims from a queue; running attempts continue.

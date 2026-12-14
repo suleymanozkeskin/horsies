@@ -110,6 +110,8 @@ pub enum CheckProblemCode {
     QueueNameRepeated,
     /// The check problem `SIGNAL_NAME_REPEATED`.
     SignalNameRepeated,
+    /// The check problem `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+    SignalBufferLimitConflict,
     /// The check problem `PUBLISHED_VALUE_NAME_REPEATED`.
     PublishedValueNameRepeated,
     /// The check problem `RUN_LIMIT_NAME_REPEATED`.
@@ -162,6 +164,8 @@ pub enum CheckProblemCode {
     ExecutionModeBodyKindMismatch,
     /// The check problem `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`.
     CertainCrashRetryWithoutLossCodes,
+    /// The check problem `RETRY_POLICY_HAS_NO_CODES`.
+    RetryPolicyHasNoCodes,
     /// The check problem `DEFINITION_NOT_LISTED`.
     DefinitionNotListed,
     /// The check problem `IMPLEMENTATION_NOT_LISTED`.
@@ -172,8 +176,10 @@ pub enum CheckProblemCode {
     InlineStepTimeoutNotBelowWakeUpTimeLimit,
     /// The check problem `INLINE_STEP_OF_LIMITED_TASK`.
     InlineStepOfLimitedTask,
-    /// The check problem `DATABASE_STEP_CONNECTIONS_ABOVE_POOL_SIZE`.
-    DatabaseStepConnectionsAbovePoolSize,
+    /// The check problem `INLINE_STEP_HAS_DEADLINE`.
+    InlineStepHasDeadline,
+    /// The check problem `INLINE_STEP_HAS_PRIORITY`.
+    InlineStepHasPriority,
     /// The check problem `DURABLE_BODY_READS_ENVIRONMENT`.
     DurableBodyReadsEnvironment,
     /// The check problem `DURABLE_BODY_READS_FILE`.
