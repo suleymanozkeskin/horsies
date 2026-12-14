@@ -1,7 +1,7 @@
 //! Typed range states, absence reasons, and pass outcome reports for
 //! partition maintenance.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use uuid::Uuid;
 
 use crate::core::history::errors::HistoryError;
@@ -140,6 +140,73 @@ pub struct PartitionRangeRow {
     pub state: RangeState,
 }
 
+/// The unit of partition work whose failure a sub-step contains: the rest of
+/// the sub-step runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartitionUnit {
+    /// The class partition of one fact table (the RANGE parent of a period
+    /// class, or the single leaf of a forever class).
+    ClassPartition {
+        retention_class_id: i16,
+        table_name: &'static str,
+    },
+    /// The leaf of one fact table for the aligned window that starts at
+    /// `lower_date`.
+    Leaf {
+        retention_class_id: i16,
+        table_name: &'static str,
+        lower_date: NaiveDate,
+    },
+    /// The catalog row of the aligned window that starts at `lower_date`.
+    RangeRow {
+        retention_class_id: i16,
+        lower_date: NaiveDate,
+    },
+    /// The creation of the event feed leaves.
+    FeedLeaves,
+    /// The close or the drop of one range.
+    Range {
+        range_id: i32,
+        retention_class_id: i16,
+    },
+    /// The detach and the drop of one event feed leaf.
+    FeedLeaf { lower_position: i64 },
+    /// The analyze of one open leaf.
+    OpenLeaf { leaf_name: String },
+}
+
+/// One unit of a sub-step that failed, with the cause as text. The sub-step
+/// went on with its other units.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionUnitFailure {
+    pub unit: PartitionUnit,
+    pub cause: String,
+}
+
+/// Runs the outcome of one unit of a sub-step: `Ok(Some(value))` when the unit
+/// succeeded; `Ok(None)` after its failure was recorded in `failures`, so the
+/// sub-step goes on with its next unit.
+///
+/// Errors: the failure itself when its pool is closed. A closed pool fails
+/// every later unit too, so the sub-step stops.
+pub(crate) fn contain_unit<T>(
+    failures: &mut Vec<PartitionUnitFailure>,
+    unit: PartitionUnit,
+    result: Result<T, HistoryError>,
+) -> Result<Option<T>, HistoryError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.pool_is_closed() => Err(error),
+        Err(error) => {
+            failures.push(PartitionUnitFailure {
+                unit,
+                cause: error.to_string(),
+            });
+            Ok(None)
+        }
+    }
+}
+
 /// Report returned by a partition coverage pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoveragePassReport {
@@ -160,6 +227,8 @@ pub struct CoveragePassReport {
     /// pass left to another worker because that worker held the DDL lock of the
     /// relation. The next pass tries them again.
     pub units_held_by_another_worker: usize,
+    /// The units that failed; the pass went on with the others.
+    pub failures: Vec<PartitionUnitFailure>,
 }
 
 /// What the creation of one class partition or leaf did.
@@ -216,6 +285,8 @@ pub enum RangeCloseOutcome {
 pub struct ClosePassReport {
     pub candidates_checked: usize,
     pub outcomes: Vec<RangeCloseOutcome>,
+    /// The ranges whose close failed; the pass went on with the others.
+    pub failures: Vec<PartitionUnitFailure>,
 }
 
 impl ClosePassReport {
@@ -305,11 +376,23 @@ pub enum FeedLeafDropOutcome {
     },
 }
 
+/// What the drop of the expired feed leaves did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FeedLeavesDropped {
+    pub outcomes: Vec<FeedLeafDropOutcome>,
+    /// The leaves whose detach or drop failed; the pass went on with the
+    /// others.
+    pub failures: Vec<PartitionUnitFailure>,
+}
+
 /// Report returned by a partition drop pass (fact ranges and feed leaves).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DropPassReport {
     pub fact_outcomes: Vec<RangeDropOutcome>,
     pub feed_outcomes: Vec<FeedLeafDropOutcome>,
+    /// The ranges and feed leaves whose drop failed; the pass went on with
+    /// the others.
+    pub failures: Vec<PartitionUnitFailure>,
 }
 
 /// Report returned by the 32-page open-leaf `ANALYZE` pass.
@@ -317,16 +400,37 @@ pub struct DropPassReport {
 pub struct AnalyzePassReport {
     pub candidates_inspected: usize,
     pub leaves_analyzed: Vec<String>,
+    /// The leaves whose analyze failed; the pass went on with the others.
+    pub failures: Vec<PartitionUnitFailure>,
+}
+
+/// The four sub-steps of a partition maintenance pass, in the order they run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartitionSubStep {
+    Coverage,
+    Close,
+    Drop,
+    Analyze,
+}
+
+/// A sub-step that failed before or outside its units (its candidate read, an
+/// option it refuses). Its report is the default one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubStepFailure {
+    pub sub_step: PartitionSubStep,
+    pub cause: String,
 }
 
 /// Combined report from a full partition maintenance pass (coverage, close,
-/// drop, and open-leaf analyze).
+/// drop, and open-leaf analyze). Each sub-step runs on its own: the report of
+/// a failed sub-step is the default one, and `failed_sub_steps` names it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MaintenancePassReport {
     pub coverage: CoveragePassReport,
     pub close: ClosePassReport,
     pub drop: DropPassReport,
     pub analyze: AnalyzePassReport,
+    pub failed_sub_steps: Vec<SubStepFailure>,
 }
 
 #[cfg(test)]
