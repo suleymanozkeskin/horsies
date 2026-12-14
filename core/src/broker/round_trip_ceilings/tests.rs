@@ -59,8 +59,9 @@ use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWa
 /// report of each count.
 const LOG: StatementLog = StatementLog::Info;
 
-/// The wait that expires at once after its first read: one read, no loop.
-const FIRST_READ_ONLY: Duration = Duration::from_nanos(1);
+/// The wait that expires at once after its first read: one read, no loop. One
+/// microsecond is the shortest wait that the wire holds.
+const FIRST_READ_ONLY: Duration = Duration::from_micros(1);
 
 /// Runs `work` and gives the statements that the connections of `pool` sent
 /// meanwhile, with its answer.

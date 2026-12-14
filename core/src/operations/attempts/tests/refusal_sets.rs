@@ -43,6 +43,7 @@ fn the_refusals_of_an_output_write_are_the_v9_union_of_attempt_output_write() {
     let domain = [
         RefusalCode::AttemptLostClaim,
         RefusalCode::OutputAfterLimit,
+        RefusalCode::InlineStepHasNoOutput,
         RefusalCode::OutcomeUnknownCallAgain,
     ];
     assert_eq!(as_set(WriteOutput::REFUSALS), expected(&domain));

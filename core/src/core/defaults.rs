@@ -52,8 +52,11 @@ pub const DEDUP_KEY_PLAIN_MAXIMUM: usize = 255;
 /// Maximum UTF-8 byte length of an operator command reason.
 pub const OPERATOR_REASON_MAXIMUM: usize = 1_024;
 
-/// Maximum byte length of a caller or operator command answer detail.
-pub const COMMAND_ANSWER_DETAIL_MAXIMUM: usize = 1_024;
+/// Maximum byte length of a caller command answer detail: the stored bound of
+/// `horsies_caller_commands.answer_detail` (check
+/// `horsies_caller_commands_detail_length`). A batch answer of 1,000 items is
+/// 17,014 bytes.
+pub const COMMAND_ANSWER_DETAIL_MAXIMUM: usize = 32_768;
 
 /// Maximum UTF-8 byte length of a queue name: the stored bound of
 /// `horsies_queues.name` (check `horsies_queues_name_length`, 1 to 255 bytes),

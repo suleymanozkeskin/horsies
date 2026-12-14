@@ -748,7 +748,7 @@ async fn a_rerun_starts_the_new_run_and_its_repeat_finds_the_first_copy() {
     assert_eq!(repeated.copy, CopyOutcome::FirstCallHadCommitted);
     assert!(matches!(
         repeated.answer,
-        WorkflowRerunAnswer::AlreadyApplied { workflow_run_id } if workflow_run_id == run
+        WorkflowRerunAnswer::AlreadyApplied { workflow_run_id, .. } if workflow_run_id == run
     ));
     h.teardown().await;
 }

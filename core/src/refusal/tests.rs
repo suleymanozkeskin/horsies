@@ -130,6 +130,10 @@ fn domain_classes_1() -> Vec<ClassSample> {
         ),
         ("ATTEMPT_LOST_CLAIM", RefusalKind::AttemptLostClaim),
         ("OUTPUT_AFTER_LIMIT", RefusalKind::OutputAfterLimit),
+        (
+            "INLINE_STEP_HAS_NO_OUTPUT",
+            RefusalKind::InlineStepHasNoOutput,
+        ),
     ]
 }
 
@@ -456,7 +460,7 @@ fn the_classes_are_the_three_groups_and_the_55_domain_classes() {
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 59);
+    assert_eq!(V9_DOMAIN_CLASSES.len() + 3, 60);
 }
 
 #[test]
@@ -616,7 +620,6 @@ fn one_of_each_cause() -> Vec<DefectCause> {
         DefectCause::NoticeHandlerLimitReached,
         DefectCause::DurableContextCallWhileAnotherRuns,
         DefectCause::SuspendTokenWithoutSuspend,
-        DefectCause::AttemptOutputInInlineStep,
         DefectCause::AttemptPublishInInlineStep,
         DefectCause::NodeValueUsedOutsideInput,
         DefectCause::DeclaredErrorNotInUnion,

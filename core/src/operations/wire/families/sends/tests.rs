@@ -22,6 +22,7 @@ use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_C
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::task_send_fixture::RETRYING_TASK;
 
 fn assert_refused(record: &Value, class: &str, code: &str, field: &str) {
     let (got_class, got_code, got_field) = class_code_field(record);
@@ -245,7 +246,6 @@ fn rerun_args(source: Uuid) -> Value {
     json!({
         "source": source.to_string(),
         "reason": "the fix is deployed",
-        "retention": { "kind": "days", "days": 14 },
     })
 }
 
@@ -406,4 +406,206 @@ fn the_widest_legal_call_of_each_operation_fits_the_metadata_bound_of_the_wire()
             schema.name
         );
     }
+}
+
+/// The priority and the attempts that a stored task run holds.
+async fn priority_and_attempts_of(fixture: &TaskSendFixture, run: Uuid) -> (i16, i16) {
+    sql::query_as::<(i16, i16)>(
+        "SELECT priority, max_attempts FROM horsies.horsies_task_runs WHERE id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the priority and the attempts of a run")
+}
+
+#[tokio::test]
+async fn a_send_that_names_no_priority_runs_at_the_priority_of_its_queue_with_the_attempts_of_its_task(
+) {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut item = task_item(whole(input));
+    item.as_object_mut().expect("an object").remove("priority");
+    let args = json!({ "task": task(RETRYING_TASK), "item": item });
+    let (answer, _) = answered(call(&client, "send_task", args, input).await);
+    let run = run_of(&answer["item"]);
+    assert_eq!(priority_and_attempts_of(&fixture, run).await, (20, 3));
+}
+
+#[tokio::test]
+async fn a_send_that_names_a_priority_keeps_it_and_one_that_names_a_queue_takes_its_priority() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut named = task_item(whole(input));
+    named["priority"] = json!(7);
+    let (answer, _) = answered(call(&client, "send_task", send_args(named), input).await);
+    assert_eq!(
+        priority_and_attempts_of(&fixture, run_of(&answer["item"])).await,
+        (7, 1)
+    );
+    let mut on_queue = task_item(whole(input));
+    on_queue
+        .as_object_mut()
+        .expect("an object")
+        .remove("priority");
+    on_queue["queue"] = json!("capped");
+    let (answer, _) = answered(call(&client, "send_task", send_args(on_queue), input).await);
+    assert_eq!(
+        priority_and_attempts_of(&fixture, run_of(&answer["item"])).await,
+        (30, 1)
+    );
+}
+
+#[tokio::test]
+async fn a_batch_sends_each_item_to_its_own_queue_at_the_priority_of_that_queue() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let values = b"{}{}{}";
+    let mut items: Vec<Value> = (0..3).map(|index| task_item(slot(index * 2, 2))).collect();
+    for item in &mut items {
+        item.as_object_mut().expect("an object").remove("priority");
+    }
+    items[1]["queue"] = json!("secondary");
+    items[2]["queue"] = json!("capped");
+    let args = json!({ "task": task("plain_task"), "items": items });
+    let (answer, _) = answered(call(&client, "send_task_batch", args, values).await);
+    let answers = answer["items"].as_array().expect("the items");
+    let priorities: Vec<i16> = {
+        let mut found = Vec::new();
+        for item in answers {
+            found.push(priority_and_attempts_of(&fixture, run_of(item)).await.0);
+        }
+        found
+    };
+    assert_eq!(priorities, vec![50, 20, 30]);
+}
+
+#[tokio::test]
+async fn a_send_of_a_task_or_a_queue_that_is_not_registered_is_a_deploy_error() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let unknown_task = json!({ "task": task("no_such_task"), "item": task_item(whole(input)) });
+    let record = refused(call(&client, "send_task", unknown_task, input).await);
+    assert_eq!(record["code"], "TASK_NOT_REGISTERED", "{record}");
+    let mut item = task_item(whole(input));
+    item["queue"] = json!("no_such_queue");
+    let record = refused(call(&client, "send_task", send_args(item), input).await);
+    assert_eq!(record["code"], "QUEUE_NOT_REGISTERED", "{record}");
+}
+
+#[tokio::test]
+async fn a_rerun_keeps_the_retention_class_of_its_source() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let (answer, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    let class_of = |run: Uuid| {
+        let pool = &fixture.pool;
+        async move {
+            sql::query_scalar::<i16>(
+                "SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1",
+            )
+            .bind(run)
+            .fetch_one(pool)
+            .await
+            .expect("read the retention class of a run")
+        }
+    };
+    assert_eq!(class_of(run_of(&answer)).await, class_of(source).await);
+    assert_eq!(class_of(source).await, fixture.period_14d_class);
+}
+
+#[tokio::test]
+async fn a_rerun_of_a_source_that_is_not_there_is_refused_as_a_run_that_may_still_commit() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let absent = crate::core::history::identity::uuid7::mint_task_id().expect("an id");
+    let record = refused(call(&client, "rerun_task_run", rerun_args(absent), &[]).await);
+    // The id is new, so its id window is still open.
+    assert_eq!(record["class"], "RunNotFoundMayStillCommit", "{record}");
+}
+
+async fn rerun_epoch_of(fixture: &TaskSendFixture, run: Uuid) -> Option<i32> {
+    sql::query_scalar::<Option<i32>>(
+        "SELECT rerun_epoch FROM horsies.horsies_task_runs WHERE id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the rerun epoch of a run")
+}
+
+#[tokio::test]
+async fn a_rerun_takes_its_epoch_from_the_sequence_in_its_own_insert_and_a_send_takes_none() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    assert_eq!(rerun_epoch_of(&fixture, source).await, None);
+
+    let (first, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    let (second, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+
+    let first = rerun_epoch_of(&fixture, run_of(&first)).await;
+    let second = rerun_epoch_of(&fixture, run_of(&second)).await;
+    match (first, second) {
+        (Some(first), Some(second)) => {
+            assert!(first >= 1, "the first epoch of the sequence is 1 or more");
+            assert!(second > first, "a later rerun has a greater epoch");
+        }
+        other => panic!("each rerun holds an epoch: {other:?}"),
+    }
+    assert_eq!(rerun_epoch_of(&fixture, source).await, None);
+}
+
+#[tokio::test]
+async fn the_claim_read_gives_a_rerun_its_epoch_its_origin_and_the_origin_of_its_chain_root() {
+    use crate::broker::claims::{read_task_run_inputs, TaskRunInputKey};
+    use crate::broker::core_rows::StatementLog;
+    use crate::core::task::{AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::refusal::{RunId, TaskRunId};
+
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let (rerun, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    let rerun = run_of(&rerun);
+    let key = |task_run_id| TaskRunInputKey {
+        task_run_id,
+        retention_class_id: fixture.period_14d_class,
+        attempt: 1,
+        workflow_run_id: None,
+    };
+
+    let read = read_task_run_inputs(&fixture.core, StatementLog::Off, &[key(source), key(rerun)])
+        .await
+        .expect("the inputs read");
+
+    let of_source = &read.found[&source].lineage;
+    assert_eq!(of_source.rerun_epoch(), RerunEpoch::NotARerun);
+    assert_eq!(of_source.origin(), &AttemptOrigin::SentByCaller);
+    assert_eq!(
+        of_source.root_origin(),
+        &RootOrigin::Known(AttemptOrigin::SentByCaller)
+    );
+    let of_rerun = &read.found[&rerun].lineage;
+    let stored = rerun_epoch_of(&fixture, rerun).await;
+    assert_eq!(
+        of_rerun.rerun_epoch(),
+        RerunEpoch::of_stored(stored).expect("an epoch")
+    );
+    assert_ne!(of_rerun.rerun_epoch(), RerunEpoch::NotARerun);
+    assert_eq!(
+        of_rerun.origin(),
+        &AttemptOrigin::RerunOf {
+            source: RunId::Task(TaskRunId::new(source))
+        }
+    );
+    assert_eq!(
+        of_rerun.root_origin(),
+        &RootOrigin::Known(AttemptOrigin::SentByCaller),
+        "the chain root is the source: a send of a caller"
+    );
 }

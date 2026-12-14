@@ -37,6 +37,10 @@ pub struct BuildContext<'a> {
     pub connected: &'a Connected,
     pub checked: &'a CheckedClient,
     pub ids: IdClock,
+    /// The run that makes the call: the task run of an attempt or an inline
+    /// step; none for a call of the app. A run limit keyed by the creating run
+    /// counts it.
+    pub creating_run: Option<uuid::Uuid>,
 }
 
 /// Why a build did not give an operation.

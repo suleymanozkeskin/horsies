@@ -118,6 +118,9 @@ CREATE SEQUENCE horsies_workflow_run_signal_seq AS bigint NO CYCLE CACHE 1;
 CREATE SEQUENCE horsies_workflow_run_event_seq AS bigint NO CYCLE CACHE 1;
 -- A new worker id at each process start.
 CREATE SEQUENCE horsies_worker_id AS integer NO CYCLE CACHE 1;
+-- The fencing epoch of a task rerun. Only the insert of a rerun takes a value, so a run that is not a rerun pays no
+-- call. CACHE 1: a later rerun always holds a greater epoch than an earlier one, from any session.
+CREATE SEQUENCE horsies_rerun_epoch AS integer NO CYCLE CACHE 1;
 -- One value per unexplained death of a shared child process.
 CREATE SEQUENCE horsies_child_process_incident_id AS bigint NO CYCLE CACHE 1;
 -- the arrival order of the members of a limit key. CACHE 1, taken under the limit key lock, so the numbers of one key
@@ -1237,6 +1240,9 @@ CREATE TABLE horsies_task_runs (
     schedule_name_id integer NULL,        -- origin 2: the schedule of the fire (horsies_schedule_names)
     skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
                                           -- fire (the catch-up bound, a pause, a fire time before the last resume)
+    rerun_epoch integer NULL,             -- origin 3: the value of horsies_rerun_epoch taken by the insert of the rerun; the
+                                          -- fencing token of an attempt is (rerun_epoch << 16) | attempt, and
+                                          -- NULL (no rerun) gives the attempt number
     priority smallint NOT NULL,
     max_attempts smallint NOT NULL,
     retention_class_id smallint NOT NULL,
@@ -1288,6 +1294,8 @@ CREATE TABLE horsies_task_runs (
     CONSTRAINT horsies_task_runs_rerun_pair CHECK (
         (origin = 3) = (rerun_of_task_run_id IS NOT NULL)
         AND (rerun_of_task_run_id IS NULL) = (rerun_root_task_run_id IS NULL)
+        AND (origin = 3) = (rerun_epoch IS NOT NULL)
+        AND (rerun_epoch IS NULL OR rerun_epoch >= 1)
     ),
     CONSTRAINT horsies_task_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
     -- TRACE_CARRIER_MAXIMUM; a larger carrier is not stored (the run gets NoTraceRecorded)
@@ -2426,14 +2434,14 @@ CREATE TABLE horsies_caller_commands (
     answer smallint NULL,                 -- state 2: the closed answer of the apply, by kind
     payload bytea NULL,                   -- state 1: the typed command; cleared when applied (the created rows hold
                                           -- it)
-    answer_detail bytea NULL,             -- state 2, a refusal: ids and codes only; at most 1,024 bytes
+    answer_detail bytea NULL,             -- state 2: the answer's ids and codes only; at most 32,768 bytes (a 1,000-item batch is 17,014)
     CONSTRAINT horsies_caller_commands_pkey PRIMARY KEY (command_id),
     CONSTRAINT horsies_caller_commands_kind_known CHECK (kind BETWEEN 1 AND 8),
     CONSTRAINT horsies_caller_commands_shape_by_state CHECK (
         (state = 1 AND payload IS NOT NULL AND applied_at IS NULL AND answer IS NULL AND answer_detail IS NULL)
         OR (state = 2 AND payload IS NULL AND applied_at IS NOT NULL AND answer IS NOT NULL)
     ),
-    CONSTRAINT horsies_caller_commands_detail_length CHECK (octet_length(answer_detail) <= 1024),
+    CONSTRAINT horsies_caller_commands_detail_length CHECK (octet_length(answer_detail) <= 32768),
     -- the payload wraps the call's input with its options and ids
     CONSTRAINT horsies_caller_commands_payload_length CHECK (octet_length(payload) <= 269484032)
 ) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);

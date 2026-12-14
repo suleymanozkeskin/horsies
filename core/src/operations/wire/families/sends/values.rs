@@ -470,8 +470,9 @@ impl WriteWire for WorkflowDeadlineWire {
 /// `{"kind": "whole", "limit": name}`,
 /// `{"kind": "input_field", "limit": name, "field": name, "value": slot}`
 /// (the plain canonical JSON of the input member that keys the limit), or
-/// `{"kind": "creating_run", "limit": name, "creating_run": uuid | null}`
-/// (`null`: a call of the app, which no run makes).
+/// `{"kind": "creating_run", "limit": name}`. The key of a creating-run limit
+/// is the run that makes the call, which the core takes from the origin of the
+/// call; the request does not name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunLimitWire {
     /// The whole limit of the name `limit`.
@@ -483,16 +484,14 @@ pub enum RunLimitWire {
         field: Text<REGISTRY_NAME_MAX_BYTES>,
         value: UserJson,
     },
-    /// The limit `limit` keyed by the creating run (none: a call of the app).
-    CreatingRun {
-        limit: RegisteredName,
-        creating_run: Option<Uuid>,
-    },
+    /// The limit `limit` keyed by the creating run.
+    CreatingRun { limit: RegisteredName },
 }
 
 impl RunLimitWire {
-    /// The binding that the send or start carries.
-    pub fn declared(&self) -> DeclaredRunLimit {
+    /// The binding that the send or start carries. `creating_run` is the run
+    /// that makes the call (none: the app).
+    pub fn declared(&self, creating_run: Option<Uuid>) -> DeclaredRunLimit {
         match self {
             Self::Whole { limit } => DeclaredRunLimit::whole(limit.as_str()),
             Self::InputField {
@@ -500,10 +499,9 @@ impl RunLimitWire {
                 field,
                 value,
             } => DeclaredRunLimit::input_field(limit.as_str(), &field.0, &value.0),
-            Self::CreatingRun {
-                limit,
-                creating_run,
-            } => DeclaredRunLimit::creating_run(limit.as_str(), *creating_run),
+            Self::CreatingRun { limit } => {
+                DeclaredRunLimit::creating_run(limit.as_str(), creating_run)
+            }
         }
     }
 }
@@ -526,10 +524,7 @@ impl WireShape for RunLimitWire {
             },
             WireVariant {
                 tag: "creating_run",
-                fields: &[
-                    member::<RegisteredName>("limit"),
-                    member::<Option<Uuid>>("creating_run"),
-                ],
+                fields: &[member::<RegisteredName>("limit")],
             },
         ],
     };
@@ -546,10 +541,7 @@ impl ReadWire for RunLimitWire {
                 field: inner(from, "field")?,
                 value: inner(from, "value")?,
             }),
-            "creating_run" => Ok(Self::CreatingRun {
-                limit,
-                creating_run: inner(from, "creating_run")?,
-            }),
+            "creating_run" => Ok(Self::CreatingRun { limit }),
             _ => Err(unknown_variant(from)),
         }
     }
@@ -571,16 +563,9 @@ impl WriteWire for RunLimitWire {
                     ("value", value.write(out)),
                 ],
             ),
-            Self::CreatingRun {
-                limit,
-                creating_run,
-            } => tagged_json(
-                "creating_run",
-                vec![
-                    ("limit", limit.write(out)),
-                    ("creating_run", creating_run.write(out)),
-                ],
-            ),
+            Self::CreatingRun { limit } => {
+                tagged_json("creating_run", vec![("limit", limit.write(out))])
+            }
         }
     }
 }

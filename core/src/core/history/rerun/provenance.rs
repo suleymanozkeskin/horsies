@@ -15,7 +15,8 @@ pub enum RerunFieldDisposition {
     /// Copied from the source `horsies_task_runs` row unless explicitly overridden.
     ReplayedFromSource,
     /// Derived from the source's lineage chain (`rerun_of_task_run_id`,
-    /// `rerun_root_task_run_id`) and fixed `origin = 3` / `invocation = 1`.
+    /// `rerun_root_task_run_id`, and `rerun_epoch`, which the insert takes from
+    /// the sequence `horsies_rerun_epoch`) and fixed `origin = 3` / `invocation = 1`.
     DerivedLineage,
     /// Supplied directly by the caller of the rerun (`retention_class_id`,
     /// `deadline`, `due`, `once`, `trace_id`, `trace_carrier`, optional input
@@ -92,6 +93,10 @@ pub const RERUN_FIELD_PROVENANCE: &[RerunFieldProvenance] = &[
     },
     RerunFieldProvenance {
         field: "rerun_root_task_run_id",
+        disposition: RerunFieldDisposition::DerivedLineage,
+    },
+    RerunFieldProvenance {
+        field: "rerun_epoch",
         disposition: RerunFieldDisposition::DerivedLineage,
     },
     RerunFieldProvenance {

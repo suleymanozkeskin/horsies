@@ -146,6 +146,7 @@ fn payloadless_kind(class: &str) -> Option<RefusalKind> {
         "SignalRefusedWorkflowRunEnding" => RefusalKind::SignalRefusedWorkflowRunEnding,
         "AttemptLostClaim" => RefusalKind::AttemptLostClaim,
         "OutputAfterLimit" => RefusalKind::OutputAfterLimit,
+        "InlineStepHasNoOutput" => RefusalKind::InlineStepHasNoOutput,
         "ScheduleWasRemoved" => RefusalKind::ScheduleWasRemoved,
         "RepeatRefusedFirstCallNotCommitted" => RefusalKind::RepeatRefusedFirstCallNotCommitted,
         "RunNotFoundMayStillCommit" => RefusalKind::RunNotFoundMayStillCommit,

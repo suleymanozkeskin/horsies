@@ -140,6 +140,7 @@ pub(super) const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::RunLimitKeyOnEndHookTarget,
     RefusalCode::WaitNeedsUntil,
     RefusalCode::WaitAllSignalNotEarly,
+    RefusalCode::TimeBeforeMinimum,
 ];
 
 /// The number of codes in `parts`.
@@ -176,6 +177,7 @@ const WRITE_OUTPUT_PARTS: &[&[RefusalCode]] = &[
     &[
         RefusalCode::AttemptLostClaim,
         RefusalCode::OutputAfterLimit,
+        RefusalCode::InlineStepHasNoOutput,
         RefusalCode::OutcomeUnknownCallAgain,
     ],
     TRANSIENT_CODES,

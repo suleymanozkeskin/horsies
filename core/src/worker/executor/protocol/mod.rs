@@ -14,7 +14,15 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 13 ([`PROTOCOL_VERSION`]) keeps the framing of version 12 and adds
+//! Version 14 ([`PROTOCOL_VERSION`]) keeps the framing of version 13. The run
+//! frames `run` and `shared_run` carry a new member `lineage`: the rerun epoch
+//! of the task run (`null` for a run that is not a rerun), what made the task
+//! run (`origin`), and what made the top of its lineage (`root_origin`, `null`
+//! when the row of the top is no longer stored). The body reads them as
+//! `attempt.origin()`, `attempt.root_origin()` and, with the rerun epoch, its
+//! fencing token. A child of version 13 is refused at boot.
+//!
+//! Version 13 ([`PROTOCOL_VERSION`] before version 14) keeps the framing of version 12 and adds
 //! the attempt relay: a task child opens no database connection, and the calls
 //! of its attempt travel to the worker parent.
 //!
@@ -165,6 +173,7 @@ mod child_frames;
 mod event_batch;
 mod exit_codes;
 mod header;
+mod lineage_frame;
 mod metadata;
 mod notice_frames;
 mod parent_frames;
@@ -247,4 +256,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;

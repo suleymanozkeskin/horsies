@@ -51,10 +51,10 @@ const _: fn() = || {
 
 /// The arguments of the cancel of a task run.
 pub struct CancelTaskRunArgs {
-    run: TaskRunId,
-    expected: ExpectedDefinition,
-    scope: CancelScope,
-    reason: OperatorReason,
+    pub run: TaskRunId,
+    pub expected: ExpectedDefinition,
+    pub scope: CancelScope,
+    pub reason: OperatorReason,
 }
 
 wire_request!(CancelTaskRunArgs {
@@ -67,9 +67,9 @@ wire_request!(CancelTaskRunArgs {
 /// The arguments of a command on a workflow run that has no argument of its
 /// own: `pause`, `resume`.
 pub struct WorkflowRunArgs {
-    run: WorkflowRunId,
-    expected: ExpectedDefinition,
-    reason: OperatorReason,
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub reason: OperatorReason,
 }
 
 wire_request!(WorkflowRunArgs {
@@ -80,10 +80,10 @@ wire_request!(WorkflowRunArgs {
 
 /// The arguments of a command that ends a workflow run: `cancel`, `fail`.
 pub struct EndingArgs {
-    run: WorkflowRunId,
-    expected: ExpectedDefinition,
-    running_steps: RunningSteps,
-    reason: OperatorReason,
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub running_steps: RunningSteps,
+    pub reason: OperatorReason,
 }
 
 wire_request!(EndingArgs {
@@ -95,10 +95,10 @@ wire_request!(EndingArgs {
 
 /// The arguments of `unblock`.
 pub struct UnblockArgs {
-    run: WorkflowRunId,
-    expected: ExpectedDefinition,
-    quarantine: QuarantineId,
-    reason: OperatorReason,
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub quarantine: QuarantineId,
+    pub reason: OperatorReason,
 }
 
 wire_request!(UnblockArgs {
@@ -110,10 +110,10 @@ wire_request!(UnblockArgs {
 
 /// The arguments of `request_end`.
 pub struct RequestEndArgs {
-    run: WorkflowRunId,
-    expected: ExpectedDefinition,
-    window: EndWindow,
-    reason: OperatorReason,
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub window: EndWindow,
+    pub reason: OperatorReason,
 }
 
 wire_request!(RequestEndArgs {
@@ -125,10 +125,10 @@ wire_request!(RequestEndArgs {
 
 /// The arguments of `move_to_version`.
 pub struct MoveToVersionArgs {
-    run: WorkflowRunId,
-    expected: ExpectedDefinition,
-    version: VersionNumber,
-    reason: OperatorReason,
+    pub run: WorkflowRunId,
+    pub expected: ExpectedDefinition,
+    pub version: VersionNumber,
+    pub reason: OperatorReason,
 }
 
 wire_request!(MoveToVersionArgs {

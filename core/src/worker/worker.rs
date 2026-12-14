@@ -1505,6 +1505,7 @@ mod tests {
                     task_id: attempt.task_run_id,
                     tree_root: attempt.task_run_id,
                     operation_chain_root: attempt.task_run_id,
+                    lineage: crate::core::task::AttemptLineage::of_plain_send(),
                     task_name: attempt.task_name.clone(),
                     queue_name: "default".to_owned(),
                     claimed_at: attempt.claimed_at,
@@ -2139,6 +2140,7 @@ mod tests {
             own_timeout_passed: false,
         };
         let task = ClaimedTask {
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_id: attempt.task_run_id,
             tree_root: attempt.task_run_id,
             operation_chain_root: attempt.task_run_id,

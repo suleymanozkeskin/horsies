@@ -111,6 +111,21 @@ pub enum SignalOrStartAnswer {
     },
 }
 
+impl SignalOrStartAnswer {
+    /// Whether the run of this answer is the run that the call started:
+    /// the answer of a call that started it, and the answer of a repeat that
+    /// finds the signal of a first call that started it. A call that met an
+    /// open run answers that run, whose id is not `new_run_id`. Pure.
+    pub fn started_run(&self, new_run_id: Uuid) -> bool {
+        match self {
+            Self::StartedWithSignal { .. } => true,
+            Self::SignaledOpenRun {
+                workflow_run_id, ..
+            } => *workflow_run_id == new_run_id,
+        }
+    }
+}
+
 /// A signal-or-start that the key's run refuses; nothing is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SignalOrStartRefusal {

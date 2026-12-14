@@ -476,10 +476,11 @@ pub(super) async fn run_isolated(
         worker_id,
         claim_generation: _,
         begun_at,
-        retention_class_id: _,
+        retention_class_id,
         tree_root: _,
         operation_chain_root,
-        origin: _,
+        origin,
+        lineage,
         work,
         trace,
         input,
@@ -492,6 +493,9 @@ pub(super) async fn run_isolated(
         attempt,
         max_retries,
         worker_id,
+        retention_class_id,
+        origin_code: origin,
+        lineage,
         begun_at,
     };
     let started_at = facts.begun_at;
@@ -769,11 +773,14 @@ fn facts_of_impl(run: &SharedRunFrame) -> RunFacts {
     RunFacts {
         task_id: run.task_id,
         operation_chain_root: run.operation_chain_root,
+        lineage: run.lineage.clone(),
         task_name: run.task_name.clone(),
         queue_name: run.queue_name.clone(),
         attempt: run.attempt,
         max_retries: run.max_retries,
         worker_id: run.worker_id,
+        retention_class_id: run.retention_class_id,
+        origin_code: run.origin,
         begun_at: run.begun_at,
     }
 }

@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 170] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 172] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -127,6 +127,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 170] = [
     "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
     "WAIT_NEEDS_UNTIL",
     "WAIT_ALL_SIGNAL_NOT_EARLY",
+    "TIME_BEFORE_MINIMUM",
     "KEY_CONFLICT",
     "RUN_LIMIT_FULL",
     "RUN_OF_ANOTHER_DEFINITION",
@@ -141,6 +142,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 170] = [
     "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
     "ATTEMPT_LOST_CLAIM",
     "OUTPUT_AFTER_LIMIT",
+    "INLINE_STEP_HAS_NO_OUTPUT",
     "SIGNAL_ALREADY_REPLIED",
     "SCHEDULE_WAS_REMOVED",
     "REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED",
@@ -401,7 +403,7 @@ pub(crate) const V9_RETRY_CONDITIONS: [&str; 9] = [
 ];
 
 /// The domain and recovery classes of v9: the code and the retry condition of each class, in the order of the `RefusalCode` stub.
-pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 56] = [
+pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 57] = [
     ("KEY_CONFLICT", "AFTER_CALL_CHANGE"),
     ("RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"),
     ("RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"),
@@ -416,6 +418,7 @@ pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 56] = [
     ("SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", "NEVER"),
     ("ATTEMPT_LOST_CLAIM", "NEVER"),
     ("OUTPUT_AFTER_LIMIT", "NEVER"),
+    ("INLINE_STEP_HAS_NO_OUTPUT", "NEVER"),
     ("SIGNAL_ALREADY_REPLIED", "NEVER"),
     ("SCHEDULE_WAS_REMOVED", "NEVER"),
     ("REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED", "NEVER"),
@@ -548,7 +551,7 @@ pub(crate) const V9_DEPLOY_CODES: [&str; 55] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const V9_INVALID_CALL_CODES: [&str; 44] = [
+pub(crate) const V9_INVALID_CALL_CODES: [&str; 45] = [
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -593,4 +596,5 @@ pub(crate) const V9_INVALID_CALL_CODES: [&str; 44] = [
     "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
     "WAIT_NEEDS_UNTIL",
     "WAIT_ALL_SIGNAL_NOT_EARLY",
+    "TIME_BEFORE_MINIMUM",
 ];

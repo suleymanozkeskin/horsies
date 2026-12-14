@@ -18,12 +18,13 @@ use uuid::Uuid;
 
 use super::ATTEMPT_APP_NAMES;
 use crate::broker::enqueue_task::{
-    ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer,
+    ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendTaskAnswer, SendTaskBatchAnswer,
 };
 use crate::catalog::RunEndKind;
 use crate::operations::commands::types::{CommandApplied, CommandEffect, VersionNumber};
 use crate::operations::list::OPERATION_SCHEMAS;
 use crate::operations::reads::{PlainValue, PublishedFact, PublishedRead};
+use crate::operations::repeat::{FirstCall, RepeatAnswer, RepeatedAnswer};
 use crate::operations::sends::workflow_start::{Answered, CopyOutcome};
 use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::operation::ReachedFrom;
@@ -232,4 +233,238 @@ fn a_reply_that_has_no_answer_member_raises_the_unreadable_reply_defect() {
             what: ContractDefect::RelayedReplyUnreadable
         }
     );
+}
+
+/// The answer written, read back, and written again: the two written forms
+/// are the same. For an answer type that has no equality.
+fn round_trip_written<A: WriteWire + ReadWire + Debug>(answer: &A) {
+    let written = encode_answer(answer);
+    let reply = WireReply::Answered {
+        meta: serde_json::to_vec(&json!({ "answer": written.json })).expect("writes"),
+        values: written.values.clone(),
+    };
+    let Ok(read) = read_reply::<A>(reply) else {
+        panic!("the answer {answer:?} reads back");
+    };
+    let again = encode_answer(&read);
+    assert_eq!(again.json, written.json);
+    assert_eq!(again.values, written.values);
+}
+
+fn sent_signal() -> crate::operations::reads::SentSignalRef {
+    crate::operations::reads::SentSignalRef {
+        receiver: crate::broker::workflow_reads::WorkflowRunLocation {
+            workflow_run_id: Uuid::from_u128(30),
+            retention_class_id: 2,
+        },
+        dedup_digest: Uuid::from_u128(31),
+    }
+}
+
+fn task_sent() -> SendItemOutcome {
+    SendItemOutcome::Sent {
+        task_run_id: Uuid::from_u128(1),
+        due_at: at(),
+        deadline: None,
+        route_id: 3,
+        limit: SendLimitDisposition::Unlimited,
+    }
+}
+
+fn workflow_started() -> StartWorkflowItemOutcome {
+    StartWorkflowItemOutcome::Started {
+        workflow_run_id: Uuid::from_u128(3),
+        workflow_version_id: 11,
+        version: 2,
+        form: crate::broker::registries::WorkflowForm::Graph,
+        due_at: at(),
+        deadline: None,
+        route_id: 4,
+        limit: StartLimitDisposition::Unlimited,
+    }
+}
+
+/// One first answer for each call that a repeat repairs.
+fn repeated_answers() -> Vec<RepeatedAnswer> {
+    let mut answers = repeated_run_answers();
+    answers.extend(repeated_command_answers());
+    answers
+}
+
+/// The first answers of the sends, the starts, the signals and the reruns.
+fn repeated_run_answers() -> Vec<RepeatedAnswer> {
+    use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
+    use crate::workflow_engine::signals::{SignalDelivery, SignalOrStartAnswer, SignalSendAnswer};
+    use crate::workflow_engine::start_statement::StartWorkflowBatchAnswer;
+
+    vec![
+        RepeatedAnswer::TaskSend(SendTaskAnswer { item: task_sent() }),
+        RepeatedAnswer::TaskSendBatch(SendTaskBatchAnswer {
+            items: vec![task_sent(), task_sent()],
+        }),
+        RepeatedAnswer::WorkflowStart(Answered::first_copy(StartWorkflowAnswer {
+            item: workflow_started(),
+        })),
+        RepeatedAnswer::WorkflowStartBatch(Answered {
+            answer: StartWorkflowBatchAnswer {
+                items: vec![workflow_started()],
+            },
+            copy: CopyOutcome::FirstCallHadCommitted,
+        }),
+        RepeatedAnswer::Signal(SignalSendAnswer::Accepted {
+            signal_seq: 5,
+            delivery: SignalDelivery::Buffered,
+            buffered: 2,
+            sent: sent_signal(),
+        }),
+        RepeatedAnswer::SignalOrStart(SignalOrStartAnswer::SignaledOpenRun {
+            workflow_run_id: Uuid::from_u128(30),
+            retention_class_id: 2,
+            signal: SignalSendAnswer::Duplicate {
+                signal_seq: 6,
+                sent: sent_signal(),
+            },
+        }),
+        RepeatedAnswer::TaskRerun(TaskRerunAnswer::Enqueued {
+            command_id: Uuid::from_u128(40),
+            new_task_run_id: Uuid::from_u128(41),
+            source_task_run_id: Uuid::from_u128(42),
+            rerun_root_task_run_id: Uuid::from_u128(43),
+            due_at: at(),
+            deadline: Some(at()),
+            route_id: 3,
+            limit: SendLimitDisposition::Unlimited,
+        }),
+        RepeatedAnswer::WorkflowRerun(Answered {
+            answer: WorkflowRerunAnswer::AlreadyApplied {
+                workflow_run_id: Uuid::from_u128(44),
+                replayed: true,
+            },
+            copy: CopyOutcome::RepeatCommittedIt,
+        }),
+    ]
+}
+
+/// The first answers of the commands on runs, schedules, queues, limits and
+/// workers.
+fn repeated_command_answers() -> Vec<RepeatedAnswer> {
+    use crate::operations::commands::{
+        EndRequestRecorded, MaxOpenChanged, ScheduleCreated, ScheduleFired,
+    };
+
+    let applied = || CommandApplied::committed(at());
+    vec![
+        RepeatedAnswer::CancelTaskRun(applied()),
+        RepeatedAnswer::CancelWorkflowRun(applied()),
+        RepeatedAnswer::PauseWorkflowRun(applied()),
+        RepeatedAnswer::ResumeWorkflowRun(applied()),
+        RepeatedAnswer::UnblockWorkflowRun(applied()),
+        RepeatedAnswer::FailWorkflowRun(applied()),
+        RepeatedAnswer::RequestWorkflowEnd(EndRequestRecorded {
+            window_ends_at: at(),
+            earlier_request_kept: false,
+            effect: CommandEffect::Applied,
+        }),
+        RepeatedAnswer::MoveWorkflowToVersion(
+            crate::operations::commands::run_commands::VersionMoveRecorded {
+                version: VersionNumber::new(2).expect("a version"),
+                effect: CommandEffect::AlreadyApplied,
+            },
+        ),
+        RepeatedAnswer::CreateSchedule(ScheduleCreated {
+            first_fire_at: at(),
+            effect: CommandEffect::Applied,
+        }),
+        RepeatedAnswer::ChangeSchedule(applied()),
+        RepeatedAnswer::RemoveSchedule(applied()),
+        RepeatedAnswer::PauseSchedule(applied()),
+        RepeatedAnswer::ResumeSchedule(applied()),
+        RepeatedAnswer::FireSchedule(ScheduleFired {
+            fire_time: at(),
+            run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(Uuid::from_u128(50))),
+            skipped_before: 3,
+            already_fired: false,
+            effect: CommandEffect::Applied,
+        }),
+        RepeatedAnswer::PauseQueue(applied()),
+        RepeatedAnswer::ResumeQueue(applied()),
+        RepeatedAnswer::SetMaxOpen(MaxOpenChanged {
+            max_open: crate::operations::commands::types::MaxOpen::new(4).expect("a bound"),
+            holders_above: 7,
+            effect: CommandEffect::Applied,
+        }),
+        RepeatedAnswer::DrainWorker(applied()),
+    ]
+}
+
+#[test]
+fn the_answer_of_a_repeat_reads_back_for_each_call_that_a_repeat_repairs() {
+    use crate::operations::wire::shape::{WireShape, WireType};
+
+    let answers = repeated_answers();
+    let WireType::Tagged { variants, .. } = RepeatedAnswer::SHAPE else {
+        panic!("a repeated answer is a tagged union");
+    };
+    assert_eq!(
+        answers.len(),
+        variants.len(),
+        "one sample for each call that a repeat repairs"
+    );
+    for first_call in [FirstCall::Committed, FirstCall::AppliedByRepeat] {
+        for answer in &answers {
+            round_trip_written(&RepeatAnswer {
+                answer: answer.clone(),
+                first_call,
+            });
+        }
+    }
+}
+
+#[test]
+fn the_answers_of_a_rerun_and_of_a_batch_read_back_for_each_case() {
+    use crate::core::history::rerun::{TaskRerunAnswer, WorkflowRerunAnswer};
+
+    for end_kind in [
+        ReplayedRunEnd::NotEnded,
+        ReplayedRunEnd::Ended(RunEndKind::Completed),
+    ] {
+        round_trip_written(&TaskRerunAnswer::KeyReplayed {
+            command_id: Uuid::from_u128(1),
+            existing_task_run_id: Uuid::from_u128(2),
+            source_task_run_id: Uuid::from_u128(3),
+            rerun_root_task_run_id: Uuid::from_u128(4),
+            end_kind,
+            kept_until: Some(at()),
+        });
+        round_trip_written(&WorkflowRerunAnswer::KeyReplayed {
+            workflow_run_id: Uuid::from_u128(5),
+            end_kind,
+            kept_until: None,
+        });
+    }
+    round_trip_written(&TaskRerunAnswer::AlreadyApplied {
+        command_id: Uuid::from_u128(1),
+        new_task_run_id: Uuid::from_u128(2),
+        source_task_run_id: Uuid::from_u128(3),
+        rerun_root_task_run_id: Uuid::from_u128(4),
+        replayed: false,
+    });
+    round_trip_written(&WorkflowRerunAnswer::Started {
+        workflow_run_id: Uuid::from_u128(6),
+        rerun_root_workflow_run_id: Uuid::from_u128(7),
+        due_at: at(),
+        limit: StartLimitDisposition::Unlimited,
+    });
+}
+
+/// The relay reads a repeat the way the app reads it: `repeat` is a call of an
+/// attempt, and its first answer is the answer of the repaired call.
+#[test]
+fn repeat_is_reached_from_an_attempt_and_has_a_typed_entry() {
+    assert!(ATTEMPT_APP_NAMES.contains(&"repeat"));
+    let schema = OPERATION_SCHEMAS
+        .iter()
+        .find(|schema| schema.name == "repeat")
+        .expect("repeat has a schema");
+    assert!(matches!(schema.reached_from, ReachedFrom::AppAndAttempt));
 }

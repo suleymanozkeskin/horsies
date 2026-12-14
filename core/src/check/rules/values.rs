@@ -12,7 +12,7 @@
 
 use super::found::Found;
 use crate::broker::registries::{
-    HookTargetSpec, ScheduleTargetSpec, StoredLengthError, WorkflowRunDeadline,
+    HookTargetSpec, RunLimitWhenFull, ScheduleTargetSpec, StoredLengthError, WorkflowRunDeadline,
     BATCHES_AT_ONCE_MAXIMUM, HOOKS_PER_SUBJECT_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS,
     MAX_PERMIT_STRIPES, MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RUN_LIMIT_MAXIMUM,
     STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
@@ -265,7 +265,9 @@ pub(super) fn usable_stored_value_limit(defs: &AppDefinitions) -> Option<usize> 
 }
 
 /// `SCHEDULE_INPUT_TOO_LARGE`, `END_HOOK_COUNT_ABOVE_MAXIMUM` and
-/// `LIMITED_WORKFLOW_WITHOUT_DEADLINE`.
+/// `LIMITED_WORKFLOW_WITHOUT_DEADLINE`. The last one applies only to a limit
+/// that makes a run wait (`RunLimitWhenFull::Wait`); a limit that refuses never
+/// holds a run back.
 pub(crate) fn size_and_count_problems(defs: &AppDefinitions, found: &mut Found) {
     let cap = usable_stored_value_limit(defs);
     for schedule in &defs.code_schedules {
@@ -296,8 +298,13 @@ pub(crate) fn size_and_count_problems(defs: &AppDefinitions, found: &mut Found) 
                 ),
             );
         }
+        let waiting_limit = version.run_limit.as_ref().filter(|binding| {
+            defs.run_limits.iter().any(|limit| {
+                limit.name == binding.limit_name && limit.when_full == RunLimitWhenFull::Wait
+            })
+        });
         if let (Some(binding), WorkflowRunDeadline::NoDeadline) =
-            (&version.run_limit, version.run_deadline)
+            (waiting_limit, version.run_deadline)
         {
             found.add(
                 CheckProblemCode::LimitedWorkflowWithoutDeadline,

@@ -31,7 +31,7 @@ mod workflow_records;
 
 // The members of the requests of the reads and waits.
 pub use arguments::{
-    ChangeTokenWire, MaxWait, MaxWaitRefused, OutputPosition, PageArguments, PageCursorWire,
+    ChangeTokenWire, MaxWait, MaxWaitRefused, OutputStartWire, PageArguments, PageCursorWire,
     PageSize, ReceiverArguments, RetentionClassNumber, SentSignalArguments, StepAddress,
     StepDefinition,
 };
@@ -289,7 +289,7 @@ wire_read!(WaitReply, "wait_reply", waits up to max_wait);
 wire_request!(WaitOutput {
     run: TaskRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Task,
-    after: OutputPosition => CallField::After,
+    after: OutputStartWire => CallField::After,
     max_wait: MaxWait => CallField::MaxWait,
 });
 wire_read!(WaitOutput, "wait_output", waits up to max_wait);

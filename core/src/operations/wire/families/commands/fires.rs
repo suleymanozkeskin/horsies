@@ -37,7 +37,7 @@ use crate::{wire_answer, wire_choice, wire_request, wire_union};
 
 /// The cursor of the next page of a fire list: its text form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FiresAfter(ScheduleFiresCursor);
+pub struct FiresAfter(pub ScheduleFiresCursor);
 
 impl WireShape for FiresAfter {
     const SHAPE: WireType = WireType::Text {
@@ -68,11 +68,11 @@ impl ReadWire for FiresAfter {
 
 /// The arguments of `fires`.
 pub struct FiresArgs {
-    name: RegisteredName,
-    page_size: PageSize,
-    after: Option<FiresAfter>,
-    from_at: Option<DateTime<Utc>>,
-    to_at: Option<DateTime<Utc>>,
+    pub name: RegisteredName,
+    pub page_size: PageSize,
+    pub after: Option<FiresAfter>,
+    pub from_at: Option<DateTime<Utc>>,
+    pub to_at: Option<DateTime<Utc>>,
 }
 
 wire_request!(FiresArgs {

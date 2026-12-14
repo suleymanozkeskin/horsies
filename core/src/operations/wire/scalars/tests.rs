@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::operations::wire::families::reads::{MaxWait, OutputPosition, PageSize, StepAddress};
+use crate::operations::wire::families::reads::{MaxWait, OutputStartWire, PageSize, StepAddress};
 use crate::operations::wire::read::{ValueArea, ValueRefused};
 
 /// The value refusal of the reader of `T` for `value`.
@@ -116,7 +116,7 @@ fn the_bounded_arguments_of_a_read_are_refused_at_their_constructors() {
     assert_eq!(read.detail, format!("args: {wait}"));
     let page = PageSize::new(0).expect_err("a page of 0 items");
     assert_eq!(page.invalid_call(), InvalidCallCode::CountOutOfRange);
-    let after = OutputPosition::new(-1).expect_err("a negative position");
+    let after = OutputStartWire::after(1, -1).expect_err("a negative position");
     assert_eq!(after.invalid_call(), InvalidCallCode::CountOutOfRange);
     let node = StepAddress::node("n".repeat(256)).expect_err("a node id of 256 bytes");
     assert_eq!(node.invalid_call(), InvalidCallCode::TextSizeOutOfRange);

@@ -732,7 +732,7 @@ impl RegistryLookup {
             None => (meta.default_queue_id?, meta.default_priority),
         };
         let route_id = *self.attempt_routes.get(&(queue_id, mode))?;
-        let prio = spec.priority_override.unwrap_or(default_prio).clamp(1, 100);
+        let prio = spec.priority_override.unwrap_or(default_prio);
         Some((route_id, prio, meta))
     }
 

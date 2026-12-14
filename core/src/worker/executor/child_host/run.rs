@@ -28,12 +28,13 @@ use crate::core::codec::user_value::check_input_text;
 use crate::core::codec::{check_json_text, JsonText};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
-use crate::core::task::fencing::TaskAttempt;
+use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
 use crate::core::task::result_blocks::{
     result_over_bound_envelope_text, RefusedOutcome, ResultBlocks,
 };
+use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::worker::executor::protocol::{
@@ -73,6 +74,12 @@ pub(super) struct RunFacts {
     /// The retry budget of the task row.
     pub(super) max_retries: MaxRetries,
     pub(super) worker_id: i32,
+    /// The partition retention class of the task run.
+    pub(super) retention_class_id: i16,
+    /// The stored origin code of the task run.
+    pub(super) origin_code: i16,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub(super) lineage: AttemptLineage,
     pub(super) begun_at: DateTime<Utc>,
 }
 
@@ -86,6 +93,12 @@ impl RunFacts {
             self.attempt,
             self.max_retries,
         )
+        .placed(AttemptPlace::Claimed(ClaimedPlace {
+            worker_id: self.worker_id,
+            retention_class_id: self.retention_class_id,
+            origin_code: self.origin_code,
+        }))
+        .with_lineage(self.lineage.clone())
     }
 }
 

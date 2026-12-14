@@ -1286,6 +1286,7 @@ mod settlement_log_tests {
         let now = Utc::now();
         let task_id = Uuid::new_v4();
         let task = ClaimedTask {
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_id,
             tree_root: task_id,
             operation_chain_root: task_id,

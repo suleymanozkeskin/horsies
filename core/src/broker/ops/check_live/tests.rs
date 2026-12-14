@@ -592,7 +592,7 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
     let marked = connection
         .execute(
             "UPDATE horsies.horsies_task_runs \
-             SET origin = 3, rerun_of_task_run_id = $1, rerun_root_task_run_id = $1 \
+             SET origin = 3, rerun_of_task_run_id = $1, rerun_root_task_run_id = $1, rerun_epoch = 1 \
              WHERE id = $2",
             &[&chain_root, &task_run_id],
         )

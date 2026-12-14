@@ -109,6 +109,7 @@ pub use inline_step::{
 pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
 pub(crate) use linger::{LingerWait, LingerWindow};
 pub use origin::{HookSubject, WorkflowRunOrigin};
+pub(crate) use origin::{OriginFacts, RunLineage};
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,

@@ -866,6 +866,7 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
         &[
             "AttemptLostClaim",
             "OutputAfterLimit",
+            "InlineStepHasNoOutput",
             "InvalidCall",
             "DeployError",
             "TransientError",

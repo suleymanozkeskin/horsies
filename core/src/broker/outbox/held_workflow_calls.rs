@@ -342,11 +342,6 @@ fn write_batch_answer(
     buf.extend_from_slice(&item_count.to_be_bytes());
     buf.extend_from_slice(&(item_count - replayed).to_be_bytes());
     buf.extend_from_slice(&replayed.to_be_bytes());
-    if items.len() > MAX_INLINE_BATCH_ANSWER_ITEMS {
-        buf.push(0);
-        return Ok(());
-    }
-    buf.push(1);
     for item in items {
         let (flag, run_id) = match item {
             StartWorkflowItemOutcome::Started {
@@ -393,15 +388,7 @@ pub(super) fn read_workflow_batch_applied(
     let item_count = read_u32_detail(reader)?;
     let started_count = read_u32_detail(reader)?;
     let replayed_count = read_u32_detail(reader)?;
-    let items = match read_u8_detail(reader)? {
-        0 => None,
-        1 => Some(read_batch_items(reader, item_count)?),
-        other => {
-            return Err(OutboxError::CorruptCommandRecord {
-                reason: format!("invalid has_items flag {other}"),
-            })
-        }
-    };
+    let items = read_batch_items(reader, item_count)?;
     Ok(CallAnswerOutcome::Applied(
         AppliedCommandOutcome::WorkflowBatchApplied {
             item_count,
@@ -419,7 +406,7 @@ fn read_batch_items(
     let count = usize::try_from(item_count).unwrap_or(usize::MAX);
     if count > MAX_INLINE_BATCH_ANSWER_ITEMS {
         return Err(OutboxError::CorruptCommandRecord {
-            reason: "inline start batch answer item count exceeds bound".to_owned(),
+            reason: "start batch answer item count exceeds bound".to_owned(),
         });
     }
     let mut items = Vec::with_capacity(count);

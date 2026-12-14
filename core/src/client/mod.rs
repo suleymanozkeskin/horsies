@@ -93,6 +93,13 @@ pub enum CallForm {
     Async,
     /// The calling thread blocks until the call ends.
     Blocking(HostLoopOnThread),
+    /// The calling thread blocks on a runtime that the client owns, and the
+    /// call runs on that runtime. The client read the guards of the calling
+    /// thread with [`CallForm::Blocking`] before it entered its runtime
+    /// ([`check_call_guards`] with [`GuardFacts::of_calling_thread`]). Inside
+    /// the call, the thread is a thread of the client's own runtime, so the
+    /// call makes no check of the loop or of the runtime of the thread.
+    BlockingOnOwnRuntime,
 }
 
 /// What a close of a client found.

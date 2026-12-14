@@ -127,6 +127,7 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
             attempt.rerun_root_task_run_id,
             attempt.task_run_id,
         ),
+        lineage: attempt.lineage.clone(),
     }
 }
 

@@ -97,6 +97,18 @@ impl<'a> WireHost<'a> {
         }
     }
 
+    /// The run that makes the calls of this host: the run of the attempt, or
+    /// none for the app.
+    fn creating_run(self) -> Option<uuid::Uuid> {
+        match self {
+            WireHost::App(_) => None,
+            WireHost::Attempt { handle, .. } => match handle.fence() {
+                crate::client::HeldFence::Here(origin) => origin.creating_run(),
+                crate::client::HeldFence::InWorkerParent => None,
+            },
+        }
+    }
+
     /// The checked inputs and the id clock that builds read.
     fn build_facts(self) -> (&'a CheckedClient, IdClock) {
         match self {
@@ -258,6 +270,7 @@ async fn build_operation<O: WireOperation>(
         connected: &connected,
         checked,
         ids,
+        creating_run: host.creating_run(),
     };
     O::build(request, &context)
         .await
@@ -354,6 +367,7 @@ async fn build_caller_operation<O: WireCallerOperation>(
         connected: &connected,
         checked,
         ids,
+        creating_run: None,
     };
     O::build(request, &context)
         .await

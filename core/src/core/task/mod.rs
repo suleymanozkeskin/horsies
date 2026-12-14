@@ -6,6 +6,7 @@ pub mod execution;
 pub mod fencing;
 pub mod fn_trait;
 pub mod info;
+pub mod lineage;
 pub mod options;
 pub mod result;
 pub(crate) mod result_blocks;
@@ -23,12 +24,15 @@ pub use error::{
 };
 pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
 pub use execution::{ExecutionMode, GraceUse, InvalidExecution, ReportedExecution, TimeoutUse};
-pub use fencing::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
+pub use fencing::{
+    AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
+};
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 pub use info::{
     AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,
     TaskEndFacts, TaskInfo, TaskRunOrigin,
 };
+pub use lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RerunEpochOutsideCheck, RootOrigin};
 pub use options::{
     check_cancel_grace_ms, BackoffStrategy, CancelGraceOutOfRange, RetryConfig, RetryConfigError,
     RetryPolicy, RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MS,

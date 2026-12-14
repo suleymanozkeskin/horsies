@@ -1330,7 +1330,7 @@ impl DurableContext {
                 };
                 (qid, queue_priority.unwrap_or(50))
             };
-            let priority = req.priority_override.unwrap_or(base_prio).clamp(1, 100);
+            let priority = req.priority_override.unwrap_or(base_prio);
 
             let route_rows = query_in(
                 &mut tx,
@@ -1956,10 +1956,7 @@ impl DurableContext {
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_micros")?,
             )
             .unwrap_or_else(|cause| panic!("child version {child_version_id}: {cause}"));
-            let priority = req
-                .priority_override
-                .unwrap_or(wake_up_priority)
-                .clamp(1, 100);
+            let priority = req.priority_override.unwrap_or(wake_up_priority);
 
             let child_run_id = mint_child_workflow_run_id(
                 self.root_workflow_run_id,

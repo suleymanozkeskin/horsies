@@ -756,6 +756,21 @@ rule_case!(
     }
 );
 
+#[test]
+fn a_refusing_limited_workflow_with_no_deadline_is_not_a_problem() {
+    let mut fixture = Fixture::clean();
+    let mut refusing = limit("lim", RunLimitScope::WholeLimit);
+    refusing.when_full = RunLimitWhenFull::Refuse;
+    fixture.defs.run_limits = vec![refusing];
+    fixture.defs.workflow_versions[0].run_limit = bind("lim", RunLimitScope::WholeLimit);
+    fixture.defs.workflow_versions[0].run_deadline = WorkflowRunDeadline::NoDeadline;
+    let problems = fixture.problems();
+    assert!(
+        !problems.contains(&CheckProblemCode::LimitedWorkflowWithoutDeadline),
+        "{problems:?}"
+    );
+}
+
 rule_case!(
     the_end_request_on_a_durable_function_is_signal_name_reserved,
     SignalNameReserved,

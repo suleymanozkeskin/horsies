@@ -60,6 +60,18 @@ pub enum CallOrigin {
     InlineStep(InlineStepFence),
 }
 
+impl CallOrigin {
+    /// The task run that makes a call from this origin: the run of the
+    /// attempt, or the task run of the inline step. The app is no run.
+    pub fn creating_run(&self) -> Option<Uuid> {
+        match self {
+            Self::App => None,
+            Self::Attempt(attempt) => Some(attempt.fence.task_run_id),
+            Self::InlineStep(fence) => Some(fence.step_task_run.uuid()),
+        }
+    }
+}
+
 /// Which copy of a call runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallCopy {
