@@ -46,7 +46,8 @@ use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use crate::refusal::{
-    CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget, TaskRunId,
+    CallField, Failure, NameKind, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget,
+    TaskRunId,
 };
 
 /// `wait` for the end of a task run.
@@ -180,10 +181,13 @@ fn end_value_present(end: &TaskRunEndRecord) -> Result<(), Failure> {
 async fn wait_task_run(on: &Connected, op: WaitTaskRun) -> Result<TaskWaitAnswer, Failure> {
     let call = CallName::Wait;
     let ctx = ReadContext::open(on, call)?;
-    if let ExpectedDefinition::Named(_) = op.expected {
-        task_detail(on, &ctx, call, op.run, &op.expected).await?;
+    let options = match &op.expected {
+        ExpectedDefinition::Any => TaskWaitOptions::default(),
+        ExpectedDefinition::Named(name) => {
+            TaskWaitOptions::default().with_expected_task_name(name.as_str())
+        }
     }
-    let options = TaskWaitOptions::default().with_timeout(Some(op.max_wait));
+    .with_timeout(Some(op.max_wait));
     let waited = wait_task_run_end(
         ctx.pool(),
         listener_of(on),
@@ -204,6 +208,9 @@ async fn wait_task_run(on: &Connected, op: WaitTaskRun) -> Result<TaskWaitAnswer
         TaskWaitOutcome::TimedOut { last_state, .. } => Ok(TaskWaitAnswer::TimedOut { last_state }),
         TaskWaitOutcome::Absent { reason, .. } => {
             Err(task_absent_failure(reason, &op.run.uuid().to_string()))
+        }
+        TaskWaitOutcome::OfAnotherDefinition { found_name, .. } => {
+            Err(op.expected.failure_of_found(NameKind::Task, &found_name))
         }
     }
 }

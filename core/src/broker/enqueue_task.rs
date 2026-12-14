@@ -37,6 +37,7 @@ pub(crate) use caller_tx::{
     apply_send_in_caller, load_class_kinds, read_clock, resolve_period_ranges,
 };
 
+use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
     StatementLog,
@@ -1144,26 +1145,11 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let class_rows = query_in(
-        tx,
-        log,
-        &LOAD_RETENTION_CLASSES
-            .bind()
-            .value(&unique_classes)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    let mut class_kinds: HashMap<i16, (i16, i16)> = HashMap::with_capacity(class_rows.len());
-    for row in &class_rows {
-        let cid: i16 = column(row, &LOAD_RETENTION_CLASSES, "retention_class_id")
-            .map_err(BrokerError::from)?;
-        let family: i16 =
-            column(row, &LOAD_RETENTION_CLASSES, "family").map_err(BrokerError::from)?;
-        let kind: i16 = column(row, &LOAD_RETENTION_CLASSES, "kind").map_err(BrokerError::from)?;
-        class_kinds.insert(cid, (family, kind));
-    }
+    let classes = load_classes_in(tx, log, &unique_classes, deadline).await?;
+    let class_kinds: HashMap<i16, (i16, i16)> = classes
+        .iter()
+        .map(|(&id, class)| (id, (class.family.as_i16(), class.meta.kind_code())))
+        .collect();
 
     let PeriodRequests {
         indexes: period_indexes,

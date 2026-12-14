@@ -21,7 +21,8 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::history_reads::{
-    read_task_run_end, read_task_run_output_chunks, read_task_run_published_value, TaskReadError,
+    read_task_run_end, read_task_run_end_checked, read_task_run_output_chunks,
+    read_task_run_published_value, CheckedEndRead, ExpectedTaskName, TaskReadError,
 };
 use crate::broker::output_chunks::{OutputChunkRow, ReadOutputChunksRequest};
 use crate::broker::process_listener::{
@@ -60,6 +61,9 @@ pub struct TaskWaitOptions {
     /// [`TaskAbsenceReason::RunNotFoundMayStillCommit`]; when `false` (default),
     /// returns [`TaskWaitOutcome::Absent`] immediately.
     pub wait_while_may_still_commit: bool,
+    /// The name of the task that the run must be a run of; `None` accepts any
+    /// task. A run of another task ends the wait at its first read.
+    pub expected_task_name: Option<String>,
 }
 
 impl Default for TaskWaitOptions {
@@ -70,6 +74,7 @@ impl Default for TaskWaitOptions {
             codec_root_override: None,
             repoll_slice: DEFAULT_TASK_WAIT_REPOLL_SLICE,
             wait_while_may_still_commit: false,
+            expected_task_name: None,
         }
     }
 }
@@ -92,6 +97,11 @@ impl TaskWaitOptions {
 
     pub fn with_codec_root(mut self, codec_root: Uuid) -> Self {
         self.codec_root_override = Some(codec_root);
+        self
+    }
+
+    pub fn with_expected_task_name(mut self, name: impl Into<String>) -> Self {
+        self.expected_task_name = Some(name.into());
         self
     }
 
@@ -122,6 +132,11 @@ pub enum TaskWaitOutcome {
         task_run_id: Uuid,
         reason: TaskAbsenceReason,
     },
+    /// The run is a run of another task than the wait expected.
+    OfAnotherDefinition {
+        task_run_id: Uuid,
+        found_name: String,
+    },
 }
 
 /// Failure returned by [`wait_task_run_end`].
@@ -133,9 +148,103 @@ pub enum TaskWaitError {
     Read(#[from] TaskReadError),
 }
 
+/// What one read of the end of a run decided for a wait.
+enum EndProbe {
+    /// The wait is over with this outcome.
+    Finished(TaskWaitOutcome),
+    /// The run is open.
+    Open {
+        retention_class_id: i16,
+        state: TaskRunStateCode,
+    },
+    /// The run is absent and may still commit, and the wait goes on.
+    MayStillCommit,
+}
+
+/// One read of the end of `task_run_id`, as the options of the wait ask.
+async fn probe_end(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    known_class: Option<i16>,
+    options: &TaskWaitOptions,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<EndProbe, TaskWaitError> {
+    let expected = match options.expected_task_name.as_deref() {
+        Some(name) => ExpectedTaskName::Named(name),
+        None => ExpectedTaskName::Any,
+    };
+    let read = read_task_run_end_checked(
+        pool,
+        log,
+        task_run_id,
+        known_class,
+        codec,
+        options.codec_root_override,
+        expected,
+    )
+    .await?;
+    Ok(match read {
+        TaskReadOutcome::Found(CheckedEndRead::Read(TaskEndRead::Ended(end))) => {
+            EndProbe::Finished(TaskWaitOutcome::Ended(end))
+        }
+        TaskReadOutcome::Found(CheckedEndRead::Read(TaskEndRead::Pending {
+            retention_class_id,
+            state,
+        })) => EndProbe::Open {
+            retention_class_id,
+            state: state.state_code,
+        },
+        TaskReadOutcome::Found(CheckedEndRead::OfAnotherDefinition { found_name }) => {
+            EndProbe::Finished(TaskWaitOutcome::OfAnotherDefinition {
+                task_run_id,
+                found_name,
+            })
+        }
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => match reason == TaskAbsenceReason::RunNotFoundMayStillCommit
+            && options.wait_while_may_still_commit
+        {
+            true => EndProbe::MayStillCommit,
+            false => EndProbe::Finished(TaskWaitOutcome::Absent {
+                task_run_id,
+                reason,
+            }),
+        },
+    })
+}
+
+/// What a wait knows of its run between two reads.
+struct OpenRun {
+    known_class: Option<i16>,
+    last_state: TaskRunStateCode,
+}
+
+impl OpenRun {
+    fn after(&mut self, probe: EndProbe) -> Option<TaskWaitOutcome> {
+        match probe {
+            EndProbe::Finished(outcome) => return Some(outcome),
+            EndProbe::Open {
+                retention_class_id,
+                state,
+            } => {
+                self.known_class = Some(retention_class_id);
+                self.last_state = state;
+            }
+            EndProbe::MayStillCommit => {}
+        }
+        None
+    }
+}
+
 /// Waits for `task_run_id` to reach a terminal end using the shared
 /// [`ProcessListener`] (`task_done` channel) and bounded internal repoll slices
 /// without holding any pooled database connection across awaits.
+///
+/// A run of another definition than `options.expected_task_name` ends the wait
+/// with [`TaskWaitOutcome::OfAnotherDefinition`] at the first read.
 pub async fn wait_task_run_end(
     pool: &CorePool,
     listener: Option<&ProcessListener>,
@@ -147,127 +256,37 @@ pub async fn wait_task_run_end(
     let checked_limit = WaitLimit::parse(options.timeout)?;
     let start = Instant::now();
     let deadline = checked_limit.deadline_from(start);
-
-    let mut known_class = options.known_retention_class_id;
-    let mut last_state = TaskRunStateCode::Waiting;
+    let mut run = OpenRun {
+        known_class: options.known_retention_class_id,
+        last_state: TaskRunStateCode::Waiting,
+    };
+    let timed_out = |run: &OpenRun| TaskWaitOutcome::TimedOut {
+        task_run_id,
+        last_state: run.last_state,
+    };
 
     // 1. Initial momentary point probe (checks out and drops pooled conn).
-    match read_task_run_end(
-        pool,
-        log,
-        task_run_id,
-        known_class,
-        codec,
-        options.codec_root_override,
-    )
-    .await?
-    {
-        TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
-            return Ok(TaskWaitOutcome::Ended(end));
-        }
-        TaskReadOutcome::Found(TaskEndRead::Pending {
-            retention_class_id,
-            state,
-        }) => {
-            known_class = Some(retention_class_id);
-            last_state = state.state_code;
-        }
-        TaskReadOutcome::Absent {
-            task_run_id,
-            reason,
-        } => {
-            if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
-                && options.wait_while_may_still_commit)
-            {
-                return Ok(TaskWaitOutcome::Absent {
-                    task_run_id,
-                    reason,
-                });
-            }
-        }
+    let first = probe_end(pool, log, task_run_id, run.known_class, options, codec).await?;
+    if let Some(outcome) = run.after(first) {
+        return Ok(outcome);
     }
-
-    if let Some(dl) = deadline {
-        if Instant::now() >= dl {
-            return Ok(TaskWaitOutcome::TimedOut {
-                task_run_id,
-                last_state,
-            });
-        }
+    if deadline.is_some_and(|dl| Instant::now() >= dl) {
+        return Ok(timed_out(&run));
     }
 
     // 2. Subscribe on shared ProcessListener (bounded by remaining wait deadline).
-    let mut wake_sub = match listener {
-        Some(proc_listener) => {
-            let channel = fixed_channel(TASK_DONE_CHANNEL);
-            let filter = PayloadFilter::Payload(task_run_id.to_string());
-            match deadline {
-                Some(dl) => {
-                    let remaining = dl.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Ok(TaskWaitOutcome::TimedOut {
-                            task_run_id,
-                            last_state,
-                        });
-                    }
-                    match tokio::time::timeout(
-                        remaining,
-                        proc_listener.subscribe_wake(channel, filter),
-                    )
-                    .await
-                    {
-                        Ok(Ok(sub)) => Some(sub),
-                        Ok(Err(_)) => None,
-                        Err(_) => {
-                            return Ok(TaskWaitOutcome::TimedOut {
-                                task_run_id,
-                                last_state,
-                            });
-                        }
-                    }
-                }
-                None => proc_listener.subscribe_wake(channel, filter).await.ok(),
-            }
-        }
-        None => None,
-    };
+    let mut wake_sub =
+        match subscribe_within(listener, TASK_DONE_CHANNEL, task_run_id, deadline).await {
+            SubscribeWithin::Subscribed(sub) => sub,
+            SubscribeWithin::LimitPassed => return Ok(timed_out(&run)),
+        };
 
     // 3. Re-probe once immediately after LISTEN is established to close the
     //    probe-then-subscribe race window (still zero held pooled connection).
     if wake_sub.is_some() {
-        match read_task_run_end(
-            pool,
-            log,
-            task_run_id,
-            known_class,
-            codec,
-            options.codec_root_override,
-        )
-        .await?
-        {
-            TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
-                return Ok(TaskWaitOutcome::Ended(end));
-            }
-            TaskReadOutcome::Found(TaskEndRead::Pending {
-                retention_class_id,
-                state,
-            }) => {
-                known_class = Some(retention_class_id);
-                last_state = state.state_code;
-            }
-            TaskReadOutcome::Absent {
-                task_run_id,
-                reason,
-            } => {
-                if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
-                    && options.wait_while_may_still_commit)
-                {
-                    return Ok(TaskWaitOutcome::Absent {
-                        task_run_id,
-                        reason,
-                    });
-                }
-            }
+        let again = probe_end(pool, log, task_run_id, run.known_class, options, codec).await?;
+        if let Some(outcome) = run.after(again) {
+            return Ok(outcome);
         }
     }
 
@@ -278,76 +297,39 @@ pub async fn wait_task_run_end(
             Some(dl) => {
                 let now = Instant::now();
                 if now >= dl {
-                    return Ok(TaskWaitOutcome::TimedOut {
-                        task_run_id,
-                        last_state,
-                    });
+                    return Ok(timed_out(&run));
                 }
                 dl.saturating_duration_since(now).min(slice)
             }
             None => slice,
         };
-
-        if let Some(sub) = wake_sub.as_mut() {
-            tokio::select! {
-                event = sub.recv() => {
-                    match event {
-                        WakeEvent::Notified | WakeEvent::Gap => {}
-                        WakeEvent::Stopped => {
-                            wake_sub = None;
-                        }
-                    }
-                }
-                () = tokio::time::sleep(wait_for) => {}
-            }
-        } else {
-            tokio::time::sleep(wait_for).await;
+        wake_sub = wait_one_slice(wake_sub, wait_for).await;
+        let probe = probe_end(pool, log, task_run_id, run.known_class, options, codec).await?;
+        if let Some(outcome) = run.after(probe) {
+            return Ok(outcome);
         }
-
-        // Momentary point probe after wake or repoll slice expiry.
-        match read_task_run_end(
-            pool,
-            log,
-            task_run_id,
-            known_class,
-            codec,
-            options.codec_root_override,
-        )
-        .await?
-        {
-            TaskReadOutcome::Found(TaskEndRead::Ended(end)) => {
-                return Ok(TaskWaitOutcome::Ended(end));
-            }
-            TaskReadOutcome::Found(TaskEndRead::Pending {
-                retention_class_id,
-                state,
-            }) => {
-                known_class = Some(retention_class_id);
-                last_state = state.state_code;
-            }
-            TaskReadOutcome::Absent {
-                task_run_id,
-                reason,
-            } => {
-                if !(reason == TaskAbsenceReason::RunNotFoundMayStillCommit
-                    && options.wait_while_may_still_commit)
-                {
-                    return Ok(TaskWaitOutcome::Absent {
-                        task_run_id,
-                        reason,
-                    });
-                }
-            }
+        if deadline.is_some_and(|dl| Instant::now() >= dl) {
+            return Ok(timed_out(&run));
         }
+    }
+}
 
-        if let Some(dl) = deadline {
-            if Instant::now() >= dl {
-                return Ok(TaskWaitOutcome::TimedOut {
-                    task_run_id,
-                    last_state,
-                });
-            }
-        }
+/// Waits one slice, or less when a wake of the subscription comes first.
+/// A stopped subscription is dropped: the wait goes on by slices.
+async fn wait_one_slice(
+    subscription: Option<WakeSubscription>,
+    wait_for: Duration,
+) -> Option<WakeSubscription> {
+    let Some(sub) = subscription else {
+        tokio::time::sleep(wait_for).await;
+        return None;
+    };
+    tokio::select! {
+        event = sub.recv() => match event {
+            WakeEvent::Notified | WakeEvent::Gap => Some(sub),
+            WakeEvent::Stopped => None,
+        },
+        () = tokio::time::sleep(wait_for) => Some(sub),
     }
 }
 

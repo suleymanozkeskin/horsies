@@ -76,12 +76,13 @@ static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
 static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
     "history_reads_probe_attempt_queue",
     "SELECT \
-         task_run_id, retention_class_id, state, attempt, claims, suspect_count, \
-         due_at, arrives_at, parked_at, claimed_at, begun_at, lease_until, \
-         stop_requested_at, stop_cause, worker_id, claim_generation, \
-         limit_wait_seq, run_limit_id, deadline \
-     FROM horsies.horsies_attempt_queue \
-     WHERE task_run_id = $1",
+         q.task_run_id, q.retention_class_id, q.state, q.attempt, q.claims, q.suspect_count, \
+         q.due_at, q.arrives_at, q.parked_at, q.claimed_at, q.begun_at, q.lease_until, \
+         q.stop_requested_at, q.stop_cause, q.worker_id, q.claim_generation, \
+         q.limit_wait_seq, q.run_limit_id, q.deadline, tn.name AS task_name \
+     FROM horsies.horsies_attempt_queue q \
+     JOIN horsies.horsies_task_names tn ON tn.task_name_id = q.task_name_id \
+     WHERE q.task_run_id = $1",
     &[ParameterType::Uuid],
 );
 
@@ -1379,9 +1380,14 @@ pub async fn read_task_run_input(
     })
 }
 
+mod end_read;
+
+pub(crate) use end_read::{
+    build_task_run_end_probe_sql, read_task_run_end_checked, CheckedEndRead, ExpectedTaskName,
+};
+
 /// Probes a task run's live-or-terminal end status (`Pending` vs `Ended` vs
-/// `Absent`). Checks out a pooled connection only for the duration of this
-/// momentary probe.
+/// `Absent`) of any definition: [`read_task_run_end_checked`].
 pub async fn read_task_run_end(
     pool: &CorePool,
     log: StatementLog,
@@ -1390,103 +1396,32 @@ pub async fn read_task_run_end(
     codec: Option<&dyn ValueCodec>,
     codec_root_override: Option<Uuid>,
 ) -> Result<TaskReadOutcome<TaskEndRead>, TaskReadError> {
-    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
-        return Ok(TaskReadOutcome::Absent {
-            task_run_id,
-            reason: TaskAbsenceReason::RunNotFound,
-        });
-    };
-
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::RepeatableRead, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let live_rows = query_in(
-        &mut tx,
+    let read = read_task_run_end_checked(
+        pool,
         log,
-        &PROBE_ATTEMPT_QUEUE_BY_ID
-            .bind()
-            .value(&task_run_id)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-
-    if let Some(live_row) = first_row(live_rows) {
-        let (live_class_id, live_facts) = decode_live_attempt_row(&live_row)?;
-        if known_retention_class_id.is_none_or(|known| known == live_class_id) {
-            roll_back(tx, deadline).await?;
-            return Ok(TaskReadOutcome::Found(TaskEndRead::Pending {
-                retention_class_id: live_class_id,
-                state: live_facts,
-            }));
-        }
-    }
-
-    let mut missing_leaf_classes = HashSet::new();
-    let candidates =
-        load_candidate_classes_in(&mut tx, log, family, known_retention_class_id, deadline).await?;
-
-    for (class_id, meta) in candidates {
-        let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
-        let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
-        match probe_leaf_with_savepoint(
-            &mut tx,
-            log,
-            "history_reads_task_run_end_by_id",
-            &ends_sql,
-            task_run_id,
-            class_id,
-            deadline,
-        )
-        .await?
-        {
-            LeafQueryOutcome::MissingLeaf => {
-                missing_leaf_classes.insert(class_id);
-            }
-            LeafQueryOutcome::Rows(rows) => {
-                if let Some(end_row) = rows.first() {
-                    let codec_root = match codec_root_override {
-                        Some(explicit) => explicit,
-                        None => {
-                            read_task_run_tree_root_in(
-                                &mut tx,
-                                log,
-                                task_run_id,
-                                class_id,
-                                meta,
-                                deadline,
-                            )
-                            .await?
-                        }
-                    };
-                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
-                    roll_back(tx, deadline).await?;
-                    return Ok(TaskReadOutcome::Found(TaskEndRead::Ended(Box::new(end))));
-                }
-            }
-        }
-    }
-
-    roll_back(tx, deadline).await?;
-    let reason = classify_absent_task_run_on(
-        &mut conn,
-        log,
-        family,
         task_run_id,
         known_retention_class_id,
-        &missing_leaf_classes,
-        deadline,
+        codec,
+        codec_root_override,
+        ExpectedTaskName::Any,
     )
     .await?;
-    Ok(TaskReadOutcome::Absent {
-        task_run_id,
-        reason,
-    })
+    match read {
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        }),
+        TaskReadOutcome::Found(CheckedEndRead::Read(end)) => Ok(TaskReadOutcome::Found(end)),
+        TaskReadOutcome::Found(CheckedEndRead::OfAnotherDefinition { found_name }) => {
+            Err(BrokerError::HistoryReadContract(format!(
+                "a read of any definition found the run {task_run_id} of the task {found_name}"
+            ))
+            .into())
+        }
+    }
 }
 
 /// Reads the ordered attempt history of a task run: all rows in

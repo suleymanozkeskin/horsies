@@ -127,6 +127,18 @@ impl WireFault {
         }
     }
 
+    /// The rule of this fault for a statement in autocommit, as the begin of a
+    /// wake-up is: it commits when it completes, so the commit has no message
+    /// of its own. The reply that holds the begin status `BEGUN` is the reply
+    /// that is lost.
+    const fn autocommit_rule(self) -> WireFaultRule {
+        match self {
+            Self::LostCommitReply => WireFaultRule::ResetOnNextReplyContaining(b"BEGUN"),
+            Self::CutBeforeCommit => WireFaultRule::ResetBeforeNextMessage,
+            Self::SilentPeerAtCommit => WireFaultRule::SilentFromNextMessage,
+        }
+    }
+
     const fn server_outcome(self) -> ServerOutcome {
         match self {
             Self::LostCommitReply => ServerOutcome::Committed,
@@ -309,7 +321,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_begin_of_a_wake_up_begin_it
         let run = h.start_graph(PLAIN, 1, b"{}").await;
         let request = claim_one(&h, PLAIN).await;
         p.warm().await;
-        p.proxy.arm(fault.rule());
+        p.proxy.arm(fault.autocommit_rule());
         let faulted = begin_wake_up(&p.pool, StatementLog::Off, &request).await;
         assert!(
             faulted.is_err(),
