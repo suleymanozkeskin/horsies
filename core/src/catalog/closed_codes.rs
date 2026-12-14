@@ -2433,16 +2433,18 @@ pub enum WorkflowOrigin {
     Rerun,
     DurableStart,
     EndHook,
+    StartedByTaskRun,
 }
 
 impl WorkflowOrigin {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::CallerStart,
         Self::ScheduleFire,
         Self::ChildStart,
         Self::Rerun,
         Self::DurableStart,
         Self::EndHook,
+        Self::StartedByTaskRun,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -2453,6 +2455,7 @@ impl WorkflowOrigin {
             Self::Rerun => "RERUN",
             Self::DurableStart => "DURABLE_START",
             Self::EndHook => "END_HOOK",
+            Self::StartedByTaskRun => "STARTED_BY_TASK_RUN",
         }
     }
 
@@ -2464,6 +2467,7 @@ impl WorkflowOrigin {
             "RERUN" => Some(Self::Rerun),
             "DURABLE_START" => Some(Self::DurableStart),
             "END_HOOK" => Some(Self::EndHook),
+            "STARTED_BY_TASK_RUN" => Some(Self::StartedByTaskRun),
             _ => None,
         }
     }
@@ -2476,6 +2480,7 @@ impl WorkflowOrigin {
             Self::Rerun => 4,
             Self::DurableStart => 5,
             Self::EndHook => 6,
+            Self::StartedByTaskRun => 7,
         }
     }
 
@@ -2487,6 +2492,7 @@ impl WorkflowOrigin {
             4 => Some(Self::Rerun),
             5 => Some(Self::DurableStart),
             6 => Some(Self::EndHook),
+            7 => Some(Self::StartedByTaskRun),
             _ => None,
         }
     }
@@ -3010,7 +3016,7 @@ mod tests {
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
         assert_eq!(WorkflowRunState::ALL.len(), 10);
         assert_eq!(PauseReason::ALL.len(), 3);
-        assert_eq!(WorkflowOrigin::ALL.len(), 6);
+        assert_eq!(WorkflowOrigin::ALL.len(), 7);
         assert_eq!(WakeUpQueueState::ALL.len(), 4);
         assert_eq!(GraphBuildStage::ALL.len(), 2);
         assert_eq!(EndingTaskPolicy::ALL.len(), 2);
@@ -3261,13 +3267,13 @@ mod tests {
         assert_eq!(PauseReason::from_db_code(0), None);
         assert_eq!(PauseReason::from_db_code(4), None);
 
-        // WorkflowOrigin: 1..=6
-        for code in 1..=6_i16 {
-            let origin = WorkflowOrigin::from_db_code(code).expect("valid 1..=6");
+        // WorkflowOrigin: 1..=7
+        for code in 1..=7_i16 {
+            let origin = WorkflowOrigin::from_db_code(code).expect("valid 1..=7");
             assert_eq!(origin.to_db_code(), code);
         }
         assert_eq!(WorkflowOrigin::from_db_code(0), None);
-        assert_eq!(WorkflowOrigin::from_db_code(7), None);
+        assert_eq!(WorkflowOrigin::from_db_code(8), None);
 
         // WakeUpQueueState: 1, 2, 6, 7
         for code in [1_i16, 2, 6, 7] {

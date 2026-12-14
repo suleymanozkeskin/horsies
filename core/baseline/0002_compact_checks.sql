@@ -186,22 +186,22 @@ ALTER TABLE horsies_attempt_queue
     ADD CONSTRAINT horsies_attempt_queue_claimed_at_by_state CHECK ((state = ANY ('{2,3,5}'::smallint[])) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)),
     -- readable: (state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL)
     -- readable: AND (stop_cause IS NULL
-    -- readable: OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7))
+    -- readable: OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8))
     -- readable: OR (stop_cause IN (4, 6) AND origin = 4))
     -- readable: AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)
     ADD CONSTRAINT horsies_attempt_queue_stop_by_state CHECK ((state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL)
         AND (stop_cause IS NULL
-             OR (stop_cause = ANY ('{3,7}'::smallint[]) AND origin = ANY ('{1,2,3,5,6,7}'::smallint[]))
+             OR (stop_cause = ANY ('{3,7}'::smallint[]) AND origin = ANY ('{1,2,3,5,6,7,8}'::smallint[]))
              OR (stop_cause = ANY ('{4,6}'::smallint[]) AND origin = 4))
         AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)),
     -- readable: (state IN (4, 6, 7)) = (parked_at IS NOT NULL)
     ADD CONSTRAINT horsies_attempt_queue_parked_by_state CHECK ((state = ANY ('{4,6,7}'::smallint[])) = (parked_at IS NOT NULL)),
     -- readable: (run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)
     ADD CONSTRAINT horsies_attempt_queue_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state <> ALL ('{6,7}'::smallint[]) OR run_limit_id IS NOT NULL)),
-    -- readable: attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
+    -- readable: attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 8 AND suspect_count BETWEEN 0 AND 2
     -- readable: AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1)
     -- readable: AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
-    ADD CONSTRAINT horsies_attempt_queue_attempt_shape CHECK (attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
+    ADD CONSTRAINT horsies_attempt_queue_attempt_shape CHECK (attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 8 AND suspect_count BETWEEN 0 AND 2
         AND claims >= 0 AND (state = ANY ('{1,4,6,7}'::smallint[]) OR claims >= 1)
         AND (origin = ANY ('{4,5,6}'::smallint[])) = (workflow_run_id IS NOT NULL)),
     -- readable: state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)
@@ -212,10 +212,10 @@ COMMENT ON CONSTRAINT horsies_attempt_queue_generation_by_state ON horsies_attem
 COMMENT ON CONSTRAINT horsies_attempt_queue_begun_at_by_state ON horsies_attempt_queue IS 'readable form: (state IN (3, 5)) = (begun_at IS NOT NULL)';
 COMMENT ON CONSTRAINT horsies_attempt_queue_lease_by_state ON horsies_attempt_queue IS 'readable form: (state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)';
 COMMENT ON CONSTRAINT horsies_attempt_queue_claimed_at_by_state ON horsies_attempt_queue IS 'readable form: (state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)';
-COMMENT ON CONSTRAINT horsies_attempt_queue_stop_by_state ON horsies_attempt_queue IS 'readable form: (state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)';
+COMMENT ON CONSTRAINT horsies_attempt_queue_stop_by_state ON horsies_attempt_queue IS 'readable form: (state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)';
 COMMENT ON CONSTRAINT horsies_attempt_queue_parked_by_state ON horsies_attempt_queue IS 'readable form: (state IN (4, 6, 7)) = (parked_at IS NOT NULL)';
 COMMENT ON CONSTRAINT horsies_attempt_queue_limit_pair ON horsies_attempt_queue IS 'readable form: (run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)';
-COMMENT ON CONSTRAINT horsies_attempt_queue_attempt_shape ON horsies_attempt_queue IS 'readable form: attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2 AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1) AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)';
+COMMENT ON CONSTRAINT horsies_attempt_queue_attempt_shape ON horsies_attempt_queue IS 'readable form: attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 8 AND suspect_count BETWEEN 0 AND 2 AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1) AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)';
 COMMENT ON CONSTRAINT horsies_attempt_queue_permits_only_when_claimed_or_begun ON horsies_attempt_queue IS 'readable form: state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)';
 
 -- horsies_wake_up_queue: 3 of 11 CHECKs in form A
@@ -320,14 +320,16 @@ ALTER TABLE horsies_idempotency_keys
 COMMENT ON CONSTRAINT horsies_idempotency_keys_subject_kind_known ON horsies_idempotency_keys IS 'readable form: subject_kind IN (1, 2)';
 COMMENT ON CONSTRAINT horsies_idempotency_keys_state_known ON horsies_idempotency_keys IS 'readable form: state IN (1, 2)';
 
--- horsies_task_runs: 7 of 22 CHECKs in form A
+-- horsies_task_runs: 9 of 22 CHECKs in form A
 ALTER TABLE horsies_task_runs
     DROP CONSTRAINT horsies_task_runs_invocation_known,
     DROP CONSTRAINT horsies_task_runs_step_by_origin,
     DROP CONSTRAINT horsies_task_runs_hook_index_by_origin,
     DROP CONSTRAINT horsies_task_runs_fire_by_origin,
     DROP CONSTRAINT horsies_task_runs_owner_by_origin,
+    DROP CONSTRAINT horsies_task_runs_request_by_origin,
     DROP CONSTRAINT horsies_task_runs_key_by_origin,
+    DROP CONSTRAINT horsies_task_runs_sent_by_shape,
     DROP CONSTRAINT horsies_task_runs_deadline_scope,
     -- readable: invocation IN (1, 2, 3)
     ADD CONSTRAINT horsies_task_runs_invocation_known CHECK (invocation = ANY ('{1,2,3}'::smallint[])),
@@ -345,8 +347,14 @@ ALTER TABLE horsies_task_runs
         AND (skipped_before IS NULL OR skipped_before >= 0)),
     -- readable: (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
     ADD CONSTRAINT horsies_task_runs_owner_by_origin CHECK ((origin = ANY ('{4,5,6}'::smallint[])) = (workflow_run_id IS NOT NULL)),
-    -- readable: key_digest IS NULL OR origin IN (1, 3, 7)
-    ADD CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin = ANY ('{1,3,7}'::smallint[])),
+    -- readable: (origin IN (1, 2, 3, 8)) = (request_digest IS NOT NULL)
+    ADD CONSTRAINT horsies_task_runs_request_by_origin CHECK ((origin = ANY ('{1,2,3,8}'::smallint[])) = (request_digest IS NOT NULL)),
+    -- readable: key_digest IS NULL OR origin IN (1, 3, 7, 8)
+    ADD CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin = ANY ('{1,3,7,8}'::smallint[])),
+    -- readable: (origin IN (7, 8)) = (sent_by_workflow_run_id IS NOT NULL)
+    -- readable: AND (origin = 7) = (sent_by_step_seq IS NOT NULL)
+    ADD CONSTRAINT horsies_task_runs_sent_by_shape CHECK ((origin = ANY ('{7,8}'::smallint[])) = (sent_by_workflow_run_id IS NOT NULL)
+        AND (origin = 7) = (sent_by_step_seq IS NOT NULL)),
     -- readable: (deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))
     ADD CONSTRAINT horsies_task_runs_deadline_scope CHECK ((deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope = ANY ('{1,2}'::smallint[])));
 COMMENT ON CONSTRAINT horsies_task_runs_invocation_known ON horsies_task_runs IS 'readable form: invocation IN (1, 2, 3)';
@@ -354,7 +362,9 @@ COMMENT ON CONSTRAINT horsies_task_runs_step_by_origin ON horsies_task_runs IS '
 COMMENT ON CONSTRAINT horsies_task_runs_hook_index_by_origin ON horsies_task_runs IS 'readable form: (hook_index IS NOT NULL) = (origin IN (5, 6)) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)';
 COMMENT ON CONSTRAINT horsies_task_runs_fire_by_origin ON horsies_task_runs IS 'readable form: (origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0)';
 COMMENT ON CONSTRAINT horsies_task_runs_owner_by_origin ON horsies_task_runs IS 'readable form: (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)';
-COMMENT ON CONSTRAINT horsies_task_runs_key_by_origin ON horsies_task_runs IS 'readable form: key_digest IS NULL OR origin IN (1, 3, 7)';
+COMMENT ON CONSTRAINT horsies_task_runs_request_by_origin ON horsies_task_runs IS 'readable form: (origin IN (1, 2, 3, 8)) = (request_digest IS NOT NULL)';
+COMMENT ON CONSTRAINT horsies_task_runs_key_by_origin ON horsies_task_runs IS 'readable form: key_digest IS NULL OR origin IN (1, 3, 7, 8)';
+COMMENT ON CONSTRAINT horsies_task_runs_sent_by_shape ON horsies_task_runs IS 'readable form: (origin IN (7, 8)) = (sent_by_workflow_run_id IS NOT NULL) AND (origin = 7) = (sent_by_step_seq IS NOT NULL)';
 COMMENT ON CONSTRAINT horsies_task_runs_deadline_scope ON horsies_task_runs IS 'readable form: (deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))';
 
 -- horsies_task_run_ends: 5 of 19 CHECKs in form A
@@ -526,24 +536,24 @@ ALTER TABLE horsies_workflow_runs
         AND (fired_by IS NULL OR fired_by = ANY ('{1,2}'::smallint[]))
         AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL)
         AND (skipped_before IS NULL OR skipped_before >= 0)),
-    -- readable: origin IN (1, 2, 3, 4, 5, 6)
+    -- readable: origin IN (1, 2, 3, 4, 5, 6, 7)
     -- readable: AND (origin = 3) = (parent_workflow_run_id IS NOT NULL)
     -- readable: AND (origin <> 2 OR key_digest IS NULL)
     -- readable: AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL)
     -- readable: AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL)
-    -- readable: AND (origin = 5) = (started_by_workflow_run_id IS NOT NULL)
-    -- readable: AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL)
+    -- readable: AND (origin IN (5, 7)) = (started_by_workflow_run_id IS NOT NULL)
+    -- readable: AND (origin = 5) = (started_by_step_seq IS NOT NULL)
     -- readable: AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL)
     -- readable: AND (origin = 6) = (hook_index IS NOT NULL)
     -- readable: AND (hook_of_step_seq IS NULL OR origin = 6)
     -- readable: AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)
-    ADD CONSTRAINT horsies_workflow_runs_origin_shape CHECK (origin = ANY ('{1,2,3,4,5,6}'::smallint[])
+    ADD CONSTRAINT horsies_workflow_runs_origin_shape CHECK (origin = ANY ('{1,2,3,4,5,6,7}'::smallint[])
         AND (origin = 3) = (parent_workflow_run_id IS NOT NULL)
         AND (origin <> 2 OR key_digest IS NULL)
         AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL)
         AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL)
-        AND (origin = 5) = (started_by_workflow_run_id IS NOT NULL)
-        AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL)
+        AND (origin = ANY ('{5,7}'::smallint[])) = (started_by_workflow_run_id IS NOT NULL)
+        AND (origin = 5) = (started_by_step_seq IS NOT NULL)
         AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL)
         AND (origin = 6) = (hook_index IS NOT NULL)
         AND (hook_of_step_seq IS NULL OR origin = 6)
@@ -561,7 +571,7 @@ COMMENT ON CONSTRAINT horsies_workflow_runs_graph_facts_by_form ON horsies_workf
 COMMENT ON CONSTRAINT horsies_workflow_runs_outcome_by_state ON horsies_workflow_runs IS 'readable form: result_or_error IS NULL OR state IN (7, 8) OR (state IN (4, 5) AND intended_end IN (7, 8))';
 COMMENT ON CONSTRAINT horsies_workflow_runs_pending_move ON horsies_workflow_runs IS 'readable form: pending_version_id IS NULL OR (form = 2 AND pending_version_id <> workflow_version_id AND state IN (1, 2, 3, 6))';
 COMMENT ON CONSTRAINT horsies_workflow_runs_fire_by_origin ON horsies_workflow_runs IS 'readable form: (origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0)';
-COMMENT ON CONSTRAINT horsies_workflow_runs_origin_shape ON horsies_workflow_runs IS 'readable form: origin IN (1, 2, 3, 4, 5, 6) AND (origin = 3) = (parent_workflow_run_id IS NOT NULL) AND (origin <> 2 OR key_digest IS NULL) AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL) AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL) AND (origin = 5) = (started_by_workflow_run_id IS NOT NULL) AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL) AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL) AND (origin = 6) = (hook_index IS NOT NULL) AND (hook_of_step_seq IS NULL OR origin = 6) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)';
+COMMENT ON CONSTRAINT horsies_workflow_runs_origin_shape ON horsies_workflow_runs IS 'readable form: origin IN (1, 2, 3, 4, 5, 6, 7) AND (origin = 3) = (parent_workflow_run_id IS NOT NULL) AND (origin <> 2 OR key_digest IS NULL) AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL) AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL) AND (origin IN (5, 7)) = (started_by_workflow_run_id IS NOT NULL) AND (origin = 5) = (started_by_step_seq IS NOT NULL) AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL) AND (origin = 6) = (hook_index IS NOT NULL) AND (hook_of_step_seq IS NULL OR origin = 6) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)';
 
 -- horsies_workflow_run_steps: 15 of 27 CHECKs in form A
 ALTER TABLE horsies_workflow_run_steps

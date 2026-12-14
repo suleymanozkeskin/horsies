@@ -500,15 +500,16 @@ const fn start_lineage_of(sender: SignalSender) -> StartLineage {
             started_by_workflow_run_id: workflow_run_id,
             started_by_step_seq: step_seq,
         },
+        SignalSender::TaskRun { task_run_id } => StartLineage::StartedByTaskRun { task_run_id },
     }
 }
 
-/// How a direct call admits the new run's id: a caller's id is checked
-/// against the clock skew bound; an id that a durable run minted at its
-/// frontier is admitted by its range alone.
+/// How a direct call admits the new run's id: a caller's or task attempt's id
+/// is checked against the clock skew bound; an id that a durable run minted at
+/// its frontier is admitted by its range alone.
 const fn start_mode_of(sender: SignalSender) -> StartMode {
     match sender {
-        SignalSender::Caller => StartMode::Fresh,
+        SignalSender::Caller | SignalSender::TaskRun { .. } => StartMode::Fresh,
         SignalSender::DurableRun { .. } => StartMode::Repeat,
     }
 }

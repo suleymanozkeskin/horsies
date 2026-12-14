@@ -109,7 +109,8 @@ pub(super) fn values_source_of(
             | TaskRunOrigin::Rerun
             | TaskRunOrigin::StepHook
             | TaskRunOrigin::RunHook
-            | TaskRunOrigin::SentByDurableFunction,
+            | TaskRunOrigin::SentByDurableFunction
+            | TaskRunOrigin::SentByTaskRun,
             _,
         ) => Ok(StepValuesSource::EndRow),
     }

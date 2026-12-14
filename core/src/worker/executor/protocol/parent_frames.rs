@@ -357,7 +357,7 @@ pub struct RunFrame {
     /// ([`crate::core::task::fencing::operation_chain_root`]): the id that the
     /// body gives as its operation key.
     pub operation_chain_root: Uuid,
-    /// Task run origin (`1..=7`).
+    /// Task run origin (`1..=8`).
     pub origin: i16,
     pub work: IsolatedWork,
     /// The trace carrier that the send stored on the task row.
@@ -1860,7 +1860,7 @@ pub(crate) fn is_carrier_object(text: &str) -> bool {
 
 fn decode_origin(fields: &Fields<'_>) -> Result<i16, MalformedFrame> {
     let origin = fields.positive_i16("origin")?;
-    if !(1..=7).contains(&origin) {
+    if !(1..=8).contains(&origin) {
         return Err(fields.out_of_bounds("origin"));
     }
     Ok(origin)

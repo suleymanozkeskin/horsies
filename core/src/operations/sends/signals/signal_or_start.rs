@@ -181,7 +181,7 @@ impl CoreOperation for SignalOrStartWorkflow {
                 access: StatementAccess::Writes,
                 lost_reply: self.lost_reply(),
             };
-            send(&self.prepared, on, mode.copy)
+            send(&self.prepared, on, mode)
                 .await
                 .map_err(|error| error.failure(&site))
         })
@@ -192,15 +192,26 @@ impl CoreOperation for SignalOrStartWorkflow {
 async fn send(
     prepared: &PreparedSignalOrStart,
     on: &Connected,
-    copy: CallCopy,
+    mode: CallMode,
 ) -> Result<SignalOrStartAnswer, SignalOrStartCallError> {
     let pools = on.open_pools().map_err(SignalOrStartCallError::Pools)?;
     let log = on.statement_log();
     let codec = Some(on.codec().as_ref());
-    match copy {
-        CallCopy::First => signal_or_start(pools.main(), log, Some(&pools), codec, prepared).await,
+    let sender = match mode.origin {
+        crate::operations::CallOrigin::App => SignalSender::Caller,
+        crate::operations::CallOrigin::Attempt(attempt) => SignalSender::TaskRun {
+            task_run_id: attempt.fence.task_run_id,
+        },
+        crate::operations::CallOrigin::InlineStep(fence) => SignalSender::TaskRun {
+            task_run_id: fence.step_task_run.uuid(),
+        },
+    };
+    let mut prepared = prepared.clone();
+    prepared.signal.sender = sender;
+    match mode.copy {
+        CallCopy::First => signal_or_start(pools.main(), log, Some(&pools), codec, &prepared).await,
         CallCopy::Repeat => {
-            repeat_signal_or_start(pools.main(), log, Some(&pools), codec, prepared)
+            repeat_signal_or_start(pools.main(), log, Some(&pools), codec, &prepared)
                 .await
                 .map(|repaired| repaired.answer)
         }

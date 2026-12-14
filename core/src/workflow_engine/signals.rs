@@ -139,13 +139,17 @@ pub enum SignalDedup {
     ByKey(String),
 }
 
-/// Who sent a signal: a caller, or a durable function run by a recorded call.
+/// Who sent a signal: a caller, a durable function run by a recorded call, or
+/// a task run whose attempt called signal-or-start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignalSender {
     Caller,
     DurableRun {
         workflow_run_id: Uuid,
         step_seq: i32,
+    },
+    TaskRun {
+        task_run_id: Uuid,
     },
 }
 

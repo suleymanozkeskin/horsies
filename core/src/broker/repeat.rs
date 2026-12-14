@@ -20,17 +20,17 @@ use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    send_task_batch, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendMode,
-    SendTaskAnswer, SendTaskBatchAnswer, SendTaskError,
+    send_task_batch_with_lineage, NoticeDrain, ReplayedRunEnd, SendItemOutcome,
+    SendLimitDisposition, SendMode, SendTaskAnswer, SendTaskBatchAnswer, SendTaskError,
+    SendTaskLineage,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_start::{
-    start_workflow_batch, PreparedWorkflowStart, PreparedWorkflowStartBatch, StartLimitDisposition,
-    StartMode, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError,
-    StartWorkflowItemOutcome, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace,
-    WorkflowStartValidationError,
+    PreparedWorkflowStart, PreparedWorkflowStartBatch, StartLimitDisposition, StartMode,
+    StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
+    WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace, WorkflowStartValidationError,
 };
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
@@ -53,6 +53,7 @@ use crate::db::{
     WorkDeadline,
 };
 use crate::text_forms::LostCallSubtag;
+use crate::workflow_engine::start_statement::{start_workflow_batch_with_lineage, StartLineage};
 
 /// Current binary envelope version for all 9 opaque text forms.
 pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
@@ -1622,11 +1623,23 @@ pub async fn repeat_task_send(
     drain: NoticeDrain<'_>,
     item: &PreparedTaskSend,
 ) -> Result<RepeatOutcome<SendTaskAnswer>, SendTaskError> {
+    repeat_task_send_with_lineage(pool, log, drain, item, None).await
+}
+
+/// Repeats a single prepared task send with explicit lineage after an
+/// `OutcomeUnknown` failure.
+pub async fn repeat_task_send_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedTaskSend,
+    lineage: Option<SendTaskLineage>,
+) -> Result<RepeatOutcome<SendTaskAnswer>, SendTaskError> {
     let batch = PreparedTaskSendBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
     };
-    match repeat_task_send_batch(pool, log, drain, &batch).await? {
+    match repeat_task_send_batch_with_lineage(pool, log, drain, &batch, lineage).await? {
         RepeatOutcome::Repaired {
             first_call_committed,
             answer,
@@ -1679,6 +1692,18 @@ pub async fn repeat_task_send_batch(
     drain: NoticeDrain<'_>,
     batch: &PreparedTaskSendBatch,
 ) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
+    repeat_task_send_batch_with_lineage(pool, log, drain, batch, None).await
+}
+
+/// Repeats a prepared task send batch with explicit lineage after an
+/// `OutcomeUnknown` failure.
+pub async fn repeat_task_send_batch_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedTaskSendBatch,
+    lineage: Option<SendTaskLineage>,
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
     if batch.items.is_empty() {
         return Err(SendValidationError::BatchEmpty.into());
     }
@@ -1726,8 +1751,8 @@ pub async fn repeat_task_send_batch(
     // not hold two connections from a tight pool.
     drop(conn);
 
-    // 3. Open range(s): execute send_task_batch with SendMode::Repeat.
-    match send_task_batch(pool, log, drain, batch, SendMode::Repeat).await {
+    // 3. Open range(s): execute send_task_batch_with_lineage with SendMode::Repeat.
+    match send_task_batch_with_lineage(pool, log, drain, batch, lineage, SendMode::Repeat).await {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,
@@ -2372,11 +2397,23 @@ pub async fn repeat_workflow_start(
     drain: NoticeDrain<'_>,
     item: &PreparedWorkflowStart,
 ) -> Result<RepeatOutcome<StartWorkflowAnswer>, StartWorkflowError> {
+    repeat_workflow_start_with_lineage(pool, log, drain, item, StartLineage::Caller).await
+}
+
+/// Repeats a single prepared root workflow start with explicit lineage after
+/// an `OutcomeUnknown` failure.
+pub async fn repeat_workflow_start_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedWorkflowStart,
+    lineage: StartLineage,
+) -> Result<RepeatOutcome<StartWorkflowAnswer>, StartWorkflowError> {
     let batch = PreparedWorkflowStartBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
     };
-    match repeat_workflow_start_batch(pool, log, drain, &batch).await? {
+    match repeat_workflow_start_batch_with_lineage(pool, log, drain, &batch, lineage).await? {
         RepeatOutcome::Repaired {
             first_call_committed,
             answer,
@@ -2428,6 +2465,18 @@ pub async fn repeat_workflow_start_batch(
     drain: NoticeDrain<'_>,
     batch: &PreparedWorkflowStartBatch,
 ) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
+    repeat_workflow_start_batch_with_lineage(pool, log, drain, batch, StartLineage::Caller).await
+}
+
+/// Repeats a prepared root workflow start batch with explicit lineage after an
+/// `OutcomeUnknown` failure.
+pub async fn repeat_workflow_start_batch_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedWorkflowStartBatch,
+    lineage: StartLineage,
+) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
     if batch.items.is_empty() {
         return Err(WorkflowStartValidationError::BatchEmpty.into());
     }
@@ -2473,7 +2522,9 @@ pub async fn repeat_workflow_start_batch(
 
     drop(conn);
 
-    match start_workflow_batch(pool, log, drain, batch, StartMode::Repeat).await {
+    match start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, StartMode::Repeat)
+        .await
+    {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,

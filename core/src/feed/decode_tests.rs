@@ -128,7 +128,9 @@ fn a_task_run_sent_names_its_task_and_keeps_an_origin_field_that_the_event_does_
             run: run(1),
             task_name: "jobs.send_mail".to_owned(),
             origin: RunOrigin::SentByRun {
-                run: FeedField::Known(run(2)),
+                run: FeedField::Known(crate::refusal::RunId::Workflow(
+                    crate::refusal::WorkflowRunId::new(run(2)),
+                )),
                 step: FeedField::NotPacked,
             },
         })
@@ -782,8 +784,39 @@ fn the_data_of_a_sent_event_gives_the_step_the_rerun_source_and_the_fire_of_its_
         FeedEvent::TaskRun(TaskRunEvent::Sent {
             origin: RunOrigin::RerunOf { source: FeedField::Known(source) },
             ..
-        }) if source == run(9)
+        }) if source == crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(run(9)))
     ));
+    let mut from_task = event(FeedEventKind::TaskRunSent, 8, 1, 11);
+    from_task.other = Some(run(12));
+    assert_eq!(
+        decoded(&from_task),
+        FeedEvent::TaskRun(TaskRunEvent::Sent {
+            run: run(1),
+            task_name: "jobs.send_mail".to_owned(),
+            origin: RunOrigin::SentByRun {
+                run: FeedField::Known(crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(
+                    run(12)
+                ),)),
+                step: FeedField::Known(None),
+            },
+        })
+    );
+    let mut wf_from_task = event(FeedEventKind::WorkflowRunStarted, 7, 1, 21);
+    wf_from_task.other = Some(run(13));
+    assert_eq!(
+        decoded(&wf_from_task),
+        FeedEvent::WorkflowRun(WorkflowRunEvent::Started {
+            run: run(1),
+            workflow_name: "billing".to_owned(),
+            workflow_version: 3,
+            origin: RunOrigin::SentByRun {
+                run: FeedField::Known(crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(
+                    run(13)
+                ),)),
+                step: FeedField::Known(None),
+            },
+        })
+    );
     let mut fire = event(FeedEventKind::TaskRunSent, 2, 1, 11);
     fire.data = [
         31_i32.to_be_bytes().to_vec(),

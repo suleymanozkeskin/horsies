@@ -3386,7 +3386,8 @@ fn decode_workflow_run_row(
         | WorkflowOrigin::ChildStart
         | WorkflowOrigin::Rerun
         | WorkflowOrigin::DurableStart
-        | WorkflowOrigin::EndHook => None,
+        | WorkflowOrigin::EndHook
+        | WorkflowOrigin::StartedByTaskRun => None,
     };
     let record = WorkflowRunRecord {
         workflow_run_id,

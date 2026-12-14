@@ -57,7 +57,10 @@
               "SentByRun",
               [
                 "Known",
-                "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
+                [
+                  "Workflow",
+                  "0192f6a1-7b3c-7d4e-8f00-0123456789cd"
+                ]
               ],
               [
                 "Known",

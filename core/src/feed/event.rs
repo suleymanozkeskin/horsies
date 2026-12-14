@@ -33,6 +33,7 @@ use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowStateChangeCause,
 };
+use crate::refusal::RunId;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 /// A field that the packed event may not hold.
@@ -68,13 +69,13 @@ pub(crate) enum RunOrigin {
         fire_time: FeedField<DateTime<Utc>>,
     },
     /// A run's code sent or started it (a graph step, a child start, a durable
-    /// function's send or start).
+    /// function's send or start, or a task attempt's send or start).
     SentByRun {
-        run: FeedField<Uuid>,
+        run: FeedField<RunId>,
         step: FeedField<Option<u32>>,
     },
     /// A rerun of `source`.
-    RerunOf { source: FeedField<Uuid> },
+    RerunOf { source: FeedField<RunId> },
     /// An end hook of `run`; `step`: the step whose end started it, `None`
     /// for the end of the run.
     EndHookOf {

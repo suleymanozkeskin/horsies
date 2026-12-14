@@ -764,7 +764,8 @@ fn decode_task_run_row(
         | TaskRunOrigin::WorkflowStep
         | TaskRunOrigin::StepHook
         | TaskRunOrigin::RunHook
-        | TaskRunOrigin::SentByDurableFunction => None,
+        | TaskRunOrigin::SentByDurableFunction
+        | TaskRunOrigin::SentByTaskRun => None,
     };
 
     Ok(TaskRunRecord {

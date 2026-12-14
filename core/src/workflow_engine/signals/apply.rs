@@ -472,7 +472,7 @@ async fn insert_signal_row(
 ) -> Result<i64, SignalSendError> {
     let prepared = row.prepared;
     let (sent_by_run, sent_by_step) = match prepared.sender {
-        SignalSender::Caller => (None, None),
+        SignalSender::Caller | SignalSender::TaskRun { .. } => (None, None),
         SignalSender::DurableRun {
             workflow_run_id,
             step_seq,

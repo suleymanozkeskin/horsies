@@ -517,7 +517,19 @@ fn known_or_not_packed<T>(value: Option<T>) -> FeedField<T> {
     value.map_or(FeedField::NotPacked, FeedField::Known)
 }
 
-/// The origin of a task run (`code` 1 to 7 of a kind 1 event) with the facts
+fn task_run_field(value: Option<Uuid>) -> FeedField<crate::refusal::RunId> {
+    known_or_not_packed(
+        value.map(|id| crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(id))),
+    )
+}
+
+fn workflow_run_field(value: Option<Uuid>) -> FeedField<crate::refusal::RunId> {
+    known_or_not_packed(
+        value.map(|id| crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(id))),
+    )
+}
+
+/// The origin of a task run (`code` 1 to 8 of a kind 1 event) with the facts
 /// that its data holds (see the layouts module). Empty data: the facts are
 /// not packed.
 fn task_origin(event: &PackedEvent, facts: &DecodeFacts) -> Result<RunOrigin, EventDecodeError> {
@@ -527,10 +539,10 @@ fn task_origin(event: &PackedEvent, facts: &DecodeFacts) -> Result<RunOrigin, Ev
         1 => Ok(RunOrigin::SentByCaller),
         2 => scheduled_fire(event, facts),
         3 => Ok(RunOrigin::RerunOf {
-            source: known_or_not_packed(uuid_at(data, 0)),
+            source: task_run_field(uuid_at(data, 0)),
         }),
         4 | 7 => Ok(RunOrigin::SentByRun {
-            run: other,
+            run: workflow_run_field(event.other),
             step: step_of(data),
         }),
         5 => Ok(RunOrigin::EndHookOf {
@@ -539,6 +551,10 @@ fn task_origin(event: &PackedEvent, facts: &DecodeFacts) -> Result<RunOrigin, Ev
         }),
         6 => Ok(RunOrigin::EndHookOf {
             run: other,
+            step: FeedField::Known(None),
+        }),
+        8 => Ok(RunOrigin::SentByRun {
+            run: task_run_field(event.other),
             step: FeedField::Known(None),
         }),
         code => Err(EventDecodeError::CodeNotInCatalog {
@@ -705,10 +721,16 @@ fn workflow_origin(
         WorkflowOrigin::CallerStart => RunOrigin::SentByCaller,
         WorkflowOrigin::ScheduleFire => scheduled_fire(event, facts)?,
         WorkflowOrigin::ChildStart | WorkflowOrigin::DurableStart => RunOrigin::SentByRun {
-            run: other,
+            run: workflow_run_field(event.other),
             step: step_of(&event.data),
         },
-        WorkflowOrigin::Rerun => RunOrigin::RerunOf { source: other },
+        WorkflowOrigin::StartedByTaskRun => RunOrigin::SentByRun {
+            run: task_run_field(event.other),
+            step: FeedField::Known(None),
+        },
+        WorkflowOrigin::Rerun => RunOrigin::RerunOf {
+            source: workflow_run_field(event.other),
+        },
         // A hook of a run (not of a step) packs no step: no data is `Known(None)`.
         WorkflowOrigin::EndHook => RunOrigin::EndHookOf {
             run: other,

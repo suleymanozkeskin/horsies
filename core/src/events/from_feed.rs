@@ -29,10 +29,10 @@ use super::feed_values::{
     FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, HookNumberField, InboxItemNotice,
     IncidentModeNotice, IncidentSuspectsNotice, NameField, NoticeName, OptionalCount,
     OptionalExitKind, OptionalReason, OptionalStep, OptionalStepField, OriginNotice, ReasonText,
-    RunField, SequenceField, SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField,
-    StepField, StepKindField, StepKindNotice, StepNumber, StepStateNotice, SuspectGroupList,
-    SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice, TaskRunNotice, TimeField,
-    WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_HOOK,
+    RunField, RunRefField, RunRefNotice, SequenceField, SignalDeliveryNotice, SmallNumber,
+    SmallNumberField, StateField, StepField, StepKindField, StepKindNotice, StepNumber,
+    StepStateNotice, SuspectGroupList, SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice,
+    TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_HOOK,
 };
 use super::records::FeedNotice;
 use super::schema::ListRefusal;
@@ -187,6 +187,19 @@ fn run_field(source: &FeedField<Uuid>) -> RunField {
     }
 }
 
+fn run_ref_field(source: &FeedField<crate::refusal::RunId>) -> RunRefField {
+    match source {
+        FeedField::Known(crate::refusal::RunId::Task(id)) => RunRefField::Known {
+            value: RunRefNotice::Task { id: id.uuid() },
+        },
+        FeedField::Known(crate::refusal::RunId::Workflow(id)) => RunRefField::Known {
+            value: RunRefNotice::Workflow { id: id.uuid() },
+        },
+        FeedField::NotPacked => RunRefField::NotPacked,
+        FeedField::FactRowGone => RunRefField::DroppedByRetention,
+    }
+}
+
 fn step_field(field: &'static str, source: &FeedField<u32>) -> Result<StepField, NoticeRefusal> {
     Ok(field_of!(StepField, source, |value: &u32| step(
         field, *value
@@ -299,11 +312,11 @@ fn origin(source: &RunOrigin) -> Result<OriginNotice, NoticeRefusal> {
             fire_time: time_field(fire_time),
         },
         RunOrigin::SentByRun { run, step } => OriginNotice::SentByRun {
-            run: run_field(run),
+            run: run_ref_field(run),
             step: optional_step_field("origin.step", step)?,
         },
         RunOrigin::RerunOf { source } => OriginNotice::RerunOf {
-            source: run_field(source),
+            source: run_ref_field(source),
         },
         RunOrigin::EndHookOf { run, step } => OriginNotice::EndHookOf {
             run: run_field(run),

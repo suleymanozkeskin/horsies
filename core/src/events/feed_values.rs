@@ -319,6 +319,21 @@ feed_field!(
     "A run state that the feed event may not hold."
 );
 
+/// A typed run id: a task run or a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum RunRefNotice {
+    /// A task run id.
+    Task { id: Uuid },
+    /// A workflow run id.
+    Workflow { id: Uuid },
+}
+
+feed_field!(
+    RunRefField,
+    RunRefNotice,
+    "A typed run id that the feed event may not hold."
+);
+
 /// What made a run.
 #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum OriginNotice {
@@ -331,11 +346,11 @@ pub enum OriginNotice {
     },
     /// The code of a run sent or started it.
     SentByRun {
-        run: RunField,
+        run: RunRefField,
         step: OptionalStepField,
     },
     /// A rerun of `source`.
-    RerunOf { source: RunField },
+    RerunOf { source: RunRefField },
     /// An end hook of `run`; the step is none for the end of the run.
     EndHookOf {
         run: RunField,

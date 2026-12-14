@@ -254,7 +254,9 @@ fn task_vectors() -> Vec<(&'static str, AnyEvent)> {
         (
             "task_run_sent_by_a_run_step",
             sent(OriginNotice::SentByRun {
-                run: RunField::Known { value: other_run() },
+                run: RunRefField::Known {
+                    value: RunRefNotice::Workflow { id: other_run() },
+                },
                 step: OptionalStepField::Known {
                     value: OptionalStep::Present { value: number(2) },
                 },
@@ -263,7 +265,7 @@ fn task_vectors() -> Vec<(&'static str, AnyEvent)> {
         (
             "task_run_sent_as_a_rerun_of_a_swept_source",
             sent(OriginNotice::RerunOf {
-                source: RunField::DroppedByRetention,
+                source: RunRefField::DroppedByRetention,
             }),
         ),
         (
@@ -1132,7 +1134,9 @@ fn the_command_facts_and_the_origin_convert_with_their_ids() {
         run: vector_run(),
         task_name: "send_email".to_owned(),
         origin: RunOrigin::SentByRun {
-            run: FeedField::Known(other_run()),
+            run: FeedField::Known(crate::refusal::RunId::Workflow(
+                crate::refusal::WorkflowRunId::new(other_run()),
+            )),
             step: FeedField::Known(Some(2)),
         },
     });

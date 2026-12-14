@@ -90,6 +90,62 @@ async fn a_send_writes_one_run_and_answers_sent() {
 }
 
 #[tokio::test]
+async fn a_task_attempt_send_records_sender_task_run_and_decodes_sent_by_task_run() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let sender_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0042);
+    let fence = crate::core::lifecycle::AttemptFence {
+        task_run_id: sender_id,
+        attempt: 1,
+        worker_id: 1,
+        claim_generation: 1,
+    };
+    let attempt_mode = CallMode {
+        origin: CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+        copy: CallCopy::First,
+    };
+    let op = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("a valid send prepares");
+    let id = op.task_run_id().uuid();
+    let answer = dispatch(&on, op, attempt_mode, &FaultSeam::Production)
+        .await
+        .expect("the attempt send answers");
+    assert!(matches!(
+        answer.item,
+        SendItemOutcome::Sent { task_run_id, .. } if task_run_id == id
+    ));
+    let state = dispatch(
+        &on,
+        crate::operations::reads::ReadTaskState {
+            run: TaskRunId::new(id),
+            expected: crate::operations::reads::ExpectedDefinition::Any,
+        },
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("read task state");
+    assert_eq!(state.run.origin, crate::core::TaskRunOrigin::SentByTaskRun);
+    assert_eq!(state.run.sent_by_workflow_run_id, Some(sender_id));
+    assert_eq!(state.run.sent_by_step_seq, None);
+    let events = crate::feed::support::assert_pending_events_known(fixture.pool.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
+                run,
+                origin: crate::feed::event::RunOrigin::SentByRun {
+                    run: crate::feed::event::FeedField::Known(RunId::Task(sender)),
+                    step: crate::feed::event::FeedField::Known(None),
+                },
+                ..
+            }) if *run == id && sender.uuid() == sender_id
+        )),
+        "expected task run sent event with SentByRun(Task({sender_id}), None): {events:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_send_that_fails_its_boundary_check_is_refused_invalid_call_before_dispatch() {
     let fixture = TaskSendFixture::new().await;
     let mut bad = item(&fixture, "plain_task", b"{}");

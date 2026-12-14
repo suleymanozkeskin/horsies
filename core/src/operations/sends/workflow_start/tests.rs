@@ -44,6 +44,69 @@ const REPEAT: CallMode = CallMode {
     copy: CallCopy::Repeat,
 };
 
+#[tokio::test]
+async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_run() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let sender_id = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0099);
+    let fence = crate::core::lifecycle::AttemptFence {
+        task_run_id: sender_id,
+        attempt: 1,
+        worker_id: 1,
+        claim_generation: 1,
+    };
+    let attempt_mode = CallMode {
+        origin: CallOrigin::Attempt(crate::operations::QueuedAttempt::of_own_root(fence)),
+        copy: CallCopy::First,
+    };
+    let op = StartWorkflow::of_prepared(prepared_start(&h, "{}")).expect("start op");
+    let id = op.prepared().workflow_run_id;
+    let answer = dispatch(&on, op, attempt_mode, &FaultSeam::Production)
+        .await
+        .expect("the attempt start answers");
+    assert!(matches!(
+        answer.answer.item,
+        StartWorkflowItemOutcome::Started { workflow_run_id, .. } if workflow_run_id == id
+    ));
+    let state = dispatch(
+        &on,
+        crate::operations::reads::ReadWorkflowState {
+            run: crate::refusal::WorkflowRunId::new(id),
+            expected: crate::operations::reads::ExpectedDefinition::Any,
+        },
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+    )
+    .await
+    .expect("read workflow state");
+    assert_eq!(
+        state.run.origin,
+        crate::catalog::WorkflowOrigin::StartedByTaskRun
+    );
+    assert_eq!(state.run.started_by_workflow_run_id, Some(sender_id));
+    assert_eq!(state.run.started_by_step_seq, None);
+    let events = crate::feed::support::assert_pending_events_known(h.db.url()).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            crate::feed::event::FeedEvent::WorkflowRun(
+                crate::feed::event::WorkflowRunEvent::Started {
+                    run,
+                    origin: crate::feed::event::RunOrigin::SentByRun {
+                        run: crate::feed::event::FeedField::Known(crate::refusal::RunId::Task(
+                            sender
+                        )),
+                        step: crate::feed::event::FeedField::Known(None),
+                    },
+                    ..
+                }
+            ) if *run == id && sender.uuid() == sender_id
+        )),
+        "expected workflow started event with SentByRun(Task({sender_id}), None): {events:?}"
+    );
+    h.teardown().await;
+}
+
 fn site(call: CallName) -> CallSite {
     CallSite {
         call,

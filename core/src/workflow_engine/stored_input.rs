@@ -78,7 +78,8 @@ impl StoredInputOwner<'_> {
                 WorkflowOrigin::CallerStart
                 | WorkflowOrigin::ChildStart
                 | WorkflowOrigin::Rerun
-                | WorkflowOrigin::DurableStart,
+                | WorkflowOrigin::DurableStart
+                | WorkflowOrigin::StartedByTaskRun,
                 _,
                 _,
             ) => StoredInputForm::Value(tree),
@@ -122,7 +123,8 @@ impl StoredTaskInputOwner<'_> {
             TaskRunOrigin::Send
             | TaskRunOrigin::Rerun
             | TaskRunOrigin::WorkflowStep
-            | TaskRunOrigin::SentByDurableFunction => {
+            | TaskRunOrigin::SentByDurableFunction
+            | TaskRunOrigin::SentByTaskRun => {
                 StoredInputForm::Value(CodecContext::new(CodecRole::Input, self.tree_root))
             }
             TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => StoredInputForm::SubjectReference,

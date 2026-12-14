@@ -2606,8 +2606,10 @@ async fn a_durable_run_reads_its_origin_and_its_roots_origin() {
             ),
             (
                 WorkflowRunOrigin::SentByRun {
-                    run: parent,
-                    step: 1
+                    run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
+                        parent,
+                    )),
+                    step: Some(1),
                 },
                 WorkflowRunOrigin::SentByCaller
             ),

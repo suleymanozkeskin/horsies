@@ -788,7 +788,7 @@ CREATE TABLE horsies_attempt_queue (
     CONSTRAINT horsies_attempt_queue_stop_by_state CHECK (
         (state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL)
         AND (stop_cause IS NULL
-             OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7))
+             OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8))
              OR (stop_cause IN (4, 6) AND origin = 4))
         AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)
     ),
@@ -803,7 +803,7 @@ CREATE TABLE horsies_attempt_queue (
     ),
     -- origin 7 (sent by a durable function) has no owner
     CONSTRAINT horsies_attempt_queue_attempt_shape CHECK (
-        attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
+        attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 8 AND suspect_count BETWEEN 0 AND 2
         AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1)
         AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
     ),
@@ -1213,10 +1213,11 @@ CREATE INDEX horsies_idempotency_keys_expiry ON horsies_idempotency_keys (expire
 CREATE TABLE horsies_task_runs (
     id uuid NOT NULL,
     workflow_run_id uuid NULL,            -- origins 4, 5, 6: the owning workflow run
-    sent_by_workflow_run_id uuid NULL,    -- origin 7: the durable function run that sent it (lineage, not ownership:
-                                          -- its own family and class; a run's end never stops it)
+    sent_by_workflow_run_id uuid NULL,    -- origin 7: the durable function run that sent it; origin 8: the task run
+                                          -- whose attempt sent it (lineage, not ownership: its own family and class;
+                                          -- a run's end never stops it)
     limit_key_digest uuid NULL,           -- a limited task run: its limit key
-    request_digest uuid NULL,             -- origins 1, 2, 3: the request fingerprint (S5, S12)
+    request_digest uuid NULL,             -- origins 1, 2, 3, 8: the request fingerprint (S5, S12)
     key_digest uuid NULL,                 -- a keyed send or rerun: its idempotency key
     rerun_of_task_run_id uuid NULL,       -- E11: the source of a rerun (the lineage)
     rerun_root_task_run_id uuid NULL,     -- origin 3: the first task run of its operation chain; the operation key is
@@ -1241,7 +1242,7 @@ CREATE TABLE horsies_task_runs (
     max_attempts smallint NOT NULL,
     retention_class_id smallint NOT NULL,
     origin smallint NOT NULL,             -- 1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run
-                                          -- hook, 7 sent by a durable function
+                                          -- hook, 7 sent by a durable function, 8 sent by a task run
     hook_index smallint NULL,             -- origins 5 and 6: which hook of its subject (1 to
                                           -- HOOKS_PER_SUBJECT_MAXIMUM)
     fired_by smallint NULL,               -- origin 2: 1 the scheduler, 2 a fire_slot command
@@ -1258,7 +1259,7 @@ CREATE TABLE horsies_task_runs (
                                           -- IdempotencyKey is 1 to 255 bytes of plain text; the stored bytes of the
                                           -- value codec (role key text), 1 to 1,024 bytes, so bytea
     CONSTRAINT horsies_task_runs_pkey PRIMARY KEY (id, retention_class_id),
-    CONSTRAINT horsies_task_runs_origin_known CHECK (origin BETWEEN 1 AND 7),
+    CONSTRAINT horsies_task_runs_origin_known CHECK (origin BETWEEN 1 AND 8),
     CONSTRAINT horsies_task_runs_invocation_known CHECK (invocation IN (1, 2, 3)),
     CONSTRAINT horsies_task_runs_route_by_invocation CHECK ((invocation = 1) = (route_id IS NOT NULL)),
     -- a step task run and a step hook name a step; a run hook names none
@@ -1276,12 +1277,12 @@ CREATE TABLE horsies_task_runs (
     ),
     CONSTRAINT horsies_task_runs_owner_by_origin CHECK ((origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)),
     CONSTRAINT horsies_task_runs_invocation_by_origin CHECK (invocation = 1 OR origin = 4),
-    CONSTRAINT horsies_task_runs_request_by_origin CHECK ((origin <= 3) = (request_digest IS NOT NULL)),
-    CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin IN (1, 3, 7)),
-    -- a task run sent by a durable function names its sender run and step
+    CONSTRAINT horsies_task_runs_request_by_origin CHECK ((origin IN (1, 2, 3, 8)) = (request_digest IS NOT NULL)),
+    CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin IN (1, 3, 7, 8)),
+    -- a task run sent by a durable function names its sender run and step; one sent by a task run names its sender run
     CONSTRAINT horsies_task_runs_sent_by_shape CHECK (
-        (origin = 7) = (sent_by_workflow_run_id IS NOT NULL)
-        AND (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)
+        (origin IN (7, 8)) = (sent_by_workflow_run_id IS NOT NULL)
+        AND (origin = 7) = (sent_by_step_seq IS NOT NULL)
     ),
     -- the limit facts of a member: both or neither
     CONSTRAINT horsies_task_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
@@ -1370,7 +1371,7 @@ CREATE TABLE horsies_task_run_ends (
     CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 8),
     -- a refusal at the arrival names no attempt (the run never began)
     CONSTRAINT horsies_task_run_ends_refused_never_began CHECK (ended_by <> 8 OR final_attempt IS NULL),
-    CONSTRAINT horsies_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 7),
+    CONSTRAINT horsies_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 8),
     CONSTRAINT horsies_task_run_ends_attempt_group CHECK (
         (final_attempt IS NULL) = (began_at IS NULL)
         AND (final_attempt IS NULL) = (claim_generation IS NULL)
@@ -1762,13 +1763,13 @@ CREATE TABLE horsies_workflow_runs (
     -- the lineage of each origin: a rerun names its source and its chain root; a start by a durable function names
     -- its run and step; an end hook names its subject run and its index (and its step for a step end hook)
     CONSTRAINT horsies_workflow_runs_origin_shape CHECK (
-        origin IN (1, 2, 3, 4, 5, 6)
+        origin IN (1, 2, 3, 4, 5, 6, 7)
         AND (origin = 3) = (parent_workflow_run_id IS NOT NULL)
         AND (origin <> 2 OR key_digest IS NULL)
         AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL)
         AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL)
-        AND (origin = 5) = (started_by_workflow_run_id IS NOT NULL)
-        AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL)
+        AND (origin IN (5, 7)) = (started_by_workflow_run_id IS NOT NULL)
+        AND (origin = 5) = (started_by_step_seq IS NOT NULL)
         AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL)
         AND (origin = 6) = (hook_index IS NOT NULL)
         AND (hook_of_step_seq IS NULL OR origin = 6)

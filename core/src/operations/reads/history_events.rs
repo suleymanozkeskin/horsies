@@ -299,21 +299,36 @@ fn started_event(detail: &WorkflowRunDetail) -> Result<WorkflowRunEvent, History
             fire_time: FeedField::Known(run.fire_time.ok_or_else(|| shape("fire time"))?),
         },
         WorkflowOrigin::ChildStart => RunOrigin::SentByRun {
-            run: FeedField::Known(run.parent_workflow_run_id.ok_or_else(|| shape("parent"))?),
+            run: FeedField::Known(crate::refusal::RunId::Workflow(
+                crate::refusal::WorkflowRunId::new(
+                    run.parent_workflow_run_id.ok_or_else(|| shape("parent"))?,
+                ),
+            )),
             step: known_step(run.parent_step_seq)?,
         },
         WorkflowOrigin::DurableStart => RunOrigin::SentByRun {
-            run: FeedField::Known(
-                run.started_by_workflow_run_id
-                    .ok_or_else(|| shape("starting run"))?,
-            ),
+            run: FeedField::Known(crate::refusal::RunId::Workflow(
+                crate::refusal::WorkflowRunId::new(
+                    run.started_by_workflow_run_id
+                        .ok_or_else(|| shape("starting run"))?,
+                ),
+            )),
             step: known_step(run.started_by_step_seq)?,
         },
+        WorkflowOrigin::StartedByTaskRun => RunOrigin::SentByRun {
+            run: FeedField::Known(crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(
+                run.started_by_workflow_run_id
+                    .ok_or_else(|| shape("starting run"))?,
+            ))),
+            step: FeedField::Known(None),
+        },
         WorkflowOrigin::Rerun => RunOrigin::RerunOf {
-            source: FeedField::Known(
-                run.rerun_of_workflow_run_id
-                    .ok_or_else(|| shape("rerun source"))?,
-            ),
+            source: FeedField::Known(crate::refusal::RunId::Workflow(
+                crate::refusal::WorkflowRunId::new(
+                    run.rerun_of_workflow_run_id
+                        .ok_or_else(|| shape("rerun source"))?,
+                ),
+            )),
         },
         WorkflowOrigin::EndHook => RunOrigin::EndHookOf {
             run: FeedField::Known(

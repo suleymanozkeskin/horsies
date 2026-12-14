@@ -52,6 +52,15 @@ variants RunField
   NotPacked
   DroppedByRetention
 
+variants RunRefNotice
+  Task(id: Uuid)
+  Workflow(id: Uuid)
+
+variants RunRefField
+  Known(value: RunRefNotice)
+  NotPacked
+  DroppedByRetention
+
 choice StepKindNotice: QUEUED_TASK | INLINE_TASK | DATABASE_TASK | CHILD_WORKFLOW | SLEEP | SIGNAL_WAIT | RECORDED_COMMAND | PUBLISHED_VALUE | RECORDED_VALUE | SIGNAL_REPLY | RECORDED_READ | SIGNAL_OR_START | WAIT_FOR_FIRST | WAIT_FOR_ALL | STOP_STEPS | SIGNAL | JOIN | SEND | START
 
 choice StepStateNotice: PENDING | READY | STARTED | SUCCEEDED | FAILED | SKIPPED | CANCELLED | RELEASED
@@ -103,8 +112,8 @@ variants FailureField
 variants OriginNotice
   SentByCaller
   ScheduledFire(schedule: NameField, fire_time: TimeField)
-  SentByRun(run: RunField, step: OptionalStepField)
-  RerunOf(source: RunField)
+  SentByRun(run: RunRefField, step: OptionalStepField)
+  RerunOf(source: RunRefField)
   EndHookOf(run: RunField, step: OptionalStepField)
 
 variants TaskEndCauseNotice
