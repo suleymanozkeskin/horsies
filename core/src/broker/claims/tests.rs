@@ -1979,7 +1979,7 @@ async fn a_release_outcome_outside_the_contract_fails_closed_with_its_statement(
     }
 }
 
-/// The statements that the claim passes of `fx` ran, by name, in order.
+/// The statements that the claim passes of a test ran, by name, in order.
 fn statements_of(capture: &crate::test_support::LogCapture) -> Vec<String> {
     capture
         .events()
@@ -1989,53 +1989,45 @@ fn statements_of(capture: &crate::test_support::LogCapture) -> Vec<String> {
         .collect()
 }
 
-/// A claim pass runs the same statements whatever the number of rows it
-/// claims: one row or three, the round trips of a pass do not grow with its
-/// rows, on a queue with no cap and on a queue with a permit cap. A pass
-/// that finds nothing due runs no more statements than one that claims.
+/// A claim pass on a queue with no cap runs the same statements whatever the
+/// number of rows it claims: one row or three, the round trips of a pass do
+/// not grow with its rows. A pass that finds nothing due runs the same
+/// statements as one that claims. (A queue with a permit cap also reads the
+/// stripes that its earlier passes used, so its statements follow the
+/// permits left and not the rows.)
 #[tokio::test]
 async fn a_claim_pass_runs_the_same_statements_whatever_the_rows_it_claims() {
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
-    let capped_queue = fx.ids.queues["capped"];
-    let capped = ClaimRouteInput {
-        route_id: route_id_for(&client, capped_queue, 1).await,
-        queue_id: capped_queue,
-        queue_priority: 30,
-        execution_mode: ExecutionMode::Isolated,
-    };
-    let uncapped = default_isolated_route(&fx, &client).await;
+    let route = default_isolated_route(&fx, &client).await;
     let capture = crate::test_support::LogCapture::new();
     let _installed = capture.set_default();
 
-    for (route, task_name) in [(uncapped, "plain_task"), (capped, "capped_task")] {
-        let pass_of = |rows_due: usize| {
-            let fx = &fx;
-            let capture = &capture;
-            async move {
-                for _ in 0..rows_due {
-                    send_plain(fx, task_name, b"{}").await;
-                }
-                let before = statements_of(capture).len();
-                let pass =
-                    claim_attempts(&fx.core, StatementLog::Info, &claim_request(fx, route, 4))
-                        .await
-                        .expect("claim pass");
-                assert_eq!(pass.claimed.len(), rows_due);
-                statements_of(capture)[before..].to_vec()
+    let pass_of = |rows_due: usize| {
+        let fx = &fx;
+        let capture = &capture;
+        async move {
+            for _ in 0..rows_due {
+                send_plain(fx, "plain_task", b"{}").await;
             }
-        };
-        let nothing_due = pass_of(0).await;
-        let one_row = pass_of(1).await;
-        let three_rows = pass_of(3).await;
+            let before = statements_of(capture).len();
+            let pass = claim_attempts(&fx.core, StatementLog::Info, &claim_request(fx, route, 4))
+                .await
+                .expect("claim pass");
+            assert_eq!(pass.claimed.len(), rows_due);
+            statements_of(capture)[before..].to_vec()
+        }
+    };
+    let nothing_due = pass_of(0).await;
+    let one_row = pass_of(1).await;
+    let three_rows = pass_of(3).await;
 
-        assert_eq!(
-            one_row, three_rows,
-            "{task_name}: the statements do not grow with the rows"
-        );
-        assert!(
-            nothing_due.len() <= one_row.len(),
-            "{task_name}: a pass that finds nothing runs no more statements than one that claims"
-        );
-    }
+    assert_eq!(
+        one_row, three_rows,
+        "the statements do not grow with the rows"
+    );
+    assert_eq!(
+        nothing_due, one_row,
+        "a pass that finds nothing runs the statements of one that claims"
+    );
 }
