@@ -43,7 +43,6 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
-use uuid::Uuid;
 
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::catalog::InvalidCallCode;
@@ -57,6 +56,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphNodeKind, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
     GraphTimerTarget,
 };
+use crate::workflow_engine::signals::signal_match_key_digest;
 
 /// The one graph blueprint data version this core reads.
 pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 1;
@@ -238,8 +238,10 @@ enum ParentEndData {
 #[serde(deny_unknown_fields)]
 struct SignalWaitData {
     signal_name: String,
+    /// The match key text that the wait takes, or `null` for a wait that takes
+    /// a signal of any key. The core digests the text.
     #[serde(deserialize_with = "present")]
-    match_key_digest: Option<Uuid>,
+    match_key: Option<String>,
     until: TimerData,
     #[serde(deserialize_with = "present")]
     publish_as: Option<String>,
@@ -489,7 +491,7 @@ impl BodyData {
             }),
             Self::SignalWait(wait) => GraphNodeKind::SignalWait(GraphSignalWaitNodeSpec {
                 signal_name: wait.signal_name,
-                match_key_digest: wait.match_key_digest,
+                match_key_digest: wait.match_key.as_deref().map(signal_match_key_digest),
                 until: wait.until.into_target(),
                 publish_as: wait.publish_as,
             }),

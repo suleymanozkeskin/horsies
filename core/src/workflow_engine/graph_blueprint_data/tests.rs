@@ -63,7 +63,7 @@ fn child_body() -> Value {
 fn signal_wait_body() -> Value {
     json!({"SIGNAL_WAIT": {
         "signal_name": "approved",
-        "match_key_digest": "00000000-0000-0000-0000-0000000000aa",
+        "match_key": "order-7",
         "until": {"UNTIL": {"instant": "2030-01-02T03:04:05Z"}},
         "publish_as": "approval",
     }})
@@ -193,7 +193,12 @@ fn every_node_kind_parses_to_its_blueprint() {
         panic!("node 2 is a signal wait");
     };
     assert_eq!(wait.signal_name, "approved");
-    assert_eq!(wait.match_key_digest, Some(Uuid::from_u128(0xaa)));
+    assert_eq!(
+        wait.match_key_digest,
+        Some(crate::workflow_engine::signals::signal_match_key_digest(
+            "order-7"
+        ))
+    );
     assert_eq!(
         wait.until,
         GraphTimerTarget::Until(Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap())
@@ -283,6 +288,45 @@ fn an_unknown_field_is_refused_with_its_path() {
     let mut text = every_kind();
     text["extra"] = json!(1);
     assert_eq!(refused_at(&text).0, "extra");
+}
+
+/// A signal wait names its match key by its text: the core digests it, so no
+/// host computes a digest. A wait with no key (`null`) takes a signal of any
+/// key, and the digest member of the earlier form is not part of the form.
+#[test]
+fn a_signal_wait_names_its_match_key_by_text_and_the_core_digests_it() {
+    let signal_wait_of = |body: Value| {
+        let mut text = every_kind();
+        text["nodes"][2]["body"] = body;
+        parse(&text)
+    };
+    let keyed = signal_wait_of(signal_wait_body()).expect("a keyed wait parses");
+    let GraphNodeKind::SignalWait(wait) = &keyed.nodes[2].kind else {
+        panic!("node 2 is a signal wait");
+    };
+    assert_eq!(
+        wait.match_key_digest,
+        Some(crate::workflow_engine::signals::signal_match_key_digest(
+            "order-7"
+        ))
+    );
+
+    let mut body = signal_wait_body();
+    body["SIGNAL_WAIT"]["match_key"] = json!(null);
+    let unkeyed = signal_wait_of(body).expect("a wait of any key parses");
+    let GraphNodeKind::SignalWait(wait) = &unkeyed.nodes[2].kind else {
+        panic!("node 2 is a signal wait");
+    };
+    assert_eq!(wait.match_key_digest, None);
+
+    let mut body = signal_wait_body();
+    body["SIGNAL_WAIT"]["match_key_digest"] = json!("00000000-0000-0000-0000-0000000000aa");
+    let mut text = every_kind();
+    text["nodes"][2]["body"] = body;
+    assert_eq!(
+        refused_at(&text).0,
+        "nodes[2].body.SIGNAL_WAIT.match_key_digest"
+    );
 }
 
 /// A missing field is refused with its path, and a field that the form
