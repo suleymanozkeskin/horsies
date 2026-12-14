@@ -122,6 +122,12 @@ pub struct Attempt {
 }
 
 impl Attempt {
+    /// The attempt of a stand-in body: the handle that the test runtime gives it.
+    pub(crate) fn of_handle(handle: horsies_core::client::AttemptHandle) -> Attempt {
+        let handle = crate::link::HeldAttempt(handle);
+        Attempt { output: OutputWriter { handle: handle.clone() }, app: NoWaitApp { handle: handle.clone() }, handle }
+    }
+
     /// The attempt of the body that runs on this task or thread.
     pub(crate) fn of_current_scope() -> Attempt {
         let handle = match horsies_core::host::current_attempt() {

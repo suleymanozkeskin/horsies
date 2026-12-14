@@ -250,3 +250,13 @@ pub(crate) fn compile(registry: &Registry, cluster: &Cluster) -> Compiled {
     };
     Compiled { definitions, parts, task_checks, problems }
 }
+
+/// The queue declaration of a queue of the definitions.
+pub(crate) fn queue_declaration(queue: &crate::definitions::Queue) -> horsies_core::definitions::QueueDeclaration {
+    horsies_core::definitions::QueueDeclaration {
+        name: queue.name().to_owned(),
+        priority: i16::from(queue.priority()),
+        permit_limit: queue.cap_limit().map(|limit| i32::try_from(limit).unwrap_or(i32::MAX)),
+        stripe_count: None,
+    }
+}

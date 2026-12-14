@@ -87,8 +87,24 @@ pub(crate) fn subject_text(subject: &DefectSubject) -> String {
 /// The client core, with the form of the calls that go through it.
 #[derive(Clone)]
 pub(crate) struct Link {
-    core: Arc<ClientCore>,
+    core: CoreOwner,
     form: CallForm,
+}
+
+/// What owns the client core of a link: the client itself, or the test runtime that made it.
+#[derive(Clone)]
+pub(crate) enum CoreOwner {
+    Own(Arc<ClientCore>),
+    Runtime(Arc<horsies_core::testing::TestRuntime>),
+}
+
+impl CoreOwner {
+    fn core(&self) -> &ClientCore {
+        match self {
+            CoreOwner::Own(core) => core,
+            CoreOwner::Runtime(runtime) => runtime.app(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Link {
@@ -99,11 +115,15 @@ impl std::fmt::Debug for Link {
 
 impl Link {
     pub(crate) fn new(core: Arc<ClientCore>, form: CallForm) -> Link {
-        Link { core, form }
+        Link { core: CoreOwner::Own(core), form }
     }
 
-    pub(crate) fn core(&self) -> &Arc<ClientCore> {
-        &self.core
+    pub(crate) fn of_runtime(runtime: Arc<horsies_core::testing::TestRuntime>, form: CallForm) -> Link {
+        Link { core: CoreOwner::Runtime(runtime), form }
+    }
+
+    pub(crate) fn core(&self) -> &ClientCore {
+        self.core.core()
     }
 
     pub(crate) fn form(&self) -> CallForm {
@@ -113,8 +133,8 @@ impl Link {
     /// Builds the operation `O` from its request and runs it. The refusal is the core refusal of the call.
     pub(crate) async fn run<O: WireOperation>(&self, request: O::Request) -> Result<O::Answer, CoreRefusal> {
         with_v9_defects(async {
-            let operation = self.core.build::<O>(request, self.form).await?;
-            self.core.run(operation, self.form).await
+            let operation = self.core().build::<O>(request, self.form).await?;
+            self.core().run(operation, self.form).await
         })
         .await
     }
