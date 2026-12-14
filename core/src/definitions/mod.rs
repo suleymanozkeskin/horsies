@@ -32,7 +32,7 @@ pub use crate::core::task::declared_options::{
 };
 pub use crate::core::task::error::CodeTextRefusal;
 pub use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
-pub use crate::core::task::{GraceUse, RetryPolicyError, TimeoutUse};
+pub use crate::core::task::{GraceUse, OnStopRequest, RetryPolicyError, TimeoutUse};
 // The pattern of a schedule.
 pub use crate::core::config::schedule::{
     CronEnumTerm, CronNumericTerm, CronSchedule, DailySchedule, DaySelector, HourlySchedule,

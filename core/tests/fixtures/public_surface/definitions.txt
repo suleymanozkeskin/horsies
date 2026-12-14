@@ -25,6 +25,7 @@ use HourlySchedule
 use IntervalSchedule
 use Month
 use MonthlySchedule
+use OnStopRequest
 use QueueDeclaration
 use RetentionClassDeclaration
 use RetentionFamily
