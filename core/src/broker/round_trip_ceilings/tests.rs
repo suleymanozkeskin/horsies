@@ -709,23 +709,25 @@ async fn commit_settings(client: &tokio_postgres::Client) -> Vec<String> {
 
 /// A cached list of the classes of a family that lacks the class of a run
 /// does not hide the run: the read lists the family again before it calls the
-/// run absent.
+/// run absent. The pool of the read is a pool of its own, so that its cache
+/// holds only the class that the test puts in it.
 #[tokio::test]
 async fn a_run_of_a_class_that_the_cached_list_lacks_is_found_after_the_family_is_listed_again() {
     let fx = TaskSendFixture::new().await;
     let item = TaskSendItem::new("plain_task", fx.period_30d_class, b"{}".to_vec());
     let run = send_item(&fx, &item).await;
     let _ = fx.end_task_run_completed(run, fx.period_30d_class).await;
-    let only_other_class = crate::broker::retention_class_cache::CachedClass {
+    let reading_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
+    let other_class = crate::broker::retention_class_cache::CachedClass {
         family: crate::broker::registries::RetentionFamily::Task,
         meta: crate::broker::claims::RetentionClassMeta::Period { leaf_days: 1 },
     };
-    fx.core.retention_class_cache().remember_family(
+    reading_pool.retention_class_cache().remember_family(
         crate::broker::registries::RetentionFamily::Task,
-        &[(fx.period_14d_class, only_other_class)],
+        &[(fx.period_14d_class, other_class)],
     );
     let read =
-        crate::broker::history_reads::read_task_run_end(&fx.core, LOG, run, None, None, None)
+        crate::broker::history_reads::read_task_run_end(&reading_pool, LOG, run, None, None, None)
             .await
             .expect("read");
     assert!(matches!(
@@ -734,4 +736,5 @@ async fn a_run_of_a_class_that_the_cached_list_lacks_is_found_after_the_family_i
             crate::core::history::reads::TaskEndRead::Ended(_)
         )
     ));
+    reading_pool.close();
 }
