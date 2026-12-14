@@ -608,7 +608,7 @@ async fn read_schema_facts(pool: &CorePool, log: StatementLog) -> Result<SchemaF
 }
 
 /// What the chain rule says of `stored` for this build. Pure.
-fn admission_of(stored: &[StoredMigration]) -> SchemaAdmission {
+pub(super) fn admission_of(stored: &[StoredMigration]) -> SchemaAdmission {
     match classify_chain(stored, &shipped_chain()) {
         ChainState::Current => SchemaAdmission::Current,
         ChainState::CompatibleNewer { .. } => SchemaAdmission::CompatibleNewer,

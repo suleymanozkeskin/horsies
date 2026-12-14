@@ -83,6 +83,37 @@ fn the_schema_check_passes_on_exactly_this_builds_chain() {
     );
 }
 
+/// The health check reads the stored chain through the one rule of the
+/// chain: this build's chain is current, newer rows that admit the build
+/// are compatible, newer rows that do not are not admitted.
+#[test]
+fn the_health_check_admits_the_stored_chain_by_the_one_rule_of_the_chain() {
+    use super::health::admission_of;
+    use crate::broker::migrations::chain::StoredMigration;
+    use crate::broker::migrations::{shipped_chain, BASELINE_MIGRATION_VERSION};
+
+    let baseline = || StoredMigration {
+        version: BASELINE_MIGRATION_VERSION,
+        checksum: shipped_chain().newest().checksum.clone(),
+        min_compatible_version: 1,
+    };
+    let newer = |minimum| StoredMigration {
+        version: BASELINE_MIGRATION_VERSION + 1,
+        checksum: vec![9],
+        min_compatible_version: minimum,
+    };
+    assert_eq!(admission_of(&[baseline()]), SchemaAdmission::Current);
+    assert_eq!(
+        admission_of(&[baseline(), newer(BASELINE_MIGRATION_VERSION)]),
+        SchemaAdmission::CompatibleNewer
+    );
+    assert_eq!(
+        admission_of(&[baseline(), newer(BASELINE_MIGRATION_VERSION + 1)]),
+        SchemaAdmission::NotAdmitted
+    );
+    assert_eq!(admission_of(&[]), SchemaAdmission::NotAdmitted);
+}
+
 #[test]
 fn the_future_range_check_fails_for_each_class_short_of_its_requirement() {
     let class = |id, ahead, required| ClassHorizonFacts {
