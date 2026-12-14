@@ -18,9 +18,8 @@ use super::kit::{
     tagged_request, StoredVersion,
 };
 use crate::broker::ops::list_runs::{
-    NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunPage, RunPageScan,
-    RunState, RunSubject, RunSummary, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope,
-    WorkflowTarget,
+    NotCompletedEnd, OpenTaskState, RunFilter, RunListCursor, RunListRequest, RunPageScan,
+    RunSubject, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
 };
 use crate::catalog::{
     InvalidCallCode, QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode,
@@ -29,9 +28,11 @@ use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, PAGE_MAXIMUM, QUARANTINE_DETAIL_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR,
 };
 use crate::operations::commands::support::invalid_call;
+use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Decimal, Int, Items, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
+use crate::operations::wire::shared::{run_of, subject_of};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
@@ -40,7 +41,7 @@ use crate::refusal::{
 };
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::render_quarantine_detail;
-use crate::{wire_answer, wire_request, wire_union};
+use crate::{wire_answer_rw, wire_request, wire_union};
 
 /// The most bytes of the text of a quarantine detail on the wire
 /// (`Quarantine.detail`, the first difference of a replay). The rendered
@@ -333,22 +334,6 @@ impl WriteWire for RunFilter {
     }
 }
 
-/// The subject of a run id. Pure.
-fn subject_of(run: RunId) -> RunSubject {
-    match run {
-        RunId::Task(id) => RunSubject::TaskRun(id.uuid()),
-        RunId::Workflow(id) => RunSubject::WorkflowRun(id.uuid()),
-    }
-}
-
-/// The run id of a subject. Pure.
-fn run_of(subject: RunSubject) -> RunId {
-    match subject {
-        RunSubject::TaskRun(id) => RunId::Task(TaskRunId::new(id)),
-        RunSubject::WorkflowRun(id) => RunId::Workflow(WorkflowRunId::new(id)),
-    }
-}
-
 impl WireShape for RunListCursor {
     const SHAPE: WireType = WireType::Text {
         max_bytes: TEXT_FORM_MAX_PAGE_CURSOR,
@@ -414,9 +399,14 @@ impl ListRunsRequest {
     }
 }
 
-wire_answer!(RunPage {
-    items: Items<RunSummary, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
+wire_answer_rw!(PublicRunPage {
+    items: Items<PublicRunSummary, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
     next_page: Option<RunListCursor> = |page| page.next_after,
     position: crate::broker::repeat::FeedPositionText = |page| page.position,
     scan: PageScanWire = |page| PageScanWire(page.scan),
+} reads PublicRunPage {
+    items: items.0,
+    next_after: next_page,
+    position,
+    scan: scan.0,
 });

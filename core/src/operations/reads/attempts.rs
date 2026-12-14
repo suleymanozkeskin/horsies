@@ -11,9 +11,10 @@
 
 use crate::broker::history_reads::read_task_run_attempts;
 use crate::client::Connected;
-use crate::core::history::reads::{TaskAttemptsRead, TaskReadOutcome};
+use crate::core::history::reads::TaskReadOutcome;
 use crate::operations::reads::context::{codec_of, read_failure, until_closed, ReadContext};
 use crate::operations::reads::convert::task_absent_failure;
+use crate::operations::reads::public_state::PublicTaskAttempts;
 use crate::operations::reads::refusals::READ_REFUSAL_CODES;
 use crate::operations::reads::target::{check_task_definition, ExpectedDefinition};
 use crate::operations::{
@@ -28,7 +29,7 @@ pub struct ReadAttempts {
     pub expected: ExpectedDefinition,
 }
 
-async fn read_attempts(on: &Connected, op: ReadAttempts) -> Result<TaskAttemptsRead, Failure> {
+async fn read_attempts(on: &Connected, op: ReadAttempts) -> Result<PublicTaskAttempts, Failure> {
     let call = CallName::Attempts;
     let ctx = ReadContext::open(on, call)?;
     check_task_definition(on, &ctx, call, op.run, &op.expected).await?;
@@ -43,7 +44,7 @@ async fn read_attempts(on: &Connected, op: ReadAttempts) -> Result<TaskAttemptsR
     .await
     .map_err(|error| read_failure(call, error))?;
     match read {
-        TaskReadOutcome::Found(attempts) => Ok(attempts),
+        TaskReadOutcome::Found(attempts) => Ok(PublicTaskAttempts::from(&attempts)),
         TaskReadOutcome::Absent { reason, .. } => {
             Err(task_absent_failure(reason, &op.run.uuid().to_string()))
         }
@@ -55,7 +56,7 @@ impl sealed::Sealed for ReadAttempts {}
 impl CoreOperation for ReadAttempts {
     const CALL: CallName = CallName::Attempts;
     const REFUSALS: &'static [RefusalCode] = &READ_REFUSAL_CODES;
-    type Answer = TaskAttemptsRead;
+    type Answer = PublicTaskAttempts;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Task(self.run))
@@ -69,7 +70,7 @@ impl CoreOperation for ReadAttempts {
         self,
         on: &'a Connected,
         _mode: CallMode,
-    ) -> OperationFuture<'a, TaskAttemptsRead> {
+    ) -> OperationFuture<'a, PublicTaskAttempts> {
         Box::pin(until_closed(on, Self::CALL, read_attempts(on, self)))
     }
 }

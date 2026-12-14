@@ -9,8 +9,8 @@
 //! id, the digests (`limit_key_digest`, `request_digest`, `key_digest`), the
 //! transaction id (`xact_id`), the claim generation, the place in the wait line
 //! of a run limit (`limit_wait_seq`) and the trace carrier. The public records
-//! do not have them. The stored end record of a task run crosses as its public
-//! form ([`wire_through!`]), for the waits that answer it.
+//! do not have them. The attempts and the output rows write and read the
+//! same way.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,17 +28,15 @@ use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunk
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, LimitPlace,
-    RunEndKind, SeatEndCode, TaskRunStateCode,
+    RunEndKind, TaskRunStateCode,
 };
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
     KEY_TEXT_PLAIN_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, QUEUE_NAME_MAX_BYTES,
 };
 use crate::core::history::reads::detail::{
-    DecodedValue, RunKeyText, RunQueue, TaskAttemptEntryStatus, TaskRunAttemptEntry,
-    TaskRunEndRecord,
+    DecodedValue, RunKeyText, RunQueue, TaskAttemptEntryStatus,
 };
-use crate::core::history::reads::result::TaskAttemptsRead;
 use crate::core::lifecycle::attempt::{AttemptQueueState, MAX_TASK_ATTEMPTS};
 use crate::core::task::error::ErrorCodeText as CoreErrorCodeText;
 use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
@@ -46,15 +44,15 @@ use crate::core::task::send_types::DeadlineScope;
 use crate::core::value_codec::{CodecRole, ValueErased};
 use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
 use crate::operations::reads::public_state::{
-    OperationKey, PublicLiveAttempt, PublicTaskRunEnd, PublicTaskRunFacts, PublicTaskRunLifecycle,
-    PublicTaskRunState,
+    OperationKey, PublicLiveAttempt, PublicTaskAttempt, PublicTaskAttempts, PublicTaskRunEnd,
+    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState,
 };
 use crate::operations::reads::PlainValue;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Items, RawBytes, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::{wire_answer, wire_answer_rw, wire_through, wire_union, wire_union_rw};
+use crate::{wire_answer, wire_answer_rw, wire_union_rw};
 
 use super::codes::{
     bigint, int_of, integer, small_of, smallint, Code, StoredBigint, StoredInteger, StoredSmallint,
@@ -169,14 +167,6 @@ wire_union_rw!(TaskRunEndCause, "kind", {
         error: DeclaredErrorCode = declared.clone(),
     } => TaskRunEndCause::DeclaredError(error),
 });
-
-/// The built-in code of an attempt's seat end (`ended_how` of the v9 attempt
-/// facts). A body that ended, and a stop that the body saw, have none.
-fn attempt_ended_how(seat_end: Option<SeatEndCode>) -> Option<Code<BuiltInCode>> {
-    seat_end
-        .and_then(SeatEndCode::attempt_built_in_code)
-        .map(Code)
-}
 
 wire_answer_rw!(PublicTaskRunFacts {
     task_run_id: Uuid = |run| run.task_run_id,
@@ -324,19 +314,17 @@ wire_answer_rw!(PublicTaskRunState {
     state: PublicTaskRunLifecycle = |detail| detail.state.clone(),
 } reads PublicTaskRunState { run, state });
 
-wire_through!(TaskRunEndRecord => PublicTaskRunEnd);
-
-wire_union!(TaskAttemptEntryStatus, "kind", {
+wire_union_rw!(TaskAttemptEntryStatus, "kind", {
     TaskAttemptEntryStatus::Live(state) => "live" {
         state: Code<AttemptQueueState> = Code(*state),
-    },
-    TaskAttemptEntryStatus::Superseded => "superseded" {},
+    } => TaskAttemptEntryStatus::Live(state.0),
+    TaskAttemptEntryStatus::Superseded => "superseded" {} => TaskAttemptEntryStatus::Superseded,
     TaskAttemptEntryStatus::Final(end) => "final" {
         end: Code<RunEndKind> = Code(*end),
-    },
+    } => TaskAttemptEntryStatus::Final(end.0),
 });
 
-wire_answer!(TaskRunAttemptEntry {
+wire_answer_rw!(PublicTaskAttempt {
     attempt: StoredSmallint = |entry| smallint(entry.attempt),
     status: TaskAttemptEntryStatus = |entry| entry.status,
     claims: StoredSmallint = |entry| smallint(entry.claims),
@@ -346,34 +334,57 @@ wire_answer!(TaskRunAttemptEntry {
     ended_at: Option<DateTime<Utc>> = |entry| entry.ended_at,
     retry_due_at: Option<DateTime<Utc>> = |entry| entry.retry_due_at,
     ended_by: Option<Code<AttemptEndedBy>> = |entry| entry.ended_by.map(Code),
-    ended_how: Option<Code<BuiltInCode>> = |entry| attempt_ended_how(entry.ended_how),
+    ended_how: Option<Code<BuiltInCode>> = |entry| entry.ended_how.map(Code),
     exit_kind: Option<Code<ChildProcessExitKind>> = |entry| entry.exit_kind.map(Code),
     exit_value: Option<StoredInteger> = |entry| entry.exit_value.map(integer),
     cause: TaskRunEndCause = |entry| entry.cause.clone(),
     error_code: Option<ErrorCodeText> = |entry| entry.error_code.as_deref().map(text),
     error_message: Option<ErrorMessageText> = |entry| entry.error_message.as_deref().map(text),
     error_data: Option<DecodedValue> = |entry| entry.error_data.clone(),
+} reads PublicTaskAttempt {
+    attempt: small_of(attempt),
+    status,
+    claims: small_of(claims),
+    worker_id: worker_id.map(int_of),
+    claimed_at,
+    began_at,
+    ended_at,
+    retry_due_at,
+    ended_by: ended_by.map(|code| code.0),
+    ended_how: ended_how.map(|code| code.0),
+    exit_kind: exit_kind.map(|kind| kind.0),
+    exit_value: exit_value.map(int_of),
+    cause,
+    error_code: error_code.map(|code| code.0),
+    error_message: error_message.map(|message| message.0),
+    error_data,
 });
 
-wire_answer!(TaskAttemptsRead {
+wire_answer_rw!(PublicTaskAttempts {
     task_run_id: Uuid = |read| read.task_run_id,
-    attempts: Items<TaskRunAttemptEntry, ATTEMPTS_MAXIMUM> = |read| Items(read.attempts.clone()),
-});
+    attempts: Items<PublicTaskAttempt, ATTEMPTS_MAXIMUM> = |read| Items(read.attempts.clone()),
+} reads PublicTaskAttempts { task_run_id, attempts: attempts.0 });
 
-wire_union!(OutputChunkData, "kind", {
+wire_union_rw!(OutputChunkData, "kind", {
     OutputChunkData::Decoded(bytes) => "decoded" {
         bytes: RawBytes<OUTPUT_CHUNK_BYTES_MAXIMUM> = RawBytes(bytes.clone()),
-    },
+    } => OutputChunkData::Decoded(bytes.0),
     OutputChunkData::Erased(erased) => "erased" {
         erased: ValueErased = *erased,
-    },
-    OutputChunkData::EndMarker => "end_marker" {},
+    } => OutputChunkData::Erased(erased),
+    OutputChunkData::EndMarker => "end_marker" {} => OutputChunkData::EndMarker,
 });
 
-wire_answer!(OutputChunkRow {
+wire_answer_rw!(OutputChunkRow {
     seq: StoredInteger = |row| integer(row.seq),
     written_at: DateTime<Utc> = |row| row.written_at,
     bytes_through: StoredBigint = |row| bigint(row.bytes_through),
     kind: Code<OutputChunkKind> = |row| Code(row.kind),
     data: OutputChunkData = |row| row.data.clone(),
+} reads OutputChunkRow {
+    seq: int_of(seq),
+    written_at,
+    bytes_through: bytes_through.0,
+    kind: kind.0,
+    data,
 });

@@ -18,11 +18,12 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::output_chunks::OutputChunkRow;
 use crate::broker::repeat::PageCursorText;
-use crate::broker::workflow_reads::{WorkflowRunDetail, WorkflowStepKind, WorkflowStepRecord};
 use crate::broker::workflow_waits::ChangeToken;
 use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
-use crate::core::history::reads::TaskRunEndRecord;
 use crate::events::FeedNotice;
+use crate::operations::reads::public_state::{
+    PublicTaskRunEnd, PublicWorkflowRunState, PublicWorkflowStep,
+};
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
 
@@ -79,7 +80,7 @@ pub enum PublishedRead {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskWaitAnswer {
     /// The run ended: the end record holds how and with which value.
-    Ended(Box<TaskRunEndRecord>),
+    Ended(Box<PublicTaskRunEnd>),
     /// The bound passed while the run was open, in this state.
     TimedOut { last_state: TaskRunStateCode },
 }
@@ -88,7 +89,7 @@ pub enum TaskWaitAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowWaitAnswer {
     /// The run ended: the detail holds how and with which value.
-    Ended(Box<WorkflowRunDetail>),
+    Ended(Box<PublicWorkflowRunState>),
     /// The bound passed while the run was open, in this state.
     TimedOut { state: WorkflowRunStateCode },
 }
@@ -99,7 +100,7 @@ pub enum StateChangeAnswer {
     /// The state changed past the token. The detail is read after the wake, so
     /// it can be newer than the token: the next wait after the token answers at
     /// once with the same state or a newer one, and no change is lost.
-    Changed(Seen<Box<WorkflowRunDetail>>),
+    Changed(Seen<Box<PublicWorkflowRunState>>),
     /// The bound passed with no change (or the run ended with no change past the token).
     TimedOut { state: WorkflowRunStateCode },
 }
@@ -138,7 +139,7 @@ pub enum OutputWaitAnswer {
         attempt_ended: bool,
     },
     /// The run ended and holds no chunk after the position.
-    Done(Box<TaskRunEndRecord>),
+    Done(Box<PublicTaskRunEnd>),
     /// The bound passed with no chunk and no end.
     TimedOut { last_state: TaskRunStateCode },
 }
@@ -176,7 +177,7 @@ pub struct Page<T> {
 }
 
 /// A page of the steps of a workflow run.
-pub type StepsPage = Page<WorkflowStepRecord>;
+pub type StepsPage = Page<PublicWorkflowStep>;
 
 /// One event of the history of a workflow run: when it happened and the event
 /// as the event contract states it.

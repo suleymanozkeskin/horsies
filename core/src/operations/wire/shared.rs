@@ -18,7 +18,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::broker::ops::list_runs::{RunState, RunSubject, RunSummary};
+use crate::broker::ops::list_runs::{RunState, RunSubject};
 use crate::broker::repeat::{FeedPositionText, TextFormError};
 use crate::catalog::{QuarantineReason, RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{
@@ -26,7 +26,9 @@ use crate::core::defaults::{
     TEXT_FORM_MAX_PAGE_CURSOR,
 };
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
+use crate::operations::ops::public_runs::PublicRunSummary;
 use crate::operations::reads::public_state::PublicQuarantine;
+use crate::operations::wire::families::sends::answers::int2_of;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Int, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
@@ -35,9 +37,8 @@ use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, RunId, TaskRunId,
     WorkflowRunId,
 };
-use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::QuarantineId;
-use crate::{wire_answer, wire_answer_rw, wire_choice, wire_through, wire_union};
+use crate::{wire_answer, wire_answer_rw, wire_choice, wire_union, wire_union_rw};
 
 /// The largest value of a stored `smallint` column (a registry id of a
 /// retention class, a workflow version).
@@ -173,22 +174,30 @@ impl WriteWire for QuarantineId {
     }
 }
 
-wire_through!(ListedQuarantine => PublicQuarantine);
-
-wire_union!(RunState, "kind", {
-    RunState::Task(code) => "task" { state: TaskRunStateCode = *code },
-    RunState::Workflow(code) => "workflow" { state: WorkflowRunStateCode = *code },
+wire_union_rw!(RunState, "kind", {
+    RunState::Task(code) => "task" { state: TaskRunStateCode = *code } => RunState::Task(state),
+    RunState::Workflow(code) => "workflow" {
+        state: WorkflowRunStateCode = *code,
+    } => RunState::Workflow(state),
 });
 
 /// The run of a listed subject.
-fn run_of(subject: RunSubject) -> RunId {
+pub(crate) fn run_of(subject: RunSubject) -> RunId {
     match subject {
         RunSubject::TaskRun(id) => RunId::Task(TaskRunId::new(id)),
         RunSubject::WorkflowRun(id) => RunId::Workflow(WorkflowRunId::new(id)),
     }
 }
 
-wire_answer!(RunSummary {
+/// The subject of a run id.
+pub(crate) fn subject_of(run: RunId) -> RunSubject {
+    match run {
+        RunId::Task(id) => RunSubject::TaskRun(id.uuid()),
+        RunId::Workflow(id) => RunSubject::WorkflowRun(id.uuid()),
+    }
+}
+
+wire_answer_rw!(PublicRunSummary {
     run: RunId = |summary| run_of(summary.subject),
     retention_class_id: Int<1, INT2_MAXIMUM> = |summary| Int(i64::from(summary.retention_class_id)),
     name: Text<DEFINITION_NAME_MAX_BYTES> = |summary| Text(summary.name.clone()),
@@ -197,7 +206,16 @@ wire_answer!(RunSummary {
     state: RunState = |summary| summary.state,
     sent_at: DateTime<Utc> = |summary| summary.sent_at,
     end: Option<RunEndKind> = |summary| summary.end,
-    quarantine: Option<ListedQuarantine> = |summary| summary.quarantine.clone(),
+    quarantine: Option<PublicQuarantine> = |summary| summary.quarantine.clone(),
+} reads PublicRunSummary {
+    subject: subject_of(run),
+    retention_class_id: int2_of(retention_class_id),
+    name: name.0,
+    workflow_version: workflow_version.map(int2_of),
+    state,
+    sent_at,
+    end,
+    quarantine,
 });
 
 /// A count that a row count gives, as decimal text: the type can pass

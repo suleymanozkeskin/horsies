@@ -3,6 +3,7 @@
 pub mod boot_failure;
 pub mod codec;
 pub mod config;
+pub(crate) mod cut_text;
 pub mod defaults;
 pub mod error;
 pub(crate) mod history;

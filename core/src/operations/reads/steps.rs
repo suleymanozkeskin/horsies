@@ -21,12 +21,13 @@ use crate::broker::workflow_reads::{
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
-use crate::operations::reads::answers::StepsPage;
+use crate::operations::reads::answers::{Page, StepsPage};
 use crate::operations::reads::context::{
     codec_of, invalid_call, read_failure, until_closed, ReadContext,
 };
 use crate::operations::reads::convert::{plain_of, workflow_absent_failure};
 use crate::operations::reads::paging::{page_within, window_of, ListKind, PageAsked};
+use crate::operations::reads::public_state::PublicWorkflowStep;
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{
     check_workflow_definition, task_detail, workflow_detail, ExpectedDefinition,
@@ -91,12 +92,18 @@ async fn read_steps(on: &Connected, op: ReadSteps) -> Result<StepsPage, Failure>
         .await
         .map_err(|error| read_failure(call, error))?;
     match read {
-        WorkflowStepsReadOutcome::Found(steps) => Ok(page_within(
-            ListKind::Steps,
-            steps,
-            |step| i64::from(step.step_seq),
-            window,
-        )),
+        WorkflowStepsReadOutcome::Found(steps) => {
+            let page = page_within(
+                ListKind::Steps,
+                steps,
+                |step| i64::from(step.step_seq),
+                window,
+            );
+            Ok(Page {
+                items: page.items.iter().map(PublicWorkflowStep::from).collect(),
+                next: page.next,
+            })
+        }
         WorkflowStepsReadOutcome::GraphNotBuiltYet => Err(Failure::refused(
             RefusalKind::GraphNotBuiltYet,
             "the graph run has not built its shape yet",
@@ -192,7 +199,7 @@ async fn check_step_definition(
     }
 }
 
-async fn read_step(on: &Connected, op: ReadStep) -> Result<WorkflowStepRecord, Failure> {
+async fn read_step(on: &Connected, op: ReadStep) -> Result<PublicWorkflowStep, Failure> {
     let call = CallName::Step;
     let ctx = ReadContext::open(on, call)?;
     check_workflow_definition(on, &ctx, call, op.run, &op.expected).await?;
@@ -210,7 +217,7 @@ async fn read_step(on: &Connected, op: ReadStep) -> Result<WorkflowStepRecord, F
         WorkflowStepReadOutcome::Found(record) => {
             step_value_present(&record)?;
             check_step_definition(on, &ctx, &record, &op.definition).await?;
-            Ok(record)
+            Ok(PublicWorkflowStep::from(&record))
         }
         WorkflowStepReadOutcome::StepNotRecordedYet => Err(Failure::refused(
             RefusalKind::StepNotRecordedYet,
@@ -260,7 +267,7 @@ impl sealed::Sealed for ReadStep {}
 impl CoreOperation for ReadStep {
     const CALL: CallName = CallName::Step;
     const REFUSALS: &'static [RefusalCode] = STEP_REFUSALS;
-    type Answer = WorkflowStepRecord;
+    type Answer = PublicWorkflowStep;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Workflow(self.run))
@@ -274,7 +281,7 @@ impl CoreOperation for ReadStep {
         self,
         on: &'a Connected,
         _mode: CallMode,
-    ) -> OperationFuture<'a, WorkflowStepRecord> {
+    ) -> OperationFuture<'a, PublicWorkflowStep> {
         Box::pin(until_closed(on, Self::CALL, read_step(on, self)))
     }
 }

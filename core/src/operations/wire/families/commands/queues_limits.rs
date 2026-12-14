@@ -20,10 +20,9 @@ use super::values::{
     NamedCommandArgs, PageSize, TAG,
 };
 use crate::broker::ops::limits::{
-    LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsPage, LimitRunsRequest,
-    LimitRunsRequestError, LimitStanding, LimitedRun,
+    LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsRequest,
+    LimitRunsRequestError, LimitStanding,
 };
-use crate::broker::ops::list_runs::RunSummary;
 use crate::broker::registries::RunLimitWhenFull;
 use crate::broker::repeat::FeedPositionText;
 use crate::catalog::InvalidCallCode;
@@ -34,6 +33,9 @@ use crate::operations::commands::{
     ListLimitRuns, MaxOpenChanged, PauseQueue, QueueClaiming, QueueState, ReadLimitState,
     ReadQueueState, ResumeQueue, RunLimitState, SetMaxOpen,
 };
+use crate::operations::ops::public_runs::{
+    PublicLimitRunsPage, PublicLimitedRun, PublicRunSummary,
+};
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
 };
@@ -43,7 +45,7 @@ use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, W
 use crate::operations::wire::shared::{count_text, cursor_text, INT8_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{CallField, Failure, NameKind, RefusalKind, RegisteredName, RunId};
-use crate::{wire_answer, wire_choice, wire_request, wire_union};
+use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request, wire_union, wire_union_rw};
 
 impl WireOperation for ReadQueueState {
     const NAME: &'static str = "read_queue_state";
@@ -379,24 +381,27 @@ impl WireOperation for ListLimitRuns {
     }
 }
 
-wire_union!(LimitStanding, "kind", {
+wire_union_rw!(LimitStanding, "kind", {
     LimitStanding::HoldsPlace { place } => "holds_place" {
         place: Decimal<1, INT8_MAXIMUM> = Decimal(*place),
-    },
+    } => LimitStanding::HoldsPlace { place: place.0 },
     LimitStanding::WaitsForPlace { arrival_seq } => "waits_for_place" {
         arrival_seq: Decimal<1, INT8_MAXIMUM> = Decimal(*arrival_seq),
-    },
+    } => LimitStanding::WaitsForPlace { arrival_seq: arrival_seq.0 },
 });
 
-wire_answer!(LimitedRun {
-    summary: RunSummary = |run| run.summary.clone(),
+wire_answer_rw!(PublicLimitedRun {
+    summary: PublicRunSummary = |run| run.summary.clone(),
     key_digest: Uuid = |run| run.key_digest,
     standing: LimitStanding = |run| run.standing,
-});
+} reads PublicLimitedRun { summary, key_digest, standing });
 
-wire_answer!(LimitRunsPage {
-    runs: Items<LimitedRun, PAGE_MAXIMUM> = |page| Items(page.runs.clone()),
-    next: Option<Text<TEXT_FORM_MAX_PAGE_CURSOR>> =
-        |page| page.next.map(|cursor| cursor_text(cursor.to_text())),
+wire_answer_rw!(PublicLimitRunsPage {
+    runs: Items<PublicLimitedRun, PAGE_MAXIMUM> = |page| Items(page.runs.clone()),
+    next: Option<LimitRunsAfter> = |page| page.next.map(LimitRunsAfter),
     position: FeedPositionText = |page| page.position,
+} reads PublicLimitRunsPage {
+    runs: runs.0,
+    next: next.map(|cursor| cursor.0),
+    position,
 });

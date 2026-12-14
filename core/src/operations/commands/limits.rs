@@ -13,7 +13,7 @@
 use serde_json::json;
 
 use crate::broker::ops::limits::{
-    list_limit_runs, LimitRunsError, LimitRunsPage, LimitRunsRead, LimitRunsRequest,
+    list_limit_runs, LimitRunsError, LimitRunsRead, LimitRunsRequest,
 };
 use crate::broker::registries::RunLimitWhenFull;
 use crate::broker::run_limits::{
@@ -28,6 +28,7 @@ use crate::operations::commands::support::{
     command_record, command_site, invalid_call, open_pools, read_site, record_lost_to_retention,
 };
 use crate::operations::commands::types::{CommandId, MaxOpen, OperatorReason};
+use crate::operations::ops::public_runs::PublicLimitRunsPage;
 use crate::operations::{
     sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -278,7 +279,7 @@ impl sealed::Sealed for ListLimitRuns {}
 impl CoreOperation for ListLimitRuns {
     const CALL: CallName = CallName::LimitRuns;
     const REFUSALS: &'static [RefusalCode] = refusal_set!(INFRASTRUCTURE_CODES;);
-    type Answer = LimitRunsPage;
+    type Answer = PublicLimitRunsPage;
 
     fn target(&self) -> SubjectTarget {
         match RegisteredName::new(self.request.limit_name.clone()) {
@@ -291,7 +292,11 @@ impl CoreOperation for ListLimitRuns {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, LimitRunsPage> {
+    fn apply<'a>(
+        self,
+        on: &'a Connected,
+        _mode: CallMode,
+    ) -> OperationFuture<'a, PublicLimitRunsPage> {
         Box::pin(async move {
             let site = read_site(Self::CALL);
             let pools = open_pools(on, &site)?;
@@ -299,7 +304,7 @@ impl CoreOperation for ListLimitRuns {
                 .await
                 .map_err(|error| error.failure(&site))?;
             match read {
-                LimitRunsRead::Page(page) => Ok(page),
+                LimitRunsRead::Page(page) => Ok(PublicLimitRunsPage::from(&page)),
                 LimitRunsRead::NoSuchLimit { .. } => {
                     Err(not_registered("no run limit has this name"))
                 }

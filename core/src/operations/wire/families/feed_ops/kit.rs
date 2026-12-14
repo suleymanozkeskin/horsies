@@ -13,12 +13,11 @@
 
 use serde_json::Value;
 
-use crate::broker::terminalization::truncate_utf8_to_bytes;
+use crate::core::cut_text::cut_text_to_bytes;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Int, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::text::TRUNCATION_MARK;
 use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 
 /// A wire choice over a closed enum of the core: one text per variant, the
@@ -247,15 +246,7 @@ pub fn bounded_text<const MAX: usize>(text: &str) -> Text<MAX> {
 /// The text `text` cut to at most `MAX` bytes on a character boundary: a cut
 /// text ends with the truncation mark. Pure.
 pub fn cut_text<const MAX: usize>(text: &str) -> Text<MAX> {
-    match text.len() <= MAX {
-        true => Text(text.to_owned()),
-        false => {
-            let room = MAX.saturating_sub(TRUNCATION_MARK.len());
-            let mut cut = truncate_utf8_to_bytes(text, room);
-            cut.push_str(TRUNCATION_MARK);
-            Text(cut)
-        }
-    }
+    Text(cut_text_to_bytes(text, MAX))
 }
 
 /// The request of a call that takes no argument: the empty record `{}`.

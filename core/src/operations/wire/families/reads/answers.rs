@@ -16,14 +16,15 @@
 use chrono::{DateTime, Utc};
 
 use crate::broker::output_chunks::OutputChunkRow;
-use crate::broker::workflow_reads::{WorkflowRunDetail, WorkflowStepKind, WorkflowStepRecord};
 use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{HOOKS_PER_SUBJECT_MAXIMUM, OUTPUT_READ_CHUNKS_MAXIMUM, PAGE_MAXIMUM};
-use crate::core::history::reads::detail::TaskRunEndRecord;
 use crate::operations::reads::answers::HistoryEventRead;
+use crate::operations::reads::public_state::{
+    PublicTaskRunEnd, PublicWorkflowRunState, PublicWorkflowStep,
+};
 use crate::operations::reads::{
     EndHooksAnswer, OutputWaitAnswer, Page, PlainValue, PublishedFact, PublishedRead, ReplyAnswer,
-    StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WorkflowPublishedWaitAnswer,
+    Seen, StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WorkflowPublishedWaitAnswer,
     WorkflowWaitAnswer,
 };
 use crate::operations::wire::families::feed_ops::feed::NoticeDocument;
@@ -34,10 +35,10 @@ use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::hooks::model::HookRun;
 use crate::workflow_engine::signals::ReplyNotComingCause;
-use crate::{wire_answer, wire_union, wire_union_rw};
+use crate::{wire_answer, wire_answer_rw, wire_union, wire_union_rw};
 
 use super::arguments::{ChangeTokenWire, PageCursorWire};
-use super::codes::{integer, unsigned, Code, StoredInteger, UnsignedCount};
+use super::codes::{count_of, int_of, integer, unsigned, Code, StoredInteger, UnsignedCount};
 use crate::operations::wire::families::sends::answers::int4_of;
 
 impl WireShape for PlainValue {
@@ -76,33 +77,37 @@ wire_union_rw!(PublishedRead, "kind", {
     PublishedRead::NotPublishedYet => "not_published_yet" {} => PublishedRead::NotPublishedYet,
 });
 
-wire_union!(TaskWaitAnswer, "kind", {
+wire_union_rw!(TaskWaitAnswer, "kind", {
     TaskWaitAnswer::Ended(end) => "ended" {
-        end: TaskRunEndRecord = TaskRunEndRecord::clone(end),
-    },
+        end: PublicTaskRunEnd = PublicTaskRunEnd::clone(end),
+    } => TaskWaitAnswer::Ended(Box::new(end)),
     TaskWaitAnswer::TimedOut { last_state } => "timed_out" {
         last_state: Code<TaskRunStateCode> = Code(*last_state),
-    },
+    } => TaskWaitAnswer::TimedOut { last_state: last_state.0 },
 });
 
-wire_union!(WorkflowWaitAnswer, "kind", {
+wire_union_rw!(WorkflowWaitAnswer, "kind", {
     WorkflowWaitAnswer::Ended(detail) => "ended" {
-        detail: WorkflowRunDetail = WorkflowRunDetail::clone(detail),
-    },
+        detail: PublicWorkflowRunState = PublicWorkflowRunState::clone(detail),
+    } => WorkflowWaitAnswer::Ended(Box::new(detail)),
     WorkflowWaitAnswer::TimedOut { state } => "timed_out" {
         state: Code<WorkflowRunStateCode> = Code(*state),
-    },
+    } => WorkflowWaitAnswer::TimedOut { state: state.0 },
 });
 
-wire_union!(StateChangeAnswer, "kind", {
+wire_union_rw!(StateChangeAnswer, "kind", {
     StateChangeAnswer::Changed(seen) => "changed" {
-        value: WorkflowRunDetail = WorkflowRunDetail::clone(&seen.value),
+        value: PublicWorkflowRunState = PublicWorkflowRunState::clone(&seen.value),
         token: ChangeTokenWire = ChangeTokenWire(seen.token),
         skipped: UnsignedCount = unsigned(seen.skipped),
-    },
+    } => StateChangeAnswer::Changed(Seen {
+        value: Box::new(value),
+        token: token.0,
+        skipped: count_of(skipped),
+    }),
     StateChangeAnswer::TimedOut { state } => "timed_out" {
         state: Code<WorkflowRunStateCode> = Code(*state),
-    },
+    } => StateChangeAnswer::TimedOut { state: state.0 },
 });
 
 wire_union!(TaskPublishedWaitAnswer, "kind", {
@@ -140,19 +145,24 @@ wire_union!(ReplyAnswer, "kind", {
     },
 });
 
-wire_union!(OutputWaitAnswer, "kind", {
+wire_union_rw!(OutputWaitAnswer, "kind", {
     OutputWaitAnswer::Chunks { chunks, end_marker, has_more, attempt_ended } => "chunks" {
         chunks: Items<OutputChunkRow, OUTPUT_READ_CHUNKS_MAXIMUM> = Items(chunks.clone()),
         end_marker: Option<StoredInteger> = end_marker.map(integer),
         has_more: bool = *has_more,
         attempt_ended: bool = *attempt_ended,
+    } => OutputWaitAnswer::Chunks {
+        chunks: chunks.0,
+        end_marker: end_marker.map(int_of),
+        has_more,
+        attempt_ended,
     },
     OutputWaitAnswer::Done(end) => "done" {
-        end: TaskRunEndRecord = TaskRunEndRecord::clone(end),
-    },
+        end: PublicTaskRunEnd = PublicTaskRunEnd::clone(end),
+    } => OutputWaitAnswer::Done(Box::new(end)),
     OutputWaitAnswer::TimedOut { last_state } => "timed_out" {
         last_state: Code<TaskRunStateCode> = Code(*last_state),
-    },
+    } => OutputWaitAnswer::TimedOut { last_state: last_state.0 },
 });
 
 /// The run that one end hook started, as a run id of its kind.
@@ -170,10 +180,10 @@ wire_union!(EndHooksAnswer, "kind", {
     EndHooksAnswer::SubjectNotEnded => "subject_not_ended" {},
 });
 
-wire_answer!(Page<WorkflowStepRecord> {
-    items: Items<WorkflowStepRecord, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
+wire_answer_rw!(Page<PublicWorkflowStep> {
+    items: Items<PublicWorkflowStep, PAGE_MAXIMUM> = |page| Items(page.items.clone()),
     next: Option<PageCursorWire> = |page| page.next.clone().map(PageCursorWire),
-});
+} reads Page { items: items.0, next: next.map(|cursor| cursor.0) });
 
 wire_answer!(HistoryEventRead {
     at: DateTime<Utc> = |event| event.at,
