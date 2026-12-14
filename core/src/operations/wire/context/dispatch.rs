@@ -365,7 +365,9 @@ mod refused_value_tests {
             other @ (ContextReply::Answer(_)
             | ContextReply::Suspended
             | ContextReply::Stopped
-            | ContextReply::Failed(_)) => panic!("a refusal with no argument is a defect: {other:?}"),
+            | ContextReply::Failed(_)) => {
+                panic!("a refusal with no argument is a defect: {other:?}")
+            }
         }
     }
 }
