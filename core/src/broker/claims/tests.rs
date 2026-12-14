@@ -652,10 +652,11 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
         .query_one(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
-                 drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities \
+                 drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
+                 schema_version \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
-                 NULL, NULL, 9002, 'test-host-2', 'worker-2', E'\\\\x01'::bytea \
+                 NULL, NULL, 9002, 'test-host-2', 'worker-2', E'\\\\x01'::bytea, 1 \
              ) RETURNING worker_id",
             &[],
         )

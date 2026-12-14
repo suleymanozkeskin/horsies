@@ -262,10 +262,15 @@ pub enum ProcessConnectError {
     /// migrates; a worker of this build does.
     #[error("the database schema version {stored} is older than this build requires ({own})")]
     SchemaOlder { stored: i64, own: i64 },
-    /// The chain of the database holds a version above this build's newest
-    /// (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`). Not retryable.
-    #[error("the database schema version {stored} is newer than this build supports ({own})")]
-    SchemaNewer { stored: i64, own: i64 },
+    /// The chain of the database holds a version above this build's newest,
+    /// and a row above it has a `min_compatible_version` above this build's
+    /// version (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`). Not retryable: only a
+    /// newer build works on this database.
+    #[error(
+        "the database schema version {stored} is newer than this build supports ({own}); the \
+         database serves builds of schema version {minimum} and newer"
+    )]
+    SchemaNewer { stored: i64, own: i64, minimum: i64 },
     /// A stored migration row has another checksum than the text of this build
     /// (`DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`). Not retryable.
     #[error("schema migration {version} was applied from another text than this build ships")]
@@ -368,7 +373,15 @@ fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
 fn chain_error(refusal: ChainRefusal) -> ProcessConnectError {
     match refusal {
         ChainRefusal::Older { stored, own } => ProcessConnectError::SchemaOlder { stored, own },
-        ChainRefusal::Newer { stored, own } => ProcessConnectError::SchemaNewer { stored, own },
+        ChainRefusal::Newer {
+            stored,
+            own,
+            minimum,
+        } => ProcessConnectError::SchemaNewer {
+            stored,
+            own,
+            minimum,
+        },
         ChainRefusal::Edited { version, .. } => ProcessConnectError::SchemaEdited { version },
         ChainRefusal::NotOwnChain { content } => ProcessConnectError::SchemaNotOwnChain { content },
     }

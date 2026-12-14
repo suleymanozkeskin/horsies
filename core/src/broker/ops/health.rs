@@ -27,7 +27,8 @@ use super::health_facts::{read_health_inputs, FeedSequencerWatch, HealthInputsEr
 use super::worker_facts::{read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow};
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::migrations::expected_schema_version;
+use crate::broker::migrations::chain::{classify_chain, ChainState, StoredMigration};
+use crate::broker::migrations::{expected_schema_version, shipped_chain, CATALOG_ROW_LIMIT};
 use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
@@ -117,6 +118,20 @@ pub struct HealthReport {
 // Facts
 // ---------------------------------------------------------------------------
 
+/// Whether this build's chain admits the stored chain: the one rule of
+/// [`classify_chain`](crate::broker::migrations).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaAdmission {
+    /// The stored chain is this build's chain.
+    Current,
+    /// The stored chain holds newer rows, and each admits this build
+    /// (`min_compatible_version` at most this build's version).
+    CompatibleNewer,
+    /// The stored chain is not admitted: older, newer than this build
+    /// serves, edited, or not this build's chain.
+    NotAdmitted,
+}
+
 /// The migrations stored in the database against this build's chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaFacts {
@@ -124,6 +139,8 @@ pub struct SchemaFacts {
     pub stored_versions: Vec<i64>,
     /// The version of this build's chain.
     pub expected_version: i64,
+    /// What the chain rule says of the stored rows.
+    pub admission: SchemaAdmission,
 }
 
 /// What the sequencer's pending groups show.
@@ -252,17 +269,31 @@ fn named(names: &[String]) -> String {
     }
 }
 
-/// `Schema`: passes when the stored chain is this build's chain.
+/// `Schema`: passes when the stored chain is this build's chain, or holds
+/// newer rows that admit this build.
 pub fn decide_schema(facts: &SchemaFacts) -> HealthCheck {
-    let matches = facts.stored_versions == [facts.expected_version];
-    let detail = match matches {
-        true => format!("the schema is at version {}", facts.expected_version),
-        false => format!(
-            "the stored versions are {:?}; this build expects exactly version {}",
-            facts.stored_versions, facts.expected_version
+    let (failing, detail) = match facts.admission {
+        SchemaAdmission::Current => (
+            false,
+            format!("the schema is at version {}", facts.expected_version),
+        ),
+        SchemaAdmission::CompatibleNewer => (
+            false,
+            format!(
+                "the schema holds the versions {:?}, newer than this build's version {}, and \
+                 they admit this build",
+                facts.stored_versions, facts.expected_version
+            ),
+        ),
+        SchemaAdmission::NotAdmitted => (
+            true,
+            format!(
+                "the stored versions are {:?}; this build (version {}) is not admitted",
+                facts.stored_versions, facts.expected_version
+            ),
         ),
     };
-    verdict(!matches, HealthCheckName::Schema, detail)
+    verdict(failing, HealthCheckName::Schema, detail)
 }
 
 /// `FutureIdRanges`: fails for each class with fewer ranges ahead than it
@@ -467,9 +498,9 @@ pub fn build_health_report(facts: HealthFacts) -> HealthReport {
 
 static READ_MIGRATION_VERSIONS: TypedStatement = TypedStatement::new(
     "ops_health_read_migration_versions",
-    "SELECT coalesce(array_agg(version ORDER BY version), ARRAY[]::bigint[]) AS versions \
-     FROM horsies.horsies_migrations",
-    &[],
+    "SELECT version, checksum, min_compatible_version FROM horsies.horsies_migrations \
+     ORDER BY version ASC LIMIT $1",
+    &[ParameterType::Int8],
 );
 
 static READ_ENDING_FACTS: TypedStatement = TypedStatement::new(
@@ -549,18 +580,40 @@ pub async fn read_health(
 async fn read_schema_facts(pool: &CorePool, log: StatementLog) -> Result<SchemaFacts, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &READ_MIGRATION_VERSIONS, deadline).await?;
+    let limit = CATALOG_ROW_LIMIT;
     let rows = query_on(
         &mut conn,
         log,
-        &READ_MIGRATION_VERSIONS.bind().finish(),
+        &READ_MIGRATION_VERSIONS.bind().value(&limit).finish(),
         deadline,
     )
     .await?;
-    let row = one_row(rows, &READ_MIGRATION_VERSIONS)?;
+    let mut stored = Vec::with_capacity(rows.len());
+    for row in &rows {
+        stored.push(StoredMigration {
+            version: column(row, &READ_MIGRATION_VERSIONS, "version")?,
+            checksum: column(row, &READ_MIGRATION_VERSIONS, "checksum")?,
+            min_compatible_version: column(
+                row,
+                &READ_MIGRATION_VERSIONS,
+                "min_compatible_version",
+            )?,
+        });
+    }
     Ok(SchemaFacts {
-        stored_versions: column(&row, &READ_MIGRATION_VERSIONS, "versions")?,
+        stored_versions: stored.iter().map(|row| row.version).collect(),
         expected_version: expected_schema_version(),
+        admission: admission_of(&stored),
     })
+}
+
+/// What the chain rule says of `stored` for this build. Pure.
+fn admission_of(stored: &[StoredMigration]) -> SchemaAdmission {
+    match classify_chain(stored, &shipped_chain()) {
+        ChainState::Current => SchemaAdmission::Current,
+        ChainState::CompatibleNewer { .. } => SchemaAdmission::CompatibleNewer,
+        ChainState::Refused(_) => SchemaAdmission::NotAdmitted,
+    }
 }
 
 async fn read_ending_facts(

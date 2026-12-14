@@ -3,7 +3,8 @@
 //! record, on the statement layer ([`crate::db`]).
 //!
 //! The chain of this build is one migration: the baseline, version
-//! [`BASELINE_MIGRATION_VERSION`] (`1`). The default install applies
+//! [`BASELINE_MIGRATION_VERSION`] (`1`), followed by the migrations of
+//! [`LATER_MIGRATIONS`] (none in 0.9.0). The default install applies
 //! [`BaselineForm::Compact`] (the bookkeeping tables, the readable baseline
 //! schema, the generated compact CHECK layer, the bookkeeping helpers and
 //! the task and workflow functions) in one `READ COMMITTED` transaction with
@@ -18,6 +19,14 @@
 //! - the schema holds this build's chain (each bookkeeping row a version and
 //!   checksum of this build, and the client family of this build): nothing
 //!   is installed;
+//! - the schema holds a prefix of this build's chain: the install applies
+//!   each later migration in its own transaction. A migration whose
+//!   `min_compatible_version` is above the `schema_version` of a live worker
+//!   is refused ([`SchemaRefusal::LiveWorkersBelowMinimum`]), with the live
+//!   workers named;
+//! - the schema holds this build's chain and newer rows that admit this
+//!   build (`min_compatible_version` at most this build's version): nothing
+//!   is installed ([`DatabaseState::CompatibleNewer`]);
 //! - otherwise the install writes nothing and is refused with one cause per
 //!   state ([`SchemaRefusal`], [`SchemaInstallError::OtherFamily`]).
 //!
@@ -73,13 +82,41 @@ mod schema_refusal;
 pub(crate) use chain::StoredMigration;
 use chain::{classify_chain, ChainRefusal, ChainState, ShippedChain, ShippedMigration};
 use proof::{InstallLockHeld, SchemaChange};
-pub use schema_refusal::{SchemaContent, SchemaRefusal};
+pub use schema_refusal::{LiveWorkerBelow, LiveWorkersBelow, SchemaContent, SchemaRefusal};
 
 /// Name of the horsies-owned migrations bookkeeping table.
 pub const MIGRATIONS_TABLE: &str = "horsies_migrations";
 
 /// Version of the baseline migration: the first version of the chain.
 pub const BASELINE_MIGRATION_VERSION: i64 = 1;
+
+/// `min_compatible_version` of the baseline row: every version of the chain
+/// works on a database that holds only the baseline.
+pub const BASELINE_MIN_COMPATIBLE_VERSION: i64 = 1;
+
+/// The most live workers that a refusal of a migration names; the refusal
+/// also states the total.
+const LIVE_WORKERS_NAMED_MAXIMUM: i64 = 32;
+
+/// A migration that a build ships after the baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaterMigration {
+    /// The version of the migration: above the version of every migration
+    /// before it.
+    pub(crate) version: i64,
+    /// The oldest build version that works on a database that holds the
+    /// migration: at least `1` and at most `version`.
+    pub(crate) min_compatible_version: i64,
+    /// Stored in [`MIGRATIONS_TABLE`].
+    pub(crate) description: &'static str,
+    /// The text of the migration. It runs with the schema as the search
+    /// path, in one `READ COMMITTED` transaction.
+    pub(crate) sql: &'static str,
+}
+
+/// The migrations after the baseline that this build ships, versions
+/// ascending. 0.9.0 ships the baseline only.
+pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[];
 
 /// Description stored in [`MIGRATIONS_TABLE`] for the compact baseline install.
 const COMPACT_BASELINE_DESCRIPTION: &str = "baseline schema";
@@ -172,10 +209,41 @@ struct EmbeddedBaseline {
     description: &'static str,
     script: SqlScript,
     checksum: [u8; CHECKSUM_BYTES],
+    /// The migrations after the baseline, versions ascending.
+    later: Vec<EmbeddedLater>,
+}
+
+/// One migration after the baseline, with its checksum and script.
+#[derive(Debug)]
+struct EmbeddedLater {
+    version: i64,
+    min_compatible_version: i64,
+    description: &'static str,
+    script: SqlScript,
+    checksum: [u8; CHECKSUM_BYTES],
+}
+
+impl EmbeddedLater {
+    fn build(migration: &LaterMigration) -> EmbeddedLater {
+        let mut checksum = [0_u8; CHECKSUM_BYTES];
+        checksum.copy_from_slice(Sha384::digest(migration.sql.as_bytes()).as_slice());
+        EmbeddedLater {
+            version: migration.version,
+            min_compatible_version: migration.min_compatible_version,
+            description: migration.description,
+            script: SqlScript::new("later_migration", migration.sql),
+            checksum,
+        }
+    }
 }
 
 impl EmbeddedBaseline {
     fn build(form: BaselineForm) -> EmbeddedBaseline {
+        EmbeddedBaseline::build_with(form, LATER_MIGRATIONS)
+    }
+
+    /// The baseline in `form`, followed by the migrations `later`.
+    fn build_with(form: BaselineForm, later: &[LaterMigration]) -> EmbeddedBaseline {
         let (name, description, sql) = match form {
             BaselineForm::Compact => (
                 "migration_1_baseline_compact",
@@ -195,15 +263,25 @@ impl EmbeddedBaseline {
             description,
             script: SqlScript::new(name, sql),
             checksum,
+            later: later.iter().map(EmbeddedLater::build).collect(),
         }
     }
 }
 
-/// The chain that this build ships for `baseline`: one migration.
+/// The chain that this build ships for `baseline`: the baseline and its
+/// later migrations.
 fn shipped_chain_of(baseline: &EmbeddedBaseline) -> ShippedChain {
-    ShippedChain::single(ShippedMigration {
+    let first = ShippedChain::single(ShippedMigration {
         version: baseline.version,
         checksum: baseline.checksum.to_vec(),
+        min_compatible_version: BASELINE_MIN_COMPATIBLE_VERSION,
+    });
+    baseline.later.iter().fold(first, |chain, later| {
+        chain.then(ShippedMigration {
+            version: later.version,
+            checksum: later.checksum.to_vec(),
+            min_compatible_version: later.min_compatible_version,
+        })
     })
 }
 
@@ -235,9 +313,10 @@ pub fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
         .collect()
 }
 
-/// Highest embedded migration version of this build (`1`).
+/// Highest embedded migration version of this build: the version of its
+/// last migration (`1` in 0.9.0).
 pub fn expected_schema_version() -> i64 {
-    BASELINE_MIGRATION_VERSION
+    shipped_chain().newest().version
 }
 
 /// Most catalog/bookkeeping rows returned by one state read.
@@ -380,7 +459,7 @@ static SET_LOCAL_SEARCH_PATH: TypedStatement = TypedStatement::new(
 
 static READ_BOOKKEEPING_WITH_FAMILY: TypedStatement = TypedStatement::new(
     "read_bookkeeping_with_family",
-    "SELECT m.version, m.checksum,
+    "SELECT m.version, m.checksum, m.min_compatible_version,
             (SELECT f.family FROM horsies.horsies_client_family f) AS family
      FROM horsies.horsies_migrations m
      ORDER BY m.version DESC
@@ -390,7 +469,7 @@ static READ_BOOKKEEPING_WITH_FAMILY: TypedStatement = TypedStatement::new(
 
 static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
     "read_bookkeeping",
-    "SELECT m.version, m.checksum, NULL::text AS family
+    "SELECT m.version, m.checksum, m.min_compatible_version, NULL::text AS family
      FROM horsies.horsies_migrations m
      ORDER BY m.version DESC
      LIMIT $1",
@@ -400,14 +479,27 @@ static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
 static RECORD_MIGRATION: TypedStatement = TypedStatement::new(
     "record_migration",
     "INSERT INTO horsies.horsies_migrations
-         (version, description, installed_on, checksum, execution_time)
-     VALUES ($1, $2, now(), $3, $4)",
+         (version, description, installed_on, checksum, execution_time, min_compatible_version)
+     VALUES ($1, $2, now(), $3, $4, $5)",
     &[
         ParameterType::Int8,
         ParameterType::Text,
         ParameterType::Bytea,
         ParameterType::Int8,
+        ParameterType::Int8,
     ],
+);
+
+/// The live workers whose schema version is below `$1`, lowest worker id
+/// first: `$2` the most rows. `total` is the count of all of them.
+static READ_LIVE_WORKERS_BELOW: TypedStatement = TypedStatement::new(
+    "read_live_workers_below_minimum",
+    "SELECT count(*) OVER () AS total, w.worker_id, w.hostname, w.pid, w.schema_version
+     FROM horsies.horsies_workers w
+     WHERE w.dead_at IS NULL AND w.schema_version < $1
+     ORDER BY w.worker_id
+     LIMIT $2",
+    &[ParameterType::Int8, ParameterType::Int8],
 );
 
 static TRY_INSTALL_LOCK: TypedStatement = TypedStatement::new(
@@ -474,6 +566,13 @@ pub(crate) enum DatabaseState {
     /// The bookkeeping is this build's chain; `family` is the recorded
     /// client family.
     Current { family: ClientFamily },
+    /// The bookkeeping is this build's chain and newer rows that admit this
+    /// build (`min_compatible_version` at most this build's version). The
+    /// install takes no migration action.
+    CompatibleNewer { family: ClientFamily },
+    /// The bookkeeping is a prefix of this build's chain, and `stored` is its
+    /// newest version: the install applies the later migrations.
+    Older { family: ClientFamily, stored: i64 },
     /// The bookkeeping is refused for the cause of the refusal.
     Unsupported(SchemaRefusal),
 }
@@ -624,10 +723,14 @@ impl From<SchemaInstallError> for BrokerError {
 /// `bookkeeping`, for `baseline`. Pure. The chain rule is
 /// [`classify_chain`]; its refusals are the refusals of the install:
 ///
-/// - a version above this build's newest: [`SchemaRefusal::SchemaNewer`];
+/// - rows above this build's newest version, and one of them has a
+///   `min_compatible_version` above this build's version:
+///   [`SchemaRefusal::SchemaNewer`] with that minimum;
+/// - rows above this build's newest version that all admit this build:
+///   [`DatabaseState::CompatibleNewer`] (the install takes no migration
+///   action);
 /// - a version below this build's newest ([`ChainRefusal::Older`]): the
-///   install has no migration to apply, so it refuses
-///   ([`SchemaRefusal::SchemaOlder`]);
+///   install applies the later migrations ([`DatabaseState::Older`]);
 /// - versions that are not the chain of this build (no row, or a version
 ///   below the newest that this build does not ship):
 ///   [`SchemaRefusal::NotOwnChain`] with [`SchemaContent::OtherVersions`];
@@ -638,13 +741,22 @@ impl From<SchemaInstallError> for BrokerError {
 /// - otherwise [`DatabaseState::Current`] with the recorded family.
 fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -> DatabaseState {
     let Bookkeeping { applied, family } = bookkeeping;
-    match classify_chain(&applied, &shipped_chain_of(baseline)) {
-        ChainState::Refused(ChainRefusal::Newer { stored, own }) => {
-            DatabaseState::Unsupported(SchemaRefusal::SchemaNewer { stored, own })
-        }
-        ChainState::Refused(ChainRefusal::Older { stored, own }) => {
-            DatabaseState::Unsupported(SchemaRefusal::SchemaOlder { stored, own })
-        }
+    let chain = classify_chain(&applied, &shipped_chain_of(baseline));
+    let no_family = || {
+        DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
+            content: SchemaContent::NoClientFamily,
+        })
+    };
+    match chain {
+        ChainState::Refused(ChainRefusal::Newer {
+            stored,
+            own,
+            minimum,
+        }) => DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+            stored,
+            own,
+            minimum,
+        }),
         ChainState::Refused(ChainRefusal::NotOwnChain { content }) => {
             DatabaseState::Unsupported(SchemaRefusal::NotOwnChain { content })
         }
@@ -657,11 +769,17 @@ fn classify_bookkeeping(bookkeeping: Bookkeeping, baseline: &EmbeddedBaseline) -
             stored_checksum,
             own_checksum,
         }),
+        ChainState::Refused(ChainRefusal::Older { stored, .. }) => match family {
+            RecordedFamily::Recorded(family) => DatabaseState::Older { family, stored },
+            RecordedFamily::NotRecorded => no_family(),
+        },
+        ChainState::CompatibleNewer { .. } => match family {
+            RecordedFamily::Recorded(family) => DatabaseState::CompatibleNewer { family },
+            RecordedFamily::NotRecorded => no_family(),
+        },
         ChainState::Current => match family {
             RecordedFamily::Recorded(family) => DatabaseState::Current { family },
-            RecordedFamily::NotRecorded => DatabaseState::Unsupported(SchemaRefusal::NotOwnChain {
-                content: SchemaContent::NoClientFamily,
-            }),
+            RecordedFamily::NotRecorded => no_family(),
         },
     }
 }
@@ -758,7 +876,12 @@ fn applied_migration(
 ) -> Result<StoredMigration, RowDecodeError> {
     let version: i64 = column(row, statement, "version")?;
     let checksum: Vec<u8> = column(row, statement, "checksum")?;
-    Ok(StoredMigration { version, checksum })
+    let min_compatible_version: i64 = column(row, statement, "min_compatible_version")?;
+    Ok(StoredMigration {
+        version,
+        checksum,
+        min_compatible_version,
+    })
 }
 
 /// The bookkeeping rows and the recorded family of the schema.
@@ -860,7 +983,18 @@ pub(crate) async fn install_schema_with_form_on(
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<InstallRan, SchemaInstallError> {
-    let baseline = embedded_baseline(form);
+    install_with_baseline_on(pool, embedded_baseline(form), own, lock, log).await
+}
+
+/// The install of `baseline` and its later migrations, with the retries of
+/// a deadlock and of a lock wait.
+async fn install_with_baseline_on(
+    pool: &CorePool,
+    baseline: &EmbeddedBaseline,
+    own: ClientFamily,
+    lock: InstallLockPlan,
+    log: StatementLog,
+) -> Result<InstallRan, SchemaInstallError> {
     for attempt in 1..=INSTALL_MAX_ATTEMPTS {
         match run_install_once(pool, baseline, own, lock, log).await {
             Ok(ran) => return Ok(ran),
@@ -902,6 +1036,20 @@ pub(crate) async fn install_schema_with_form_on(
     unreachable!("INSTALL_MAX_ATTEMPTS is at least 1")
 }
 
+/// [`install_schema_with_form_on`] for a build that ships the baseline and
+/// the migrations `later`: the install of a chain with a later migration.
+#[cfg(test)]
+pub(crate) async fn install_schema_with_later_on(
+    pool: &CorePool,
+    own: ClientFamily,
+    later: &[LaterMigration],
+    lock: InstallLockPlan,
+    log: StatementLog,
+) -> Result<InstallRan, SchemaInstallError> {
+    let baseline = EmbeddedBaseline::build_with(BaselineForm::Compact, later);
+    install_with_baseline_on(pool, &baseline, own, lock, log).await
+}
+
 fn retry_backoff(attempt: u32) -> Duration {
     let scale = 1_u64.checked_shl(attempt.saturating_sub(1)).unwrap_or(16);
     let jitter_ms = rand::rng().random_range(0..=200_u64).saturating_mul(scale);
@@ -920,20 +1068,29 @@ async fn run_install_once(
     let mut connection = checkout(pool, &READ_SCHEMA_CATALOG, deadline).await?;
     let state = read_state_on(&mut connection, baseline, log, deadline).await?;
     match state {
-        DatabaseState::Current { family } if family == own => {
+        DatabaseState::Current { family } | DatabaseState::CompatibleNewer { family }
+            if family == own =>
+        {
             confirm_ready_install(&mut connection, log, deadline).await?;
             return Ok(InstallRan::NoMigration);
         }
-        DatabaseState::Current { family: stored } => {
+        DatabaseState::Current { family: stored }
+        | DatabaseState::CompatibleNewer { family: stored } => {
             return Err(RunFailure::Install(SchemaInstallError::OtherFamily {
                 stored,
+                own,
+            }));
+        }
+        DatabaseState::Older { family, .. } if family != own => {
+            return Err(RunFailure::Install(SchemaInstallError::OtherFamily {
+                stored: family,
                 own,
             }));
         }
         DatabaseState::Unsupported(refusal) => {
             return Err(RunFailure::Install(SchemaInstallError::Refused(refusal)));
         }
-        DatabaseState::New(_) => {
+        DatabaseState::New(_) | DatabaseState::Older { .. } => {
             drop(connection);
         }
     }
@@ -979,7 +1136,13 @@ async fn install_under_lock(
             .await?;
             Ok(InstallRan::Migrations)
         }
-        DatabaseState::Current { family } if family == own => {
+        DatabaseState::Older { family, stored } if family == own => {
+            apply_later_migrations(session, baseline, stored, log).await?;
+            Ok(InstallRan::Migrations)
+        }
+        DatabaseState::Current { family } | DatabaseState::CompatibleNewer { family }
+            if family == own =>
+        {
             confirm_ready_install(
                 &mut session.attempt.connection,
                 log,
@@ -988,7 +1151,9 @@ async fn install_under_lock(
             .await?;
             Ok(InstallRan::NoMigration)
         }
-        DatabaseState::Current { family: stored } => {
+        DatabaseState::Current { family: stored }
+        | DatabaseState::CompatibleNewer { family: stored }
+        | DatabaseState::Older { family: stored, .. } => {
             Err(RunFailure::Install(SchemaInstallError::OtherFamily {
                 stored,
                 own,
@@ -1053,6 +1218,7 @@ async fn apply_baseline_transaction(
             .value(&baseline.description)
             .value(&checksum_bytes)
             .value(&elapsed_ns)
+            .value(&BASELINE_MIN_COMPATIBLE_VERSION)
             .finish(),
         post_ddl_deadline,
     )
@@ -1079,6 +1245,198 @@ async fn apply_baseline_transaction(
         .commit(held.step_deadline())
         .await
         .map_err(|failure| migration_failure(baseline.version, lock_wait, failure))?;
+    Ok(())
+}
+
+/// Applies each migration of `baseline.later` above `stored`, in version
+/// order, each in its own transaction, while the install lock is held.
+///
+/// Errors: [`RunFailure`] of the first migration that failed. The migrations
+/// before it stay applied. A migration whose minimum is above the schema
+/// version of a live worker is refused with
+/// [`SchemaRefusal::LiveWorkersBelowMinimum`] and writes nothing.
+async fn apply_later_migrations(
+    session: &mut LockSession,
+    baseline: &EmbeddedBaseline,
+    stored: i64,
+    log: StatementLog,
+) -> Result<(), RunFailure> {
+    for later in baseline.later.iter().filter(|later| later.version > stored) {
+        apply_later_transaction(&mut session.attempt.connection, &session.held, later, log).await?;
+    }
+    Ok(())
+}
+
+/// One later migration in one transaction: the bounds of the transaction, the
+/// check of the live workers, the text, and the bookkeeping row.
+async fn apply_later_transaction(
+    connection: &mut PooledConnection,
+    held: &InstallLockHeld,
+    later: &EmbeddedLater,
+    log: StatementLog,
+) -> Result<(), RunFailure> {
+    let lock_wait = exclusive_lock_wait(held.caller_work_bound());
+    let deadline = held.step_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(|failure| migration_failure(later.version, lock_wait, failure))?;
+    let entered = enter_existing_schema(&mut transaction, lock_wait, log, deadline).await;
+    if let Err(failure) = entered {
+        let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
+        return Err(migration_failure(later.version, lock_wait, failure));
+    }
+    let blocked = match read_live_workers_below(&mut transaction, later, log, deadline).await {
+        Ok(blocked) => blocked,
+        Err(error) => {
+            let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
+            return Err(match error {
+                LiveWorkersReadError::Statement(failure) => {
+                    migration_failure(later.version, lock_wait, failure)
+                }
+                LiveWorkersReadError::RowDecode(error) => {
+                    RunFailure::Install(SchemaInstallError::RowDecode(error))
+                }
+            });
+        }
+    };
+    if let Some(workers) = blocked {
+        let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
+        return Err(RunFailure::Install(SchemaInstallError::Refused(
+            SchemaRefusal::LiveWorkersBelowMinimum {
+                version: later.version,
+                minimum: later.min_compatible_version,
+                workers,
+            },
+        )));
+    }
+    let started = Instant::now();
+    if let Err(failure) = transaction
+        .run_schema_change(&SchemaChange::of(&later.script), held)
+        .await
+    {
+        let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
+        return Err(migration_failure(later.version, lock_wait, failure));
+    }
+    let elapsed_ns = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
+    let checksum_bytes = later.checksum.to_vec();
+    let recorded = execute_in(
+        &mut transaction,
+        log,
+        &RECORD_MIGRATION
+            .bind()
+            .value(&later.version)
+            .value(&later.description)
+            .value(&checksum_bytes)
+            .value(&elapsed_ns)
+            .value(&later.min_compatible_version)
+            .finish(),
+        held.step_deadline(),
+    )
+    .await;
+    if let Err(failure) = recorded {
+        let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
+        return Err(migration_failure(later.version, lock_wait, failure));
+    }
+    transaction
+        .commit(held.step_deadline())
+        .await
+        .map_err(|failure| migration_failure(later.version, lock_wait, failure))?;
+    Ok(())
+}
+
+/// The live workers whose schema version is below the minimum of `later`:
+/// `None` when there is none. Reads in the open transaction; writes nothing.
+///
+/// Errors: [`LiveWorkersReadError`], the failed read or a row that does not
+/// decode.
+async fn read_live_workers_below(
+    transaction: &mut Transaction<'_>,
+    later: &EmbeddedLater,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Option<LiveWorkersBelow>, LiveWorkersReadError> {
+    let statement = &READ_LIVE_WORKERS_BELOW;
+    let limit = LIVE_WORKERS_NAMED_MAXIMUM;
+    let rows = query_in(
+        transaction,
+        log,
+        &statement
+            .bind()
+            .value(&later.min_compatible_version)
+            .value(&limit)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(LiveWorkersReadError::Statement)?;
+    let workers = rows
+        .iter()
+        .map(|row| live_worker_of(row, statement))
+        .collect::<Result<Vec<(i64, LiveWorkerBelow)>, RowDecodeError>>()
+        .map_err(LiveWorkersReadError::RowDecode)?;
+    let total = workers.first().map(|(total, _)| *total);
+    Ok(total.map(|total| LiveWorkersBelow {
+        total,
+        named: workers.into_iter().map(|(_, worker)| worker).collect(),
+    }))
+}
+
+/// Why the read of the live workers below a minimum failed.
+enum LiveWorkersReadError {
+    /// The statement failed.
+    Statement(StatementFailure),
+    /// A row did not decode.
+    RowDecode(RowDecodeError),
+}
+
+/// The count of all blocking workers and one blocking worker of a row of
+/// [`READ_LIVE_WORKERS_BELOW`].
+fn live_worker_of(
+    row: &Row,
+    statement: &TypedStatement,
+) -> Result<(i64, LiveWorkerBelow), RowDecodeError> {
+    Ok((
+        column(row, statement, "total")?,
+        LiveWorkerBelow {
+            worker_id: column(row, statement, "worker_id")?,
+            hostname: column(row, statement, "hostname")?,
+            pid: column(row, statement, "pid")?,
+            schema_version: column(row, statement, "schema_version")?,
+        },
+    ))
+}
+
+/// The first statements of a later migration: its `lock_timeout` and the
+/// schema as the search path (`SET LOCAL`). Writes nothing; it does not
+/// commit.
+///
+/// Errors: the [`StatementFailure`] of the first statement that failed.
+async fn enter_existing_schema(
+    transaction: &mut Transaction<'_>,
+    lock_wait: MigrationLockWait,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), StatementFailure> {
+    let lock_timeout_text = lock_wait.setting();
+    let _set = query_in(
+        transaction,
+        log,
+        &SET_LOCAL_LOCK_TIMEOUT
+            .bind()
+            .value(&lock_timeout_text)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let search_path = install_search_path();
+    let _path = query_in(
+        transaction,
+        log,
+        &SET_LOCAL_SEARCH_PATH.bind().value(&search_path).finish(),
+        deadline,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1291,4 +1649,8 @@ async fn release_lock(
 }
 
 #[cfg(test)]
+mod schema_rule_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod written_codes_tests;

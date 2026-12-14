@@ -2,6 +2,7 @@
 
 use super::BASELINE_MIGRATION_VERSION;
 use crate::catalog::DeployCode;
+use crate::refusal::SchemaVersionFacts;
 
 /// The versions of this build's chain, in order.
 fn shipped_versions() -> Vec<i64> {
@@ -49,20 +50,33 @@ impl std::fmt::Display for SchemaContent {
 /// again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SchemaRefusal {
-    /// The bookkeeping holds a version above the newest of this build: a
-    /// later build applied a later version of the chain.
-    #[error("database schema version {stored} is newer than this build supports ({own})")]
-    SchemaNewer { stored: i64, own: i64 },
-    /// The bookkeeping is a prefix of this build's chain, and this build has
-    /// no migration to apply to it: a version of the chain is missing.
-    #[error("database schema version {stored} is older than this build requires ({own})")]
-    SchemaOlder { stored: i64, own: i64 },
+    /// The bookkeeping holds a version above the newest of this build, and
+    /// a later migration raised `min_compatible_version` above this build's
+    /// version: a build older than `minimum` does not work on the database.
+    #[error(
+        "database schema version {stored} is newer than this build supports ({own}); the \
+         database serves builds of schema version {minimum} and newer"
+    )]
+    SchemaNewer { stored: i64, own: i64, minimum: i64 },
     /// The schema `horsies` exists, and it does not hold this build's chain:
     /// `content` says what it holds instead.
     #[error(
         "the schema horsies exists and does not hold the migration chain of this build: {content}"
     )]
     NotOwnChain { content: SchemaContent },
+    /// Migration `version` raises `min_compatible_version` to `minimum`, and
+    /// live workers of an older schema version exist. Nothing changed. Stop
+    /// those workers, then install again.
+    #[error(
+        "schema migration {version} needs schema version {minimum} or newer, and {} live \
+         worker(s) run an older schema version: {workers}",
+        .workers.total
+    )]
+    LiveWorkersBelowMinimum {
+        version: i64,
+        minimum: i64,
+        workers: LiveWorkersBelow,
+    },
     /// A bookkeeping row's checksum differs from this build's text.
     #[error(
         "schema migration {version} was applied from another text (stored checksum {}, this \
@@ -78,13 +92,76 @@ pub enum SchemaRefusal {
 }
 
 impl SchemaRefusal {
+    /// The schema versions that the refusal states as numbers: the found and
+    /// the client version of a newer schema, none for any other
+    /// cause. Pure.
+    pub const fn version_facts(&self) -> SchemaVersionFacts {
+        match self {
+            Self::SchemaNewer {
+                stored,
+                own,
+                minimum,
+            } => SchemaVersionFacts::Newer {
+                found: *stored,
+                client: *own,
+                minimum_compatible: *minimum,
+            },
+            Self::NotOwnChain { .. }
+            | Self::LiveWorkersBelowMinimum { .. }
+            | Self::MigrationEdited { .. } => SchemaVersionFacts::NotStated,
+        }
+    }
+
     /// The API deploy code of the refusal. Pure.
     pub const fn deploy_code(&self) -> DeployCode {
         match self {
             Self::SchemaNewer { .. } => DeployCode::DatabaseSchemaNewerThanClient,
-            Self::SchemaOlder { .. } => DeployCode::DatabaseSchemaOlderThanClient,
+            // The database is below the migration that this build installs, and live workers of
+            // an older schema version block it: the schema is older than the client requires.
+            Self::LiveWorkersBelowMinimum { .. } => DeployCode::DatabaseSchemaOlderThanClient,
             Self::NotOwnChain { .. } => DeployCode::DatabaseSchemaNotOwnChain,
             Self::MigrationEdited { .. } => DeployCode::DatabaseSchemaVersionDiffersFromClient,
+        }
+    }
+}
+
+/// The live workers of a schema version below the minimum of a migration:
+/// the first of them by worker id, and the count of all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveWorkersBelow {
+    /// How many live workers are below the minimum.
+    pub total: i64,
+    /// The first of them, at most [`super::LIVE_WORKERS_NAMED_MAXIMUM`], by worker
+    /// id.
+    pub named: Vec<LiveWorkerBelow>,
+}
+
+/// One live worker of a schema version below a minimum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveWorkerBelow {
+    pub worker_id: i32,
+    pub hostname: String,
+    pub pid: i32,
+    /// The schema version of the build that registered the worker.
+    pub schema_version: i64,
+}
+
+impl std::fmt::Display for LiveWorkersBelow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let named: Vec<String> = self
+            .named
+            .iter()
+            .map(|worker| {
+                format!(
+                    "worker {} on {} (pid {}, schema version {})",
+                    worker.worker_id, worker.hostname, worker.pid, worker.schema_version
+                )
+            })
+            .collect();
+        write!(f, "{}", named.join("; "))?;
+        match usize::try_from(self.total).is_ok_and(|total| total > self.named.len()) {
+            true => write!(f, "; and more"),
+            false => Ok(()),
         }
     }
 }

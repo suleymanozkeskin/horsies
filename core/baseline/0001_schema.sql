@@ -594,6 +594,9 @@ CREATE TABLE horsies_workers (
     hostname text NOT NULL,
     process_name text NOT NULL,
     capabilities bytea NOT NULL,          -- registered task names, workflow versions, execution modes
+    schema_version bigint NOT NULL,       -- the schema version (the newest migration version) of the build that
+                                          -- registered the worker; an installer refuses a migration whose
+                                          -- min_compatible_version is above this value while the worker is live
     CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
     CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
     CONSTRAINT horsies_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at),
