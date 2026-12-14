@@ -56,8 +56,8 @@ use crate::worker::probation::{
     WakeUpOccupantFacts,
 };
 use crate::worker::recovery::{
-    run_reaper_pass, ReaperPassContext, ReaperPassError, ReaperPassMemory, ReaperPassOptions,
-    ReaperPassReport, ReaperRelayInputs, TaskEndDeadWorkerReleaser,
+    run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperPassReport,
+    ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
@@ -242,8 +242,14 @@ pub enum WorkerCoordinatorError {
     Broker(#[from] BrokerError),
     #[error(transparent)]
     Probation(#[from] ProbationError),
-    #[error(transparent)]
-    Reaper(#[from] ReaperPassError),
+    /// A step of a recovery pass failed. Only the in-process test runtime
+    /// raises it: it stops at a failed step that the worker only logs.
+    #[error("recovery step {} failed ({failed_steps} failed): {cause}", step.name())]
+    RecoveryStepFailed {
+        step: crate::worker::recovery::RecoveryStep,
+        cause: String,
+        failed_steps: usize,
+    },
     #[error("invalid attempt fence for task_run_id {task_run_id}: {detail}")]
     InvalidFence { task_run_id: Uuid, detail: String },
     /// A send of the end failed with an error that no resend can clear;
@@ -908,11 +914,14 @@ impl WorkerCoordinator {
     }
 
     /// Executes one full recovery & maintenance turn using this worker's
-    /// [`ReaperPassMemory`] and [`TaskEndDeadWorkerReleaser`].
+    /// [`ReaperPassMemory`] and [`TaskEndDeadWorkerReleaser`]. Each step of
+    /// the turn runs on its own; the report names the steps that failed.
+    /// The turn runs no further step once `stop` is cancelled.
     pub async fn run_recovery_turn(
         &self,
         now: StdInstant,
-    ) -> Result<ReaperPassReport, WorkerCoordinatorError> {
+        stop: &CancellationToken,
+    ) -> ReaperPassReport {
         let mut memory_snapshot = {
             let guard = self
                 .pass_memory
@@ -931,19 +940,13 @@ impl WorkerCoordinator {
                 relay_inputs: ReaperRelayInputs {
                     codec: self.codec.as_deref(),
                 },
+                stop,
             },
             &mut memory_snapshot,
             now,
             &self.reaper_options,
         )
         .await;
-        let report = match report {
-            Ok(report) => report,
-            Err(error) => {
-                self.held_ends.telemetry().reaper_pass_failed(&error);
-                return Err(error.into());
-            }
-        };
         self.held_ends.telemetry().reaper_pass(&report);
 
         {
@@ -954,7 +957,7 @@ impl WorkerCoordinator {
             *guard = memory_snapshot;
         }
 
-        Ok(report)
+        report
     }
 
     /// One bounded relay pass of the held commands of the horsies database

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
@@ -34,7 +35,7 @@ use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::defaults::{END_BATCH_MAXIMUM, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH};
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
-use crate::core::history::outcomes::MaintenancePassReport;
+use crate::core::history::outcomes::{MaintenancePassReport, PartitionSubStep};
 use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::options::RetryConfig;
@@ -50,16 +51,21 @@ use crate::worker::retry::{
 };
 use crate::workflow_engine::change_waiters::{run_change_waiter_pass, ChangeWaiterPassReport};
 
+pub mod failure_log;
 pub mod owner_gone;
 pub mod pass_memory;
 #[cfg(test)]
 mod retention_ports;
+pub mod step;
 
+pub use failure_log::{log_failure_lines, FailureLogLine, FailureStreaks};
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
     DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions, ReapWorkersReport,
 };
 pub use pass_memory::ReaperPassMemory;
+use step::StepError;
+pub use step::{PassEnd, RecoveryStep, RecoveryStepFailure};
 
 /// Default maximum rows deleted per operational table per sweep call.
 pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;
@@ -650,8 +656,11 @@ impl Default for ReaperPassOptions {
     }
 }
 
-/// Combined outcome of [`run_reaper_pass`].
-#[derive(Debug)]
+/// Combined outcome of [`run_reaper_pass`]. Each step runs on its own, so a
+/// field is empty (`None`, zero or the default report) when its step is off,
+/// is not due, did not run, or failed; `failures`, `succeeded` and `end` tell
+/// which.
+#[derive(Debug, Default)]
 pub struct ReaperPassReport {
     pub declared_dead: Vec<DeadWorkerDeclared>,
     pub reaped: ReapWorkersReport,
@@ -663,25 +672,35 @@ pub struct ReaperPassReport {
     pub grow_pass: Option<GrowPassReport>,
     /// The idle run limit keys that the sweep deleted.
     pub idle_keys_swept: Option<usize>,
+    /// The four partition steps. Its own `failed_sub_steps` and the
+    /// `failures` of its reports hold the causes of their failures.
     pub partition_maintenance: Option<MaintenancePassReport>,
     pub operational_sweep: OperationalSweepReport,
     pub relay: Option<RelayPassReport>,
     pub change_waiter_pass: Option<ChangeWaiterPassReport>,
     /// The purge step: `None` when it was off or not due.
     pub purge: Option<PurgePassReport>,
+    /// The steps that ran and failed, in pass order, one entry for each.
+    pub failures: Vec<RecoveryStepFailure>,
+    /// The steps that ran and succeeded, in pass order.
+    pub succeeded: Vec<RecoveryStep>,
+    /// Why the pass ended.
+    pub end: PassEnd,
 }
 
-/// Errors produced by [`run_reaper_pass`].
-#[derive(Debug, thiserror::Error)]
-pub enum ReaperPassError {
-    #[error("reaper database step failed: {0}")]
-    Broker(#[from] BrokerError),
-    #[error("reaper partition maintenance failed: {0}")]
-    PartitionMaintenance(#[source] HistoryError),
-    #[error("reaper purge failed: {0}")]
-    Purge(#[source] HistoryError),
-    #[error("reaper relay pass failed: {0}")]
-    Relay(#[from] RelayError),
+#[cfg(test)]
+impl ReaperPassReport {
+    /// The report itself, after a check that no step failed and the pass
+    /// completed. Panics with the failures otherwise.
+    pub(crate) fn expect_no_failed_step(self) -> Self {
+        assert!(
+            self.failures.is_empty() && self.end == PassEnd::Completed,
+            "a step failed or the pass ended early: {:?}, {:?}",
+            self.failures,
+            self.end
+        );
+        self
+    }
 }
 
 /// What one [`run_reaper_pass`] reads and calls besides its options and its
@@ -695,6 +714,9 @@ pub struct ReaperPassContext<'a> {
     pub self_worker_id: Option<i32>,
     pub release_hook: &'a dyn DeadWorkerEntryReleaser,
     pub relay_inputs: ReaperRelayInputs<'a>,
+    /// The stop of the worker: the pass runs no further step once it is
+    /// cancelled.
+    pub stop: &'a CancellationToken,
 }
 
 /// What the relay step of a reaper pass uses besides the pool.
@@ -705,67 +727,200 @@ pub struct ReaperRelayInputs<'a> {
     pub codec: Option<&'a dyn ValueCodec>,
 }
 
-/// The reports of the task and workflow recovery steps of a reaper pass.
-struct RecoveryStepReports {
-    lease_expired_returned: usize,
-    deadline_pass: Option<DeadlinePassReport>,
-    wake_up_deadline_pass: Option<WakeUpDeadlinePassReport>,
-    arrival_pass: Option<ArrivalPassReport>,
-    workflow_arrival_pass: Option<ArrivalPassReport>,
-    grow_pass: Option<GrowPassReport>,
-    idle_keys_swept: Option<usize>,
+/// The state of one pass while it runs its steps: the stop that it reads
+/// before a step, and the results that it collects.
+struct PassRun<'a> {
+    stop: &'a CancellationToken,
+    report: ReaperPassReport,
 }
 
-/// Runs the claim-lease expiry, deadline, arrival, grow and idle key steps
-/// that `options` turns on, in that order.
-async fn run_recovery_steps(
+impl PassRun<'_> {
+    /// Whether the pass goes on with a step: it ended no earlier, and the
+    /// worker stop is not cancelled. Sets the end of the pass when the stop
+    /// is cancelled.
+    fn may_run(&mut self) -> bool {
+        if self.report.end != PassEnd::Completed {
+            return false;
+        }
+        if self.stop.is_cancelled() {
+            self.report.end = PassEnd::StoppedByWorker;
+            return false;
+        }
+        true
+    }
+
+    /// Takes the outcome of `step`: its value on success. A failure is
+    /// recorded and gives `None`, so the next step runs. A closed pool ends
+    /// the pass.
+    fn settle<T, E: Into<StepError>>(
+        &mut self,
+        step: RecoveryStep,
+        result: Result<T, E>,
+    ) -> Option<T> {
+        match result {
+            Ok(value) => {
+                self.report.succeeded.push(step);
+                Some(value)
+            }
+            Err(error) => {
+                let error: StepError = error.into();
+                match error.pool_is_closed() {
+                    true => self.report.end = PassEnd::PoolClosed,
+                    false => self.report.failures.push(RecoveryStepFailure {
+                        step,
+                        cause: error.to_string(),
+                    }),
+                }
+                None
+            }
+        }
+    }
+
+    /// Takes the outcome of the four partition steps. A sub-step is failed
+    /// when its own run failed or when a unit of it failed.
+    fn settle_partition(
+        &mut self,
+        result: Result<MaintenancePassReport, HistoryError>,
+    ) -> Option<MaintenancePassReport> {
+        let report = match result {
+            Ok(report) => report,
+            Err(error) => {
+                self.settle::<(), _>(RecoveryStep::PartitionCoverage, Err::<(), _>(error));
+                return None;
+            }
+        };
+        let sub_steps = [
+            (
+                PartitionSubStep::Coverage,
+                RecoveryStep::PartitionCoverage,
+                &report.coverage.failures,
+            ),
+            (
+                PartitionSubStep::Close,
+                RecoveryStep::PartitionClose,
+                &report.close.failures,
+            ),
+            (
+                PartitionSubStep::Drop,
+                RecoveryStep::PartitionDrop,
+                &report.drop.failures,
+            ),
+            (
+                PartitionSubStep::Analyze,
+                RecoveryStep::PartitionAnalyze,
+                &report.analyze.failures,
+            ),
+        ];
+        for (sub_step, step, units) in sub_steps {
+            let own = report
+                .failed_sub_steps
+                .iter()
+                .find(|failure| failure.sub_step == sub_step);
+            match (own, units.first()) {
+                (Some(failure), _) => self.report.failures.push(RecoveryStepFailure {
+                    step,
+                    cause: failure.cause.clone(),
+                }),
+                (None, Some(unit)) => self.report.failures.push(RecoveryStepFailure {
+                    step,
+                    cause: format!(
+                        "{} of its units failed; the first, {:?}: {}",
+                        units.len(),
+                        unit.unit,
+                        unit.cause
+                    ),
+                }),
+                (None, None) => self.report.succeeded.push(step),
+            }
+        }
+        Some(report)
+    }
+}
+
+/// Runs the death declaration and the reap of the dead workers' entries.
+async fn run_worker_steps(
+    context: &ReaperPassContext<'_>,
+    memory: &mut ReaperPassMemory,
+    now: Instant,
+    options: &ReaperPassOptions,
+    run: &mut PassRun<'_>,
+) {
+    if run.may_run() {
+        let declared = declare_stalled_workers_dead(
+            context.main_pool,
+            context.log,
+            &mut memory.death_tracker,
+            now,
+            context.self_worker_id,
+        )
+        .await;
+        if let Some(declared) = run.settle(RecoveryStep::DeclareDead, declared) {
+            run.report.declared_dead = declared;
+        }
+    }
+    if run.may_run() {
+        let reaped = reap_unreaped_workers(
+            context.main_pool,
+            context.log,
+            options.reap,
+            Some(context.release_hook),
+        )
+        .await;
+        if let Some(reaped) = run.settle(RecoveryStep::ReapDeadWorkers, reaped) {
+            run.report.reaped = reaped;
+        }
+    }
+}
+
+/// Runs the lease expiry, deadline and arrival steps that `options` turns on,
+/// in pass order.
+async fn run_task_steps(
     main_pool: &CorePool,
     log: StatementLog,
     options: &ReaperPassOptions,
-) -> Result<RecoveryStepReports, ReaperPassError> {
-    let lease_expired_returned = if options.run_lease_expiry {
-        run_lease_expiry_pass(main_pool, log, options.lease_expiry_batch).await?
-    } else {
-        0
-    };
-    let deadline_pass = if options.run_deadline_expiry {
-        Some(run_deadline_pass(main_pool, log, options.deadline_expiry_batch).await?)
-    } else {
-        None
-    };
-    let wake_up_deadline_pass = if options.run_wake_up_deadline_pass {
-        Some(run_wake_up_deadline_pass(main_pool, log, options.wake_up_deadline_batch).await?)
-    } else {
-        None
-    };
-    let arrival_pass = if options.run_arrival_pass {
-        Some(run_arrival_pass(main_pool, log, options.arrival_batch).await?)
-    } else {
-        None
-    };
-    let workflow_arrival_pass = if options.run_workflow_arrival_pass {
-        Some(run_workflow_arrival_pass(main_pool, log, options.workflow_arrival_batch).await?)
-    } else {
-        None
-    };
-    let grow_pass = if options.run_grow_pass {
-        Some(run_grow_pass(main_pool, log, options.grow_batch).await?)
-    } else {
-        None
-    };
-    let idle_keys_swept = match options.run_idle_key_sweep {
-        true => Some(sweep_idle_limit_keys(main_pool, log, options.idle_key_sweep_batch).await?),
-        false => None,
-    };
-    Ok(RecoveryStepReports {
-        lease_expired_returned,
-        deadline_pass,
-        wake_up_deadline_pass,
-        arrival_pass,
-        workflow_arrival_pass,
-        grow_pass,
-        idle_keys_swept,
-    })
+    run: &mut PassRun<'_>,
+) {
+    if options.run_lease_expiry && run.may_run() {
+        let result = run_lease_expiry_pass(main_pool, log, options.lease_expiry_batch).await;
+        if let Some(returned) = run.settle(RecoveryStep::LeaseExpiry, result) {
+            run.report.lease_expired_returned = returned;
+        }
+    }
+    if options.run_deadline_expiry && run.may_run() {
+        let result = run_deadline_pass(main_pool, log, options.deadline_expiry_batch).await;
+        run.report.deadline_pass = run.settle(RecoveryStep::TaskDeadlines, result);
+    }
+    if options.run_wake_up_deadline_pass && run.may_run() {
+        let result =
+            run_wake_up_deadline_pass(main_pool, log, options.wake_up_deadline_batch).await;
+        run.report.wake_up_deadline_pass = run.settle(RecoveryStep::WakeUpDeadlines, result);
+    }
+    if options.run_arrival_pass && run.may_run() {
+        let result = run_arrival_pass(main_pool, log, options.arrival_batch).await;
+        run.report.arrival_pass = run.settle(RecoveryStep::TaskArrivals, result);
+    }
+    if options.run_workflow_arrival_pass && run.may_run() {
+        let result =
+            run_workflow_arrival_pass(main_pool, log, options.workflow_arrival_batch).await;
+        run.report.workflow_arrival_pass = run.settle(RecoveryStep::WorkflowArrivals, result);
+    }
+}
+
+/// Runs the run limit grow and idle key steps that `options` turns on.
+async fn run_limit_steps(
+    main_pool: &CorePool,
+    log: StatementLog,
+    options: &ReaperPassOptions,
+    run: &mut PassRun<'_>,
+) {
+    if options.run_grow_pass && run.may_run() {
+        let result = run_grow_pass(main_pool, log, options.grow_batch).await;
+        run.report.grow_pass = run.settle(RecoveryStep::LimitGrow, result);
+    }
+    if options.run_idle_key_sweep && run.may_run() {
+        let result = sweep_idle_limit_keys(main_pool, log, options.idle_key_sweep_batch).await;
+        run.report.idle_keys_swept = run.settle(RecoveryStep::IdleLimitKeys, result);
+    }
 }
 
 /// Runs the purge step when `options` turn it on and it is due on the
@@ -778,15 +933,75 @@ async fn run_purge_step(
     memory: &mut ReaperPassMemory,
     now: Instant,
     options: &ReaperPassOptions,
-) -> Result<Option<PurgePassReport>, ReaperPassError> {
+    run: &mut PassRun<'_>,
+) {
     if !options.run_purge || !memory.purge_cadence.is_due(now, options.purge_every) {
-        return Ok(None);
+        return;
     }
-    let report = run_purge_pass(session_pool, log, &options.purge)
-        .await
-        .map_err(ReaperPassError::Purge)?;
-    memory.record_purge_pass(now);
-    Ok(Some(report))
+    if !run.may_run() {
+        return;
+    }
+    let result = run_purge_pass(session_pool, log, &options.purge).await;
+    if let Some(report) = run.settle(RecoveryStep::Purge, result) {
+        memory.record_purge_pass(now);
+        run.report.purge = Some(report);
+    }
+}
+
+/// Runs the partition, sweep, relay, change-waiter and purge steps that
+/// `options` turns on, in pass order.
+async fn run_closing_steps(
+    context: &ReaperPassContext<'_>,
+    memory: &mut ReaperPassMemory,
+    now: Instant,
+    options: &ReaperPassOptions,
+    run: &mut PassRun<'_>,
+) {
+    let ReaperPassContext {
+        main_pool,
+        session_pool,
+        log,
+        relay_inputs,
+        ..
+    } = *context;
+    if options.run_partition_maintenance && run.may_run() {
+        let result = run_partition_maintenance_pass(
+            session_pool,
+            log,
+            &options.coverage,
+            &options.close,
+            &options.drop,
+            &options.analyze,
+        )
+        .await;
+        run.report.partition_maintenance = run.settle_partition(result);
+    }
+    if run.may_run() {
+        let result =
+            sweep_operational_tables(main_pool, log, options.operational_sweep_batch).await;
+        if let Some(swept) = run.settle(RecoveryStep::OperationalSweeps, result) {
+            run.report.operational_sweep = swept;
+        }
+    }
+    if options.run_relay && run.may_run() {
+        let result = relay_same_db_commands(
+            main_pool,
+            log,
+            None,
+            relay_inputs.codec,
+            options.relay_batch,
+        )
+        .await;
+        if let Some(report) = run.settle(RecoveryStep::Relay, result) {
+            log_relay_failures(RelaySource::HorsiesDatabase, &report);
+            run.report.relay = Some(report);
+        }
+    }
+    if options.run_change_waiter_pass && run.may_run() {
+        let result = run_change_waiter_pass(main_pool, log).await;
+        run.report.change_waiter_pass = run.settle(RecoveryStep::ChangeWaiters, result);
+    }
+    run_purge_step(session_pool, log, memory, now, options, run).await;
 }
 
 /// Executes one complete reaper pass combining:
@@ -800,94 +1015,45 @@ async fn run_purge_step(
 /// 6. Run-limit grow pass (`run_grow_pass`), then the sweep of idle run
 ///    limit keys (`sweep_idle_limit_keys`)
 /// 7. Partition maintenance (`run_partition_maintenance_pass`) when enabled:
-///    coverage, close, drop and analyze; no gate holds one worker's pass
-///    apart from another's (each DDL unit tries its own lock)
+///    coverage, close, drop and analyze, each on its own; no gate holds one
+///    worker's pass apart from another's (each DDL unit tries its own lock)
 /// 8. Operational table retention sweeps ([`sweep_operational_tables`])
 /// 9. Bounded relay of the held caller commands of the horsies database
 ///    ([`relay_same_db_commands`]) when enabled
 /// 10. One bounded change-waiter pass ([`run_change_waiter_pass`]) when enabled
 /// 11. The pinned-leaf purge ([`run_purge_pass`]) when enabled and due, on
 ///     the session pool; the last step, after the close of step 7
+///
+/// Each step runs on its own. A step that fails is recorded in
+/// [`ReaperPassReport::failures`] and the next step runs, whatever the cause
+/// of the failure (a statement, a stored row, a lock, a decode, a codec, a
+/// connection). The pass ends early only when the worker stop is cancelled
+/// ([`PassEnd::StoppedByWorker`]) or a pool is closed ([`PassEnd::PoolClosed`]).
+/// The steps before the end committed their own work.
+///
+/// The failures feed the log cadence of `memory`: the pass logs the lines
+/// that [`FailureStreaks::record_pass`] returns.
 pub async fn run_reaper_pass(
     context: ReaperPassContext<'_>,
     memory: &mut ReaperPassMemory,
     now: Instant,
     options: &ReaperPassOptions,
-) -> Result<ReaperPassReport, ReaperPassError> {
-    let ReaperPassContext {
-        main_pool,
-        session_pool,
-        log,
-        self_worker_id,
-        release_hook,
-        relay_inputs,
-    } = context;
-    let declared_dead = declare_stalled_workers_dead(
-        main_pool,
-        log,
-        &mut memory.death_tracker,
-        now,
-        self_worker_id,
-    )
-    .await?;
-    let reaped = reap_unreaped_workers(main_pool, log, options.reap, Some(release_hook)).await?;
-    let steps = run_recovery_steps(main_pool, log, options).await?;
+) -> ReaperPassReport {
+    let mut run = PassRun {
+        stop: context.stop,
+        report: ReaperPassReport::default(),
+    };
+    run_worker_steps(&context, memory, now, options, &mut run).await;
+    run_task_steps(context.main_pool, context.log, options, &mut run).await;
+    run_limit_steps(context.main_pool, context.log, options, &mut run).await;
+    run_closing_steps(&context, memory, now, options, &mut run).await;
 
-    let partition_maintenance = if options.run_partition_maintenance {
-        Some(
-            run_partition_maintenance_pass(
-                session_pool,
-                log,
-                &options.coverage,
-                &options.close,
-                &options.drop,
-                &options.analyze,
-            )
-            .await
-            .map_err(ReaperPassError::PartitionMaintenance)?,
-        )
-    } else {
-        None
-    };
-    let operational_sweep =
-        sweep_operational_tables(main_pool, log, options.operational_sweep_batch).await?;
-    let relay = if options.run_relay {
-        let report = relay_same_db_commands(
-            main_pool,
-            log,
-            None,
-            relay_inputs.codec,
-            options.relay_batch,
-        )
-        .await?;
-        log_relay_failures(RelaySource::HorsiesDatabase, &report);
-        Some(report)
-    } else {
-        None
-    };
-    let change_waiter_pass = if options.run_change_waiter_pass {
-        Some(run_change_waiter_pass(main_pool, log).await?)
-    } else {
-        None
-    };
-    let purge = run_purge_step(session_pool, log, memory, now, options).await?;
-
-    Ok(ReaperPassReport {
-        declared_dead,
-        reaped,
-        lease_expired_returned: steps.lease_expired_returned,
-        deadline_pass: steps.deadline_pass,
-        wake_up_deadline_pass: steps.wake_up_deadline_pass,
-        arrival_pass: steps.arrival_pass,
-        workflow_arrival_pass: steps.workflow_arrival_pass,
-        grow_pass: steps.grow_pass,
-        idle_keys_swept: steps.idle_keys_swept,
-        partition_maintenance,
-        operational_sweep,
-        relay,
-        change_waiter_pass,
-        purge,
-    })
+    let report = run.report;
+    let lines = memory
+        .failure_streaks
+        .record_pass(&report.failures, &report.succeeded);
+    log_failure_lines(&lines);
+    report
 }
 
 /// Emits the structured attempt-scoped log event when recovery marks a stale
@@ -901,6 +1067,9 @@ pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: u32, trace_i
         "stale RUNNING task marked FAILED",
     );
 }
+
+#[cfg(test)]
+mod step_containment_tests;
 
 #[cfg(test)]
 mod dead_worker_releaser_tests {
@@ -1064,13 +1233,14 @@ mod dead_worker_releaser_tests {
                 self_worker_id: Some(fx.ids.worker_id),
                 release_hook: &releaser,
                 relay_inputs: ReaperRelayInputs { codec: None },
+                stop: &CancellationToken::new(),
             },
             &mut memory,
             t0,
             &opts,
         )
         .await
-        .unwrap();
+        .expect_no_failed_step();
         assert!(p1.declared_dead.is_empty());
 
         // Pass 2 declares dead_worker_id dead and reaps ALL 4 entries via default TaskEndDeadWorkerReleaser!
@@ -1082,13 +1252,14 @@ mod dead_worker_releaser_tests {
                 self_worker_id: Some(fx.ids.worker_id),
                 release_hook: &releaser,
                 relay_inputs: ReaperRelayInputs { codec: None },
+                stop: &CancellationToken::new(),
             },
             &mut memory,
             t0 + Duration::from_millis(100),
             &opts,
         )
         .await
-        .unwrap();
+        .expect_no_failed_step();
         assert_eq!(p2.declared_dead.len(), 1);
         assert_eq!(p2.declared_dead[0].worker_id, dead_worker_id);
         assert_eq!(p2.reaped.total_reaped_workers(), 1);
@@ -1360,13 +1531,14 @@ mod dead_worker_releaser_tests {
                 self_worker_id: Some(peer.worker_id),
                 release_hook: &releaser,
                 relay_inputs: ReaperRelayInputs { codec: None },
+                stop: &CancellationToken::new(),
             },
             &mut memory,
             t0,
             &opts,
         )
         .await
-        .unwrap();
+        .expect_no_failed_step();
 
         let p2 = run_reaper_pass(
             ReaperPassContext {
@@ -1376,13 +1548,14 @@ mod dead_worker_releaser_tests {
                 self_worker_id: Some(peer.worker_id),
                 release_hook: &releaser,
                 relay_inputs: ReaperRelayInputs { codec: None },
+                stop: &CancellationToken::new(),
             },
             &mut memory,
             t0 + Duration::from_millis(100),
             &opts,
         )
         .await
-        .unwrap();
+        .expect_no_failed_step();
         assert_eq!(p2.declared_dead.len(), 1);
         assert_eq!(p2.reaped.workers[0].claimed_wake_ups_released, 1);
         assert!(
@@ -1399,13 +1572,14 @@ mod dead_worker_releaser_tests {
                 self_worker_id: Some(peer.worker_id),
                 release_hook: &releaser,
                 relay_inputs: ReaperRelayInputs { codec: None },
+                stop: &CancellationToken::new(),
             },
             &mut memory,
             t0 + Duration::from_millis(200),
             &opts,
         )
         .await
-        .unwrap();
+        .expect_no_failed_step();
         assert_eq!(p3.reaped.workers[0].claimed_wake_ups_released, 1);
         assert!(p3.reaped.workers[0].reaped_at.is_some());
 
@@ -1516,13 +1690,14 @@ mod dead_worker_releaser_tests {
                         self_worker_id: Some(fx.ids.worker_id),
                         release_hook: releaser,
                         relay_inputs: ReaperRelayInputs { codec: None },
+                        stop: &CancellationToken::new(),
                     },
                     &mut memory,
                     at,
                     options,
                 )
                 .await
-                .unwrap()
+                .expect_no_failed_step()
             }
         };
 

@@ -198,12 +198,14 @@ impl Stepper<'_> {
     }
 
     async fn recovery_turn(&self) -> Result<StepWork, StepError> {
-        let report = self
-            .worker
-            .coordinator
-            .run_recovery_turn(Instant::now())
-            .await
-            .map_err(|error| coordinator_error("recovery turn", &error))?;
+        let never_stopped = tokio_util::sync::CancellationToken::new();
+        let report = super::recovery::recovery_turn_without_failed_step(
+            self.worker,
+            Instant::now(),
+            &never_stopped,
+        )
+        .await
+        .map_err(|error| coordinator_error("recovery turn", &error))?;
         Ok(match super::recovery::report_did_work(&report) {
             true => StepWork::Ran,
             false => StepWork::NothingDue,

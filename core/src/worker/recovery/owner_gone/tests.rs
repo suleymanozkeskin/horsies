@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
@@ -1001,13 +1002,14 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
             self_worker_id: Some(self_worker.worker_id),
             release_hook: &releaser,
             relay_inputs: ReaperRelayInputs { codec: None },
+            stop: &CancellationToken::new(),
         },
         &mut memory,
         t0,
         &options,
     )
     .await
-    .expect("reaper pass 1");
+    .expect_no_failed_step();
     assert!(pass1.declared_dead.is_empty());
     assert!(pass1.reaped.workers.is_empty());
     assert!(pass1.partition_maintenance.is_some());
@@ -1021,13 +1023,14 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
             self_worker_id: Some(self_worker.worker_id),
             release_hook: &releaser,
             relay_inputs: ReaperRelayInputs { codec: None },
+            stop: &CancellationToken::new(),
         },
         &mut memory,
         t0 + Duration::from_millis(150),
         &options,
     )
     .await
-    .expect("reaper pass 2");
+    .expect_no_failed_step();
     assert_eq!(pass2.declared_dead.len(), 1);
     assert_eq!(pass2.declared_dead[0].worker_id, peer.worker_id);
     assert_eq!(pass2.reaped.total_reaped_workers(), 1);
@@ -1052,13 +1055,14 @@ async fn purge_report_of_a_pass(
             self_worker_id: Some(worker_id),
             release_hook: releaser,
             relay_inputs: ReaperRelayInputs { codec: None },
+            stop: &CancellationToken::new(),
         },
         memory,
         now,
         options,
     )
     .await
-    .expect("a reaper pass")
+    .expect_no_failed_step()
     .purge
 }
 

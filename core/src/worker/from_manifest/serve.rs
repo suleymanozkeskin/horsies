@@ -1088,9 +1088,7 @@ async fn recovery_loop(coordinator: &WorkerCoordinator, every: Duration, stop: &
             () = stop.cancelled() => return,
             () = tokio::time::sleep(every) => {}
         }
-        if let Err(error) = coordinator.run_recovery_turn(Instant::now()).await {
-            tracing::warn!(%error, "a recovery turn of the worker failed ({error}); the next turn runs");
-        }
+        let _report = coordinator.run_recovery_turn(Instant::now(), stop).await;
     }
 }
 

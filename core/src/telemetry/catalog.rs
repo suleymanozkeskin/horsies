@@ -628,7 +628,7 @@ static RECOVERY_PASS_FAILURES: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Reaper passes of the worker that stopped at a failure, by the part that failed.",
+    help: "Recovery pass steps of the worker that failed, by step",
     labels: &[LabelSpec {
         name: LabelName::Step,
         values: <PassFailure as LabelValue>::VALUES,
