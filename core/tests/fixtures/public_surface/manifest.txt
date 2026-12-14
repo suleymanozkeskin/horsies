@@ -11,7 +11,7 @@ struct PoolConnections
 struct PoolSize
 struct ProducerManifest
 struct SendManifest
-struct WholeSeconds
+struct WholeMilliseconds
 use DatabaseSettingRefused
 use core_database_url
 use core_scheme_url
