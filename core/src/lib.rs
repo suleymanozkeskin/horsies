@@ -1,6 +1,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 // Temporary while task-path, workflow-engine, and observability modules are deferred.
 #![allow(dead_code, unused_imports)]
+// The futures of `serve` nest deeply: the layout of a test that awaits it passes the default limit.
+#![recursion_limit = "256"]
 
 // `#[derive(horsies_core_derive::CodeCatalog)]` names `::horsies_core::catalog`,
 // `#[derive(horsies_core_derive::ManifestSchema)]` names

@@ -172,6 +172,9 @@ impl RunningWorker {
             WorkerRunEnd::ServiceLoopDied { death, .. } => {
                 panic!("a service loop of the worker died: {death:?}")
             }
+            WorkerRunEnd::SchemaStopped { stop, .. } => {
+                panic!("the schema stopped the worker: {stop}")
+            }
         }
     }
 }

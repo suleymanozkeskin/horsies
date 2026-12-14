@@ -134,9 +134,11 @@ impl RefusalOf for BrokerError {
                 RefusalKind::Deploy(DeployCode::DatabaseOfOtherClientFamily),
                 &detail,
             ),
-            BrokerError::SchemaRefused(refusal) => {
-                Failure::refused(RefusalKind::Deploy(refusal.deploy_code()), &detail)
-            }
+            BrokerError::SchemaRefused(refusal) => Failure::refused_with_schema_versions(
+                RefusalKind::Deploy(refusal.deploy_code()),
+                &detail,
+                refusal.version_facts(),
+            ),
             BrokerError::InstallLock(failure) => failure.failure(site),
             BrokerError::InvalidConnectionSettings(_) => {
                 contract_broken(ContractDefect::SettingsRefusedAfterCheck)

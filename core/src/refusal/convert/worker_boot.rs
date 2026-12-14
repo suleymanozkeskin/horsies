@@ -53,7 +53,11 @@ impl RefusalOf for SchemaInstallError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            SchemaInstallError::Refused(refusal) => deploy(refusal.deploy_code(), &detail),
+            SchemaInstallError::Refused(refusal) => Failure::refused_with_schema_versions(
+                RefusalKind::Deploy(refusal.deploy_code()),
+                &detail,
+                refusal.version_facts(),
+            ),
             SchemaInstallError::OtherFamily { .. } => {
                 deploy(DeployCode::DatabaseOfOtherClientFamily, &detail)
             }

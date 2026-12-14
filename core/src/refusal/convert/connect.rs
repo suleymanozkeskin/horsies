@@ -20,7 +20,25 @@ use crate::catalog::{DeployCode, TransientCode};
 use crate::operations::CallSite;
 use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind, StoredWhat};
+use crate::refusal::{
+    ContractDefect, CoreComponent, DefectCause, RefusalKind, SchemaVersionFacts, StoredWhat,
+};
+use crate::worker::liveness::SchemaStop;
+
+/// The refusal of a build that a schema stop asks to stop using the
+/// database: `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with the versions of the
+/// stop as numbers. Pure.
+pub(crate) fn schema_stop_failure(stop: &SchemaStop) -> Failure {
+    Failure::refused_with_schema_versions(
+        RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
+        &stop.to_string(),
+        SchemaVersionFacts::Newer {
+            found: stop.newest_version,
+            client: stop.own_version,
+            minimum_compatible: stop.minimum_compatible,
+        },
+    )
+}
 
 /// The deploy refusal `code` with the detail `detail`.
 fn deploy(code: DeployCode, detail: &str) -> Failure {
@@ -78,12 +96,29 @@ impl RefusalOf for ProcessConnectError {
             ProcessConnectError::NoClientFamily | ProcessConnectError::SchemaNotOwnChain { .. } => {
                 deploy(DeployCode::DatabaseSchemaNotOwnChain, &detail)
             }
-            ProcessConnectError::SchemaOlder { .. } => {
-                deploy(DeployCode::DatabaseSchemaOlderThanClient, &detail)
+            ProcessConnectError::SchemaOlder { stored, own } => {
+                Failure::refused_with_schema_versions(
+                    RefusalKind::Deploy(DeployCode::DatabaseSchemaOlderThanClient),
+                    &detail,
+                    SchemaVersionFacts::Older {
+                        found: stored,
+                        client: own,
+                    },
+                )
             }
-            ProcessConnectError::SchemaNewer { .. } => {
-                deploy(DeployCode::DatabaseSchemaNewerThanClient, &detail)
-            }
+            ProcessConnectError::SchemaNewer {
+                stored,
+                own,
+                minimum,
+            } => Failure::refused_with_schema_versions(
+                RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
+                &detail,
+                SchemaVersionFacts::Newer {
+                    found: stored,
+                    client: own,
+                    minimum_compatible: minimum,
+                },
+            ),
             ProcessConnectError::SchemaEdited { .. } => {
                 deploy(DeployCode::DatabaseSchemaVersionDiffersFromClient, &detail)
             }

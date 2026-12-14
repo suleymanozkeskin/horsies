@@ -119,11 +119,17 @@ fn bookkeeping(rows: Vec<StoredMigration>, family: RecordedFamily) -> Bookkeepin
     }
 }
 
-/// A bookkeeping row of `version` and `checksum`.
+/// A bookkeeping row of `version` and `checksum` that every build serves.
 fn row(version: i64, checksum: &[u8]) -> StoredMigration {
+    row_with_minimum(version, checksum, 1)
+}
+
+/// A bookkeeping row of `version`, `checksum` and `min_compatible_version`.
+fn row_with_minimum(version: i64, checksum: &[u8], minimum: i64) -> StoredMigration {
     StoredMigration {
         version,
         checksum: checksum.to_vec(),
+        min_compatible_version: minimum,
     }
 }
 
@@ -176,11 +182,30 @@ fn each_bookkeeping_state_is_classified_by_its_own_cause() {
             },
         ),
         (
-            bookkeeping(vec![row(own, &own_checksum), row(own + 1, &altered)], rust),
+            bookkeeping(
+                vec![
+                    row(own, &own_checksum),
+                    row_with_minimum(own + 1, &altered, own + 1),
+                ],
+                rust,
+            ),
             DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
                 stored: own + 1,
                 own,
+                minimum: own + 1,
             }),
+        ),
+        (
+            bookkeeping(
+                vec![
+                    row(own, &own_checksum),
+                    row_with_minimum(own + 1, &altered, own),
+                ],
+                rust,
+            ),
+            DatabaseState::CompatibleNewer {
+                family: ClientFamily::Rust,
+            },
         ),
     ];
     for (stored, state) in cases {
@@ -283,6 +308,7 @@ fn each_refusal_of_the_target_rule_has_its_deploy_code() {
             SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
                 stored: own + 1,
                 own,
+                minimum: own + 1,
             }),
             Some(DeployCode::DatabaseSchemaNewerThanClient),
         ),
@@ -418,7 +444,8 @@ async fn fresh_compact_install_creates_baseline_and_bookkeeping() {
             "description",
             "installed_on",
             "checksum",
-            "execution_time"
+            "execution_time",
+            "min_compatible_version"
         ]
     );
 
@@ -713,8 +740,9 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
         .client()
         .execute(
             "INSERT INTO horsies.horsies_migrations \
-                 (version, description, installed_on, checksum, execution_time) \
-             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0)",
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES ($1, 'a later version', now(), '\\x00'::bytea, 0, $1)",
             &[&newer],
         )
         .await
@@ -732,8 +760,8 @@ async fn a_newer_chain_is_refused_without_modifying_database() {
     assert!(
         matches!(
             error,
-            SchemaInstallError::Refused(SchemaRefusal::SchemaNewer { stored, own })
-                if stored == newer && own == BASELINE_MIGRATION_VERSION
+            SchemaInstallError::Refused(SchemaRefusal::SchemaNewer { stored, own, minimum })
+                if stored == newer && own == BASELINE_MIGRATION_VERSION && minimum == newer
         ),
         "expected SchemaNewer, got {error:?}"
     );
@@ -1546,10 +1574,12 @@ async fn only_a_deadlock_runs_the_install_again() {
     };
     assert!(!SchemaInstallError::Statement(not_sent).is_deadlock());
     assert!(!SchemaInstallError::Lock(InstallLockFailure::OwnershipLost).is_deadlock());
-    assert!(
-        !SchemaInstallError::Refused(SchemaRefusal::SchemaNewer { stored: 2, own: 1 })
-            .is_deadlock()
-    );
+    assert!(!SchemaInstallError::Refused(SchemaRefusal::SchemaNewer {
+        stored: 2,
+        own: 1,
+        minimum: 2,
+    })
+    .is_deadlock());
 }
 
 /// The pause between two runs of an install after a deadlock is at least 50
@@ -1810,12 +1840,32 @@ async fn an_installer_that_waits_for_the_lock_does_not_block_a_concurrent_index_
 fn each_refusal_names_what_the_database_holds() {
     let cases = [
         (
-            SchemaRefusal::SchemaNewer { stored: 7, own: 1 },
-            "database schema version 7 is newer than this build supports (1)".to_owned(),
+            SchemaRefusal::SchemaNewer {
+                stored: 7,
+                own: 1,
+                minimum: 5,
+            },
+            "database schema version 7 is newer than this build supports (1); the database \
+             serves builds of schema version 5 and newer"
+                .to_owned(),
         ),
         (
-            SchemaRefusal::SchemaOlder { stored: 1, own: 3 },
-            "database schema version 1 is older than this build requires (3)".to_owned(),
+            SchemaRefusal::LiveWorkersBelowMinimum {
+                version: 2,
+                minimum: 2,
+                workers: LiveWorkersBelow {
+                    total: 3,
+                    named: vec![LiveWorkerBelow {
+                        worker_id: 4,
+                        hostname: "alpha".to_owned(),
+                        pid: 77,
+                        schema_version: 1,
+                    }],
+                },
+            },
+            "schema migration 2 needs schema version 2 or newer, and 3 live worker(s) run an \
+             older schema version: worker 4 on alpha (pid 77, schema version 1); and more"
+                .to_owned(),
         ),
         (
             SchemaRefusal::NotOwnChain {

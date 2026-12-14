@@ -33,6 +33,7 @@ use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::{
     dispatch, dispatch_caller, CallMode, CallName, CallerOperation, CoreOperation,
 };
+use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
     BoundedText, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
     RefusalDetail, RefusalKind, RefusalSubject,
@@ -250,6 +251,11 @@ impl ClientCore {
             Err(NotConnected::AttemptFailed(failure)) => {
                 Err(refusal_of_failure(failure, subject.clone(), allowed))
             }
+            Err(NotConnected::SchemaStopped(stop)) => Err(refusal_of_failure(
+                schema_stop_failure(&stop),
+                subject.clone(),
+                allowed,
+            )),
             Err(NotConnected::BoundPassed) => Err(refusal_of_failure(
                 Failure::refused(
                     RefusalKind::Transient(TransientCode::DatabasePoolWaitTimedOut),

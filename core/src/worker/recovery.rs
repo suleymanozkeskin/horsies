@@ -1104,10 +1104,11 @@ mod dead_worker_releaser_tests {
         // Register a peer worker that will stall and die.
         let dead_worker_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_workers ( \
-                 worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities \
+                 worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
+                 schema_version \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7777, \
-                 'dead-host', 'dead-worker', E'\\\\x01'::bytea \
+                 'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1 \
              ) RETURNING worker_id",
         )
         .fetch_one(&fx.pool)

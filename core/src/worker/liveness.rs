@@ -38,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::core_rows::{column, first_row, RowDecodeError, StatementLog};
 use crate::broker::error::is_retryable_statement_failure;
+use crate::broker::migrations::chain::minimum_admits_build;
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::ByteSize;
 use crate::core::defaults::{
@@ -56,6 +57,10 @@ use crate::worker::held_ends::EndSubject;
 /// or reaper declared this worker dead).
 pub const SELF_STOPPED_BY_LIVENESS_EXIT_CODE: i32 = 5;
 
+/// Public worker exit code of a worker that stopped because the schema of
+/// its database serves only newer builds (the deployment problem code).
+pub const SCHEMA_STOPPED_EXIT_CODE: i32 = 3;
+
 /// Default polling interval of the monotonic liveness watchdog thread (100 ms).
 pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -65,13 +70,17 @@ pub const CHILD_KILL_WAIT: Duration = Duration::from_millis(CHILD_KILL_WAIT_MS);
 
 /// HOT beat update on `horsies_workers`. Updates only non-indexed columns
 /// (`beat_count`, `alive_at`) while `dead_at IS NULL` and returns any pending
-/// `drain_requested_at`.
+/// `drain_requested_at`, and the newest version and the highest
+/// `min_compatible_version` of `horsies_migrations` (two scalar reads of a
+/// table of a few rows, in the same round trip).
 static WRITE_WORKER_BEAT: TypedStatement = TypedStatement::new(
     "write_worker_beat",
     "UPDATE horsies.horsies_workers \
      SET beat_count = $2, alive_at = horsies.horsies_now() \
      WHERE worker_id = $1 AND dead_at IS NULL \
-     RETURNING drain_requested_at",
+     RETURNING drain_requested_at, \
+         (SELECT max(version) FROM horsies.horsies_migrations) AS newest_version, \
+         (SELECT max(min_compatible_version) FROM horsies.horsies_migrations) AS newest_minimum",
     &[ParameterType::Int4, ParameterType::Int8],
 );
 
@@ -278,13 +287,62 @@ pub enum EndPathStopRequest {
     AlreadyRequested(EndPathStop),
 }
 
+/// What a beat read of the schema chain: the newest version and the highest
+/// `min_compatible_version` of `horsies_migrations`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaRead {
+    pub newest_version: i64,
+    pub newest_minimum: i64,
+}
+
+/// A worker that must stop because the schema chain of its database serves
+/// only builds of `minimum_compatible` and newer, and this build is
+/// `own_version`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaStop {
+    /// The newest version of the stored chain.
+    pub newest_version: i64,
+    /// The schema version of this build.
+    pub own_version: i64,
+    /// The oldest build version that the stored chain serves.
+    pub minimum_compatible: i64,
+}
+
+impl SchemaStop {
+    /// The stop that `read` asks of a build of `own_version`, if any: the
+    /// highest minimum is above the build's version. Pure.
+    pub const fn of_read(read: SchemaRead, own_version: i64) -> Option<SchemaStop> {
+        match minimum_admits_build(read.newest_minimum, own_version) {
+            false => Some(SchemaStop {
+                newest_version: read.newest_version,
+                own_version,
+                minimum_compatible: read.newest_minimum,
+            }),
+            true => None,
+        }
+    }
+}
+
+impl std::fmt::Display for SchemaStop {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the database schema is at version {} and serves builds of schema version {} and \
+             newer; this build is schema version {}",
+            self.newest_version, self.minimum_compatible, self.own_version,
+        )
+    }
+}
+
 /// Result of a single worker beat statement against `horsies_workers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BeatOutcome {
     /// The worker row is still alive (`dead_at IS NULL`); carries any pending
-    /// operator drain request timestamp.
+    /// operator drain request timestamp and what the beat read of the schema
+    /// chain.
     Alive {
         drain_requested_at: Option<DateTime<Utc>>,
+        schema: SchemaRead,
     },
     /// Zero rows matched: a reaper already set `dead_at` on this worker row.
     DeclaredDead,
@@ -345,7 +403,14 @@ pub async fn write_worker_beat(
             })?;
             let drain_requested_at: Option<DateTime<Utc>> =
                 column(&row, statement, "drain_requested_at")?;
-            Ok(BeatOutcome::Alive { drain_requested_at })
+            let schema = SchemaRead {
+                newest_version: column(&row, statement, "newest_version")?,
+                newest_minimum: column(&row, statement, "newest_minimum")?,
+            };
+            Ok(BeatOutcome::Alive {
+                drain_requested_at,
+                schema,
+            })
         }
         other => Err(BeatError::RowDecode(RowDecodeError::Shape {
             statement: statement.name(),
@@ -395,6 +460,11 @@ struct LivenessInner {
     drain_requested_at: OnceLock<DateTime<Utc>>,
     drain_token: CancellationToken,
     end_path_stop: OnceLock<EndPathStop>,
+    /// The first schema stop that a beat asked for.
+    schema_stop: OnceLock<SchemaStop>,
+    /// Cancelled after the children were killed for a schema stop: the serve
+    /// loops end and `serve` answers the schema refusal.
+    schema_stop_token: CancellationToken,
     /// The beats that failed to commit.
     failed_beats: AtomicU64,
 }
@@ -410,6 +480,8 @@ impl LivenessInner {
             drain_requested_at: OnceLock::new(),
             drain_token,
             end_path_stop: OnceLock::new(),
+            schema_stop: OnceLock::new(),
+            schema_stop_token: CancellationToken::new(),
             failed_beats: AtomicU64::new(0),
         }
     }
@@ -467,6 +539,12 @@ impl LivenessInner {
 
     fn is_declared_dead(&self) -> bool {
         self.declared_dead.load(Ordering::Acquire)
+    }
+
+    /// Records the first schema stop and closes the claim gate.
+    fn request_schema_stop(&self, stop: SchemaStop) {
+        self.close_claim_gate();
+        let _first_wins = self.schema_stop.set(stop);
     }
 
     fn request_end_path_stop(&self, cause: EndPathStop) -> EndPathStopRequest {
@@ -595,6 +673,31 @@ impl LivenessState {
     /// ([`LivenessGate::request_end_path_stop`]). Read by the watchdog.
     pub fn end_path_stop(&self) -> EndPathStopSeen {
         self.0.end_path_stop()
+    }
+
+    /// Asks the worker to stop because the schema chain of its database
+    /// serves only newer builds: closes the claim gate now and keeps the
+    /// first stop. The watchdog reads it at its next tick, kills the held
+    /// children and raises [`LivenessState::schema_stop_token`]. Never waits.
+    pub fn request_schema_stop(&self, stop: SchemaStop) {
+        self.0.request_schema_stop(stop);
+    }
+
+    /// The schema stop that a beat asked for, if any.
+    pub fn schema_stop(&self) -> Option<SchemaStop> {
+        self.0.schema_stop.get().copied()
+    }
+
+    /// Cancels [`LivenessState::schema_stop_token`]: the watchdog calls it
+    /// once the held children were killed for a schema stop.
+    pub fn raise_schema_stop(&self) {
+        self.0.schema_stop_token.cancel();
+    }
+
+    /// The token that the watchdog cancels after it killed the held children
+    /// for a schema stop. The serve loops end on it.
+    pub fn schema_stop_token(&self) -> CancellationToken {
+        self.0.schema_stop_token.clone()
     }
 }
 

@@ -20,7 +20,7 @@ use super::health::{
     feed_sequencer_stall_limit, read_health, ClassHorizonFacts, EndingRunFacts, EndingScan,
     FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthCheck, HealthCheckName,
     HealthFacts, HealthInputs, HealthReadSettings, HealthReport, HealthStatus, OldestOpenRun,
-    PinnedRangeFacts, RetentionHealthFacts, SchemaFacts, ENDING_RUN_DRAIN_LIMIT,
+    PinnedRangeFacts, RetentionHealthFacts, SchemaAdmission, SchemaFacts, ENDING_RUN_DRAIN_LIMIT,
     END_WINDOW_OVERDUE_GRACE,
 };
 use super::health_facts::{feed_facts, FeedSequencerWatch};
@@ -60,17 +60,58 @@ fn reader(behind: u64, age_secs: u64, max_lag_secs: u64) -> FeedReaderFacts {
 
 #[test]
 fn the_schema_check_passes_on_exactly_this_builds_chain() {
-    let facts = |stored: Vec<i64>| SchemaFacts {
+    let facts = |stored: Vec<i64>, admission: SchemaAdmission| SchemaFacts {
         stored_versions: stored,
         expected_version: 1,
+        admission,
     };
-    assert_eq!(decide_schema(&facts(vec![1])).status, HealthStatus::Passing);
-    assert_eq!(decide_schema(&facts(vec![])).status, HealthStatus::Failing);
     assert_eq!(
-        decide_schema(&facts(vec![1, 2])).status,
+        decide_schema(&facts(vec![1], SchemaAdmission::Current)).status,
+        HealthStatus::Passing
+    );
+    assert_eq!(
+        decide_schema(&facts(vec![], SchemaAdmission::NotAdmitted)).status,
         HealthStatus::Failing
     );
-    assert_eq!(decide_schema(&facts(vec![2])).status, HealthStatus::Failing);
+    assert_eq!(
+        decide_schema(&facts(vec![1, 2], SchemaAdmission::NotAdmitted)).status,
+        HealthStatus::Failing
+    );
+    assert_eq!(
+        decide_schema(&facts(vec![1, 2], SchemaAdmission::CompatibleNewer)).status,
+        HealthStatus::Passing
+    );
+}
+
+/// The health check reads the stored chain through the one rule of the
+/// chain: this build's chain is current, newer rows that admit the build
+/// are compatible, newer rows that do not are not admitted.
+#[test]
+fn the_health_check_admits_the_stored_chain_by_the_one_rule_of_the_chain() {
+    use super::health::admission_of;
+    use crate::broker::migrations::chain::StoredMigration;
+    use crate::broker::migrations::{shipped_chain, BASELINE_MIGRATION_VERSION};
+
+    let baseline = || StoredMigration {
+        version: BASELINE_MIGRATION_VERSION,
+        checksum: shipped_chain().newest().checksum.clone(),
+        min_compatible_version: 1,
+    };
+    let newer = |minimum| StoredMigration {
+        version: BASELINE_MIGRATION_VERSION + 1,
+        checksum: vec![9],
+        min_compatible_version: minimum,
+    };
+    assert_eq!(admission_of(&[baseline()]), SchemaAdmission::Current);
+    assert_eq!(
+        admission_of(&[baseline(), newer(BASELINE_MIGRATION_VERSION)]),
+        SchemaAdmission::CompatibleNewer
+    );
+    assert_eq!(
+        admission_of(&[baseline(), newer(BASELINE_MIGRATION_VERSION + 1)]),
+        SchemaAdmission::NotAdmitted
+    );
+    assert_eq!(admission_of(&[]), SchemaAdmission::NotAdmitted);
 }
 
 #[test]
@@ -227,6 +268,7 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
         schema: SchemaFacts {
             stored_versions: vec![1],
             expected_version: 1,
+            admission: SchemaAdmission::Current,
         },
         workers: WorkerFactsRead {
             reported: Vec::new(),

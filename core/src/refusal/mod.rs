@@ -50,8 +50,8 @@ pub use subject::{
     NameKind, NamedTarget, RefusalSubject, RegisteredName, RegisteredNameRefused, SubjectTarget,
 };
 pub use text::{
-    BoundedText, RefusalDetail, HOST_TEXT_MAXIMUM_BYTES, REFUSAL_DETAIL_MAXIMUM_BYTES,
-    TRUNCATION_MARK,
+    BoundedText, RefusalDetail, SchemaVersionFacts, HOST_TEXT_MAXIMUM_BYTES,
+    REFUSAL_DETAIL_MAXIMUM_BYTES, TRUNCATION_MARK,
 };
 
 use crate::catalog::RetryCondition;
