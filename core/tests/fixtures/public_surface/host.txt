@@ -11,6 +11,7 @@ use AppCode
 use AppCodeParts
 use AppCodec
 use AsyncTaskFn
+use AttemptPlace
 use BlockingTaskFn
 use BodyCarrier
 use BodyFacts
@@ -43,6 +44,7 @@ use ChildMode
 use ChildStartFacts
 use ChildStartFuture
 use ChildStartHook
+use ClaimedPlace
 use CodePlace
 use CodeRegistrationRefused
 use CodedArgument
@@ -223,6 +225,8 @@ use SubWorkflowFailure
 use SubWorkflowSummary
 use SummaryRefused
 use SuspendFlag
+use TaskAttempt
+use TaskAttemptRefused
 use TaskEndOutcome
 use TaskError
 use TaskErrorCode
@@ -265,6 +269,7 @@ use run_cancel_signal
 use run_cancel_state
 use run_child_host
 use run_fencing_token
+use run_task_attempt
 use settle_by_seal
 use spawn_in_run
 use transaction_control_word
