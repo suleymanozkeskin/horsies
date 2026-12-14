@@ -426,7 +426,7 @@ SELECT am_check('a child whose built graph breaks a rule is quarantined with rea
 \echo '== a signal repeat compares its request id, then the canonical payload bytes'
 -- the signal row stores the request id of the accepted send and its first answer (2: buffered, no wait
 -- consumed it).
-WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, accept_answer, payload) VALUES ('00000000-0000-7000-8000-0000000a0001', md5('dedup-1')::uuid, '00000000-0000-7000-8000-0000000a4301', md5('\x0a0b')::uuid, 1, horsies_now(), 1, NULL, 5, 2, '\x0a0b') RETURNING workflow_run_id AS feed_subject, arrived_at AS feed_at)
+WITH feed_w AS (INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, accept_answer, buffered_count, payload) VALUES ('00000000-0000-7000-8000-0000000a0001', md5('dedup-1')::uuid, '00000000-0000-7000-8000-0000000a4301', md5('\x0a0b')::uuid, 1, horsies_now(), 1, NULL, 5, 2, 1, '\x0a0b') RETURNING workflow_run_id AS feed_subject, arrived_at AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(5::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
 -- a send with a used dedup key finds the row by the key. Its own request id: AlreadyApplied with the first answer.
 -- Another request id: the canonical payload bytes decide.

@@ -203,6 +203,7 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
         SignalSendAnswer::AlreadyApplied {
             signal_seq,
             delivery: SignalDelivery::Buffered,
+            buffered: Some(1),
             sent,
         }
     );

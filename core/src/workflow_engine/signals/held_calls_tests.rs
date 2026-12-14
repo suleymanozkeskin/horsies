@@ -320,6 +320,7 @@ async fn a_held_signal_answers_the_first_answer_of_its_own_request_and_duplicate
         sent(SignalSendAnswer::AlreadyApplied {
             signal_seq,
             delivery: SignalDelivery::Buffered,
+            buffered: Some(1),
             sent: direct_sent,
         })
     );

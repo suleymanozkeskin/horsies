@@ -715,7 +715,7 @@ ALTER TABLE horsies_workflow_run_step_outcomes
     ADD CONSTRAINT horsies_workflow_run_step_outcomes_kind_known CHECK (outcome_kind = ANY ('{1,2}'::smallint[]));
 COMMENT ON CONSTRAINT horsies_workflow_run_step_outcomes_kind_known ON horsies_workflow_run_step_outcomes IS 'readable form: outcome_kind IN (1, 2)';
 
--- horsies_workflow_run_signals: 1 of 4 CHECKs in form A
+-- horsies_workflow_run_signals: 1 of 5 CHECKs in form A
 ALTER TABLE horsies_workflow_run_signals
     DROP CONSTRAINT horsies_workflow_run_signals_accept_answer_known,
     -- readable: accept_answer IN (1, 2)

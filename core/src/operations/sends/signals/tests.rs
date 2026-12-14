@@ -124,8 +124,82 @@ async fn a_signal_is_accepted_and_its_repeat_finds_the_first_copy() {
         Ok(SignalSendAnswer::AlreadyApplied {
             signal_seq,
             delivery,
+            buffered: Some(1),
             sent,
         })
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_buffered_signal_answers_its_stored_buffered_count() {
+    let h = fixture().await;
+    let on = connected(&h).await;
+    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let first_req = request(&h, run_id, "dur.sig", "approval", b"1");
+    let second_req = request(&h, run_id, "dur.sig", "approval", b"2");
+    let first = run(&on, prepared(first_req), CallCopy::First)
+        .await
+        .expect("first signal");
+    assert!(matches!(
+        first,
+        SignalSendAnswer::Accepted {
+            delivery: SignalDelivery::Buffered,
+            buffered: 1,
+            ..
+        }
+    ));
+    let second = run(&on, prepared(second_req.clone()), CallCopy::First)
+        .await
+        .expect("second signal");
+    let SignalSendAnswer::Accepted {
+        signal_seq,
+        delivery: SignalDelivery::Buffered,
+        buffered: 2,
+        sent,
+    } = second
+    else {
+        panic!("expected second signal buffered=2, got {second:?}");
+    };
+    let repeated = run(&on, prepared(second_req), CallCopy::Repeat)
+        .await
+        .expect("repeat second signal");
+    assert_eq!(
+        repeated,
+        SignalSendAnswer::AlreadyApplied {
+            signal_seq,
+            delivery: SignalDelivery::Buffered,
+            buffered: Some(2),
+            sent,
+        }
+    );
+    let client = crate::test_support::connect(h.db.url()).await;
+    let stored_count: Option<i16> = client
+        .query_one(
+            "SELECT buffered_count FROM horsies.horsies_workflow_run_signals \
+             WHERE workflow_run_id = $1 AND signal_seq = $2",
+            &[&run_id, &signal_seq],
+        )
+        .await
+        .expect("read buffered_count")
+        .get(0);
+    assert_eq!(stored_count, Some(2));
+    let (code, bytes) = crate::broker::outbox::encode_signal_sent_answer(sent.receiver, &repeated)
+        .expect("encode held signal answer");
+    let decoded = crate::broker::outbox::decode_command_answer(
+        crate::broker::outbox::CallerCommandKind::Signal,
+        code.to_db_code(),
+        Some(&bytes),
+    )
+    .expect("decode held signal answer");
+    assert_eq!(
+        decoded,
+        crate::broker::outbox::CallAnswerOutcome::Applied(
+            crate::broker::outbox::AppliedCommandOutcome::SignalSent {
+                receiver: sent.receiver,
+                answer: repeated,
+            }
+        )
     );
     h.teardown().await;
 }

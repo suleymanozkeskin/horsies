@@ -2064,6 +2064,7 @@ CREATE TABLE horsies_workflow_run_signals (
                                           -- reply frontier wakes that run (inbox kind 6)
     retention_class_id smallint NOT NULL,
     accept_answer smallint NOT NULL,      -- the first answer: 1 delivered, 2 buffered
+    buffered_count smallint NULL,         -- accept_answer 2: buffered signals of this name after this one
     payload bytea NOT NULL,               -- the canonical encoding of the signal value, passed through the value
                                           -- codec
     match_key_text bytea NULL,            -- the match key, 1 to 255 bytes of plain text; set exactly with its digest;
@@ -2071,6 +2072,10 @@ CREATE TABLE horsies_workflow_run_signals (
     CONSTRAINT horsies_workflow_run_signals_pkey PRIMARY KEY (workflow_run_id, signal_seq, retention_class_id),
     CONSTRAINT horsies_workflow_run_signals_payload_length CHECK (octet_length(payload) <= 268435456),
     CONSTRAINT horsies_workflow_run_signals_accept_answer_known CHECK (accept_answer IN (1, 2)),
+    CONSTRAINT horsies_workflow_run_signals_buffered_count_by_answer CHECK (
+        (accept_answer = 2) = (buffered_count IS NOT NULL)
+        AND (buffered_count IS NULL OR buffered_count BETWEEN 1 AND 10000)
+    ),
     CONSTRAINT horsies_workflow_run_signals_sent_by_pair CHECK (
         (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)
     ),

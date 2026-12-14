@@ -1354,8 +1354,8 @@ CREATE FUNCTION ddl_signal53_sql(p_request text, p_answer text, p_payload text D
                                  p_run text DEFAULT 'uuidv7()', p_dedup text DEFAULT 'uuidv7()',
                                  p_seq text DEFAULT '1') RETURNS text
 LANGUAGE sql AS $$
-SELECT format($f$INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, accept_answer, payload)
-    VALUES (%s, %s, %s, md5(%s)::uuid, %s, now(), 1, NULL, 3, %s, %s)$f$, p_run, p_dedup, p_request, p_payload, p_seq, p_answer, p_payload)
+SELECT format($f$INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, accept_answer, buffered_count, payload)
+    VALUES (%s, %s, %s, md5(%s)::uuid, %s, now(), 1, NULL, 3, %s, CASE WHEN (%s) = 2 THEN 1 ELSE NULL END, %s)$f$, p_run, p_dedup, p_request, p_payload, p_seq, p_answer, p_answer, p_payload)
 $$;
 
 -- A workflow run event of the given kind and code (class 3).
