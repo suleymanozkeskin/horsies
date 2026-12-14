@@ -42,7 +42,7 @@ pub use config::{
 pub use worker_settings::{
     ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, PreloadImports,
     PreloadSettings, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
-    RecycleSettings, SharedProcessSettings, SharedProcessesSettings, WorkerSettings,
+    RecycleSettings, SchedulerSettings, SharedProcessSettings, SharedProcessesSettings, WorkerSettings,
     WorkflowPolicySettings,
 };
 // The family of a client, the pool profile of its settings and the causes
