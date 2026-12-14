@@ -174,7 +174,7 @@ pub enum ContextReply {
     clippy::too_many_lines,
     reason = "one arm for each call of the closed set; a split would hide a missing call"
 )]
-fn execute(
+pub(crate) fn execute(
     context: &mut DurableContext,
     call: ContextCall,
     services: HostServices,
@@ -275,7 +275,7 @@ fn execute(
 }
 
 /// The reply of a finished call. Pure.
-fn reply_of(result: Result<ContextAnswer, CallError>) -> ContextReply {
+pub(crate) fn reply_of(result: Result<ContextAnswer, CallError>) -> ContextReply {
     match result {
         Ok(answer) => ContextReply::Answer(answer),
         Err(CallError::AnotherCallRuns) => {

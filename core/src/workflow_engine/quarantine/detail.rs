@@ -208,6 +208,13 @@ pub enum StepCallKind {
     SignalOrStart,
     /// A node of a graph, at its build or its start.
     GraphNode,
+    Signal,
+    RequestEnd,
+    CommandWorkflowRun,
+    CancelTaskRun,
+    ReadOtherRun,
+    WaitFirst,
+    WaitAll,
 }
 
 /// The recorded call that sends or starts a run outside the run (reason 16).
@@ -574,6 +581,13 @@ pub const fn call_code(call: StepCallKind) -> u8 {
         StepCallKind::Start => 6,
         StepCallKind::SignalOrStart => 7,
         StepCallKind::GraphNode => 8,
+        StepCallKind::Signal => 9,
+        StepCallKind::RequestEnd => 10,
+        StepCallKind::CommandWorkflowRun => 11,
+        StepCallKind::CancelTaskRun => 12,
+        StepCallKind::ReadOtherRun => 13,
+        StepCallKind::WaitFirst => 14,
+        StepCallKind::WaitAll => 15,
     }
 }
 
@@ -733,6 +747,13 @@ const fn call_words(call: StepCallKind) -> &'static str {
         StepCallKind::Start => "start",
         StepCallKind::SignalOrStart => "signal_or_start",
         StepCallKind::GraphNode => "graph node",
+        StepCallKind::Signal => "signal",
+        StepCallKind::RequestEnd => "request_end",
+        StepCallKind::CommandWorkflowRun => "command_workflow_run",
+        StepCallKind::CancelTaskRun => "cancel_task_run",
+        StepCallKind::ReadOtherRun => "read_other_run",
+        StepCallKind::WaitFirst => "wait_first",
+        StepCallKind::WaitAll => "wait_all",
     }
 }
 

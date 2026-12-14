@@ -22,19 +22,16 @@
 
 use serde_json::{json, Value};
 
-use crate::host::{ContextAnswer, ContextCall, ContextReply, DurableContextHandle};
-use crate::operations::wire::context::answers::{
-    PublishOutcomeWire, RecordBegunWire, RecordedReplyWire, RecordedSendWire,
-    RecordedSignalOrStartWire, RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
+use crate::host::context_calls::execute;
+use crate::host::context_handle::CallError;
+use crate::host::{ContextCall, ContextReply, DurableContextHandle};
+use crate::operations::wire::context::answers::{RecordBegunWire, StatementOutcomeWire};
+use crate::operations::wire::context::calls::{
+    read_context_call, CallUnread, ContextCallSchema, WireContextCall,
 };
-use crate::operations::wire::context::calls::{read_context_call, CallUnread, ContextCallSchema};
 use crate::operations::wire::context::failures::{BodyResultWire, UnansweredReply};
-use crate::operations::wire::context::members::{HandleWire, StepOutcomeWire};
-use crate::operations::wire::context::scalars::{NoMembers, SlotNumber, Small, Unsigned32};
-use crate::operations::wire::context::wait_answers::{
-    RecordedCancelWire, RecordedCommandWire, RecordedEndRequestWire, RecordedReadWire,
-    WaitAllAnswerWire, WaitFirstAnswerWire,
-};
+use crate::operations::wire::context::resolve::{prepare_answer, resolve_wire_call, PreparedAnswer};
+use crate::operations::wire::context::scalars::{SlotNumber, Small, Unsigned32};
 use crate::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
 use crate::operations::wire::operation::WireAnswer;
 use crate::operations::wire::read::{ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea};
@@ -87,11 +84,31 @@ impl DurableContextHandle {
     /// with its record (`{"reply": ...}`). A metadata that does not have the
     /// shape of its call answers the defect `CallShapeRefused` with its path.
     pub async fn dispatch_wire_bytes(&self, call: WireCall) -> WireReply {
-        let reply = match read_call(self, &call) {
-            Ok(context_call) => self.dispatch_wire(context_call).await,
-            Err(unread) => reply_of_unread(unread),
+        let wire_call = match read_call(self, &call) {
+            Ok(wire_call) => wire_call,
+            Err(unread) => return unanswered_reply(reply_of_unread(unread)),
         };
-        reply_wire(self, reply)
+        if let WireContextCall::Direct(ContextCall::StepStatement { tx, statement }) = wire_call {
+            let outcome = self.services().open_step.run_statement(tx, statement).await;
+            return answered(encode_answer(&StatementOutcomeWire::from(outcome)));
+        }
+        let services = self.services();
+        let outcome = self
+            .run_call(move |context| {
+                Box::pin(async move {
+                    let typed = resolve_wire_call(context, wire_call).await?;
+                    let answer = execute(context, typed, services).await?;
+                    prepare_answer(context, answer).await
+                })
+            })
+            .await;
+        match outcome {
+            Ok(PreparedAnswer::Encoded(wire)) => answered(wire),
+            Ok(PreparedAnswer::RecordBegun(begun)) => {
+                answered(encode_answer(&record_begun(self, begun)))
+            }
+            Err(error) => unanswered_reply(reply_of_call_error(error)),
+        }
     }
 
     /// The steps that the segment can still record, in wire form
@@ -99,7 +116,7 @@ impl DurableContextHandle {
     pub fn segment_steps_left_wire(&self) -> WireReply {
         match self.segment_steps_left() {
             Ok(left) => answered(encode_answer(&Unsigned32(left))),
-            Err(error) => reply_wire(self, ContextReply::of_body_error(error)),
+            Err(error) => unanswered_reply(ContextReply::of_body_error(error)),
         }
     }
 
@@ -110,13 +127,13 @@ impl DurableContextHandle {
     pub fn new_segment_wire(&self, call: &WireCall) -> WireReply {
         let request = match read_new_segment(call) {
             Ok(request) => request,
-            Err(unread) => return reply_wire(self, reply_of_unread(unread)),
+            Err(unread) => return unanswered_reply(reply_of_unread(unread)),
         };
         let carry = request.carry.0;
         let target_version = request.target_version.map(|version| version.0);
         match self.new_segment(carry, target_version) {
             Ok(result) => answered(encode_answer(&BodyResultWire::from(result))),
-            Err(error) => reply_wire(self, ContextReply::of_body_error(error)),
+            Err(error) => unanswered_reply(ContextReply::of_body_error(error)),
         }
     }
 }
@@ -138,8 +155,8 @@ fn parse_meta(meta: &[u8]) -> Result<Value, CallUnread> {
     }
 }
 
-/// Reads the typed call of `call`.
-fn read_call(handle: &DurableContextHandle, call: &WireCall) -> Result<ContextCall, CallUnread> {
+/// Reads the wire call of `call`.
+fn read_call(handle: &DurableContextHandle, call: &WireCall) -> Result<WireContextCall, CallUnread> {
     let document = parse_meta(&call.meta)?;
     let root = Reader::root(&document, ValueArea::new(&call.values));
     read_context_call(&root, handle)
@@ -199,16 +216,30 @@ fn reply_of_unread(unread: CallUnread) -> ContextReply {
     }
 }
 
-/// The wire form of `reply`.
-fn reply_wire(handle: &DurableContextHandle, reply: ContextReply) -> WireReply {
+/// The reply of a call error from `run_call`. Pure.
+fn reply_of_call_error(error: CallError) -> ContextReply {
+    match error {
+        CallError::AnotherCallRuns => {
+            ContextReply::Defect(crate::host::CallWhileAnotherRuns.defect())
+        }
+        CallError::ClientClosed => ContextReply::Defect(HorsiesDefect {
+            subject: DefectSubject::Component(CoreComponent::DurableContext),
+            cause: DefectCause::ClientClosedDuringCall,
+        }),
+        CallError::Body(error) => ContextReply::of_body_error(error),
+    }
+}
+
+/// The wire form of an unanswered `reply` (suspend, stop, failure, or defect).
+fn unanswered_reply(reply: ContextReply) -> WireReply {
     match reply {
-        ContextReply::Answer(answer) => answered(written_answer(handle, answer)),
         ContextReply::Suspended => unanswered(&UnansweredReply::Suspended {}),
         ContextReply::Stopped => unanswered(&UnansweredReply::Stopped {}),
         ContextReply::Failed(error) => unanswered(&UnansweredReply::Failed {
             error: error.into(),
         }),
         ContextReply::Defect(defect) => unanswered(&UnansweredReply::of_defect(&defect)),
+        ContextReply::Answer(_) => raise_unwritable(),
     }
 }
 
@@ -222,38 +253,6 @@ fn record_begun(handle: &DurableContextHandle, begun: RecordBegun) -> RecordBegu
         RecordBegun::ComputeNow(slot) => RecordBegunWire::ComputeNow {
             slot: SlotNumber(handle.hold_record_slot(slot)),
         },
-    }
-}
-
-/// The answer JSON and value bytes of `answer`.
-fn written_answer(handle: &DurableContextHandle, answer: ContextAnswer) -> WireAnswer {
-    match answer {
-        ContextAnswer::Done => encode_answer(&NoMembers),
-        ContextAnswer::StepOutcome(outcome) => encode_answer(&StepOutcomeWire::from(outcome)),
-        ContextAnswer::Handle(step) => encode_answer(&HandleWire::from(step)),
-        ContextAnswer::StepStatement(outcome) => {
-            encode_answer(&StatementOutcomeWire::from(outcome))
-        }
-        ContextAnswer::Bool(flag) => encode_answer(&flag),
-        ContextAnswer::Time(at) => encode_answer(&at),
-        ContextAnswer::Id(id) => encode_answer(&id),
-        ContextAnswer::RecordBegun(begun) => encode_answer(&record_begun(handle, begun)),
-        ContextAnswer::Publish(outcome) => encode_answer(&PublishOutcomeWire::from(outcome)),
-        ContextAnswer::Sent(sent) => encode_answer(&RecordedSendWire::from(sent)),
-        ContextAnswer::Started(started) => encode_answer(&RecordedStartWire::from(started)),
-        ContextAnswer::Signalled(signal) => encode_answer(&RecordedSignalWire::from(signal)),
-        ContextAnswer::SignalOrStarted(answer) => {
-            encode_answer(&RecordedSignalOrStartWire::from(answer))
-        }
-        ContextAnswer::Replied(reply) => encode_answer(&RecordedReplyWire::from(reply)),
-        ContextAnswer::EndRequested(request) => {
-            encode_answer(&RecordedEndRequestWire::from(request))
-        }
-        ContextAnswer::Commanded(command) => encode_answer(&RecordedCommandWire::from(command)),
-        ContextAnswer::TaskCancelled(cancel) => encode_answer(&RecordedCancelWire::from(cancel)),
-        ContextAnswer::Read(read) => encode_answer(&RecordedReadWire::from(read)),
-        ContextAnswer::WaitFirst(answer) => encode_answer(&WaitFirstAnswerWire::from(answer)),
-        ContextAnswer::WaitAll(answer) => encode_answer(&WaitAllAnswerWire::from(answer)),
     }
 }
 

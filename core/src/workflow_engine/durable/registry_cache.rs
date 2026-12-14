@@ -1,0 +1,285 @@
+//! Registry name-to-id cache for durable context calls: resolves retention
+//! classes (`(RetentionFamily, RetentionKind) <-> retention_class_id`) and
+//! published value names (`(owner, name) -> value_name_id`) once from
+//! PostgreSQL and serves subsequent calls from memory.
+//!
+//! Registry rows are append-only and never deleted or updated, so cached hits
+//! never go stale. Misses are never cached so a newly deployed registration
+//! becomes visible immediately.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::{RetentionFamily, RetentionKind};
+use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::operations::wire::families::sends::values::{RetentionDays, RetentionWire};
+
+static LOOKUP_PERIOD_CLASS: TypedStatement = TypedStatement::new(
+    "durable_cache_lookup_period_class",
+    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+     WHERE family = $1 AND kind = $2 AND period_days = $3",
+    &[
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int2,
+    ],
+);
+
+static LOOKUP_FOREVER_CLASS: TypedStatement = TypedStatement::new(
+    "durable_cache_lookup_forever_class",
+    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+     WHERE family = $1 AND kind = $2",
+    &[ParameterType::Int2, ParameterType::Int2],
+);
+
+static LOOKUP_CLASS_BY_ID: TypedStatement = TypedStatement::new(
+    "durable_cache_lookup_class_by_id",
+    "SELECT family, kind, period_days FROM horsies.horsies_retention_classes \
+     WHERE retention_class_id = $1",
+    &[ParameterType::Int2],
+);
+
+static LOOKUP_TASK_VALUE_NAME: TypedStatement = TypedStatement::new(
+    "durable_cache_lookup_task_value_name",
+    "SELECT vn.value_name_id \
+     FROM horsies.horsies_value_names vn \
+     JOIN horsies.horsies_task_names t ON t.task_name_id = vn.task_name_id \
+     WHERE vn.owner_kind = 1 AND t.name = $1 AND vn.name = $2",
+    &[ParameterType::Text, ParameterType::Text],
+);
+
+static LOOKUP_WORKFLOW_VALUE_NAME: TypedStatement = TypedStatement::new(
+    "durable_cache_lookup_workflow_value_name",
+    "SELECT vn.value_name_id \
+     FROM horsies.horsies_value_names vn \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = vn.workflow_id \
+     WHERE vn.owner_kind = 2 AND wf.name = $1 AND vn.name = $2",
+    &[ParameterType::Text, ParameterType::Text],
+);
+
+/// The registered definition that owns a published value name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ValueNameOwner {
+    Task(String),
+    Workflow(String),
+}
+
+impl ValueNameOwner {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Task(name) | Self::Workflow(name) => name,
+        }
+    }
+}
+
+/// Shared cache of retention classes and published value names for durable
+/// wake-ups.
+#[derive(Default)]
+pub(crate) struct DurableRegistryCache {
+    retention_by_key: Mutex<HashMap<(RetentionFamily, RetentionKind), i16>>,
+    retention_by_id: Mutex<HashMap<i16, RetentionKind>>,
+    value_names: Mutex<HashMap<(ValueNameOwner, String), i32>>,
+    db_lookups: AtomicUsize,
+}
+
+fn kind_of(retention: RetentionWire) -> RetentionKind {
+    match retention {
+        RetentionWire::Days(days) => RetentionKind::Period { days: days.get() },
+        RetentionWire::Forever => RetentionKind::Forever,
+    }
+}
+
+fn wire_of(kind: RetentionKind) -> Result<RetentionWire, BrokerError> {
+    match kind {
+        RetentionKind::Forever => Ok(RetentionWire::Forever),
+        RetentionKind::Period { days } => RetentionDays::new(days)
+            .map(RetentionWire::Days)
+            .map_err(|err| {
+                BrokerError::HistoryReadContract(format!(
+                    "stored retention period_days {days} is outside wire bounds: {err}"
+                ))
+            }),
+    }
+}
+
+impl DurableRegistryCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn db_lookups(&self) -> usize {
+        self.db_lookups.load(Ordering::Acquire)
+    }
+
+    fn remember_retention(&self, family: RetentionFamily, kind: RetentionKind, id: i16) {
+        let _ = self
+            .retention_by_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((family, kind), id);
+        let _ = self
+            .retention_by_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, kind);
+    }
+
+    /// Resolves `(family, retention)` to its `retention_class_id`, checking
+    /// the cache first and querying PostgreSQL on a cache miss. Returns `None`
+    /// when no matching retention class is registered.
+    pub(crate) async fn resolve_retention_id(
+        &self,
+        pool: &CorePool,
+        log: StatementLog,
+        family: RetentionFamily,
+        retention: RetentionWire,
+    ) -> Result<Option<i16>, BrokerError> {
+        let kind = kind_of(retention);
+        if let Some(id) = self
+            .retention_by_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(family, kind))
+            .copied()
+        {
+            return Ok(Some(id));
+        }
+        self.db_lookups.fetch_add(1, Ordering::AcqRel);
+        let deadline = pool.worker_parent_work_deadline();
+        let family_code = family.as_i16();
+        let kind_code = kind.code();
+        let period_days = kind.period_days();
+        let statement = match period_days {
+            Some(_) => &LOOKUP_PERIOD_CLASS,
+            None => &LOOKUP_FOREVER_CLASS,
+        };
+        let mut conn = checkout_batch(pool, statement, deadline).await?;
+        let bound = match &period_days {
+            Some(days) => statement
+                .bind()
+                .value(&family_code)
+                .value(&kind_code)
+                .value(days)
+                .finish(),
+            None => statement
+                .bind()
+                .value(&family_code)
+                .value(&kind_code)
+                .finish(),
+        };
+        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let Some(row) = first_row(rows) else {
+            return Ok(None);
+        };
+        let id: i16 = column(&row, statement, "retention_class_id")?;
+        self.remember_retention(family, kind, id);
+        Ok(Some(id))
+    }
+
+    /// Resolves `retention_class_id` back to its public [`RetentionWire`] form
+    /// (for answers that carry a [`crate::operations::wire::context::members::RunLocationWire`]).
+    pub(crate) async fn resolve_retention_wire(
+        &self,
+        pool: &CorePool,
+        log: StatementLog,
+        retention_class_id: i16,
+    ) -> Result<Option<RetentionWire>, BrokerError> {
+        if let Some(kind) = self
+            .retention_by_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&retention_class_id)
+            .copied()
+        {
+            return wire_of(kind).map(Some);
+        }
+        self.db_lookups.fetch_add(1, Ordering::AcqRel);
+        let deadline = pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(pool, &LOOKUP_CLASS_BY_ID, deadline).await?;
+        let bound = LOOKUP_CLASS_BY_ID
+            .bind()
+            .value(&retention_class_id)
+            .finish();
+        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let Some(row) = first_row(rows) else {
+            return Ok(None);
+        };
+        let family_code: i16 = column(&row, &LOOKUP_CLASS_BY_ID, "family")?;
+        let kind_code: i16 = column(&row, &LOOKUP_CLASS_BY_ID, "kind")?;
+        let period_days: Option<i16> = column(&row, &LOOKUP_CLASS_BY_ID, "period_days")?;
+        let family = RetentionFamily::from_i16(family_code).map_err(|err| {
+            BrokerError::HistoryReadContract(format!("invalid retention family {family_code}: {err}"))
+        })?;
+        let kind = match (kind_code, period_days) {
+            (1, Some(days)) => RetentionKind::Period { days },
+            (2, None) => RetentionKind::Forever,
+            other => {
+                return Err(BrokerError::HistoryReadContract(format!(
+                    "invalid retention class shape {other:?} for id {retention_class_id}"
+                )))
+            }
+        };
+        self.remember_retention(family, kind, retention_class_id);
+        wire_of(kind).map(Some)
+    }
+
+    /// Resolves `(owner, name)` to its `value_name_id`, checking the cache
+    /// first and querying PostgreSQL on a cache miss. Returns `None` when the
+    /// definition does not register that published value name.
+    pub(crate) async fn resolve_value_name_id(
+        &self,
+        pool: &CorePool,
+        log: StatementLog,
+        owner: &ValueNameOwner,
+        name: &str,
+    ) -> Result<Option<i32>, BrokerError> {
+        let key = (owner.clone(), name.to_owned());
+        if let Some(id) = self
+            .value_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .copied()
+        {
+            return Ok(Some(id));
+        }
+        self.db_lookups.fetch_add(1, Ordering::AcqRel);
+        let statement = match owner {
+            ValueNameOwner::Task(_) => &LOOKUP_TASK_VALUE_NAME,
+            ValueNameOwner::Workflow(_) => &LOOKUP_WORKFLOW_VALUE_NAME,
+        };
+        let deadline = pool.worker_parent_work_deadline();
+        let mut conn = checkout_batch(pool, statement, deadline).await?;
+        let owner_text = owner.name().to_owned();
+        let name_text = name.to_owned();
+        let bound = statement
+            .bind()
+            .value(&owner_text)
+            .value(&name_text)
+            .finish();
+        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let Some(row) = first_row(rows) else {
+            return Ok(None);
+        };
+        let id: i32 = column(&row, statement, "value_name_id")?;
+        let _ = self
+            .value_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, id);
+        Ok(Some(id))
+    }
+}

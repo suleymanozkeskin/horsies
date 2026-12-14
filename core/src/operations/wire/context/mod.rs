@@ -41,6 +41,7 @@ pub mod failures;
 pub mod members;
 pub mod request_members;
 pub mod requests;
+mod resolve;
 pub mod scalars;
 pub mod wait_answers;
 
@@ -48,8 +49,8 @@ pub mod wait_answers;
 mod tests;
 
 pub use calls::{
-    read_context_call, CallUnread, ContextCallSchema, CALL_TAG, CONTEXT_CALL_SCHEMAS,
-    CONTEXT_CALL_SHAPE,
+    read_context_call, CallUnread, ContextCallSchema, WireContextCall, CALL_TAG,
+    CONTEXT_CALL_SCHEMAS, CONTEXT_CALL_SHAPE,
 };
 pub use dispatch::{NewSegmentCall, NEW_SEGMENT_SCHEMA, SEGMENT_STEPS_LEFT_SCHEMA};
 pub use failures::{BodyErrorWire, BodyResultWire, UnansweredReply};

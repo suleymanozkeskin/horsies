@@ -18,18 +18,17 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::task_run_cancel::CancelScope;
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::WorkflowAbsenceReason;
 use crate::catalog::{EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState};
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
     MATCH_KEY_PLAIN_MAXIMUM, OPERATOR_REASON_MAXIMUM,
 };
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
-use crate::operations::wire::context::scalars::{Int32, SignedMicros, Small};
+use crate::operations::wire::context::scalars::{Int32, SignedMicros};
+use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
-use crate::workflow_engine::change_waiters::{
-    ChangeMemberRefusal, TaskEndOutcome, TaskRunLocation,
-};
+use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome};
 use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
 use crate::workflow_engine::durable::waits::ReceivedSignal;
 use crate::workflow_engine::durable::{
@@ -38,7 +37,7 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::{ChildAtParentEnd, GraphTimerTarget};
 use crate::workflow_engine::lifecycle::StoredAnswer;
 use crate::workflow_engine::signals::{
-    EndRequested, ReplyNotComingCause, SentSignalRef, SignalDelivery, SignalMatchKey,
+    EndRequested, ReplyNotComingCause, SignalDelivery, SignalMatchKey,
 };
 
 /// A registered name (a task, a workflow, a signal, a published value).
@@ -224,25 +223,7 @@ context_record! {
     /// A workflow run by its id and the retention class that names its leaves.
     pub struct RunLocationWire {
         workflow_run_id: Uuid,
-        retention_class_id: Small,
-    }
-}
-
-impl From<WorkflowRunLocation> for RunLocationWire {
-    fn from(location: WorkflowRunLocation) -> Self {
-        Self {
-            workflow_run_id: location.workflow_run_id,
-            retention_class_id: Small(location.retention_class_id),
-        }
-    }
-}
-
-impl From<RunLocationWire> for WorkflowRunLocation {
-    fn from(wire: RunLocationWire) -> Self {
-        Self {
-            workflow_run_id: wire.workflow_run_id,
-            retention_class_id: wire.retention_class_id.0,
-        }
+        retention: RetentionWire,
     }
 }
 
@@ -250,25 +231,7 @@ context_record! {
     /// A task run by its id and the retention class that names its leaves.
     pub struct TaskLocationWire {
         task_run_id: Uuid,
-        retention_class_id: Small,
-    }
-}
-
-impl From<TaskRunLocation> for TaskLocationWire {
-    fn from(location: TaskRunLocation) -> Self {
-        Self {
-            task_run_id: location.task_run_id,
-            retention_class_id: Small(location.retention_class_id),
-        }
-    }
-}
-
-impl From<TaskLocationWire> for TaskRunLocation {
-    fn from(wire: TaskLocationWire) -> Self {
-        Self {
-            task_run_id: wire.task_run_id,
-            retention_class_id: wire.retention_class_id.0,
-        }
+        retention: RetentionWire,
     }
 }
 
@@ -381,24 +344,6 @@ context_record! {
     pub struct SentSignalWire {
         receiver: RunLocationWire,
         dedup_digest: Uuid,
-    }
-}
-
-impl From<SentSignalRef> for SentSignalWire {
-    fn from(sent: SentSignalRef) -> Self {
-        Self {
-            receiver: sent.receiver.into(),
-            dedup_digest: sent.dedup_digest,
-        }
-    }
-}
-
-impl From<SentSignalWire> for SentSignalRef {
-    fn from(wire: SentSignalWire) -> Self {
-        Self {
-            receiver: wire.receiver.into(),
-            dedup_digest: wire.dedup_digest,
-        }
     }
 }
 
