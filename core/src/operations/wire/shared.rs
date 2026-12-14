@@ -118,7 +118,7 @@ wire_union_rw!(CommandApplied, "kind", {
 /// Raises the defect of an answer whose text form cannot be written: every
 /// text form that the core reads back from its own rows fits its bound.
 pub fn unwritable_text(error: &TextFormError) -> ! {
-    tracing::error!(%error, "an answer holds a text form that cannot be written");
+    tracing::error!(%error, "an answer holds a text form that cannot be written: {error}");
     HorsiesDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
