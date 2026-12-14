@@ -20,7 +20,7 @@ use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, Worke
 use crate::core::PostgresConfigError;
 use crate::worker::from_manifest::AppDefinitions;
 use crate::worker_manifest::{
-    ClusterWideCap, CustomQueueManifest, Isolated, PoolMaxSize, QueueConcurrency, Queues,
+    ClusterWideCap, CustomQueueManifest, Isolated, QueueConcurrency, Queues,
     SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerManifest, WorkerManifestParts,
     WorkerProfileManifest,
 };
@@ -91,7 +91,7 @@ pub(crate) fn worker_problems(
         database: &config.database,
         connect: connect.config(),
         app_databases: &config.app_databases,
-        scheduler: config.scheduler,
+        scheduler: &config.scheduler,
         telemetry: &config.telemetry,
         cluster: &defs.cluster_settings,
     };
@@ -212,72 +212,6 @@ fn profile_problems(name: &str, profile: &WorkerProfileManifest, found: &mut Fou
             CheckProblemCode::WorkerHasNoChildProcesses,
             &owner,
             "the profile starts no child process",
-        );
-    }
-    let steps = [
-        match &profile.shared_async {
-            SharedAsync::Children {
-                pool,
-                database_step_connections,
-                ..
-            } => Some((pool.max_size, database_step_connections.0.get())),
-            SharedAsync::NoChildren => None,
-        },
-        match &profile.shared_thread {
-            SharedThread::Children {
-                pool,
-                database_step_connections,
-                ..
-            } => Some((pool.max_size, database_step_connections.0.get())),
-            SharedThread::NoChildren => None,
-        },
-    ];
-    for (max_size, connections) in steps.into_iter().flatten() {
-        if let PoolMaxSize::Connections { connections: pool } = max_size {
-            if connections > pool.0.get() {
-                found.add(
-                    CheckProblemCode::DatabaseStepConnectionsAbovePoolSize,
-                    &owner,
-                    &format!(
-                        "{connections} database step connections; the pool has {}",
-                        pool.0.get()
-                    ),
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::worker_manifest::tests::{full_profile, manifest, named, parsed};
-
-    /// A shared pool of a fixed size below the database step connections of
-    /// its child is refused. The manifest that the check builds of v9 worker
-    /// settings gives each shared pool the size of its seats, so the rule
-    /// runs on a manifest of its own here.
-    #[test]
-    fn more_step_connections_than_the_pool_are_database_step_connections_above_pool_size() {
-        let mut profile = full_profile();
-        profile["shared_async"]["database_step_connections"] = json!(5);
-        profile["shared_async"]["pool"]["max_size"] =
-            json!({"kind": "CONNECTIONS", "connections": 2});
-        let built = parsed(&manifest(&json!({ "batch": profile }), &named("batch")));
-        let mut found = Found::none();
-        for (name, profile) in &built.profiles {
-            profile_problems(name, profile, &mut found);
-        }
-        let codes: Vec<CheckProblemCode> = found
-            .into_problems()
-            .iter()
-            .map(|problem| problem.code)
-            .collect();
-        assert_eq!(
-            codes,
-            vec![CheckProblemCode::DatabaseStepConnectionsAbovePoolSize]
         );
     }
 }

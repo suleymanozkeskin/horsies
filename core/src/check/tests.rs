@@ -120,6 +120,8 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
         CheckProblemCode::ChildNestingCannotEnd,
         CheckProblemCode::SignalPayloadIsEndRequest,
         CheckProblemCode::SignalReplyOnGraph,
+        CheckProblemCode::InlineStepHasDeadline,
+        CheckProblemCode::InlineStepHasPriority,
     ] {
         assert_eq!(code.origin(), CheckOrigin::Client, "{code:?}");
     }
@@ -129,10 +131,10 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
 fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     use crate::catalog::CodeEnum;
     let all = CheckProblemCode::VARIANTS;
-    assert_eq!(all.len(), 129);
+    assert_eq!(all.len(), 132);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
-    assert_eq!(count(CheckOrigin::CoreStatic), 69);
-    assert_eq!(count(CheckOrigin::Client), 29);
+    assert_eq!(count(CheckOrigin::CoreStatic), 70);
+    assert_eq!(count(CheckOrigin::Client), 31);
     // 27 live codes of the first design and the 4 codes of the live check that were added.
     assert_eq!(count(CheckOrigin::Live), 31);
     assert_eq!(
@@ -142,7 +144,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
     wire.sort_unstable();
     wire.dedup();
-    assert_eq!(wire.len(), 129);
+    assert_eq!(wire.len(), 132);
 }
 
 fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {
@@ -167,4 +169,15 @@ fn the_same_problem_found_twice_is_listed_once() {
         merge_problems(vec![problem.clone()], vec![problem]).len(),
         1
     );
+}
+
+/// `as_text` is a `const fn` and gives the wire text of the member.
+#[test]
+fn a_check_problem_code_gives_its_text_in_a_const_context() {
+    use crate::catalog::CodeEnum;
+    const TEXT: &str = CheckProblemCode::RetryPolicyHasNoCodes.as_text();
+    assert_eq!(TEXT, "RETRY_POLICY_HAS_NO_CODES");
+    for code in CheckProblemCode::VARIANTS {
+        assert_eq!(code.as_text(), CodeEnum::wire_value(code));
+    }
 }
