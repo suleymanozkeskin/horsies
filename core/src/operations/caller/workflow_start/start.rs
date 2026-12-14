@@ -96,6 +96,32 @@ impl StartWorkflowInCaller {
             main_database,
         }
     }
+
+    pub(crate) async fn apply_on_caller<T: CallerTransaction>(
+        self,
+        caller: &mut T,
+    ) -> Result<HeldCallAnswer, crate::refusal::Failure> {
+        let site = transaction_site(Self::CALL);
+        let payload = encode_start_payload(&self.prepared).map_err(|error| error.failure(&site))?;
+        let held = HeldWrite {
+            command_id: self.prepared.workflow_run_id,
+            kind: CallerCommandKind::WorkflowStart,
+            payload: &payload,
+        };
+        let target = HeldTarget {
+            database: &self.database,
+            main_database: &self.main_database,
+        };
+        let mut run = CallerRun::new(caller);
+        write_held(
+            &mut run,
+            &target,
+            &held,
+            std::slice::from_ref(&self.prepared),
+        )
+        .await
+        .map_err(|error| held_failure(error, &site))
+    }
 }
 
 impl sealed::Sealed for StartWorkflowInCaller {}
@@ -121,29 +147,7 @@ impl CallerOperation for StartWorkflowInCaller {
         _on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, Self::Answer> {
-        Box::pin(async move {
-            let site = transaction_site(Self::CALL);
-            let payload =
-                encode_start_payload(&self.prepared).map_err(|error| error.failure(&site))?;
-            let held = HeldWrite {
-                command_id: self.prepared.workflow_run_id,
-                kind: CallerCommandKind::WorkflowStart,
-                payload: &payload,
-            };
-            let target = HeldTarget {
-                database: &self.database,
-                main_database: &self.main_database,
-            };
-            let mut run = CallerRun::new(caller);
-            write_held(
-                &mut run,
-                &target,
-                &held,
-                std::slice::from_ref(&self.prepared),
-            )
-            .await
-            .map_err(|error| held_failure(error, &site))
-        })
+        Box::pin(self.apply_on_caller(caller))
     }
 }
 
@@ -168,6 +172,28 @@ impl StartWorkflowBatchInCaller {
             database,
             main_database,
         }
+    }
+
+    pub(crate) async fn apply_on_caller<T: CallerTransaction>(
+        self,
+        caller: &mut T,
+    ) -> Result<HeldCallAnswer, crate::refusal::Failure> {
+        let site = transaction_site(Self::CALL);
+        let payload =
+            encode_start_batch_payload(&self.prepared).map_err(|error| error.failure(&site))?;
+        let held = HeldWrite {
+            command_id: self.command_id(),
+            kind: CallerCommandKind::WorkflowStartBatch,
+            payload: &payload,
+        };
+        let target = HeldTarget {
+            database: &self.database,
+            main_database: &self.main_database,
+        };
+        let mut run = CallerRun::new(caller);
+        write_held(&mut run, &target, &held, &self.prepared.items)
+            .await
+            .map_err(|error| held_failure(error, &site))
     }
 
     /// The id of the held row: the run id of the first item.
@@ -203,23 +229,6 @@ impl CallerOperation for StartWorkflowBatchInCaller {
         _on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, Self::Answer> {
-        Box::pin(async move {
-            let site = transaction_site(Self::CALL);
-            let payload =
-                encode_start_batch_payload(&self.prepared).map_err(|error| error.failure(&site))?;
-            let held = HeldWrite {
-                command_id: self.command_id(),
-                kind: CallerCommandKind::WorkflowStartBatch,
-                payload: &payload,
-            };
-            let target = HeldTarget {
-                database: &self.database,
-                main_database: &self.main_database,
-            };
-            let mut run = CallerRun::new(caller);
-            write_held(&mut run, &target, &held, &self.prepared.items)
-                .await
-                .map_err(|error| held_failure(error, &site))
-        })
+        Box::pin(self.apply_on_caller(caller))
     }
 }

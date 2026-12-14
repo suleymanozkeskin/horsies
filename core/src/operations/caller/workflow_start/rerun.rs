@@ -56,6 +56,39 @@ impl RerunWorkflowRunInCaller {
             main_database,
         }
     }
+
+    pub(crate) async fn apply_with_pool<T: CallerTransaction>(
+        self,
+        pool: &crate::db::CorePool,
+        log: crate::broker::core_rows::StatementLog,
+        codec: &dyn crate::core::value_codec::ValueCodec,
+        caller: &mut T,
+    ) -> Result<CallerWorkflowRerunOutcome, crate::refusal::Failure> {
+        let prelude = prelude_site();
+        let command = prepare_workflow_rerun_in_caller(
+            pool,
+            log,
+            Some(codec),
+            &self.request,
+            &self.database,
+        )
+        .await
+        .map_err(|error| error.failure(&prelude))?;
+        let app_database = match &self.database {
+            CallerDatabase::Horsies => self.main_database.clone(),
+            CallerDatabase::App(outbox) => outbox.database().clone(),
+        };
+        let mut run = CallerRun::new(caller);
+        write_workflow_rerun_in_caller(
+            &mut run,
+            app_database,
+            &self.database,
+            &self.request.key,
+            &command,
+        )
+        .await
+        .map_err(|error| write_failure(error, &transaction_site(Self::CALL)))
+    }
 }
 
 /// The site of the own-pool steps that run before the caller's statements:
@@ -115,29 +148,8 @@ impl CallerOperation for RerunWorkflowRunInCaller {
         Box::pin(async move {
             let prelude = prelude_site();
             let pools = on.open_pools().map_err(|error| error.failure(&prelude))?;
-            let command = prepare_workflow_rerun_in_caller(
-                pools.main(),
-                on.statement_log(),
-                Some(on.codec().as_ref()),
-                &self.request,
-                &self.database,
-            )
-            .await
-            .map_err(|error| error.failure(&prelude))?;
-            let app_database = match &self.database {
-                CallerDatabase::Horsies => self.main_database.clone(),
-                CallerDatabase::App(outbox) => outbox.database().clone(),
-            };
-            let mut run = CallerRun::new(caller);
-            write_workflow_rerun_in_caller(
-                &mut run,
-                app_database,
-                &self.database,
-                &self.request.key,
-                &command,
-            )
-            .await
-            .map_err(|error| write_failure(error, &transaction_site(Self::CALL)))
+            self.apply_with_pool(pools.main(), on.statement_log(), on.codec().as_ref(), caller)
+                .await
         })
     }
 }

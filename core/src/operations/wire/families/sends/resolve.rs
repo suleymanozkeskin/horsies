@@ -45,7 +45,7 @@ use crate::worker::retry::stored_max_retries;
 use crate::workflow_engine::start::PrepareWorkflowStartConfig;
 
 /// The class of a period retention of a family.
-static PERIOD_CLASS: TypedStatement = TypedStatement::new(
+pub(crate) static PERIOD_CLASS: TypedStatement = TypedStatement::new(
     "wire_retention_period_class",
     "SELECT retention_class_id FROM horsies.horsies_retention_classes \
      WHERE family = $1 AND kind = $2 AND period_days = $3",
@@ -57,7 +57,7 @@ static PERIOD_CLASS: TypedStatement = TypedStatement::new(
 );
 
 /// The forever class of a family.
-static FOREVER_CLASS: TypedStatement = TypedStatement::new(
+pub(crate) static FOREVER_CLASS: TypedStatement = TypedStatement::new(
     "wire_retention_forever_class",
     "SELECT retention_class_id FROM horsies.horsies_retention_classes \
      WHERE family = $1 AND kind = $2",
@@ -129,7 +129,7 @@ pub(crate) async fn retention_class_id(
 
 /// The queue priority and the stored options of a registered task, and the
 /// priority of the queue that the task is registered on.
-static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
+pub(crate) static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
     "wire_task_send_defaults",
     "SELECT q.priority AS queue_priority, o.options AS task_options \
      FROM horsies.horsies_task_names t \
@@ -140,7 +140,7 @@ static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
 );
 
 /// The priority of the queue that is registered under a name.
-static QUEUE_PRIORITY: TypedStatement = TypedStatement::new(
+pub(crate) static QUEUE_PRIORITY: TypedStatement = TypedStatement::new(
     "wire_queue_priority",
     "SELECT priority FROM horsies.horsies_queues WHERE name = $1",
     &[ParameterType::Text],
@@ -152,8 +152,8 @@ static QUEUE_PRIORITY: TypedStatement = TypedStatement::new(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskSendDefaults {
     pub max_attempts: i16,
-    task_queue_priority: i16,
-    named_queues: HashMap<String, i16>,
+    pub(crate) task_queue_priority: i16,
+    pub(crate) named_queues: HashMap<String, i16>,
 }
 
 impl TaskSendDefaults {
@@ -241,7 +241,7 @@ pub(crate) async fn task_send_defaults(
 
 /// The attempts of a task from its stored options: the first run and the
 /// retries of its retry policy.
-fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
+pub(crate) fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
     let unreadable = || {
         defect(
             DefectCause::StoredValueCorrupt {
@@ -358,7 +358,7 @@ fn rerun_limit_of(
 }
 
 /// The workflow class of the lowest id.
-static FIRST_WORKFLOW_CLASS: TypedStatement = TypedStatement::new(
+pub(crate) static FIRST_WORKFLOW_CLASS: TypedStatement = TypedStatement::new(
     "wire_first_workflow_class",
     "SELECT retention_class_id FROM horsies.horsies_retention_classes \
      WHERE family = $1 ORDER BY retention_class_id LIMIT 1",

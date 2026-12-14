@@ -581,3 +581,461 @@ async fn a_wait_all_list_at_its_bound_suspends_and_one_member_over_it_is_refused
         Some(QuarantineReason::WorkflowCodeRaised.to_db_code())
     );
 }
+
+fn caller_send_request(
+    task_name: &str,
+    input: &str,
+    retention_days: i16,
+    database: crate::operations::wire::families::caller::database::CallerDatabaseWire,
+) -> crate::operations::wire::families::caller::InCaller<
+    crate::operations::wire::families::sends::requests::SendTaskRequest,
+> {
+    use crate::operations::wire::families::caller::InCaller;
+    use crate::operations::wire::families::sends::requests::{
+        SendTaskRequest, TaskItem, TaskTarget,
+    };
+    use crate::operations::wire::families::sends::values::{DueWire, RetentionWire};
+    use crate::operations::wire::scalars::{Int, SmallInt, UserJson};
+
+    InCaller {
+        database,
+        call: SendTaskRequest {
+            task: TaskTarget {
+                name: RegisteredName::new(task_name.to_owned()).expect("valid task name"),
+            },
+            trace: None,
+            item: TaskItem {
+                input: UserJson::new(input.to_owned()).expect("valid json"),
+                priority: Some(Int::new(50).expect("valid priority")),
+                queue: None,
+                retention: RetentionWire::Days(SmallInt::new(retention_days).expect("valid days")),
+                due: DueWire(crate::core::history::enqueue::TaskSendDue::Immediate),
+                deadline: None,
+                key: None,
+                run_limit: None,
+                sent_at: None,
+                run: None,
+            },
+        },
+    }
+}
+
+fn caller_start_request(
+    workflow_name: &str,
+    input: &str,
+    retention_days: i16,
+) -> crate::operations::wire::families::caller::InCaller<
+    crate::operations::wire::families::sends::requests::StartWorkflowRequest,
+> {
+    use crate::operations::wire::families::caller::InCaller;
+    use crate::operations::wire::families::sends::requests::{
+        StartWorkflowRequest, WorkflowItem, WorkflowTarget,
+    };
+    use crate::operations::wire::families::sends::values::{
+        DueWire, RetentionWire, WorkflowDeadlineWire,
+    };
+    use crate::operations::wire::scalars::{SmallInt, UserJson};
+    use crate::workflow_engine::start::WorkflowStartDeadline;
+
+    InCaller {
+        database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
+        call: StartWorkflowRequest {
+            workflow: WorkflowTarget {
+                name: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
+                version: None,
+            },
+            trace: None,
+            item: WorkflowItem {
+                input: UserJson::new(input.to_owned()).expect("valid json"),
+                priority: None,
+                retention: RetentionWire::Days(SmallInt::new(retention_days).expect("valid days")),
+                due: DueWire(crate::core::history::enqueue::TaskSendDue::Immediate),
+                deadline: WorkflowDeadlineWire(WorkflowStartDeadline::OfVersion),
+                key: None,
+                run_limit: None,
+                started_at: None,
+                run: None,
+            },
+        },
+    }
+}
+
+fn caller_signal_request(
+    target_run: Uuid,
+    workflow_name: &str,
+    signal_name: &str,
+    payload: &str,
+) -> crate::operations::wire::families::caller::InCaller<
+    crate::operations::wire::families::sends::requests::SignalWorkflowRequest,
+> {
+    use crate::operations::wire::families::caller::InCaller;
+    use crate::operations::wire::families::sends::requests::{SignalWire, SignalWorkflowRequest};
+    use crate::operations::wire::scalars::{Text, UserJson};
+    use crate::refusal::WorkflowRunId;
+
+    InCaller {
+        database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
+        call: SignalWorkflowRequest {
+            run: WorkflowRunId::new(target_run),
+            workflow: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
+            signal: SignalWire {
+                name: Text(signal_name.to_owned()),
+                payload: crate::operations::wire::families::sends::values::PayloadWire(
+                    payload.as_bytes().to_vec(),
+                ),
+                match_key: None,
+                dedup_key: None,
+            },
+            request: None,
+        },
+    }
+}
+
+fn caller_wire_call<O: crate::operations::wire::operation::WireCallerOperation>(
+    request: &O::Request,
+) -> crate::operations::wire::WireCall {
+    use crate::operations::wire::write::{WireOut, WriteWire};
+
+    let mut out = WireOut::new();
+    let args = request.write(&mut out);
+    let meta = serde_json::to_vec(&serde_json::json!({ "op": O::NAME, "args": args }))
+        .expect("caller wire call encodes");
+    crate::operations::wire::WireCall {
+        meta,
+        values: out.into_values(),
+    }
+}
+
+fn db_step_run_body(input: Vec<u8>) -> impl DurableBody {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let input = input.clone();
+        Box::pin(async move {
+            let outcome = ctx
+                .run_database_step(DatabaseStepCall {
+                    task_name: DATABASE_TASK.to_owned(),
+                    plain_input: input,
+                    config: DatabaseStepConfig::default(),
+                    end_hooks: Vec::new(),
+                })
+                .await?;
+            Ok(match outcome {
+                DurableStepOutcome::Succeeded(out) => DurableBodyResult::Completed(out),
+                DurableStepOutcome::Failed {
+                    error_code,
+                    error_message,
+                    error_data,
+                } => DurableBodyResult::Failed {
+                    error_code,
+                    error_message,
+                    error_data,
+                },
+                DurableStepOutcome::Cancelled | DurableStepOutcome::Released => {
+                    DurableBodyResult::Failed {
+                        error_code: "STEP_ENDED".to_owned(),
+                        error_message: None,
+                        error_data: None,
+                    }
+                }
+            })
+        })
+    }
+}
+
+/// Typed `DatabaseStepTx::run_caller` executes send, start, and signal inside
+/// the step's transaction: all three commit when the step succeeds, and all
+/// three roll back to the step savepoint when the step fails.
+#[tokio::test]
+async fn database_step_run_caller_commits_and_rolls_back_send_start_and_signal() {
+    use crate::operations::caller::signals::SignalWorkflowInCaller;
+    use crate::operations::caller::task_send::SendTaskInCaller;
+    use crate::operations::caller::workflow_start::StartWorkflowInCaller;
+    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+    use crate::refusal::RefusalCode;
+
+    let fx = DurableFixture::new().await;
+    let target_wf_run = fx.start_parent(b"{\"target\":1}").await;
+
+    struct TypedCallerDbStep {
+        target_wf_run: Uuid,
+    }
+
+    impl DatabaseStepBody for TypedCallerDbStep {
+        fn run<'a, 'tx>(
+            &self,
+            mut tx: DatabaseStepTx<'a, 'tx>,
+            input: Vec<u8>,
+        ) -> DatabaseStepFuture<'a> {
+            let target_wf_run = self.target_wf_run;
+            Box::pin(async move {
+                let commit = input == b"true";
+                let bad_db = tx
+                    .run_caller::<SendTaskInCaller>(caller_send_request(
+                        SENT_TASK,
+                        "{\"bad\":true}",
+                        14,
+                        CallerDatabaseWire::App("other".to_owned()),
+                    ))
+                    .await
+                    .expect_err("a separate app database is refused in a database step");
+                assert_eq!(bad_db.code(), RefusalCode::AppDatabaseNotInConfig);
+
+                let _sent = tx
+                    .run_caller::<SendTaskInCaller>(caller_send_request(
+                        SENT_TASK,
+                        "{\"from\":\"db_step\"}",
+                        14,
+                        CallerDatabaseWire::Horsies,
+                    ))
+                    .await
+                    .expect("typed send inside database step succeeds");
+                let _started = tx
+                    .run_caller::<StartWorkflowInCaller>(caller_start_request(
+                        "wf.child",
+                        "{\"from\":\"db_step\"}",
+                        14,
+                    ))
+                    .await
+                    .expect("typed start inside database step succeeds");
+                let _signalled = tx
+                    .run_caller::<SignalWorkflowInCaller>(caller_signal_request(
+                        target_wf_run,
+                        "wf.parent",
+                        "approval",
+                        "{\"ok\":true}",
+                    ))
+                    .await
+                    .expect("typed signal inside database step succeeds");
+                match commit {
+                    true => Ok(b"\"committed\"".to_vec()),
+                    false => Err(DatabaseStepBodyError::Declared {
+                        error_code: "STEP_ROLLED_BACK".to_owned(),
+                        error_message: Some("rollback".to_owned()),
+                        error_data: None,
+                    }),
+                }
+            })
+        }
+    }
+
+    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    steps.insert(
+        RegisteredName::new(DATABASE_TASK.to_owned()).expect("valid name"),
+        Arc::new(TypedCallerDbStep { target_wf_run }),
+    );
+    let code = app_with(TaskRegistry::new(), steps);
+
+    // 1. Rollback case: step fails -> neither task run nor held caller commands persist.
+    let _rollback_run = fx.start_parent(b"{\"case\":\"rollback\"}").await;
+    let tasks_before = count_rows(
+        &fx,
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1",
+    )
+    .await;
+    let cmds_before = count_rows(&fx, "SELECT count(*) FROM horsies.horsies_caller_commands").await;
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &db_step_run_body(b"false".to_vec()),
+    )
+    .await;
+    assert!(matches!(report.outcome, DurableTurnOutcome::Failed { .. }));
+    assert_eq!(
+        count_rows(
+            &fx,
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1",
+        )
+        .await,
+        tasks_before,
+        "rolled-back database step must not leave a sent task run"
+    );
+    assert_eq!(
+        count_rows(&fx, "SELECT count(*) FROM horsies.horsies_caller_commands").await,
+        cmds_before,
+        "rolled-back database step must not leave held start/signal commands"
+    );
+
+    // 2. Commit case: step succeeds -> 1 sent task run + 2 held caller commands (start + signal).
+    let _commit_run = fx.start_parent(b"{\"case\":\"commit\"}").await;
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &db_step_run_body(b"true".to_vec()),
+    )
+    .await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        count_rows(
+            &fx,
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1",
+        )
+        .await,
+        tasks_before + 1,
+        "committed database step must persist the sent task run"
+    );
+    assert_eq!(
+        count_rows(&fx, "SELECT count(*) FROM horsies.horsies_caller_commands").await,
+        cmds_before + 2,
+        "committed database step must persist the held start and signal commands"
+    );
+}
+
+/// Bridge path (`StepConnection::handle().run_caller_wire` and
+/// `DurableContextHandle::run_step_caller_wire`) executes caller-wire calls
+/// atomically inside the open database step transaction and refuses stale tokens.
+#[tokio::test]
+async fn step_connection_and_context_handle_run_caller_wire_atomically() {
+    use crate::broker::client_family::ClientFamily;
+    use crate::host::hosted_steps::StepCallerOutcome;
+    use crate::operations::caller::signals::SignalWorkflowInCaller;
+    use crate::operations::caller::task_send::SendTaskInCaller;
+    use crate::operations::caller::workflow_start::StartWorkflowInCaller;
+    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+    use crate::operations::wire::WireReply;
+
+    let fx = DurableFixture::new().await;
+    let target_wf_run = fx.start_parent(b"{\"target\":2}").await;
+    let stale_token = Arc::new(Mutex::new(None::<StepTxToken>));
+    let stale_capture = Arc::clone(&stale_token);
+
+    struct WireCallerDbStep {
+        target_wf_run: Uuid,
+        stale_capture: Arc<Mutex<Option<StepTxToken>>>,
+    }
+
+    impl DatabaseStepBody for WireCallerDbStep {
+        fn run<'a, 'tx>(
+            &self,
+            tx: DatabaseStepTx<'a, 'tx>,
+            _input: Vec<u8>,
+        ) -> DatabaseStepFuture<'a> {
+            let target_wf_run = self.target_wf_run;
+            let stale_capture = Arc::clone(&self.stale_capture);
+            Box::pin(async move {
+                let StepConnectionOpened::Connected(conn) = StepConnection::open(tx) else {
+                    panic!("hosted database step must open a StepConnection");
+                };
+                let handle = conn.handle();
+                *stale_capture.lock().expect("lock") = Some(handle.token());
+                conn.serve_while(async move {
+                    let send_call = caller_wire_call::<SendTaskInCaller>(&caller_send_request(
+                        SENT_TASK,
+                        "{\"wire\":true}",
+                        14,
+                        CallerDatabaseWire::Horsies,
+                    ));
+                    let StepCallerOutcome::Reply(WireReply::Answered { .. }) =
+                        handle.run_caller_wire(send_call, ClientFamily::Python).await
+                    else {
+                        panic!("send wire call must answer inside database step");
+                    };
+                    let start_call =
+                        caller_wire_call::<StartWorkflowInCaller>(&caller_start_request(
+                            "wf.child",
+                            "{\"wire\":true}",
+                            14,
+                        ));
+                    let StepCallerOutcome::Reply(WireReply::Answered { .. }) = handle
+                        .run_caller_wire(start_call, ClientFamily::TypeScript)
+                        .await
+                    else {
+                        panic!("start wire call must answer inside database step");
+                    };
+                    let signal_call =
+                        caller_wire_call::<SignalWorkflowInCaller>(&caller_signal_request(
+                            target_wf_run,
+                            "wf.parent",
+                            "approval",
+                            "{\"wire\":true}",
+                        ));
+                    let StepCallerOutcome::Reply(WireReply::Answered { .. }) =
+                        handle.run_caller_wire(signal_call, ClientFamily::Rust).await
+                    else {
+                        panic!("signal wire call must answer inside database step");
+                    };
+                    Ok(b"\"wire-ok\"".to_vec())
+                })
+                .await
+            })
+        }
+    }
+
+    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    steps.insert(
+        RegisteredName::new(DATABASE_TASK.to_owned()).expect("valid name"),
+        Arc::new(WireCallerDbStep {
+            target_wf_run,
+            stale_capture,
+        }),
+    );
+    let code = app_with(TaskRegistry::new(), steps);
+    let _run = fx.start_parent(b"{\"wire_step\":true}").await;
+    let tasks_before = count_rows(
+        &fx,
+        "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1",
+    )
+    .await;
+    let cmds_before = count_rows(&fx, "SELECT count(*) FROM horsies.horsies_caller_commands").await;
+    let stale_check = Arc::clone(&stale_token);
+    let durable = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let stale_check = Arc::clone(&stale_check);
+        Box::pin(async move {
+            let outcome = ctx
+                .run_database_step(DatabaseStepCall {
+                    task_name: DATABASE_TASK.to_owned(),
+                    plain_input: b"{}".to_vec(),
+                    config: DatabaseStepConfig::default(),
+                    end_hooks: Vec::new(),
+                })
+                .await?;
+            let token = stale_check
+                .lock()
+                .expect("lock")
+                .expect("step captured its token");
+            let after_end = ctx
+                .run_step_caller_wire(
+                    token,
+                    caller_wire_call::<SendTaskInCaller>(&caller_send_request(
+                        SENT_TASK,
+                        "{}",
+                        14,
+                        CallerDatabaseWire::Horsies,
+                    )),
+                    ClientFamily::Python,
+                )
+                .await;
+            assert_eq!(after_end, StepCallerOutcome::NoOpenStep);
+            match outcome {
+                DurableStepOutcome::Succeeded(out) => Ok(DurableBodyResult::Completed(out)),
+                other => panic!("expected succeeded step, got {other:?}"),
+            }
+        })
+    };
+    let report = run_with(
+        &fx,
+        &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
+        &code,
+        &durable,
+    )
+    .await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        count_rows(
+            &fx,
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 1",
+        )
+        .await,
+        tasks_before + 1
+    );
+    assert_eq!(
+        count_rows(&fx, "SELECT count(*) FROM horsies.horsies_caller_commands").await,
+        cmds_before + 2
+    );
+}

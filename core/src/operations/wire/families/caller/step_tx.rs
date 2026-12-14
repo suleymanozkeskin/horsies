@@ -1,0 +1,699 @@
+//! Building and executing caller-transaction operations inside a durable
+//! database step's open transaction ([`DatabaseStepTx`]).
+//!
+//! All registry lookups and writes for sends, starts and signals run directly
+//! on the open step transaction with no extra pool checkout, so isolated child
+//! processes with a single-connection pool never deadlock.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+
+use crate::broker::core_rows::{column, first_row, query_in, StatementLog};
+use crate::broker::registries::{RetentionFamily, RetentionKind};
+use crate::broker::workflow_reads::{
+    locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
+};
+use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::history::enqueue::{PrepareSendConfig, TaskSendBatch};
+use crate::core::history::rerun::caller::OwnTransaction;
+use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
+use crate::core::value_codec::ValueCodec;
+use crate::db::{Transaction, WorkDeadline};
+use crate::operations::caller::database::CallerDatabase;
+use crate::operations::caller::signals::{
+    SignalInCallerAnswer, SignalOrStartWorkflowInCaller, SignalWorkflowInCaller,
+};
+use crate::operations::caller::task_send::{
+    CallerBatchAnswer, CallerRerunAnswer, CallerSendAnswer, RerunTaskRunInCaller,
+    SendTaskBatchInCaller, SendTaskInCaller,
+};
+use crate::operations::caller::workflow_start::{
+    HeldCallAnswer, RerunWorkflowRunInCaller, StartWorkflowBatchInCaller, StartWorkflowInCaller,
+};
+use crate::operations::caller::CallerWorkflowRerunOutcome;
+use crate::operations::dispatch::refusal_of_failure;
+use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
+use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
+use crate::operations::wire::families::caller::database::{
+    horsies_record_name, CallerDatabaseWire,
+};
+use crate::operations::wire::families::caller::InCaller;
+use crate::operations::wire::families::sends::build::{
+    signal_keys, task_send_item, task_trace, workflow_start_item, workflow_target, workflow_trace,
+    CallContract,
+};
+use crate::operations::wire::families::sends::requests::{
+    RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
+    SignalOrStartWorkflowRequest, SignalWorkflowRequest, StartWorkflowBatchRequest,
+    StartWorkflowRequest,
+};
+use crate::operations::wire::families::sends::resolve::{
+    build_site, max_attempts_of_options, mint_failure, IdSource, TaskSendDefaults,
+    FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY, TASK_DEFAULTS,
+};
+use crate::operations::wire::families::sends::values::RetentionWire;
+use crate::operations::wire::operation::BuildFailure;
+use crate::operations::wire::run::refusal_of_build;
+use crate::operations::{CallName, CallerOperation};
+use crate::refusal::{
+    CallField, Failure, Refusal, RefusalKind, RefusalOf, RefusalSubject, RunId, SubjectTarget,
+    WorkflowRunId,
+};
+use crate::workflow_engine::durable::database_step::DatabaseStepTx;
+use crate::workflow_engine::signals::{
+    SignalOrStartRequest, SignalSendRequest, SignalTargetKnowledge,
+};
+use crate::workflow_engine::start::{
+    prepare_workflow_start, prepare_workflow_start_batch, PrepareWorkflowStartConfig,
+    WorkflowStartBatch,
+};
+
+fn require_horsies_database(wire: &CallerDatabaseWire) -> Result<AppDatabaseName, BuildFailure> {
+    match wire {
+        CallerDatabaseWire::Horsies => Ok(horsies_record_name()),
+        CallerDatabaseWire::App(name) => Err(BuildFailure::Failed(Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::AppDatabaseNotInConfig,
+                field: CallField::Database,
+            },
+            &format!(
+                "a database step runs on the horsies database only; app database {name:?} is not available"
+            ),
+        ))),
+    }
+}
+
+fn contract_of<O: CallerOperation>() -> CallContract {
+    CallContract {
+        call: O::CALL,
+        refusals: O::REFUSALS,
+    }
+}
+
+fn settle_step<O: CallerOperation>(
+    target: SubjectTarget,
+    result: Result<O::Answer, Failure>,
+) -> Result<O::Answer, Refusal> {
+    result.map_err(|failure| {
+        refusal_of_failure(
+            failure,
+            RefusalSubject {
+                call: O::CALL,
+                target,
+            },
+            O::REFUSALS,
+        )
+    })
+}
+
+fn send_config(codec: &dyn ValueCodec, stored_value_limit: usize) -> PrepareSendConfig<'_> {
+    PrepareSendConfig {
+        codec: Some(codec),
+        stored_value_limit,
+        sends_and_starts_enabled: true,
+    }
+}
+
+fn start_config(
+    codec: &dyn ValueCodec,
+    stored_value_limit: usize,
+) -> PrepareWorkflowStartConfig<'_> {
+    PrepareWorkflowStartConfig {
+        codec: Some(codec),
+        stored_value_limit,
+        sends_and_starts_enabled: true,
+    }
+}
+
+async fn retention_class_id_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    call: CallName,
+    family: RetentionFamily,
+    retention: RetentionWire,
+) -> Result<i16, Failure> {
+    let site = build_site(call);
+    let family_code = family.as_i16();
+    let kind = match retention {
+        RetentionWire::Days(days) => RetentionKind::Period { days: days.get() },
+        RetentionWire::Forever => RetentionKind::Forever,
+    };
+    let kind_code = kind.code();
+    let period_days = kind.period_days();
+    let statement = match period_days {
+        Some(_) => &PERIOD_CLASS,
+        None => &FOREVER_CLASS,
+    };
+    let bound = match &period_days {
+        Some(days) => statement
+            .bind()
+            .value(&family_code)
+            .value(&kind_code)
+            .value(days)
+            .finish(),
+        None => statement
+            .bind()
+            .value(&family_code)
+            .value(&kind_code)
+            .finish(),
+    };
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let Some(row) = first_row(rows) else {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
+            &format!("no worker registered the {family:?} retention {retention:?}"),
+        ));
+    };
+    column(&row, statement, "retention_class_id").map_err(|error| error.failure(&site))
+}
+
+async fn retention_class_ids_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    call: CallName,
+    family: RetentionFamily,
+    retentions: &[RetentionWire],
+) -> Result<Vec<i16>, Failure> {
+    let mut read: HashMap<RetentionWire, i16> = HashMap::new();
+    let mut ids = Vec::with_capacity(retentions.len());
+    for retention in retentions {
+        let id = match read.get(retention) {
+            Some(id) => *id,
+            None => {
+                let id =
+                    retention_class_id_in(tx, log, deadline, call, family, *retention).await?;
+                let _earlier: Option<i16> = read.insert(*retention, id);
+                id
+            }
+        };
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+async fn task_send_defaults_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    call: CallName,
+    task_name: &str,
+    queues: &[&str],
+) -> Result<TaskSendDefaults, Failure> {
+    let site = build_site(call);
+    let task_text = task_name.to_owned();
+    let bound = TASK_DEFAULTS.bind().value(&task_text).finish();
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let not_queued = || {
+        Failure::refused(
+            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
+            &format!("task {task_name} is not registered as a queued task"),
+        )
+    };
+    let row = first_row(rows).ok_or_else(not_queued)?;
+    let queue_priority: Option<i16> =
+        column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
+    let task_queue_priority = queue_priority.ok_or_else(not_queued)?;
+    let options: Vec<u8> =
+        column(&row, &TASK_DEFAULTS, "task_options").map_err(|error| error.failure(&site))?;
+    let max_attempts = max_attempts_of_options(&options)?;
+    let mut named_queues = HashMap::new();
+    for queue in queues {
+        if named_queues.contains_key(*queue) {
+            continue;
+        }
+        let queue_text = (*queue).to_owned();
+        let bound = QUEUE_PRIORITY.bind().value(&queue_text).finish();
+        let rows = query_in(tx, log, &bound, deadline)
+            .await
+            .map_err(|error| error.failure(&site))?;
+        let row = first_row(rows).ok_or_else(|| {
+            Failure::refused(
+                RefusalKind::Deploy(DeployCode::QueueNotRegistered),
+                &format!("queue {queue} is not registered"),
+            )
+        })?;
+        let priority: i16 =
+            column(&row, &QUEUE_PRIORITY, "priority").map_err(|error| error.failure(&site))?;
+        let _earlier: Option<i16> = named_queues.insert((*queue).to_owned(), priority);
+    }
+    Ok(TaskSendDefaults {
+        max_attempts,
+        task_queue_priority,
+        named_queues,
+    })
+}
+
+async fn workflow_location_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    call: CallName,
+    run: WorkflowRunId,
+) -> Result<WorkflowRunLocation, Failure> {
+    let site = build_site(call);
+    let found = locate_workflow_run_in(tx, log, run.uuid(), deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    match found {
+        WorkflowReadOutcome::Found(location) => Ok(location),
+        WorkflowReadOutcome::Absent(reason) => {
+            let detail = format!("no workflow run {} is found", run.uuid());
+            let kind = match reason {
+                WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
+                WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
+                WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
+                    RefusalKind::RunNotFoundMayStillCommit
+                }
+            };
+            Err(Failure::refused(kind, &detail))
+        }
+    }
+}
+
+async fn holding_class_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    call: CallName,
+) -> Result<i16, Failure> {
+    let site = build_site(call);
+    let family_code = RetentionFamily::Workflow.as_i16();
+    let bound = FIRST_WORKFLOW_CLASS.bind().value(&family_code).finish();
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(|error| error.failure(&site))?;
+    let Some(row) = first_row(rows) else {
+        return Err(Failure::refused(
+            RefusalKind::Deploy(DeployCode::RetentionClassNotRegistered),
+            "no worker registered a workflow retention class",
+        ));
+    };
+    column(&row, &FIRST_WORKFLOW_CLASS, "retention_class_id").map_err(|error| error.failure(&site))
+}
+
+fn build_err<O: CallerOperation>(failure: BuildFailure) -> Refusal {
+    refusal_of_build(O::CALL, failure, O::REFUSALS)
+}
+
+pub(crate) async fn run_send(
+    request: InCaller<SendTaskRequest>,
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+) -> Result<CallerSendAnswer, Refusal> {
+    let record_name =
+        require_horsies_database(&request.database).map_err(build_err::<SendTaskInCaller>)?;
+    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let call = SendTaskInCaller::CALL;
+    let class = retention_class_id_in(
+        tx,
+        log,
+        deadline,
+        call,
+        RetentionFamily::Task,
+        request.call.item.retention,
+    )
+    .await
+    .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
+    let queues: Vec<&str> = request
+        .call
+        .item
+        .queue
+        .iter()
+        .map(|queue| queue.0.as_str())
+        .collect();
+    let defaults =
+        task_send_defaults_in(tx, log, deadline, call, request.call.task.name.as_str(), &queues)
+            .await
+            .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
+    let run = request.call.item.run.map(|run| run.uuid());
+    let item = task_send_item(
+        &request.call.task,
+        request.call.trace.as_ref(),
+        request.call.item,
+        &defaults,
+        Some(creating_run),
+        class,
+        run,
+    );
+    let prepared = SendTask::prepare(&item, &send_config(codec, limit))?;
+    let op = SendTaskInCaller::new(prepared, CallerDatabase::Horsies, record_name);
+    let target = op.target();
+    settle_step::<SendTaskInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
+}
+
+pub(crate) async fn run_send_batch(
+    request: InCaller<SendTaskBatchRequest>,
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+) -> Result<CallerBatchAnswer, Refusal> {
+    let record_name =
+        require_horsies_database(&request.database).map_err(build_err::<SendTaskBatchInCaller>)?;
+    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let call = SendTaskBatchInCaller::CALL;
+    let retentions: Vec<_> = request
+        .call
+        .items
+        .0
+        .iter()
+        .map(|item| item.retention)
+        .collect();
+    let classes =
+        retention_class_ids_in(tx, log, deadline, call, RetentionFamily::Task, &retentions)
+            .await
+            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
+    let queues: Vec<&str> = request
+        .call
+        .items
+        .0
+        .iter()
+        .filter_map(|item| item.queue.as_ref().map(|queue| queue.0.as_str()))
+        .collect();
+    let defaults =
+        task_send_defaults_in(tx, log, deadline, call, request.call.task.name.as_str(), &queues)
+            .await
+            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
+    let mut items = Vec::with_capacity(classes.len());
+    for (item, class) in request.call.items.0.into_iter().zip(classes) {
+        let run = item.run.map(|run| run.uuid());
+        items.push(task_send_item(
+            &request.call.task,
+            request.call.trace.as_ref(),
+            item,
+            &defaults,
+            Some(creating_run),
+            class,
+            run,
+        ));
+    }
+    let batch = SendTaskBatch::prepare(&TaskSendBatch::new(items), &send_config(codec, limit))?;
+    let op = SendTaskBatchInCaller::new(batch, CallerDatabase::Horsies, record_name);
+    let target = op.target();
+    settle_step::<SendTaskBatchInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
+}
+
+pub(crate) async fn run_start(
+    request: InCaller<StartWorkflowRequest>,
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+) -> Result<HeldCallAnswer, Refusal> {
+    let record_name =
+        require_horsies_database(&request.database).map_err(build_err::<StartWorkflowInCaller>)?;
+    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let contract = contract_of::<StartWorkflowInCaller>();
+    let class = retention_class_id_in(
+        tx,
+        log,
+        deadline,
+        contract.call,
+        RetentionFamily::Workflow,
+        request.call.item.retention,
+    )
+    .await
+    .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
+    let run = request.call.item.run.map(|run| run.uuid());
+    let item = workflow_start_item(
+        &request.call.workflow,
+        request.call.trace.as_ref(),
+        request.call.item,
+        Some(creating_run),
+        class,
+        run,
+    );
+    let prepared = prepare_workflow_start(&item, &start_config(codec, limit))
+        .map_err(|error| {
+            contract.refused(
+                SubjectTarget::NoTarget,
+                error.failure(&build_site(contract.call)),
+            )
+        })
+        .map_err(build_err::<StartWorkflowInCaller>)?;
+    let op = StartWorkflowInCaller::new(prepared, CallerDatabase::Horsies, record_name);
+    let target = op.target();
+    let mut own = OwnTransaction::new(tx, deadline);
+    settle_step::<StartWorkflowInCaller>(target, op.apply_on_caller(&mut own).await)
+}
+
+pub(crate) async fn run_start_batch(
+    request: InCaller<StartWorkflowBatchRequest>,
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+) -> Result<HeldCallAnswer, Refusal> {
+    let record_name = require_horsies_database(&request.database)
+        .map_err(build_err::<StartWorkflowBatchInCaller>)?;
+    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let contract = contract_of::<StartWorkflowBatchInCaller>();
+    let retentions: Vec<_> = request
+        .call
+        .items
+        .0
+        .iter()
+        .map(|item| item.retention)
+        .collect();
+    let classes = retention_class_ids_in(
+        tx,
+        log,
+        deadline,
+        contract.call,
+        RetentionFamily::Workflow,
+        &retentions,
+    )
+    .await
+    .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
+    let mut items = Vec::with_capacity(classes.len());
+    for (item, class) in request.call.items.0.into_iter().zip(classes) {
+        let run = item.run.map(|run| run.uuid());
+        items.push(workflow_start_item(
+            &request.call.workflow,
+            request.call.trace.as_ref(),
+            item,
+            Some(creating_run),
+            class,
+            run,
+        ));
+    }
+    let prepared =
+        prepare_workflow_start_batch(&WorkflowStartBatch::new(items), &start_config(codec, limit))
+            .map_err(|error| {
+                contract.refused(
+                    SubjectTarget::NoTarget,
+                    error.failure(&build_site(contract.call)),
+                )
+            })
+            .map_err(build_err::<StartWorkflowBatchInCaller>)?;
+    let op = StartWorkflowBatchInCaller::new(prepared, CallerDatabase::Horsies, record_name);
+    let target = op.target();
+    let mut own = OwnTransaction::new(tx, deadline);
+    settle_step::<StartWorkflowBatchInCaller>(target, op.apply_on_caller(&mut own).await)
+}
+
+pub(crate) async fn run_signal(
+    request: InCaller<SignalWorkflowRequest>,
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+) -> Result<SignalInCallerAnswer, Refusal> {
+    let record_name =
+        require_horsies_database(&request.database).map_err(build_err::<SignalWorkflowInCaller>)?;
+    let (tx, log, deadline, codec, _limit, _creating_run, _pool) = step_tx.caller_parts();
+    let contract = contract_of::<SignalWorkflowInCaller>();
+    let run = request.call.run;
+    let (location, knowledge) = match workflow_location_in(tx, log, deadline, contract.call, run)
+        .await
+    {
+        Ok(location) => (location, SignalTargetKnowledge::Located),
+        Err(Failure::Refused {
+            kind: RefusalKind::RunNotFound | RefusalKind::RunNotFoundMayStillCommit,
+            ..
+        }) => {
+            let holding = holding_class_in(tx, log, deadline, contract.call)
+                .await
+                .map_err(|failure| {
+                    build_err::<SignalWorkflowInCaller>(
+                        contract.refused(workflow_target(run), failure),
+                    )
+                })?;
+            (
+                WorkflowRunLocation {
+                    workflow_run_id: run.uuid(),
+                    retention_class_id: holding,
+                },
+                SignalTargetKnowledge::NotYetLocated,
+            )
+        }
+        Err(failure) => {
+            return Err(build_err::<SignalWorkflowInCaller>(
+                contract.refused(workflow_target(run), failure),
+            ))
+        }
+    };
+    let request_id = IdSource::Wall
+        .required_id(request.call.request)
+        .map_err(|error| build_err::<SignalWorkflowInCaller>(mint_failure(error, contract.call).into()))?;
+    let (match_key, dedup) = signal_keys(&request.call.signal);
+    let signal = SignalSendRequest {
+        target: location,
+        expected_workflow_name: request.call.workflow.as_str().to_owned(),
+        signal_name: request.call.signal.name.0,
+        payload: request.call.signal.payload.0,
+        match_key,
+        dedup,
+        request_id,
+    };
+    let op = SignalWorkflowInCaller::on_horsies(signal, knowledge, record_name)?;
+    let target = op.target();
+    let mut own = OwnTransaction::new(tx, deadline);
+    settle_step::<SignalWorkflowInCaller>(target, op.apply_with_codec(codec, &mut own).await)
+}
+
+pub(crate) async fn run_signal_or_start(
+    request: InCaller<SignalOrStartWorkflowRequest>,
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+) -> Result<HeldCallAnswer, Refusal> {
+    let record_name = require_horsies_database(&request.database)
+        .map_err(build_err::<SignalOrStartWorkflowInCaller>)?;
+    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let contract = contract_of::<SignalOrStartWorkflowInCaller>();
+    let class = retention_class_id_in(
+        tx,
+        log,
+        deadline,
+        contract.call,
+        RetentionFamily::Workflow,
+        request.call.item.retention,
+    )
+    .await
+    .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
+    let run = request.call.item.run.map(|run| run.uuid());
+    let item = workflow_start_item(
+        &request.call.workflow,
+        request.call.trace.as_ref(),
+        request.call.item,
+        Some(creating_run),
+        class,
+        run,
+    );
+    let start = prepare_workflow_start(&item, &start_config(codec, limit))
+        .map_err(|error| {
+            contract.refused(
+                SubjectTarget::NoTarget,
+                error.failure(&build_site(contract.call)),
+            )
+        })
+        .map_err(build_err::<SignalOrStartWorkflowInCaller>)?;
+    let (match_key, dedup) = signal_keys(&request.call.signal);
+    let call = SignalOrStartRequest {
+        start,
+        signal_name: request.call.signal.name.0,
+        payload: request.call.signal.payload.0,
+        match_key,
+        dedup,
+    };
+    let op = SignalOrStartWorkflowInCaller::on_horsies(call, record_name)?;
+    let target = op.target();
+    let mut own = OwnTransaction::new(tx, deadline);
+    settle_step::<SignalOrStartWorkflowInCaller>(target, op.apply_with_codec(codec, &mut own).await)
+}
+
+pub(crate) async fn run_task_rerun(
+    request: InCaller<RerunTaskRunRequest>,
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+) -> Result<CallerRerunAnswer, Refusal> {
+    let record_name =
+        require_horsies_database(&request.database).map_err(build_err::<RerunTaskRunInCaller>)?;
+    let (tx, log, deadline, codec, _limit, _creating_run, pool) = step_tx.caller_parts();
+    let call = RerunTaskRunInCaller::CALL;
+    let site = build_site(call);
+    let found = crate::broker::history_reads::read_task_run_detail(
+        pool,
+        log,
+        request.call.source.uuid(),
+        None,
+        Some(codec),
+        None,
+    )
+    .await
+    .map_err(|error| {
+        refusal_at_prepare(
+            call,
+            SubjectTarget::Run(RunId::Task(request.call.source)),
+            crate::core::history::rerun::TaskRerunError::Read(error).failure(&site),
+            RERUN_TASK_REFUSALS,
+        )
+    })?;
+    let source = match found {
+        crate::core::history::reads::TaskReadOutcome::Found(detail) => detail.run,
+        crate::core::history::reads::TaskReadOutcome::Absent { reason, .. } => {
+            return Err(refusal_at_prepare(
+                call,
+                SubjectTarget::Run(RunId::Task(request.call.source)),
+                crate::operations::sends::task_send::convert::absent_source_failure(reason),
+                RERUN_TASK_REFUSALS,
+            ))
+        }
+    };
+    let mut rerun = TaskRerunRequest::new(
+        request.call.source.uuid(),
+        source.retention_class_id,
+        request.call.reason.0,
+    );
+    rerun.command_id = request.call.run.map(|run| run.uuid());
+    rerun.once = request.call.key.map(|key| key.0);
+    rerun.trace = request.call.trace.as_ref().map(task_trace);
+    let prepared = RerunTaskRun::prepare(rerun)?;
+    let op = RerunTaskRunInCaller::new(prepared, CallerDatabase::Horsies, record_name);
+    let target = op.target();
+    let mut own = OwnTransaction::new(tx, deadline);
+    settle_step::<RerunTaskRunInCaller>(
+        target,
+        op.apply_with_pool(pool, log, codec, &mut own).await,
+    )
+}
+
+pub(crate) async fn run_workflow_rerun(
+    request: InCaller<RerunWorkflowRunRequest>,
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+) -> Result<CallerWorkflowRerunOutcome, Refusal> {
+    let record_name = require_horsies_database(&request.database)
+        .map_err(build_err::<RerunWorkflowRunInCaller>)?;
+    let (tx, log, deadline, codec, _limit, _creating_run, pool) = step_tx.caller_parts();
+    let contract = contract_of::<RerunWorkflowRunInCaller>();
+    let target_run = SubjectTarget::Run(RunId::Workflow(request.call.source));
+    let source = workflow_location_in(tx, log, deadline, contract.call, request.call.source)
+        .await
+        .map_err(|failure| {
+            build_err::<RerunWorkflowRunInCaller>(contract.refused(target_run, failure))
+        })?;
+    let command_id = IdSource::Wall
+        .required_id(request.call.run.map(|run| run.uuid()))
+        .map_err(|error| {
+            build_err::<RerunWorkflowRunInCaller>(mint_failure(error, contract.call).into())
+        })?;
+    let key = match request.call.key {
+        Some(key) => RerunKey::Keyed(key.0),
+        None => RerunKey::Unkeyed,
+    };
+    let rerun = WorkflowRerunRequest {
+        command_id,
+        source,
+        operator_reason: request.call.reason.0,
+        key,
+        trace: request.call.trace.as_ref().map(workflow_trace),
+    };
+    let op = RerunWorkflowRunInCaller::new(rerun, CallerDatabase::Horsies, record_name);
+    let target = op.target();
+    let mut own = OwnTransaction::new(tx, deadline);
+    settle_step::<RerunWorkflowRunInCaller>(
+        target,
+        op.apply_with_pool(pool, log, codec, &mut own).await,
+    )
+}

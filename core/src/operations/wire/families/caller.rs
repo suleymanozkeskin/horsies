@@ -23,6 +23,7 @@
 
 pub mod answers;
 pub mod database;
+pub(crate) mod step_tx;
 
 #[cfg(test)]
 mod tests;
@@ -42,11 +43,12 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest,
 };
 use crate::operations::wire::operation::{
-    BuildContext, BuildFailure, BuildFuture, WireCallerOperation,
+    BuildContext, BuildFailure, BuildFuture, StepCallerFuture, WireCallerOperation,
 };
 use crate::operations::CallerOperation;
 use crate::refusal::CallField;
 use crate::wire_request;
+use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 use database::{resolve_database, CallerDatabaseWire, ResolvedDatabase};
 
 /// A call in the caller's transaction: the database of the caller's
@@ -124,6 +126,17 @@ impl WireCallerOperation for SendTaskInCaller {
             Ok(SendTaskInCaller::new(send, on.database, on.record_name))
         })
     }
+
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a,
+    {
+        Box::pin(step_tx::run_send(request, tx))
+    }
 }
 
 impl WireCallerOperation for SendTaskBatchInCaller {
@@ -141,6 +154,17 @@ impl WireCallerOperation for SendTaskBatchInCaller {
             ))
         })
     }
+
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a,
+    {
+        Box::pin(step_tx::run_send_batch(request, tx))
+    }
 }
 
 impl WireCallerOperation for RerunTaskRunInCaller {
@@ -157,6 +181,17 @@ impl WireCallerOperation for RerunTaskRunInCaller {
                 on.record_name,
             ))
         })
+    }
+
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a,
+    {
+        Box::pin(step_tx::run_task_rerun(request, tx))
     }
 }
 
@@ -176,6 +211,17 @@ impl WireCallerOperation for StartWorkflowInCaller {
             ))
         })
     }
+
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a,
+    {
+        Box::pin(step_tx::run_start(request, tx))
+    }
 }
 
 impl WireCallerOperation for StartWorkflowBatchInCaller {
@@ -194,6 +240,17 @@ impl WireCallerOperation for StartWorkflowBatchInCaller {
             ))
         })
     }
+
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a,
+    {
+        Box::pin(step_tx::run_start_batch(request, tx))
+    }
 }
 
 impl WireCallerOperation for RerunWorkflowRunInCaller {
@@ -210,6 +267,17 @@ impl WireCallerOperation for RerunWorkflowRunInCaller {
                 on.record_name,
             ))
         })
+    }
+
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a,
+    {
+        Box::pin(step_tx::run_workflow_rerun(request, tx))
     }
 }
 
@@ -233,6 +301,17 @@ impl WireCallerOperation for SignalWorkflowInCaller {
             held.map_err(BuildFailure::Refused)
         })
     }
+
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a,
+    {
+        Box::pin(step_tx::run_signal(request, tx))
+    }
 }
 
 impl WireCallerOperation for SignalOrStartWorkflowInCaller {
@@ -253,6 +332,17 @@ impl WireCallerOperation for SignalOrStartWorkflowInCaller {
             };
             held.map_err(BuildFailure::Refused)
         })
+    }
+
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a,
+    {
+        Box::pin(step_tx::run_signal_or_start(request, tx))
     }
 }
 
