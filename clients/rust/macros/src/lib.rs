@@ -63,6 +63,12 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             fn code(&self) -> &'static str {
                 match self { #(#arms,)* }
             }
+            fn encode_error(&self) -> ::core::result::Result<::std::string::String, ::std::string::String> {
+                ::horsies::__private::encode_error(self)
+            }
+            fn decode_error(text: &str) -> ::core::result::Result<Self, ::std::string::String> {
+                ::horsies::__private::decode_error(text)
+            }
         }
         #[allow(dead_code)]
         impl #impl_generics #name #type_generics #where_clause {

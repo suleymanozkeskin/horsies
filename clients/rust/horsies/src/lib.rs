@@ -17,12 +17,26 @@
 #![allow(unused_variables, dead_code)]
 
 mod app;
+mod bodies;
 pub mod blocking;
+mod calls;
+mod checks;
+mod child;
+mod compile;
+mod config_data;
 mod context;
 mod definitions;
+mod link;
+mod mirror;
+mod refusal_map;
+mod registry;
 mod results;
 mod runs;
 mod testing;
+mod wire;
+
+#[doc(hidden)]
+pub use bodies::private as __private;
 
 pub use app::*;
 pub use context::*;

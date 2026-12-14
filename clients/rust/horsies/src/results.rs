@@ -56,7 +56,7 @@ pub enum RetryCondition {
 
 impl RetryCondition {
     /// The stable text (`"LATER"`).
-    pub fn as_text(&self) -> &'static str { todo!() }
+    pub fn as_text(&self) -> &'static str { crate::mirror::retry_condition_to_core(*self).as_str() }
 }
 
 impl std::fmt::Display for RetryCondition {
@@ -296,7 +296,7 @@ pub enum RefusalCode {
 
 impl RefusalCode {
     /// The stable code text (`"KEY_CONFLICT"`, `"DATABASE_UNREACHABLE"`).
-    pub fn as_text(&self) -> &'static str { todo!() }
+    pub fn as_text(&self) -> &'static str { horsies_core::catalog::CodeEnum::wire_value(&crate::mirror::refusal_code_to_core(*self)) }
 }
 
 impl std::fmt::Display for RefusalCode {
@@ -394,7 +394,12 @@ pub enum RunId {
 }
 
 impl RunId {
-    pub fn to_text(&self) -> String { todo!() }
+    pub fn to_text(&self) -> String {
+        match self {
+            RunId::Task(id) => id.to_text(),
+            RunId::Workflow(id) => id.to_text(),
+        }
+    }
 }
 
 impl std::fmt::Display for RunId {
@@ -979,12 +984,23 @@ pub struct OutcomeUnknown<S> {
     pub subject: RefusalSubject,
     pub detail: String,
     repair: PhantomData<fn() -> S>,
+    pub(crate) lost_text: String,
 }
 
 impl<S> OutcomeUnknown<S> {
+    /// The refusal of a lost call: the runs it may have created and the text that repairs it.
+    pub(crate) fn of_lost_call(new_runs: Vec<RunId>, subject: RefusalSubject, detail: String, lost_text: String) -> OutcomeUnknown<S> {
+        OutcomeUnknown { new_runs, subject, detail, repair: PhantomData, lost_text }
+    }
+
+    /// The same lost call, repaired as another success type.
+    pub(crate) fn retyped<T>(self) -> OutcomeUnknown<T> {
+        OutcomeUnknown { new_runs: self.new_runs, subject: self.subject, detail: self.detail, repair: PhantomData, lost_text: self.lost_text }
+    }
+
     pub const CODE: RefusalCode = RefusalCode::OutcomeUnknown;
     pub const RETRY: RetryCondition = RetryCondition::OnlyAsRepeat;
-    pub fn to_text(&self) -> String { todo!() }
+    pub fn to_text(&self) -> String { self.lost_text.clone() }
 }
 
 impl OutcomeUnknown<EncodedValue> {
@@ -1124,6 +1140,17 @@ macro_rules! refusal_enum {
                 write!(f, "{}: {}", $crate::results::Refusal::code(self).as_text(), $crate::results::Refusal::detail(self))
             }
         }
+        impl$(<$($param $(: $bound + $crate::refusal_map::FromAnyRefusal)?),*>)? $crate::refusal_map::FromAnyRefusal for $name$(<$($param),*>)? {
+            fn from_any(any: $crate::refusal_map::AnyRefusal) -> Result<Self, $crate::refusal_map::AnyRefusal> {
+                $(
+                    let any = match $crate::refusal_map::FromAnyRefusal::from_any(any) {
+                        Ok(found) => return Ok(Self::$variant(found)),
+                        Err(rest) => rest,
+                    };
+                )*
+                Err(any)
+            }
+        }
         impl$(<$($param $(: $bound)?),*>)? std::error::Error for $name$(<$($param),*>)? where Self: std::fmt::Debug {}
     };
 }
@@ -1132,3 +1159,11 @@ pub(crate) use refusal_enum;
 
 refusal_enum!(BatchItemCause { KeyConflict, InvalidCall });
 refusal_enum!(ApplyRefusedCause { DeployError, InvalidCall });
+
+/// The code under which a core check problem that the Rust client does not list is reported (its own text stays in
+/// the detail).
+pub(crate) struct CheckProblemCodeFallback;
+
+impl CheckProblemCodeFallback {
+    pub(crate) const CODE: crate::app::CheckProblemCode = crate::app::CheckProblemCode::DefinitionNotListed;
+}

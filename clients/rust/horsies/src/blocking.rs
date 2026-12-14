@@ -228,7 +228,7 @@ impl Client {
 /// The live output of one attempt of a blocking body.
 #[derive(Debug)]
 pub struct OutputWriter {
-    attempt: u32,
+    handle: crate::link::HeldAttempt,
 }
 
 impl OutputWriter {
@@ -238,7 +238,7 @@ impl OutputWriter {
 /// The no-wait app of a blocking body.
 #[derive(Debug)]
 pub struct NoWaitApp {
-    attempt: u32,
+    handle: crate::link::HeldAttempt,
 }
 
 impl NoWaitApp {
@@ -264,8 +264,24 @@ impl NoWaitApp {
 /// One attempt of a task run, as its blocking body sees it.
 #[derive(Debug)]
 pub struct Attempt {
+    handle: crate::link::HeldAttempt,
     output: OutputWriter,
     app: NoWaitApp,
+}
+
+impl Attempt {
+    /// The attempt of the body that runs on this task or thread.
+    pub(crate) fn of_current_scope() -> Attempt {
+        let handle = match horsies_core::host::current_attempt() {
+            Ok(handle) => crate::link::HeldAttempt(handle),
+            Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
+        };
+        Attempt {
+            output: OutputWriter { handle: handle.clone() },
+            app: NoWaitApp { handle: handle.clone() },
+            handle,
+        }
+    }
 }
 
 impl Attempt {

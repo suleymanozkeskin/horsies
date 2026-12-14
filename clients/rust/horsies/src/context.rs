@@ -76,7 +76,7 @@ refusal_enum!(AttemptPublishError { AttemptLostClaim, InvalidCall, DeployError, 
 /// chunk or 16 MiB cap). Chunk numbers are 1-based and strictly increasing across attempts of the task run.
 #[derive(Debug)]
 pub struct OutputWriter {
-    attempt: u32,
+    handle: crate::link::HeldAttempt,
 }
 
 impl OutputWriter {
@@ -88,7 +88,7 @@ impl OutputWriter {
 /// reply is repaired with `repeat`.
 #[derive(Debug)]
 pub struct NoWaitApp {
-    attempt: u32,
+    handle: crate::link::HeldAttempt,
 }
 
 impl NoWaitApp {
@@ -116,8 +116,24 @@ impl NoWaitApp {
 /// One attempt of a task run, as its `async fn` body sees it.
 #[derive(Debug)]
 pub struct Attempt {
+    handle: crate::link::HeldAttempt,
     output: OutputWriter,
     app: NoWaitApp,
+}
+
+impl Attempt {
+    /// The attempt of the body that runs on this task or thread.
+    pub(crate) fn of_current_scope() -> Attempt {
+        let handle = match horsies_core::host::current_attempt() {
+            Ok(handle) => crate::link::HeldAttempt(handle),
+            Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
+        };
+        Attempt {
+            output: OutputWriter { handle: handle.clone() },
+            app: NoWaitApp { handle: handle.clone() },
+            handle,
+        }
+    }
 }
 
 impl Attempt {

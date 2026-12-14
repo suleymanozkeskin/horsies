@@ -716,7 +716,17 @@ pub trait RunRef: sealed::Sealed {
     type TransactionRerun;
     /// The refusals of an unkeyed rerun of this run in a caller's transaction on the horsies database.
     type TransactionRerunError: Refusal;
+    /// `Client::wait` for this kind of run.
+    #[doc(hidden)]
+    fn wait_run<'a>(&'a self, client: &'a Client, max_wait: Duration) -> BoxedCall<'a, Result<Self::Value, Self::WaitError>>;
+    /// `Client::state` for this kind of run.
+    #[doc(hidden)]
+    fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<Self::State, ReadRefusal>>;
 }
+
+/// A call of a client that has not run yet.
+#[doc(hidden)]
+pub type BoxedCall<'a, V> = std::pin::Pin<Box<dyn Future<Output = V> + Send + 'a>>;
 
 impl<In, T, E> sealed::Sealed for TaskRunRef<In, T, E> {}
 impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
@@ -735,6 +745,12 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     type KeyedRerunError = KeyedTaskRerunError<Sent<TaskRunRef<In, T, E>>>;
     type TransactionRerun = Sent<TaskRunRef<In, T, E>>;
     type TransactionRerunError = TaskTransactionRerunError;
+    fn wait_run<'a>(&'a self, client: &'a Client, max_wait: Duration) -> BoxedCall<'a, Result<T, TaskWaitError<E>>> {
+        Box::pin(crate::calls::wait_task(client, self, max_wait))
+    }
+    fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<TaskRunState, ReadRefusal>> {
+        Box::pin(crate::calls::state_task(client, self))
+    }
 }
 
 impl<In, T, E> sealed::Sealed for WorkflowRunRef<In, T, E> {}
@@ -754,21 +770,27 @@ impl<In, T, E> RunRef for WorkflowRunRef<In, T, E> {
     type KeyedRerunError = KeyedWorkflowRerunError<Started<WorkflowRunRef<In, T, E>>>;
     type TransactionRerun = Started<WorkflowRunRef<In, T, E>>;
     type TransactionRerunError = WorkflowTransactionRerunError;
+    fn wait_run<'a>(&'a self, client: &'a Client, max_wait: Duration) -> BoxedCall<'a, Result<T, WorkflowWaitError<E>>> {
+        Box::pin(crate::calls::wait_workflow(client, self, max_wait))
+    }
+    fn state_of_run<'a>(&'a self, client: &'a Client) -> BoxedCall<'a, Result<WorkflowRunState, ReadRefusal>> {
+        Box::pin(crate::calls::state_workflow(client, self))
+    }
 }
 
 /// The page that a list call asks for: the first page, or the page after a cursor. `size`: 1 to 1,000.
 #[derive(Debug, Clone)]
 pub struct PageRequest {
-    size: u32,
-    after: Option<PageCursor>,
+    pub(crate) size: u32,
+    pub(crate) after: Option<PageCursor>,
 }
 
 impl PageRequest {
     pub fn first(size: u32) -> PageRequest {
-        todo!()
+        PageRequest { size, after: None }
     }
     pub fn after(cursor: PageCursor, size: u32) -> PageRequest {
-        todo!()
+        PageRequest { size, after: Some(cursor) }
     }
 }
 
@@ -780,29 +802,39 @@ impl PageRequest {
 /// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler.
 #[derive(Debug, Clone)]
 pub struct Database {
-    url: String,
+    pub(crate) url: String,
+    pub(crate) pool_size: Option<u32>,
+    pub(crate) acquire_timeout: Option<Duration>,
+    pub(crate) recycle_after: Option<Duration>,
+    pub(crate) tcp_user_timeout: Option<Duration>,
+    pub(crate) pooler_session_url: Option<String>,
 }
 
 impl Database {
     pub fn new(url: impl Into<String>) -> Database {
-        todo!()
+        Database { url: url.into(), pool_size: None, acquire_timeout: None, recycle_after: None, tcp_user_timeout: None, pooler_session_url: None }
     }
-    pub fn pool_size(self, size: u32) -> Database {
-        todo!()
+    pub fn pool_size(mut self, size: u32) -> Database {
+        self.pool_size = Some(size);
+        self
     }
-    pub fn acquire_timeout(self, timeout: Duration) -> Database {
-        todo!()
+    pub fn acquire_timeout(mut self, timeout: Duration) -> Database {
+        self.acquire_timeout = Some(timeout);
+        self
     }
-    pub fn recycle_after(self, age: Duration) -> Database {
-        todo!()
+    pub fn recycle_after(mut self, age: Duration) -> Database {
+        self.recycle_after = Some(age);
+        self
     }
-    pub fn tcp_user_timeout(self, timeout: Duration) -> Database {
-        todo!()
+    pub fn tcp_user_timeout(mut self, timeout: Duration) -> Database {
+        self.tcp_user_timeout = Some(timeout);
+        self
     }
     /// A transaction pooler sits in front of the database; `url` is the pooler, and this is a session-mode URL for the
     /// statements that need a session (advisory locks, notices).
-    pub fn pooler_session_url(self, url: impl Into<String>) -> Database {
-        todo!()
+    pub fn pooler_session_url(mut self, url: impl Into<String>) -> Database {
+        self.pooler_session_url = Some(url.into());
+        self
     }
 }
 
@@ -810,14 +842,22 @@ impl Database {
 /// horsies uses `url` to relay outbox rows and run live checks (never logged).
 #[derive(Debug, Clone)]
 pub struct AppDatabase {
-    name: String,
+    pub(crate) name: String,
+    pub(crate) url: String,
+    pub(crate) relay_wake: RelayWake,
+    pub(crate) schema: Option<String>,
 }
 
 impl AppDatabase {
     /// `relay_wake` is required. The outbox table lives in schema `public` unless [`AppDatabase::schema`] says otherwise.
-    pub fn new(name: impl Into<String>, url: impl Into<String>, relay_wake: RelayWake) -> AppDatabase { todo!() }
+    pub fn new(name: impl Into<String>, url: impl Into<String>, relay_wake: RelayWake) -> AppDatabase {
+        AppDatabase { name: name.into(), url: url.into(), relay_wake, schema: None }
+    }
     /// The schema of the app database that holds the outbox table (1 to 63 bytes, the PostgreSQL name limit).
-    pub fn schema(self, schema: impl Into<String>) -> AppDatabase { todo!() }
+    pub fn schema(mut self, schema: impl Into<String>) -> AppDatabase {
+        self.schema = Some(schema.into());
+        self
+    }
 }
 
 /// How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
@@ -837,22 +877,39 @@ pub enum RelayWake {
 /// lock-table live check); `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`.
 #[derive(Debug, Clone)]
 pub struct Cluster {
-    stored_value_limit_bytes: u64,
+    pub(crate) stored_value_limit_bytes: u64,
+    pub(crate) repeat_records: Duration,
+    pub(crate) worker_snapshots: Duration,
+    pub(crate) incident_records: Duration,
+    pub(crate) batches_at_once: u32,
+    pub(crate) lock_entries_for_other_apps: u32,
+    pub(crate) cluster_cap: Cap,
 }
 
 impl Cluster {
-    pub fn new() -> Cluster { todo!() }
-    pub fn stored_value_limit_bytes(self, bytes: u64) -> Cluster { todo!() }
-    pub fn repeat_records(self, keep: Duration) -> Cluster { todo!() }
-    pub fn worker_snapshots(self, keep: Duration) -> Cluster { todo!() }
-    pub fn incident_records(self, keep: Duration) -> Cluster { todo!() }
-    pub fn batches_at_once(self, count: u32) -> Cluster { todo!() }
-    pub fn lock_entries_for_other_apps(self, count: u32) -> Cluster { todo!() }
-    pub fn cluster_cap(self, cap: Cap) -> Cluster { todo!() }
+    pub fn new() -> Cluster {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        Cluster {
+            stored_value_limit_bytes: 8_388_608,
+            repeat_records: DAY,
+            worker_snapshots: 7 * DAY,
+            incident_records: 30 * DAY,
+            batches_at_once: 4,
+            lock_entries_for_other_apps: 1_000,
+            cluster_cap: Cap::Unlimited,
+        }
+    }
+    pub fn stored_value_limit_bytes(mut self, bytes: u64) -> Cluster { self.stored_value_limit_bytes = bytes; self }
+    pub fn repeat_records(mut self, keep: Duration) -> Cluster { self.repeat_records = keep; self }
+    pub fn worker_snapshots(mut self, keep: Duration) -> Cluster { self.worker_snapshots = keep; self }
+    pub fn incident_records(mut self, keep: Duration) -> Cluster { self.incident_records = keep; self }
+    pub fn batches_at_once(mut self, count: u32) -> Cluster { self.batches_at_once = count; self }
+    pub fn lock_entries_for_other_apps(mut self, count: u32) -> Cluster { self.lock_entries_for_other_apps = count; self }
+    pub fn cluster_cap(mut self, cap: Cap) -> Cluster { self.cluster_cap = cap; self }
 }
 
 impl Default for Cluster {
-    fn default() -> Cluster { todo!() }
+    fn default() -> Cluster { Cluster::new() }
 }
 
 /// The settings of a worker of an app with workflows. `wake_up_crash_limit` has no built-in value. Defaults:
@@ -860,14 +917,24 @@ impl Default for Cluster {
 /// `linger` 2 s (wait for fast step completions before yielding seat).
 #[derive(Debug, Clone)]
 pub struct WorkflowPolicy {
-    wake_up_crash_limit: u32,
+    pub(crate) wake_up_crash_limit: u32,
+    pub(crate) wake_up_time_limit: Duration,
+    pub(crate) wake_up_time_slice: Duration,
+    pub(crate) linger: Duration,
 }
 
 impl WorkflowPolicy {
-    pub fn new(wake_up_crash_limit: u32) -> WorkflowPolicy { todo!() }
-    pub fn wake_up_time_limit(self, limit: Duration) -> WorkflowPolicy { todo!() }
-    pub fn wake_up_time_slice(self, slice: Duration) -> WorkflowPolicy { todo!() }
-    pub fn linger(self, linger: Duration) -> WorkflowPolicy { todo!() }
+    pub fn new(wake_up_crash_limit: u32) -> WorkflowPolicy {
+        WorkflowPolicy {
+            wake_up_crash_limit,
+            wake_up_time_limit: Duration::from_secs(60),
+            wake_up_time_slice: Duration::from_secs(10),
+            linger: Duration::from_secs(2),
+        }
+    }
+    pub fn wake_up_time_limit(mut self, limit: Duration) -> WorkflowPolicy { self.wake_up_time_limit = limit; self }
+    pub fn wake_up_time_slice(mut self, slice: Duration) -> WorkflowPolicy { self.wake_up_time_slice = slice; self }
+    pub fn linger(mut self, linger: Duration) -> WorkflowPolicy { self.linger = linger; self }
 }
 
 /// The required capacity and drain bound of a worker's shared child processes (no built-in defaults).
@@ -885,51 +952,72 @@ pub struct SharedProcessSpec {
 /// `database_step_connections` 0; no recycle.
 #[derive(Debug, Clone)]
 pub struct SharedAsyncProcesses {
-    spec: SharedProcessSpec,
+    pub(crate) spec: SharedProcessSpec,
+    pub(crate) database_step_connections: u32,
+    pub(crate) recycle_after_count: Option<u32>,
+    pub(crate) recycle_above_memory_bytes: Option<u64>,
 }
 
 impl SharedAsyncProcesses {
-    pub fn new(spec: SharedProcessSpec) -> SharedAsyncProcesses { todo!() }
-    pub fn database_step_connections(self, per_process: u32) -> SharedAsyncProcesses { todo!() }
-    pub fn recycle_after_count(self, attempts: u32) -> SharedAsyncProcesses { todo!() }
-    pub fn recycle_above_memory_bytes(self, bytes: u64) -> SharedAsyncProcesses { todo!() }
+    pub fn new(spec: SharedProcessSpec) -> SharedAsyncProcesses {
+        SharedAsyncProcesses { spec, database_step_connections: 0, recycle_after_count: None, recycle_above_memory_bytes: None }
+    }
+    pub fn database_step_connections(mut self, per_process: u32) -> SharedAsyncProcesses { self.database_step_connections = per_process; self }
+    pub fn recycle_after_count(mut self, attempts: u32) -> SharedAsyncProcesses { self.recycle_after_count = Some(attempts); self }
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> SharedAsyncProcesses { self.recycle_above_memory_bytes = Some(bytes); self }
 }
 
 /// The shared child processes of a worker with thread seats (blocking `fn` bodies). Defaults:
 /// `database_step_connections` 0; no recycle.
 #[derive(Debug, Clone)]
 pub struct SharedThreadProcesses {
-    spec: SharedProcessSpec,
+    pub(crate) spec: SharedProcessSpec,
+    pub(crate) database_step_connections: u32,
+    pub(crate) recycle_after_count: Option<u32>,
+    pub(crate) recycle_above_memory_bytes: Option<u64>,
 }
 
 impl SharedThreadProcesses {
-    pub fn new(spec: SharedProcessSpec) -> SharedThreadProcesses { todo!() }
-    pub fn database_step_connections(self, per_process: u32) -> SharedThreadProcesses { todo!() }
-    pub fn recycle_after_count(self, attempts: u32) -> SharedThreadProcesses { todo!() }
-    pub fn recycle_above_memory_bytes(self, bytes: u64) -> SharedThreadProcesses { todo!() }
+    pub fn new(spec: SharedProcessSpec) -> SharedThreadProcesses {
+        SharedThreadProcesses { spec, database_step_connections: 0, recycle_after_count: None, recycle_above_memory_bytes: None }
+    }
+    pub fn database_step_connections(mut self, per_process: u32) -> SharedThreadProcesses { self.database_step_connections = per_process; self }
+    pub fn recycle_after_count(mut self, attempts: u32) -> SharedThreadProcesses { self.recycle_after_count = Some(attempts); self }
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> SharedThreadProcesses { self.recycle_above_memory_bytes = Some(bytes); self }
 }
 
 /// The isolated child processes of a worker: one child process per attempt or wake-up. Default: no recycle.
 #[derive(Debug, Clone)]
 pub struct IsolatedProcesses {
-    count: u32,
+    pub(crate) count: u32,
+    pub(crate) recycle_after_count: Option<u32>,
+    pub(crate) recycle_above_memory_bytes: Option<u64>,
 }
 
 impl IsolatedProcesses {
-    pub fn new(count: u32) -> IsolatedProcesses { todo!() }
-    pub fn recycle_after_count(self, attempts: u32) -> IsolatedProcesses { todo!() }
-    pub fn recycle_above_memory_bytes(self, bytes: u64) -> IsolatedProcesses { todo!() }
+    pub fn new(count: u32) -> IsolatedProcesses { IsolatedProcesses { count, recycle_after_count: None, recycle_above_memory_bytes: None } }
+    pub fn recycle_after_count(mut self, attempts: u32) -> IsolatedProcesses { self.recycle_after_count = Some(attempts); self }
+    pub fn recycle_above_memory_bytes(mut self, bytes: u64) -> IsolatedProcesses { self.recycle_above_memory_bytes = Some(bytes); self }
 }
 
 /// A function that runs once in each new child process before any work, within `max_duration` (a panic or timeout
 /// prevents the child from taking work).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ChildProcessStart {
-    max_duration: Duration,
+    pub(crate) function: std::sync::Arc<dyn Fn() + Send + Sync>,
+    pub(crate) max_duration: Duration,
 }
 
 impl ChildProcessStart {
-    pub fn new(function: impl Fn() + Send + Sync + 'static, max_duration: Duration) -> ChildProcessStart { todo!() }
+    pub fn new(function: impl Fn() + Send + Sync + 'static, max_duration: Duration) -> ChildProcessStart {
+        ChildProcessStart { function: std::sync::Arc::new(function), max_duration }
+    }
+}
+
+impl std::fmt::Debug for ChildProcessStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChildProcessStart").field("max_duration", &self.max_duration).finish()
+    }
 }
 
 /// A worker profile: what this process runs when `serve` is called. Defaults: [`Cluster`] defaults; `claim_lease` 60 s;
@@ -938,39 +1026,67 @@ impl ChildProcessStart {
 /// at least one group of child processes; an app with workflows gives `workflows` (`WorkflowPolicyMissing`).
 #[derive(Debug, Clone)]
 pub struct Worker {
-    name: String,
+    pub(crate) name: String,
+    pub(crate) shared_async: Option<SharedAsyncProcesses>,
+    pub(crate) shared_thread: Option<SharedThreadProcesses>,
+    pub(crate) isolated: Option<IsolatedProcesses>,
+    pub(crate) workflows: Option<WorkflowPolicy>,
+    pub(crate) prefetch_buffer: u32,
+    pub(crate) child_process_start: Option<ChildProcessStart>,
+    pub(crate) cluster: Cluster,
+    pub(crate) claim_lease: Duration,
+    pub(crate) beat_interval: Duration,
+    pub(crate) self_stop_after: Duration,
+    pub(crate) liveness_margin: Duration,
+    pub(crate) shutdown_wait_limit: Duration,
 }
 
 impl Worker {
-    pub fn new(name: impl Into<String>) -> Worker { todo!() }
-    pub fn shared_async(self, processes: SharedAsyncProcesses) -> Worker { todo!() }
-    pub fn shared_thread(self, processes: SharedThreadProcesses) -> Worker { todo!() }
-    pub fn isolated(self, processes: IsolatedProcesses) -> Worker { todo!() }
-    pub fn workflows(self, policy: WorkflowPolicy) -> Worker { todo!() }
+    pub fn new(name: impl Into<String>) -> Worker {
+        Worker {
+            name: name.into(),
+            shared_async: None,
+            shared_thread: None,
+            isolated: None,
+            workflows: None,
+            prefetch_buffer: 0,
+            child_process_start: None,
+            cluster: Cluster::new(),
+            claim_lease: Duration::from_secs(60),
+            beat_interval: Duration::from_secs(30),
+            self_stop_after: Duration::from_secs(120),
+            liveness_margin: Duration::from_secs(30),
+            shutdown_wait_limit: Duration::from_secs(300),
+        }
+    }
+    pub fn shared_async(mut self, processes: SharedAsyncProcesses) -> Worker { self.shared_async = Some(processes); self }
+    pub fn shared_thread(mut self, processes: SharedThreadProcesses) -> Worker { self.shared_thread = Some(processes); self }
+    pub fn isolated(mut self, processes: IsolatedProcesses) -> Worker { self.isolated = Some(processes); self }
+    pub fn workflows(mut self, policy: WorkflowPolicy) -> Worker { self.workflows = Some(policy); self }
     /// Attempts claimed ahead (never with a cluster cap).
-    pub fn prefetch_buffer(self, attempts: u32) -> Worker { todo!() }
-    pub fn child_process_start(self, start: ChildProcessStart) -> Worker { todo!() }
-    pub fn cluster(self, cluster: Cluster) -> Worker { todo!() }
-    pub fn claim_lease(self, lease: Duration) -> Worker { todo!() }
-    pub fn beat_interval(self, interval: Duration) -> Worker { todo!() }
-    pub fn self_stop_after(self, after: Duration) -> Worker { todo!() }
-    pub fn liveness_margin(self, margin: Duration) -> Worker { todo!() }
-    pub fn shutdown_wait_limit(self, limit: Duration) -> Worker { todo!() }
+    pub fn prefetch_buffer(mut self, attempts: u32) -> Worker { self.prefetch_buffer = attempts; self }
+    pub fn child_process_start(mut self, start: ChildProcessStart) -> Worker { self.child_process_start = Some(start); self }
+    pub fn cluster(mut self, cluster: Cluster) -> Worker { self.cluster = cluster; self }
+    pub fn claim_lease(mut self, lease: Duration) -> Worker { self.claim_lease = lease; self }
+    pub fn beat_interval(mut self, interval: Duration) -> Worker { self.beat_interval = interval; self }
+    pub fn self_stop_after(mut self, after: Duration) -> Worker { self.self_stop_after = after; self }
+    pub fn liveness_margin(mut self, margin: Duration) -> Worker { self.liveness_margin = margin; self }
+    pub fn shutdown_wait_limit(mut self, limit: Duration) -> Worker { self.shutdown_wait_limit = limit; self }
 }
 
 /// The scheduler of this process. Several schedulers never fire a fire time twice. Default: `check_interval` 1 s.
 #[derive(Debug, Clone)]
 pub struct Scheduler {
-    check_interval: Duration,
+    pub(crate) check_interval: Duration,
 }
 
 impl Scheduler {
-    pub fn new() -> Scheduler { todo!() }
-    pub fn check_interval(self, interval: Duration) -> Scheduler { todo!() }
+    pub fn new() -> Scheduler { Scheduler { check_interval: Duration::from_secs(1) } }
+    pub fn check_interval(mut self, interval: Duration) -> Scheduler { self.check_interval = interval; self }
 }
 
 impl Default for Scheduler {
-    fn default() -> Scheduler { todo!() }
+    fn default() -> Scheduler { Scheduler::new() }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -982,18 +1098,20 @@ pub enum LogFormat {
 /// Logs, metrics and traces. Defaults: text logs, no Prometheus metrics HTTP endpoint (`metrics_port` binds one), no trace export.
 #[derive(Debug, Clone)]
 pub struct Telemetry {
-    logs: LogFormat,
+    pub(crate) logs: LogFormat,
+    pub(crate) metrics_port: Option<u16>,
+    pub(crate) otlp_trace_endpoint: Option<String>,
 }
 
 impl Telemetry {
-    pub fn new() -> Telemetry { todo!() }
-    pub fn logs(self, format: LogFormat) -> Telemetry { todo!() }
-    pub fn metrics_port(self, port: u16) -> Telemetry { todo!() }
-    pub fn otlp_trace_endpoint(self, endpoint: impl Into<String>) -> Telemetry { todo!() }
+    pub fn new() -> Telemetry { Telemetry { logs: LogFormat::Text, metrics_port: None, otlp_trace_endpoint: None } }
+    pub fn logs(mut self, format: LogFormat) -> Telemetry { self.logs = format; self }
+    pub fn metrics_port(mut self, port: u16) -> Telemetry { self.metrics_port = Some(port); self }
+    pub fn otlp_trace_endpoint(mut self, endpoint: impl Into<String>) -> Telemetry { self.otlp_trace_endpoint = Some(endpoint.into()); self }
 }
 
 impl Default for Telemetry {
-    fn default() -> Telemetry { todo!() }
+    fn default() -> Telemetry { Telemetry::new() }
 }
 
 /// What a stored value is, for the value codec.
@@ -1034,19 +1152,27 @@ pub trait ValueCodec: Send + Sync + 'static {
 /// The configuration of a client: the database, and what `serve` runs (no worker: a sender-only process). Defaults:
 /// no scheduler, no app database, the [`Telemetry`] defaults, no value codec, sends and starts allowed.
 pub struct Config {
-    database: Database,
+    pub(crate) database: Database,
+    pub(crate) worker: Option<Worker>,
+    pub(crate) scheduler: Option<Scheduler>,
+    pub(crate) app_databases: Vec<AppDatabase>,
+    pub(crate) telemetry: Telemetry,
+    pub(crate) value_codec: Option<std::sync::Arc<dyn ValueCodec>>,
+    pub(crate) sends_and_starts_allowed: bool,
 }
 
 impl Config {
-    pub fn new(database: Database) -> Config { todo!() }
-    pub fn worker(self, worker: Worker) -> Config { todo!() }
-    pub fn scheduler(self, scheduler: Scheduler) -> Config { todo!() }
-    pub fn app_database(self, database: AppDatabase) -> Config { todo!() }
-    pub fn telemetry(self, telemetry: Telemetry) -> Config { todo!() }
-    pub fn value_codec(self, codec: impl ValueCodec) -> Config { todo!() }
+    pub fn new(database: Database) -> Config {
+        Config { database, worker: None, scheduler: None, app_databases: Vec::new(), telemetry: Telemetry::new(), value_codec: None, sends_and_starts_allowed: true }
+    }
+    pub fn worker(mut self, worker: Worker) -> Config { self.worker = Some(worker); self }
+    pub fn scheduler(mut self, scheduler: Scheduler) -> Config { self.scheduler = Some(scheduler); self }
+    pub fn app_database(mut self, database: AppDatabase) -> Config { self.app_databases.push(database); self }
+    pub fn telemetry(mut self, telemetry: Telemetry) -> Config { self.telemetry = telemetry; self }
+    pub fn value_codec(mut self, codec: impl ValueCodec) -> Config { self.value_codec = Some(std::sync::Arc::new(codec)); self }
     /// Refuses `send`, `send_keyed`, `start`, `start_keyed`, `send_batch`, `start_batch`, `signal_or_start`, `rerun`,
     /// and `rerun_keyed` with `SendsAndStartsTurnedOff`, for a rolling deploy.
-    pub fn refuse_sends_and_starts(self) -> Config { todo!() }
+    pub fn refuse_sends_and_starts(mut self) -> Config { self.sends_and_starts_allowed = false; self }
 }
 
 /// Closed list of configuration, static-check, and live-check problem codes.
@@ -1209,7 +1335,7 @@ pub enum CheckProblemCode {
 
 impl CheckProblemCode {
     /// The stable UPPER_SNAKE_CASE code text.
-    pub const fn as_text(self) -> &'static str { "" }
+    pub fn as_text(self) -> &'static str { horsies_core::catalog::CodeEnum::wire_value(&crate::mirror::check_problem_code_to_core(self)) }
 }
 
 /// Severity of a configuration or live-check item.
@@ -1414,7 +1540,7 @@ pub struct ScheduleCreated {
 /// `schedules().create` (`ScheduleOwner::Data`). `reason`: bounded text (1 to 1,024 bytes) kept with the command.
 #[derive(Debug)]
 pub struct Schedules {
-    client: (),
+    pub(crate) shared: std::sync::Arc<ClientShared>,
 }
 
 impl Schedules {
@@ -1435,7 +1561,7 @@ impl Schedules {
 /// Queues at run time.
 #[derive(Debug)]
 pub struct Queues {
-    client: (),
+    pub(crate) shared: std::sync::Arc<ClientShared>,
 }
 
 impl Queues {
@@ -1462,7 +1588,7 @@ pub enum LimitKey<'a> {
 /// Run limits at run time.
 #[derive(Debug)]
 pub struct Limits {
-    client: (),
+    pub(crate) shared: std::sync::Arc<ClientShared>,
 }
 
 impl Limits {
@@ -1478,7 +1604,7 @@ impl Limits {
 /// The event feed: every run event in transaction order, for registered readers.
 #[derive(Debug)]
 pub struct Feed {
-    client: (),
+    pub(crate) shared: std::sync::Arc<ClientShared>,
 }
 
 impl Feed {
@@ -1558,7 +1684,7 @@ impl ReplayReport {
 /// Operator, monitoring and deploy calls.
 #[derive(Debug)]
 pub struct Ops {
-    client: (),
+    pub(crate) shared: std::sync::Arc<ClientShared>,
 }
 
 impl Ops {
@@ -1601,6 +1727,7 @@ pub struct WorkerStopped {
 /// run's history. Every wait is bounded by `max_wait` (above 0, no maximum; shared listener + bounded internal slices).
 #[derive(Debug)]
 pub struct Client {
+    pub(crate) shared: std::sync::Arc<ClientShared>,
     schedules: Schedules,
     queues: Queues,
     limits: Limits,
@@ -1608,20 +1735,59 @@ pub struct Client {
     ops: Ops,
 }
 
+/// What a client and its sub-surfaces share: the link to the core and the definitions of the app.
+pub(crate) struct ClientShared {
+    pub(crate) link: crate::link::Link,
+    pub(crate) registry: std::sync::Arc<crate::registry::Registry>,
+}
+
+impl std::fmt::Debug for ClientShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientShared")
+    }
+}
+
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It parses the database settings and reads no file
     /// (`DatabaseConnectionSettingsUnreadable` shows at the first connect).
-    pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> { todo!() }
-    pub async fn close(self) { todo!() }
+    pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
+        let cluster = config.worker.as_ref().map(|worker| worker.cluster.clone()).unwrap_or_default();
+        crate::child::enter_child_mode(definitions.registry(), &cluster);
+        let checked = crate::checks::check_config(definitions.registry(), &config)?;
+        let core = std::sync::Arc::new(horsies_core::client::ClientCore::create(checked));
+        let link = crate::link::Link::new(core, horsies_core::client::CallForm::Async);
+        Ok(Client::over(link, std::sync::Arc::new(definitions.into_registry())))
+    }
+
+    /// The client over `link` and the definitions `registry`.
+    pub(crate) fn over(link: crate::link::Link, registry: std::sync::Arc<crate::registry::Registry>) -> Client {
+        let shared = std::sync::Arc::new(ClientShared { link, registry });
+        Client {
+            schedules: Schedules { shared: shared.clone() },
+            queues: Queues { shared: shared.clone() },
+            limits: Limits { shared: shared.clone() },
+            feed: Feed { shared: shared.clone() },
+            ops: Ops { shared: shared.clone() },
+            shared,
+        }
+    }
+    pub async fn close(self) {
+        let closed = crate::link::with_v9_defects(self.shared.link.core().close()).await;
+        drop(closed);
+    }
     pub fn schedules(&self) -> &Schedules { &self.schedules }
     pub fn queues(&self) -> &Queues { &self.queues }
     pub fn limits(&self) -> &Limits { &self.limits }
     pub fn feed(&self) -> &Feed { &self.feed }
     pub fn ops(&self) -> &Ops { &self.ops }
     /// Sends one task run.
-    pub async fn send<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> { todo!() }
+    pub async fn send<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> {
+        crate::calls::send_task(self, call, None).await
+    }
     /// Sends one task run guarded by an idempotency key.
-    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, key: Once) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> { todo!() }
+    pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(&self, call: TaskCall<In, T, E>, key: Once) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> {
+        crate::calls::send_task(self, call, Some(key)).await
+    }
     /// Starts one workflow run.
     pub async fn start<In: Value, T: Value, E: HorsiesError>(&self, call: WorkflowCall<In, T, E>) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>> { todo!() }
     /// Starts one workflow run guarded by an idempotency key.
@@ -1650,7 +1816,9 @@ impl Client {
     /// Reads the answer of a deferred call after the caller's commit.
     pub async fn call_answer<S>(&self, call: &DeferredCall<S>) -> Result<CallAnswer<S>, CallAnswerError> { todo!() }
     /// Waits until the run ends, up to `max_wait`. A pause is not an end.
-    pub async fn wait<R: RunRef>(&self, run: &R, max_wait: Duration) -> Result<R::Value, R::WaitError> { todo!() }
+    pub async fn wait<R: RunRef>(&self, run: &R, max_wait: Duration) -> Result<R::Value, R::WaitError> {
+        run.wait_run(self, max_wait).await
+    }
     /// Returns a workflow run's current state immediately with its change token (for a subsequent `wait_change_after`).
     /// A task run has no state wait: wait for its end (`wait`), a published value or its output.
     pub async fn wait_change<In, T, E>(&self, run: &WorkflowRunRef<In, T, E>, max_wait: Duration) -> Result<Seen<WorkflowRunState>, StateWaitError<WorkflowRunStateCode>> { todo!() }
@@ -1666,7 +1834,9 @@ impl Client {
     /// Waits for live output chunks after 1-based chunk number `after` (`0`: from the start). Chunk numbers continue
     /// increasing across retries of the task run.
     pub async fn wait_output<In, T, E>(&self, run: &TaskRunRef<In, T, E>, after: u32, max_wait: Duration) -> Result<OutputRead, OutputWaitError> { todo!() }
-    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> { todo!() }
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> {
+        run.state_of_run(self).await
+    }
     pub async fn input<R: RunRef>(&self, run: &R) -> Result<R::Input, ValueReadError> { todo!() }
     /// The latest value that the run published under this name (`None`: none yet).
     pub async fn published<R: RunRef, V: Value>(&self, run: &R, value: PublishedValue<V>) -> Result<Option<V>, ValueReadError> { todo!() }
@@ -1700,5 +1870,7 @@ impl Client {
     /// cannot give is a `DeployError` whose code names the cause (the codes of the registry, the served queues, the
     /// placement of the worker and its children, and the session URL); a database fault that can clear is a
     /// `TransientError`.
-    pub async fn serve(&self) -> Result<WorkerStopped, InfrastructureRefusal> { todo!() }
+    pub async fn serve(&self) -> Result<WorkerStopped, InfrastructureRefusal> {
+        crate::calls::serve(self).await
+    }
 }

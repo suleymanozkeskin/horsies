@@ -659,6 +659,9 @@ dependencies = [
  "horsies-core",
  "horsies-derive",
  "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
  "uuid",
 ]
 
