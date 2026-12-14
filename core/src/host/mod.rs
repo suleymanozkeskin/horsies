@@ -90,6 +90,7 @@ pub use crate::worker::executor::child_host::{
     RunSignalRefused, RunSpawnRefused, RunWorkflow, WorkStopCause, WorkflowNodeIndex,
     CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
 };
+pub use crate::telemetry::otlp::{OtlpEndedSpanMaker, OtlpTraceError};
 pub use crate::worker::executor::child_host::{
     EndPathEntry, EndPathStep, LoopSpanDefect, NegativeWorkflowNodeIndex,
 };
