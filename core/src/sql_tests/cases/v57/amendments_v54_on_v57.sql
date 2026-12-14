@@ -340,25 +340,25 @@ SELECT a_check('a fenced publish adds 1 to the publish count in the same stateme
 \echo 'N. a join node'
 SELECT a_id(22, '0000000006a1') AS g1, a_id(23, '0000000006a2') AS g2 \gset
 SELECT a_run(:'g1', 1::smallint, 3, 5, 2::smallint, 1::smallint);
-SELECT a_graph_node(:'g1', 0, 1::smallint, 3::smallint, 0::smallint);
 SELECT a_graph_node(:'g1', 1, 1::smallint, 3::smallint, 0::smallint);
-SELECT a_graph_node(:'g1', 2, 17::smallint, 1::smallint, 2::smallint);
-SELECT a_join_dependency_end(:'g1', 0, 2, true) AS j1 \gset
+SELECT a_graph_node(:'g1', 2, 1::smallint, 3::smallint, 0::smallint);
+SELECT a_graph_node(:'g1', 3, 17::smallint, 1::smallint, 2::smallint);
+SELECT a_join_dependency_end(:'g1', 1, 3, true) AS j1 \gset
 SELECT a_check('N1 a join node over two nodes: after the first ends it stays pending, and the run still counts it as open (the graph end rule waits for it)',
     :'j1' = 'join pending'
     AND (SELECT open_steps = 2 FROM horsies_workflow_runs WHERE id = :'g1' AND retention_class_id = 3));
-SELECT a_join_dependency_end(:'g1', 1, 2, true) AS j2 \gset
+SELECT a_join_dependency_end(:'g1', 2, 3, true) AS j2 \gset
 SELECT a_check('N2 the second node ends: the join resolves in the same slice, succeeded (state 4) with its rank and no task run, no outcome row; open_steps reaches 0 only now',
     :'j2' = 'join succeeded'
     AND (SELECT state = 4 AND ended_rank IS NOT NULL AND task_run_id IS NULL FROM horsies_workflow_run_steps
-         WHERE workflow_run_id = :'g1' AND step_seq = 2)
-    AND NOT EXISTS (SELECT 1 FROM horsies_workflow_run_step_outcomes WHERE workflow_run_id = :'g1' AND step_seq = 2)
+         WHERE workflow_run_id = :'g1' AND step_seq = 3)
+    AND NOT EXISTS (SELECT 1 FROM horsies_workflow_run_step_outcomes WHERE workflow_run_id = :'g1' AND step_seq = 3)
     AND (SELECT open_steps = 0 FROM horsies_workflow_runs WHERE id = :'g1' AND retention_class_id = 3));
 SELECT a_run(:'g2', 1::smallint, 2, 5, 2::smallint, 1::smallint);
-SELECT a_graph_node(:'g2', 0, 1::smallint, 3::smallint, 0::smallint);
-SELECT a_graph_node(:'g2', 1, 17::smallint, 1::smallint, 2::smallint);
-SELECT a_join_dependency_end(:'g2', 0, 1, false) AS res_n3 \gset
+SELECT a_graph_node(:'g2', 1, 1::smallint, 3::smallint, 0::smallint);
+SELECT a_graph_node(:'g2', 2, 17::smallint, 1::smallint, 2::smallint);
+SELECT a_join_dependency_end(:'g2', 1, 2, false) AS res_n3 \gset
 SELECT a_check('N3 a plain dependency of a join fails: the join can no longer be met and is skipped (state 6) in the same slice',
     :'res_n3' = 'join skipped'
-    AND (SELECT state = 6 AND ended_rank IS NOT NULL FROM horsies_workflow_run_steps WHERE workflow_run_id = :'g2' AND step_seq = 1));
+    AND (SELECT state = 6 AND ended_rank IS NOT NULL FROM horsies_workflow_run_steps WHERE workflow_run_id = :'g2' AND step_seq = 2));
 \echo 'AMENDMENTS baseline DONE'

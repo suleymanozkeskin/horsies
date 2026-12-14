@@ -233,7 +233,7 @@ BEGIN
     GET DIAGNOSTICS v_n = ROW_COUNT;
     IF v_n = 1 THEN
         INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, target_workflow_run_id, hook_target_ids)
-        SELECT p_run, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, k, NULL, NULL, NULL, NULL, CASE WHEN k = 0 THEN 0 ELSE 1 END, 0, 0, 1, 1, 5, NULL, (CASE WHEN CASE WHEN (1) IN (13, 14) THEN false END IS TRUE THEN coalesce(NULL, '{}'::integer[]) || (SELECT n.signal_name_id FROM horsies_signal_names n JOIN horsies_workflow_versions v ON v.workflow_id = n.workflow_id JOIN horsies_workflow_runs r ON r.workflow_version_id = v.workflow_version_id WHERE r.id = p_run AND r.retention_class_id = 3 AND n.name = 'horsies.end_request') ELSE NULL END), NULL, NULL, NULL FROM generate_series(0, p_nodes - 1) k;
+        SELECT p_run, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, k, NULL, NULL, NULL, NULL, CASE WHEN k = 1 THEN 0 ELSE 1 END, 0, 0, 1, 1, 5, NULL, (CASE WHEN CASE WHEN (1) IN (13, 14) THEN false END IS TRUE THEN coalesce(NULL, '{}'::integer[]) || (SELECT n.signal_name_id FROM horsies_signal_names n JOIN horsies_workflow_versions v ON v.workflow_id = n.workflow_id JOIN horsies_workflow_runs r ON r.workflow_version_id = v.workflow_version_id WHERE r.id = p_run AND r.retention_class_id = 3 AND n.name = 'horsies.end_request') ELSE NULL END), NULL, NULL, NULL FROM generate_series(1, p_nodes) k;
     END IF;
     RETURN v_n;
 END $f$;
@@ -503,9 +503,9 @@ SELECT a_check('J8 a sleep (no work outside the record) carries no hook list and
     a_slice_record_ends(:'r1', 5, ARRAY[5], ARRAY[1]) = 'steps ended 1, hook task runs 0, hook workflow runs 0, not started 0');
 SELECT a_id(2, '0000000000a2') AS r2 \gset
 SELECT a_run(:'r2', 1::smallint, 1, 5, 2::smallint, 1::smallint);
-SELECT a_graph_node(:'r2', 0, 1::smallint, 3::smallint, 0::smallint);
+SELECT a_graph_node(:'r2', 1, 1::smallint, 3::smallint, 0::smallint);
 SELECT a_check('J9 a graph step takes its node''s hook target list from the shape (no list on the step row)',
-    a_slice_record_ends(:'r2', 5, ARRAY[0], ARRAY[2], ARRAY[1]) = 'steps ended 1, hook task runs 1, hook workflow runs 0, not started 0');
+    a_slice_record_ends(:'r2', 5, ARRAY[1], ARRAY[2], ARRAY[1]) = 'steps ended 1, hook task runs 1, hook workflow runs 0, not started 0');
 UPDATE horsies_workflow_versions SET hook_target_ids = ARRAY[1, 2, 3] WHERE workflow_version_id = 2;
 SELECT a_id(3, '0000000000a3') AS r3 \gset
 SELECT a_run(:'r3', 1::smallint, 0, 8, 2::smallint);

@@ -937,7 +937,7 @@ fn largest_feed_notice() -> crate::events::AnyEvent {
             [
                 "EndRequested",
                 "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-                ["Known", i64::MAX],
+                i64::MAX,
                 "\u{1}".repeat(crate::events::MAX_EVENT_REASON_CHARS)
             ]
         ]

@@ -2022,8 +2022,8 @@ SELECT ddl_case('I', 'task run: origin 7 with an owner run (it is lineage, not o
     ddl_task_run53_sql(7, p_owner => 'uuidv7()'));
 SELECT ddl_case('I', 'task run: origin 7 with a business key (Once)', 'ACCEPT',
     ddl_task_run53_sql(7, p_key => 'uuidv7()'));
-SELECT ddl_case('I', 'task run: origin 8 (unknown)', 'REFUSE horsies_task_runs_origin_known',
-    ddl_task_run53_sql(8));
+SELECT ddl_case('I', 'task run: origin 9 (unknown)', 'REFUSE horsies_task_runs_origin_known',
+    ddl_task_run53_sql(9));
 SELECT ddl_case('I', 'entry: an attempt of origin 7, no owner', 'ACCEPT',
     ddl_entry54_sql(1, 1, p_origin => '7'));
 SELECT ddl_case('I', 'entry: an attempt of origin 7 with an owner run', 'REFUSE horsies_attempt_queue_attempt_shape',
@@ -2135,8 +2135,8 @@ SELECT ddl_case('I', 'end: a failed end of a task run sent by a durable function
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 4, NULL, 9, 1, 1, 19, NULL, 2, 1, 1, 7, 'boom', NULL, NULL)$q$);
 SELECT ddl_case('I', 'end: a step end (origin 4, outside the not-completed list)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 4, NULL, 9, 1, 1, 19, NULL, 2, 1, 1, 4, NULL, NULL, NULL)$q$);
-SELECT ddl_case('I', '/end: origin 8 (unknown)', 'REFUSE horsies_task_run_ends_origin_known',
-    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, NULL, NULL, 9, 1, 1, 19, NULL, 1, 1, 1, 8, NULL, NULL, NULL)$q$);
+SELECT ddl_case('I', '/end: origin 9 (unknown)', 'REFUSE horsies_task_run_ends_origin_known',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, NULL, NULL, 9, 1, 1, 19, NULL, 1, 1, 1, 9, NULL, NULL, NULL)$q$);
 SELECT ddl_case('I', 'end: no origin', 'REFUSE not_null:origin',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, NULL, NULL, 9, 1, 1, 19, NULL, 1, 1, 1, NULL, NULL, NULL, NULL)$q$);
 SELECT ddl_case('I', 'end: no task name', 'REFUSE not_null:task_name_id',
@@ -2512,7 +2512,7 @@ SELECT ddl_case('J', 'the end notice table is gone', 'REFUSE undefined_table:hor
 
 -- (6): the sender of a signal, signal replies
 SELECT ddl_case('J', 'signal: sent by a durable function (its run and step)', 'ACCEPT',
-    regexp_replace(replace(ddl_signal53_sql('uuidv7()', '1'), 'accept_answer, payload)', 'accept_answer, payload, sent_by_workflow_run_id, sent_by_step_seq)'),
+    regexp_replace(replace(ddl_signal53_sql('uuidv7()', '1'), 'accept_answer, buffered_count, payload)', 'accept_answer, buffered_count, payload, sent_by_workflow_run_id, sent_by_step_seq)'),
                    '\)$', ', uuidv7(), 3)'));
 SELECT ddl_case('J', 'signal: a sender run with no step', 'REFUSE horsies_workflow_run_signals_sent_by_pair',
     $q$INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, sent_by_workflow_run_id, signal_seq, arrived_at, signal_name_id, sent_by_step_seq, retention_class_id, accept_answer, payload)
@@ -2599,7 +2599,7 @@ SELECT ddl_case('J', 'class: 20,000 days (the design''s check case)', 'REFUSE ho
 
 -- (8): match keys of signals and of the signal members of a wait
 SELECT ddl_case('J', 'signal: a match key (digest and text)', 'ACCEPT',
-    regexp_replace(replace(ddl_signal53_sql('uuidv7()', '2'), 'accept_answer, payload)', 'accept_answer, payload, match_key_digest, match_key_text)'),
+    regexp_replace(replace(ddl_signal53_sql('uuidv7()', '2'), 'accept_answer, buffered_count, payload)', 'accept_answer, buffered_count, payload, match_key_digest, match_key_text)'),
                    '\)$', ', md5(''key 7'')::uuid, ''key 7'')'));
 SELECT ddl_case('J', 'signal: a match key digest with no text', 'REFUSE horsies_workflow_run_signals_match_key_pair',
     $q$INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, match_key_digest, signal_seq, arrived_at, signal_name_id, retention_class_id, accept_answer, payload, match_key_text)
@@ -4013,8 +4013,8 @@ SELECT ddl_case('W', 'w71 signal: 100-byte payload, no sender, no match key', 'A
 SELECT ddl_width('signal: 100-byte payload, no sender, no match key', 'horsies_workflow_run_signals');
 SELECT ddl_case('W', 'w72 signal: sent by a durable function, a 20-byte match key, 100-byte payload', 'ACCEPT',
     regexp_replace(replace(ddl_signal53_sql('uuidv7()', '2', $x$decode(repeat('ab', 100), 'hex')$x$),
-                           'accept_answer, payload)',
-                           'accept_answer, payload, sent_by_workflow_run_id, sent_by_step_seq, match_key_digest, match_key_text)'),
+                           'accept_answer, buffered_count, payload)',
+                           'accept_answer, buffered_count, payload, sent_by_workflow_run_id, sent_by_step_seq, match_key_digest, match_key_text)'),
                    '\)$', ', uuidv7(), 3, uuidv7(), convert_to(repeat(''k'', 20), ''UTF8''))'));
 SELECT ddl_width('signal: a sender run and step, a 20-byte match key and its digest, 100-byte payload', 'horsies_workflow_run_signals');
 SELECT ddl_case('W', 'w73 signal reply', 'ACCEPT',
