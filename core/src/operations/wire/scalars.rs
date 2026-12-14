@@ -21,7 +21,9 @@ use uuid::Uuid;
 use crate::catalog::InvalidCallCode;
 use crate::core::codec::{check_user_value_text, JsonText, MAX_VALUE_JSON_DEPTH};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::shape::{Presence, ValueSlot, WireShape, WireType};
+use crate::operations::wire::shape::{
+    Presence, ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM,
+};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{RegisteredName, RunId, TaskRunId, WorkflowRunId};
 use crate::values::STORED_VALUE_MAXIMUM;
@@ -158,16 +160,58 @@ impl WireShape for DateTime<Utc> {
 
 impl ReadWire for DateTime<Utc> {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let micros = from.integer()?;
-        Utc.timestamp_micros(micros)
-            .single()
-            .ok_or_else(|| from.shape(ShapeCause::IntegerOutsideWireRange))
+        let micros = from.wide_integer()?;
+        match instant_of_micros(micros) {
+            Ok(instant) => Ok(instant),
+            Err(refused) => Err(from.refuse(InvalidCallCode::DueTimeOverMaximum, refused.to_string())),
+        }
     }
 }
 
 impl WriteWire for DateTime<Utc> {
     fn write(&self, _out: &mut WireOut) -> Value {
         json!(self.timestamp_micros())
+    }
+}
+
+/// An instant that the wire cannot carry. The reader of the wire refuses it
+/// with `DUE_TIME_OVER_MAXIMUM`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InstantRefused {
+    /// The instant has a part below one microsecond.
+    #[error("the instant has a part below one microsecond")]
+    PartBelowMicrosecond,
+    /// The instant is outside the wire range, about the years 1684 to 2255.
+    #[error("{micros} microseconds since the epoch are outside -{limit}..={limit}", limit = JSON_INTEGER_MAXIMUM)]
+    OutsideWireRange { micros: i64 },
+}
+
+/// The instant of `micros` whole microseconds since the Unix epoch.
+///
+/// Errors: [`InstantRefused::OutsideWireRange`] for a count outside the wire
+/// range. Pure.
+pub fn instant_of_micros(micros: i64) -> Result<DateTime<Utc>, InstantRefused> {
+    match micros.unsigned_abs() <= JSON_INTEGER_MAXIMUM.unsigned_abs() {
+        true => Utc
+            .timestamp_micros(micros)
+            .single()
+            .ok_or(InstantRefused::OutsideWireRange { micros }),
+        false => Err(InstantRefused::OutsideWireRange { micros }),
+    }
+}
+
+/// The whole microseconds since the Unix epoch of `instant`. A client writes
+/// an instant with it, so no part below one microsecond is cut off.
+///
+/// Errors: [`InstantRefused`] for a part below one microsecond, or a time
+/// outside the wire range. Pure.
+pub fn micros_of_instant(instant: DateTime<Utc>) -> Result<i64, InstantRefused> {
+    match instant.timestamp_subsec_nanos() % 1_000 {
+        0 => {
+            let micros = instant.timestamp_micros();
+            instant_of_micros(micros).map(|_| micros)
+        }
+        _ => Err(InstantRefused::PartBelowMicrosecond),
     }
 }
 
@@ -185,7 +229,7 @@ impl<const MAX_MICROS: i64> WireShape for Span<MAX_MICROS> {
 
 impl<const MAX_MICROS: i64> ReadWire for Span<MAX_MICROS> {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let micros = from.integer()?;
+        let micros = from.wide_integer()?;
         match u64::try_from(micros) {
             Ok(micros) if micros <= MAX_MICROS.unsigned_abs() => {
                 Ok(Self(Duration::from_micros(micros)))
@@ -198,9 +242,43 @@ impl<const MAX_MICROS: i64> ReadWire for Span<MAX_MICROS> {
     }
 }
 
+/// A length of time that the wire cannot carry. The reader of the wire
+/// refuses it with `DURATION_OUT_OF_RANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LengthRefused {
+    /// The length has a part below one microsecond.
+    #[error("the length has a part below one microsecond")]
+    PartBelowMicrosecond,
+    /// The length is above the bound of its type.
+    #[error("{micros} microseconds are above the bound of {maximum}")]
+    AboveBound { micros: u128, maximum: i64 },
+}
+
+impl<const MAX_MICROS: i64> Span<MAX_MICROS> {
+    /// The length `length`, with no part cut off.
+    ///
+    /// Errors: [`LengthRefused::PartBelowMicrosecond`] for a part below one
+    /// microsecond; [`LengthRefused::AboveBound`] above `MAX_MICROS`. Pure.
+    pub fn checked(length: Duration) -> Result<Self, LengthRefused> {
+        match length.subsec_nanos() % 1_000 {
+            0 => (),
+            _ => return Err(LengthRefused::PartBelowMicrosecond),
+        }
+        match length.as_micros() > u128::from(MAX_MICROS.unsigned_abs()) {
+            true => Err(LengthRefused::AboveBound {
+                micros: length.as_micros(),
+                maximum: MAX_MICROS,
+            }),
+            false => Ok(Self(length)),
+        }
+    }
+}
+
 impl<const MAX_MICROS: i64> WriteWire for Span<MAX_MICROS> {
+    /// A length above `i64::MAX` microseconds writes as `i64::MAX`, which the
+    /// reader refuses: a length is never changed into one inside its bound.
     fn write(&self, _out: &mut WireOut) -> Value {
-        json!(i64::try_from(self.0.as_micros()).unwrap_or(MAX_MICROS))
+        json!(i64::try_from(self.0.as_micros()).unwrap_or(i64::MAX))
     }
 }
 

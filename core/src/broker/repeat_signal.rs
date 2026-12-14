@@ -90,25 +90,90 @@ pub async fn repeat_signal_or_start(
     as_repeat.start_mode = StartMode::Repeat;
     let answer = signal_or_start(pool, log, notice_pump, codec, &as_repeat).await?;
     Ok(SignalOrStartRepaired {
-        first_call_committed: signal_or_start_first_call_committed(&answer, prepared.new_run_id()),
+        first_call_committed: signal_or_start_first_call_committed(&answer),
         answer,
     })
 }
 
 /// Whether the answer of a repeat of a signal-or-start is the answer of a
-/// first call that had committed: the key names the new run of the call
-/// (`new_run_id`) and its signal was found by its request id. Pure.
-pub(crate) fn signal_or_start_first_call_committed(
-    answer: &SignalOrStartAnswer,
-    new_run_id: uuid::Uuid,
-) -> bool {
+/// first call that had committed: its signal was found by its request id. The
+/// first call may have started the run or signaled a run that was open; the
+/// answer tells which (`SignalOrStartAnswer::started_run`). Pure.
+pub(crate) fn signal_or_start_first_call_committed(answer: &SignalOrStartAnswer) -> bool {
     match answer {
         SignalOrStartAnswer::SignaledOpenRun {
-            workflow_run_id,
             signal: SignalSendAnswer::AlreadyApplied { .. },
             ..
-        } => *workflow_run_id == new_run_id,
+        } => true,
         SignalOrStartAnswer::SignaledOpenRun { .. }
         | SignalOrStartAnswer::StartedWithSignal { .. } => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::signal_or_start_first_call_committed;
+    use crate::broker::workflow_reads::WorkflowRunLocation;
+    use crate::workflow_engine::signals::{
+        SentSignalRef, SignalDelivery, SignalOrStartAnswer, SignalSendAnswer,
+    };
+
+    fn sent(run: Uuid) -> SentSignalRef {
+        SentSignalRef {
+            receiver: WorkflowRunLocation {
+                workflow_run_id: run,
+                retention_class_id: 1,
+            },
+            dedup_digest: Uuid::from_u128(9),
+        }
+    }
+
+    fn signaled(run: Uuid, signal: SignalSendAnswer) -> SignalOrStartAnswer {
+        SignalOrStartAnswer::SignaledOpenRun {
+            workflow_run_id: run,
+            retention_class_id: 1,
+            signal,
+        }
+    }
+
+    fn already_applied(run: Uuid) -> SignalSendAnswer {
+        SignalSendAnswer::AlreadyApplied {
+            signal_seq: 1,
+            delivery: SignalDelivery::Buffered,
+            sent: sent(run),
+        }
+    }
+
+    #[test]
+    fn a_first_call_that_signaled_an_open_run_had_committed_and_started_nothing() {
+        let new_run = Uuid::from_u128(1);
+        let open_run = Uuid::from_u128(2);
+        let answer = signaled(open_run, already_applied(open_run));
+        assert!(signal_or_start_first_call_committed(&answer));
+        assert!(!answer.started_run(new_run));
+    }
+
+    #[test]
+    fn a_first_call_that_started_the_run_had_committed_and_started_it() {
+        let new_run = Uuid::from_u128(1);
+        let answer = signaled(new_run, already_applied(new_run));
+        assert!(signal_or_start_first_call_committed(&answer));
+        assert!(answer.started_run(new_run));
+    }
+
+    #[test]
+    fn a_repeat_that_applies_the_signal_now_finds_no_first_call() {
+        let new_run = Uuid::from_u128(1);
+        let accepted = SignalSendAnswer::Accepted {
+            signal_seq: 1,
+            delivery: SignalDelivery::Buffered,
+            buffered: 1,
+            sent: sent(new_run),
+        };
+        assert!(!signal_or_start_first_call_committed(&signaled(
+            new_run, accepted
+        )));
     }
 }

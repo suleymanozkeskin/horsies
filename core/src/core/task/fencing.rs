@@ -60,6 +60,27 @@ pub const fn operation_chain_root(rerun_root: Option<Uuid>, task_run_id: Uuid) -
     }
 }
 
+/// Where an attempt runs: on a claim of a worker, or in a test run that has
+/// no worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttemptPlace {
+    /// The attempt holds a claim that a worker made.
+    Claimed(ClaimedPlace),
+    /// A test run: no worker claimed it.
+    TestRun,
+}
+
+/// The facts of the claim of an attempt that a worker runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClaimedPlace {
+    /// The registered numeric id of the worker that owns the begun attempt.
+    pub worker_id: i32,
+    /// The partition retention class of the task run.
+    pub retention_class_id: i16,
+    /// The stored origin code of the task run (1 to 7).
+    pub origin_code: i16,
+}
+
 /// The facts of one attempt of a task that its body reads: the task id, the
 /// attempt number, and the retry budget of the task row.
 ///
@@ -75,6 +96,7 @@ pub struct TaskAttempt {
     operation_chain_root: Uuid,
     attempt: AttemptNumber,
     max_retries: MaxRetries,
+    place: AttemptPlace,
 }
 
 impl TaskAttempt {
@@ -92,7 +114,19 @@ impl TaskAttempt {
             operation_chain_root,
             attempt,
             max_retries,
+            place: AttemptPlace::TestRun,
         }
+    }
+
+    /// These facts for an attempt that holds the claim `place`.
+    pub(crate) fn placed(self, place: AttemptPlace) -> Self {
+        Self { place, ..self }
+    }
+
+    /// Where the attempt runs: the worker, the retention class and the origin
+    /// code of a claimed attempt, or a test run.
+    pub fn place(&self) -> AttemptPlace {
+        self.place
     }
 
     /// The id of the task. It is the same on every attempt.
@@ -269,5 +303,19 @@ mod tests {
         assert_eq!(attempt_1.operation_key(), rerun.operation_key());
         assert!(attempt_2.fencing_token().value() > attempt_1.fencing_token().value());
         assert_ne!(attempt_1.operation_key(), other.operation_key());
+    }
+
+    #[test]
+    fn an_attempt_keeps_the_place_of_its_claim_and_a_test_run_has_none() {
+        let task_id = Uuid::from_u128(5);
+        let bare = TaskAttempt::new(task_id, task_id, attempt(1), MaxRetries::SMALLEST);
+        assert_eq!(bare.place(), AttemptPlace::TestRun);
+        let place = ClaimedPlace {
+            worker_id: 7,
+            retention_class_id: 3,
+            origin_code: 2,
+        };
+        let claimed = bare.placed(AttemptPlace::Claimed(place));
+        assert_eq!(claimed.place(), AttemptPlace::Claimed(place));
     }
 }

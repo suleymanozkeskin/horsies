@@ -296,6 +296,8 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     OutputAfterLimit,
     /// The code of a domain or recovery class of refusal.
+    InlineStepHasNoOutput,
+    /// The code of a domain or recovery class of refusal.
     SignalAlreadyReplied,
     /// The code of a domain or recovery class of refusal.
     ScheduleWasRemoved,

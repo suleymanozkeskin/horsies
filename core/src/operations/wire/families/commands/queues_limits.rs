@@ -101,9 +101,9 @@ wire_answer!(QueueState {
 
 /// The arguments of `set_max_open`.
 pub struct SetMaxOpenArgs {
-    name: RegisteredName,
-    max_open: MaxOpen,
-    reason: OperatorReason,
+    pub name: RegisteredName,
+    pub max_open: MaxOpen,
+    pub reason: OperatorReason,
 }
 
 wire_request!(SetMaxOpenArgs {
@@ -133,7 +133,7 @@ impl WireOperation for SetMaxOpen {
 
 wire_answer!(MaxOpenChanged {
     max_open: MaxOpen = |answer| answer.max_open,
-    holders_above: Decimal<0, INT8_MAXIMUM> = |answer| count_text(answer.holders_above),
+    holders_above: Decimal<0, INT8_MAXIMUM> = |answer| count_text(u64::from(answer.holders_above)),
     effect: CommandEffect = |answer| answer.effect,
 });
 
@@ -303,7 +303,7 @@ fn run_uuid(run: RunId) -> Uuid {
 
 /// The cursor of the next page of a limit run list: its text form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LimitRunsAfter(LimitRunsCursor);
+pub struct LimitRunsAfter(pub LimitRunsCursor);
 
 impl WireShape for LimitRunsAfter {
     const SHAPE: WireType = WireType::Text {
@@ -332,11 +332,11 @@ impl ReadWire for LimitRunsAfter {
 
 /// The arguments of `list_runs`.
 pub struct LimitRunsArgs {
-    name: RegisteredName,
-    key: LimitKeyArgs,
-    role: Option<LimitRole>,
-    page_size: PageSize,
-    after: Option<LimitRunsAfter>,
+    pub name: RegisteredName,
+    pub key: LimitKeyArgs,
+    pub role: Option<LimitRole>,
+    pub page_size: PageSize,
+    pub after: Option<LimitRunsAfter>,
 }
 
 wire_request!(LimitRunsArgs {

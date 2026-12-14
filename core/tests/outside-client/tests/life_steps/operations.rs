@@ -91,13 +91,12 @@ pub(super) async fn send_echo(client: &ClientCore) -> Result<TaskRunId, LifeFail
     let request = SendTaskRequest {
         task: TaskTarget {
             name: name(ECHO_TASK)?,
-            queue: None,
-            max_attempts: Int(1),
         },
         trace: None,
         item: TaskItem {
             input: UserJson(INPUT.to_vec()),
-            priority: Int(50),
+            priority: Some(Int(50)),
+            queue: None,
             retention: RetentionWire::Days(RETENTION_DAYS),
             due: DueWire(TaskSendDue::Immediate),
             deadline: None,

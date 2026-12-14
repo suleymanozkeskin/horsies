@@ -237,7 +237,7 @@ async fn an_output_wait_crosses_each_chunk_as_raw_bytes_that_are_not_json() {
     let reply = fixture
         .call(
             "wait_output",
-            json!({"run": id_text(run.uuid()), "expected": null, "after": 0, "max_wait": LONG_WAIT_MICROS}),
+            json!({"run": id_text(run.uuid()), "expected": null, "after": null, "max_wait": LONG_WAIT_MICROS}),
             &[],
         )
         .await;
@@ -258,7 +258,7 @@ async fn an_output_wait_from_a_negative_position_is_a_count_out_of_range_of_afte
     let reply = fixture
         .call(
             "wait_output",
-            json!({"run": id_text(run.uuid()), "expected": null, "after": -1, "max_wait": LONG_WAIT_MICROS}),
+            json!({"run": id_text(run.uuid()), "expected": null, "after": {"attempt": 1, "number": -1}, "max_wait": LONG_WAIT_MICROS}),
             &[],
         )
         .await;

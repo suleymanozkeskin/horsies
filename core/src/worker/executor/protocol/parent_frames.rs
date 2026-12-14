@@ -33,7 +33,7 @@ use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
 use crate::core::mask_database_url;
-use crate::core::task::fencing::TaskAttempt;
+use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
 
 /// The database URL a child connects with. It holds a password, so it
@@ -375,6 +375,11 @@ impl RunFrame {
             self.attempt,
             self.max_retries,
         )
+        .placed(AttemptPlace::Claimed(ClaimedPlace {
+            worker_id: self.worker_id,
+            retention_class_id: self.retention_class_id,
+            origin_code: self.origin,
+        }))
     }
 }
 

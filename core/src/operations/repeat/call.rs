@@ -40,7 +40,7 @@ use crate::operations::{
 };
 use crate::refusal::convert::RefusalOf;
 use crate::refusal::{
-    BoundedRunIds, Failure, RefusalCode, RefusalKind, RunsToReconcile, SubjectTarget,
+    BoundedRunIds, Failure, RefusalCode, RefusalKind, RunId, RunsToReconcile, SubjectTarget,
 };
 use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
@@ -139,9 +139,14 @@ repeatable_by_answer! {
     SignalWorkflow => |answer| FirstCall::of_committed(
         matches!(answer, SignalSendAnswer::AlreadyApplied { .. })
     ),
+    // A first copy writes its command row also when it finds the run of its
+    // key, so a repeat that reaches `KeyReplayed` proves that the first call
+    // did not commit.
     RerunTaskRun => |answer| FirstCall::of_committed(match answer {
-        TaskRerunAnswer::AlreadyApplied { .. } | TaskRerunAnswer::KeyReplayed { .. } => true,
-        TaskRerunAnswer::Enqueued { .. } | TaskRerunAnswer::Refused(_) => false,
+        TaskRerunAnswer::AlreadyApplied { .. } => true,
+        TaskRerunAnswer::KeyReplayed { .. }
+        | TaskRerunAnswer::Enqueued { .. }
+        | TaskRerunAnswer::Refused(_) => false,
     }),
     CancelTaskRun => |answer| FirstCall::of_effect(answer.effect),
     CancelWorkflowRun => |answer| FirstCall::of_effect(answer.effect),
@@ -196,9 +201,8 @@ impl Repeatable for SignalOrStartWorkflow {
         origin: CallOrigin,
     ) -> OperationFuture<'a, (<SignalOrStartWorkflow as CoreOperation>::Answer, FirstCall)> {
         Box::pin(async move {
-            let new_run_id = self.prepared().new_run_id();
             let answer = self.apply(on, repeat_mode(origin)).await?;
-            let committed = signal_or_start_first_call_committed(&answer, new_run_id);
+            let committed = signal_or_start_first_call_committed(&answer);
             Ok((answer, FirstCall::of_committed(committed)))
         })
     }
@@ -237,6 +241,11 @@ macro_rules! repeatable_calls {
                     $( Self::$variant(call) => call.target(), )+
                     Self::CommandWithoutRequest { .. } => SubjectTarget::NoTarget,
                 }
+            }
+
+            /// The runs that the first call may have created.
+            pub fn new_runs(&self) -> Vec<RunId> {
+                self.lost_call().new_runs().ids().to_vec()
             }
 
             /// The record of the first call: it repairs a lost reply of the

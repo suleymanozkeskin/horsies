@@ -136,10 +136,10 @@ impl ReadWire for FeedMaxLag {
     /// A lag in microseconds. Errors: `DURATION_OUT_OF_RANGE` for a lag
     /// below one minute or a negative number.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let micros = from.integer()?;
         let refused = |detail: String| from.refuse(InvalidCallCode::DurationOutOfRange, detail);
-        let micros = u64::try_from(micros)
-            .map_err(|_| refused(format!("{micros} microseconds are below zero")))?;
+        let micros = from
+            .length_micros()?
+            .map_err(|below| refused(format!("{below} microseconds are below zero")))?;
         FeedMaxLag::new(Duration::from_micros(micros)).map_err(|error| match error {
             FeedMaxLagError::BelowMinimum { .. } | FeedMaxLagError::OverStorageLimit { .. } => {
                 refused(error.to_string())
@@ -150,7 +150,7 @@ impl ReadWire for FeedMaxLag {
 
 impl WriteWire for FeedMaxLag {
     fn write(&self, _out: &mut WireOut) -> Value {
-        Value::from(i64::try_from(self.get().as_micros()).unwrap_or(JSON_INTEGER_MAXIMUM))
+        Value::from(i64::try_from(self.get().as_micros()).unwrap_or(i64::MAX))
     }
 }
 
@@ -169,10 +169,13 @@ impl WireShape for ReadWait {
 impl ReadWire for ReadWait {
     /// Errors: `DURATION_OUT_OF_RANGE` for a wait of zero or below.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let micros = from.integer()?;
-        match u64::try_from(micros) {
+        match from.length_micros()? {
             Ok(micros) if micros >= 1 => Ok(Self(Duration::from_micros(micros))),
-            Ok(_) | Err(_) => Err(from.refuse(
+            Ok(micros) => Err(from.refuse(
+                InvalidCallCode::DurationOutOfRange,
+                format!("a read waits above zero microseconds, not {micros}"),
+            )),
+            Err(micros) => Err(from.refuse(
                 InvalidCallCode::DurationOutOfRange,
                 format!("a read waits above zero microseconds, not {micros}"),
             )),
@@ -182,7 +185,7 @@ impl ReadWire for ReadWait {
 
 impl WriteWire for ReadWait {
     fn write(&self, _out: &mut WireOut) -> Value {
-        Value::from(i64::try_from(self.0.as_micros()).unwrap_or(JSON_INTEGER_MAXIMUM))
+        Value::from(i64::try_from(self.0.as_micros()).unwrap_or(i64::MAX))
     }
 }
 

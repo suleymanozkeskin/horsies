@@ -138,7 +138,7 @@ wire_union!(AppliedCommandOutcome, "kind", {
         item_count: BatchCount = Int(i64::from(*item_count)),
         sent_count: BatchCount = Int(i64::from(*sent_count)),
         replayed_count: BatchCount = Int(i64::from(*replayed_count)),
-        items: Option<Items<BatchAppliedItem, BATCH_ITEM_MAXIMUM>> = items.clone().map(Items),
+        items: Items<BatchAppliedItem, BATCH_ITEM_MAXIMUM> = Items(items.clone()),
     },
     AppliedCommandOutcome::WorkflowStarted { workflow_run_id } => "workflow_started" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
@@ -162,8 +162,7 @@ wire_union!(AppliedCommandOutcome, "kind", {
         item_count: BatchCount = Int(i64::from(*item_count)),
         started_count: BatchCount = Int(i64::from(*started_count)),
         replayed_count: BatchCount = Int(i64::from(*replayed_count)),
-        items: Option<Items<WorkflowBatchAppliedItem, BATCH_ITEM_MAXIMUM>> =
-            items.clone().map(Items),
+        items: Items<WorkflowBatchAppliedItem, BATCH_ITEM_MAXIMUM> = Items(items.clone()),
     },
     AppliedCommandOutcome::SignalSent { receiver, answer } => "signal_sent" {
         receiver: WorkflowRunLocation = *receiver,

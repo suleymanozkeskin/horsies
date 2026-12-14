@@ -35,7 +35,9 @@ use crate::operations::wire::context::request_members::{
     SignalArrivalWire, SignalNameText, StartDeadlineWire, StepDatumWire, TaskDeadlineWire,
     TraceWire, WaitMemberWire, WaitUntilWire,
 };
-use crate::operations::wire::context::scalars::{Count, EngineList, SlotNumber, Small};
+use crate::operations::wire::context::scalars::{
+    Count, EngineList, SlotNumber, Small, StepPriority,
+};
 use crate::operations::wire::context::STEP_STATEMENT_PARAMS_MAXIMUM;
 use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
@@ -67,7 +69,7 @@ context_record! {
         task_name: NameText => Task,
         plain_input: UserJson => Input,
         queue_override: Option<QueueText>,
-        priority_override: Option<Small> => Priority,
+        priority_override: Option<StepPriority> => Priority,
         max_attempts: Small,
         limit_key_text: Option<PlainTextSlot>,
         end_hooks: EndHooks => EndHooks,
@@ -210,7 +212,7 @@ context_record! {
         workflow_name: NameText => Workflow,
         version: Option<Small>,
         plain_input: UserJson => Input,
-        priority_override: Option<Small> => Priority,
+        priority_override: Option<StepPriority> => Priority,
         when_parent_ends: ChildAtParentEndWire => WhenParentEnds,
         limit_key_text: Option<PlainTextSlot>,
         end_hooks: EndHooks => EndHooks,
@@ -322,7 +324,7 @@ context_record! {
         workflow_run_id: Option<Uuid>,
         workflow_name: NameText => Workflow,
         version: Option<Small>,
-        priority_override: Option<Small> => Priority,
+        priority_override: Option<StepPriority> => Priority,
         retention_class_id: Small => Retention,
         plain_input: UserJson => Input,
         due: DueWire => Delay,

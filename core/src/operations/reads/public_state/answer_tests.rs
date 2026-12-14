@@ -218,6 +218,7 @@ fn the_waits_of_a_task_run_read_back_as_written_for_each_answer() {
     });
     for end_marker in [None, Some(3)] {
         round_trip(&OutputWaitAnswer::Chunks {
+            attempt: 2,
             chunks: vec![
                 output_row(
                     1,

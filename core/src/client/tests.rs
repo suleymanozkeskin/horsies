@@ -359,13 +359,12 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
     SendTaskRequest {
         task: TaskTarget {
             name: crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
-            queue: None,
-            max_attempts: Int(1),
         },
         trace: None,
         item: TaskItem {
             input: UserJson(b"{}".to_vec()),
-            priority: Int(priority),
+            priority: Some(Int(priority)),
+            queue: None,
             retention: RetentionWire::Days(14),
             due: DueWire(TaskSendDue::Immediate),
             deadline: None,

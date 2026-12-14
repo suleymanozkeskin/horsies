@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use crate::catalog::InvalidCallCode;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::shape::{ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM};
+use crate::core::workflow::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{BoundedText, CallField, HOST_TEXT_MAXIMUM_BYTES};
 
@@ -119,6 +120,42 @@ impl ReadWire for Small {
 }
 
 impl WriteWire for Small {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        json!(self.0)
+    }
+}
+
+/// The priority of a task step or a child run: a JSON integer in
+/// `MIN_WAKE_UP_PRIORITY..=MAX_WAKE_UP_PRIORITY` (1 to 100, 1 is the highest).
+/// A value outside is refused with `CountOutOfRange`; the core never clamps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepPriority(pub i16);
+
+impl WireShape for StepPriority {
+    const SHAPE: WireType = WireType::Integer {
+        min: MIN_WAKE_UP_PRIORITY as i64,
+        max: MAX_WAKE_UP_PRIORITY as i64,
+    };
+}
+
+impl ReadWire for StepPriority {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let number = from.integer()?;
+        match i16::try_from(number) {
+            Ok(priority) if (MIN_WAKE_UP_PRIORITY..=MAX_WAKE_UP_PRIORITY).contains(&priority) => {
+                Ok(Self(priority))
+            }
+            Ok(_) | Err(_) => Err(outside(
+                from,
+                number,
+                MIN_WAKE_UP_PRIORITY.into(),
+                MAX_WAKE_UP_PRIORITY.into(),
+            )),
+        }
+    }
+}
+
+impl WriteWire for StepPriority {
     fn write(&self, _out: &mut WireOut) -> Value {
         json!(self.0)
     }

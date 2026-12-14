@@ -141,6 +141,14 @@ pub(crate) fn int2_of<const MIN: i64, const MAX: i64>(value: Int<MIN, MAX>) -> i
     }
 }
 
+/// The `u32` count that a bounded wire integer holds.
+pub(crate) fn u32_of<const MIN: i64, const MAX: i64>(value: Int<MIN, MAX>) -> u32 {
+    match u32::try_from(value.0) {
+        Ok(narrow) => narrow,
+        Err(_) => raise_unreadable(),
+    }
+}
+
 /// Raises the defect of a bounded wire integer that does not fit its column.
 fn raise_unreadable() -> ! {
     HorsiesDefect {
@@ -445,8 +453,9 @@ wire_union!(WorkflowRerunAnswer, "kind", {
         end: Option<RunEndKind> = wire_end_of(*end_kind),
         kept_until: Option<DateTime<Utc>> = *kept_until,
     },
-    WorkflowRerunAnswer::AlreadyApplied { workflow_run_id } => "already_applied" {
+    WorkflowRerunAnswer::AlreadyApplied { workflow_run_id, replayed } => "already_applied" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
+        replayed: bool = *replayed,
     },
 });
 
@@ -460,37 +469,55 @@ unit_union!(SignalDelivery, {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SentReceiver(pub(crate) crate::broker::workflow_reads::WorkflowRunLocation);
 
-wire_answer!(SentReceiver {
+wire_answer_rw!(SentReceiver {
     workflow_run_id: uuid::Uuid = |receiver| receiver.0.workflow_run_id,
     retention_class_id: ClassId = |receiver| Int(i64::from(receiver.0.retention_class_id)),
-});
+} reads SentReceiver(crate::broker::workflow_reads::WorkflowRunLocation {
+    workflow_run_id,
+    retention_class_id: int2_of(retention_class_id),
+}));
 
 // A signal as a reply wait names it (`wait_reply.sent`): the receiving run and
 // the dedup digest of the signal in it.
-wire_answer!(SentSignalRef {
+wire_answer_rw!(SentSignalRef {
     receiver: SentReceiver = |sent| SentReceiver(sent.receiver),
     dedup_digest: uuid::Uuid = |sent| sent.dedup_digest,
+} reads SentSignalRef {
+    receiver: receiver.0,
+    dedup_digest,
 });
 
-wire_union!(SignalSendAnswer, "kind", {
+wire_union_rw!(SignalSendAnswer, "kind", {
     SignalSendAnswer::Accepted { signal_seq, delivery, buffered, sent } => "accepted" {
         signal_seq: Int8 = Decimal(*signal_seq),
         delivery: SignalDelivery = *delivery,
         buffered: Int<0, U32_HIGHEST> = Int(i64::from(*buffered)),
         sent: SentSignalRef = *sent,
+    } => SignalSendAnswer::Accepted {
+        signal_seq: signal_seq.0,
+        delivery,
+        buffered: u32_of(buffered),
+        sent,
     },
     SignalSendAnswer::AlreadyApplied { signal_seq, delivery, sent } => "already_applied" {
         signal_seq: Int8 = Decimal(*signal_seq),
         delivery: SignalDelivery = *delivery,
         sent: SentSignalRef = *sent,
+    } => SignalSendAnswer::AlreadyApplied {
+        signal_seq: signal_seq.0,
+        delivery,
+        sent,
     },
     SignalSendAnswer::Duplicate { signal_seq, sent } => "duplicate" {
         signal_seq: Int8 = Decimal(*signal_seq),
         sent: SentSignalRef = *sent,
+    } => SignalSendAnswer::Duplicate {
+        signal_seq: signal_seq.0,
+        sent,
     },
 });
 
-wire_union!(SignalOrStartAnswer, "kind", {
+wire_union_rw!(SignalOrStartAnswer, "kind", {
     SignalOrStartAnswer::StartedWithSignal {
         workflow_run_id, signal_seq, delivery, buffered, limit, sent,
     } => "started_with_signal" {
@@ -500,11 +527,22 @@ wire_union!(SignalOrStartAnswer, "kind", {
         buffered: Int<0, U32_HIGHEST> = Int(i64::from(*buffered)),
         limit: StartLimitDisposition = *limit,
         sent: SentSignalRef = *sent,
+    } => SignalOrStartAnswer::StartedWithSignal {
+        workflow_run_id: run.uuid(),
+        signal_seq: signal_seq.0,
+        delivery,
+        buffered: u32_of(buffered),
+        limit,
+        sent,
     },
     SignalOrStartAnswer::SignaledOpenRun { workflow_run_id, retention_class_id, signal } =>
         "signaled_open_run" {
         run: WorkflowRunId = WorkflowRunId::new(*workflow_run_id),
         retention_class_id: ClassId = Int(i64::from(*retention_class_id)),
         signal: SignalSendAnswer = *signal,
+    } => SignalOrStartAnswer::SignaledOpenRun {
+        workflow_run_id: run.uuid(),
+        retention_class_id: int2_of(retention_class_id),
+        signal,
     },
 });

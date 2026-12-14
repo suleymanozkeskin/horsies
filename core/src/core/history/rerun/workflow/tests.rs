@@ -321,18 +321,30 @@ async fn a_keyed_rerun_answers_its_first_run_and_a_copy_of_a_command_answers_alr
             .await
             .expect("first"),
     );
-    let second = rerun(&h, &request(&h, source, key()), StartMode::Fresh)
+    let second_request = request(&h, source, key());
+    let second = rerun(&h, &second_request, StartMode::Fresh)
         .await
         .expect("second");
     assert!(matches!(
         second,
         WorkflowRerunAnswer::KeyReplayed { workflow_run_id, .. } if workflow_run_id == first
     ));
+    // The copy of the command that found the run of its key says so.
+    assert_eq!(
+        rerun(&h, &second_request, StartMode::Repeat)
+            .await
+            .expect("copy of the replaying command"),
+        WorkflowRerunAnswer::AlreadyApplied {
+            workflow_run_id: first,
+            replayed: true,
+        }
+    );
     for mode in [StartMode::Repeat, StartMode::Fresh] {
         assert_eq!(
             rerun(&h, &first_request, mode).await.expect("copy"),
             WorkflowRerunAnswer::AlreadyApplied {
-                workflow_run_id: first
+                workflow_run_id: first,
+                replayed: false,
             }
         );
     }
@@ -386,4 +398,18 @@ fn a_keyed_workflow_rerun_that_replayed_a_run_answers_the_closed_end_kind_of_tha
         );
         assert_eq!((run, replayed), (Uuid::from_u128(9), true));
     }
+}
+
+#[test]
+fn the_detail_of_a_rerun_command_gives_its_run_and_its_replay_flag() {
+    let run = Uuid::from_u128(0x11);
+    let root = Uuid::from_u128(0x22);
+    for replayed in [false, true] {
+        let detail = encode_rerun_operator_detail(run, root, replayed);
+        assert_eq!(rerun_detail_of(Some(&detail)), Some((run, replayed)));
+    }
+    let mut broken = encode_rerun_operator_detail(run, root, false);
+    broken[RERUN_DETAIL_BYTES - 1] = 2;
+    assert_eq!(rerun_detail_of(Some(&broken)), None);
+    assert_eq!(rerun_detail_of(None), None);
 }

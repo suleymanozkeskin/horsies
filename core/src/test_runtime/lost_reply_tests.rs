@@ -411,8 +411,7 @@ async fn args_of(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         "rerun_task_run" => {
             let source = fx.failed_task().await;
             sent(
-                json!({"source": source.to_string(), "reason": REASON,
-                       "retention": {"kind": "days", "days": 14}}),
+                json!({"source": source.to_string(), "reason": REASON}),
                 b"",
             )
         }
@@ -878,8 +877,7 @@ async fn caller_args_of(fx: &Fx, op: &str) -> (Value, Vec<u8>) {
         "rerun_task_run_in_caller" => {
             let source = fx.failed_task().await;
             (
-                on_horsies(json!({"source": source.to_string(), "reason": REASON,
-                                  "retention": {"kind": "days", "days": 14}})),
+                on_horsies(json!({"source": source.to_string(), "reason": REASON})),
                 Vec::new(),
             )
         }

@@ -988,7 +988,7 @@ async fn a_held_start_batch_applies_all_or_none_and_a_key_conflict_is_stored_as_
             item_count: 2,
             started_count: 2,
             replayed_count: 0,
-            items: Some(_),
+            items: _,
         })
     ));
     let conflict_answer =
@@ -1343,6 +1343,8 @@ async fn a_recorded_signal_or_start_starts_one_run_with_the_signal_then_signals_
     let (
         RecordedSignalOrStart::StartedWithSignal {
             workflow_run_id: started_run,
+            delivery: started_delivery,
+            buffered: started_buffered,
             ..
         },
         RecordedSignalOrStart::SignaledOpenRun {
@@ -1354,6 +1356,12 @@ async fn a_recorded_signal_or_start_starts_one_run_with_the_signal_then_signals_
         panic!("expected a start then a signal, got {:?}", seen[0]);
     };
     assert_eq!(started_run, signalled_run);
+    // The record of the start keeps what the send path answered for the new
+    // run: the signal waits in the buffer of a run that has no wait yet.
+    assert_eq!(
+        (*started_delivery, *started_buffered),
+        (crate::workflow_engine::signals::SignalDelivery::Buffered, 1)
+    );
     let signals =
         "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1";
     assert_eq!(count(&h, signals, *started_run).await, 2);

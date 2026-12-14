@@ -71,7 +71,7 @@ type RetentionDays = SmallInt<1, RETENTION_PERIOD_MAXIMUM>;
 /// What a schedule fires (v9 `target`, with the task options `priority` and
 /// `deadline_after`, which only a task target has).
 #[derive(Clone)]
-pub struct ScheduleTargetArgs(ScheduleTarget);
+pub struct ScheduleTargetArgs(pub ScheduleTarget);
 
 impl WireShape for ScheduleTargetArgs {
     const SHAPE: WireType = WireType::Tagged {
@@ -169,7 +169,7 @@ impl WriteWire for ScheduleTargetArgs {
 /// How long the runs that a fire makes are kept (v9 `Retention`): whole days
 /// or forever.
 #[derive(Clone, Copy)]
-pub struct RetentionArgs(RetentionKind);
+pub struct RetentionArgs(pub RetentionKind);
 
 impl WireShape for RetentionArgs {
     const SHAPE: WireType = WireType::Tagged {
@@ -229,7 +229,7 @@ impl WriteWire for RetentionArgs {
 /// (`"0 * * * *"`, v9 `SchedulePattern.cron`). Both are checked and bounded as
 /// the stored text is.
 #[derive(Clone)]
-pub struct PatternDocument(SchedulePattern);
+pub struct PatternDocument(pub SchedulePattern);
 
 impl WireShape for PatternDocument {
     const SHAPE: WireType = WireType::Document {
@@ -275,6 +275,17 @@ impl WriteWire for PatternDocument {
 #[derive(Clone)]
 pub struct TimezoneName(String);
 
+impl TimezoneName {
+    /// The time zone `name`.
+    ///
+    /// Errors: the refusal that the reader of the wire gives
+    /// (`TIME_ZONE_MISSING`) for a name that is empty, above 64 bytes, or
+    /// unknown to the scheduler.
+    pub fn new(name: String) -> Result<Self, crate::worker::scheduler::calculator::InvalidTimezone> {
+        parse_timezone(&name).map(|_| Self(name))
+    }
+}
+
 impl WireShape for TimezoneName {
     const SHAPE: WireType = WireType::Text {
         max_bytes: SCHEDULE_TIMEZONE_MAX_BYTES,
@@ -299,14 +310,14 @@ impl WriteWire for TimezoneName {
 
 /// The arguments of `create` and `change`.
 pub struct DefinitionArgs {
-    name: RegisteredName,
-    target: ScheduleTargetArgs,
-    input: UserJson,
-    pattern: PatternDocument,
-    timezone: TimezoneName,
-    catch_up: CatchUp,
-    retention: RetentionArgs,
-    reason: OperatorReason,
+    pub name: RegisteredName,
+    pub target: ScheduleTargetArgs,
+    pub input: UserJson,
+    pub pattern: PatternDocument,
+    pub timezone: TimezoneName,
+    pub catch_up: CatchUp,
+    pub retention: RetentionArgs,
+    pub reason: OperatorReason,
 }
 
 wire_request!(DefinitionArgs {
@@ -322,9 +333,9 @@ wire_request!(DefinitionArgs {
 
 /// The arguments of `fire`.
 pub struct FireArgs {
-    name: RegisteredName,
-    fire_time: ScheduleFireTime,
-    reason: OperatorReason,
+    pub name: RegisteredName,
+    pub fire_time: ScheduleFireTime,
+    pub reason: OperatorReason,
 }
 
 wire_request!(FireArgs {

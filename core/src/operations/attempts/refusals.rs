@@ -176,6 +176,7 @@ const WRITE_OUTPUT_PARTS: &[&[RefusalCode]] = &[
     &[
         RefusalCode::AttemptLostClaim,
         RefusalCode::OutputAfterLimit,
+        RefusalCode::InlineStepHasNoOutput,
         RefusalCode::OutcomeUnknownCallAgain,
     ],
     TRANSIENT_CODES,

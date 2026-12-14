@@ -180,12 +180,13 @@ impl CoreOperation for RerunWorkflowRun {
 
 /// Whether the answer of a repeat is the answer of a first call that had
 /// committed: a repeat that finds the stored command answers
-/// `AlreadyApplied`; a repeat that starts the run answers `Started`.
+/// `AlreadyApplied`. A repeat that starts the run answers `Started`, and a
+/// repeat that finds the run of its key answers `KeyReplayed`: a first copy
+/// writes its command row also when it finds the run of its key, so a repeat
+/// that reaches the key replay proves that the first call did not commit.
 fn answer_was_committed_before(answer: &WorkflowRerunAnswer) -> bool {
     match answer {
-        WorkflowRerunAnswer::AlreadyApplied { .. } | WorkflowRerunAnswer::KeyReplayed { .. } => {
-            true
-        }
-        WorkflowRerunAnswer::Started { .. } => false,
+        WorkflowRerunAnswer::AlreadyApplied { .. } => true,
+        WorkflowRerunAnswer::Started { .. } | WorkflowRerunAnswer::KeyReplayed { .. } => false,
     }
 }

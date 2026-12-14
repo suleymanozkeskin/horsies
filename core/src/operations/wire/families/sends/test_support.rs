@@ -133,9 +133,9 @@ pub(crate) fn whole(values: &[u8]) -> Value {
     slot(0, values.len())
 }
 
-/// The task `name` with one attempt and the queue of its definition.
+/// The task `name`: its queue and attempts are the ones that it registered.
 pub(crate) fn task(name: &str) -> Value {
-    json!({ "name": name, "max_attempts": 1 })
+    json!({ "name": name })
 }
 
 /// A task item with the input `input`, priority 50, the 14-day retention of

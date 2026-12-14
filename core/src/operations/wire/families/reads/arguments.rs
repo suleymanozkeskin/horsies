@@ -26,13 +26,13 @@ use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
 use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::PAGE_MAXIMUM;
-use crate::operations::reads::PageAsked;
+use crate::operations::reads::{OutputPosition, OutputStart, PageAsked};
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Int, Span, Text};
 use crate::operations::wire::shape::{
     Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
-use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::operations::wire::write::{RecordOut, WireOut, WriteWire};
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, NameKind,
     NamedTarget, RegisteredName,
@@ -91,44 +91,83 @@ impl From<MaxWait> for Duration {
     }
 }
 
-/// The chunk number of an output position: 0 (from the first chunk) to the
+/// The chunk number of an output position: 0 (before the first chunk) to the
 /// largest stored chunk number.
 type OutputPositionNumber = Int<0, { i32::MAX as i64 }>;
 
-/// The chunk after which an output wait reads (0: from the first chunk). A
-/// negative position, or one past the stored chunk numbers, is refused with
-/// `CountOutOfRange`.
+/// The attempt of an output position: 1 to the largest stored attempt.
+type OutputPositionAttempt = Int<1, { i16::MAX as i64 }>;
+
+/// Where an output wait starts on the wire: no position (the first chunk of
+/// the newest attempt), or a record `{attempt, number}`. A number below 0 or
+/// past the stored chunk numbers, and an attempt outside 1 to 32,767, are
+/// refused with `CountOutOfRange`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OutputPosition(pub i32);
+pub struct OutputStartWire(pub OutputStart);
 
-impl WireShape for OutputPosition {
-    const SHAPE: WireType = <OutputPositionNumber as WireShape>::SHAPE;
+impl WireShape for OutputStartWire {
+    const SHAPE: WireType = WireType::Optional(&WireType::Record(&[
+        WireField {
+            name: "attempt",
+            ty: <OutputPositionAttempt as WireShape>::SHAPE,
+            presence: Presence::Required,
+        },
+        WireField {
+            name: "number",
+            ty: <OutputPositionNumber as WireShape>::SHAPE,
+            presence: Presence::Required,
+        },
+    ]));
+    const PRESENCE: Presence = Presence::Optional;
 }
 
-impl ReadWire for OutputPosition {
+impl ReadWire for OutputStartWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let Int(number) = OutputPositionNumber::read(from)?;
-        i32::try_from(number)
-            .map(Self)
-            .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
+        match from.is_null() {
+            true => Ok(Self(OutputStart::Beginning)),
+            false => {
+                from.only_members(&["attempt", "number"])?;
+                let Int(attempt) = read_member::<OutputPositionAttempt>(from, "attempt", CallField::After)?;
+                let Int(number) = read_member::<OutputPositionNumber>(from, "number", CallField::After)?;
+                match (i16::try_from(attempt), i32::try_from(number)) {
+                    (Ok(attempt), Ok(number)) => Ok(Self(OutputStart::After(OutputPosition {
+                        attempt,
+                        number,
+                    }))),
+                    (Err(_), _) | (_, Err(_)) => {
+                        Err(from.shape(ShapeCause::IntegerOutsideWireRange))
+                    }
+                }
+            }
+        }
+    }
+
+    fn read_absent() -> Option<Self> {
+        Some(Self(OutputStart::Beginning))
     }
 }
 
-impl WriteWire for OutputPosition {
+impl WriteWire for OutputStartWire {
     fn write(&self, out: &mut WireOut) -> Value {
-        OutputPositionNumber::write(&Int(i64::from(self.0)), out)
+        match self.0 {
+            OutputStart::Beginning => Value::Null,
+            OutputStart::After(position) => RecordOut::new(out)
+                .member("attempt", &Int::<1, { i16::MAX as i64 }>(i64::from(position.attempt)))
+                .member("number", &Int::<0, { i32::MAX as i64 }>(i64::from(position.number)))
+                .finish(),
+        }
     }
 }
 
-impl From<OutputPosition> for i32 {
-    fn from(position: OutputPosition) -> Self {
-        position.0
+impl From<OutputStartWire> for OutputStart {
+    fn from(start: OutputStartWire) -> Self {
+        start.0
     }
 }
 
-impl From<i32> for OutputPosition {
-    fn from(position: i32) -> Self {
-        Self(position)
+impl From<OutputStart> for OutputStartWire {
+    fn from(start: OutputStart) -> Self {
+        Self(start)
     }
 }
 

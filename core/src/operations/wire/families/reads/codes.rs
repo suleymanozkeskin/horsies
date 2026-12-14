@@ -400,6 +400,19 @@ pub fn small_of(value: StoredSmallint) -> i16 {
     narrow(value.0)
 }
 
+/// The number of an attempt of a task run: 1 to the largest stored attempt.
+pub type AttemptNumberWire = Int<1, { i16::MAX as i64 }>;
+
+/// The wire value of an attempt number.
+pub fn attempt_wire(attempt: i16) -> AttemptNumberWire {
+    Int(i64::from(attempt))
+}
+
+/// The attempt number of a read wire attempt number.
+pub fn attempt_of(value: AttemptNumberWire) -> i16 {
+    narrow(value.0)
+}
+
 /// The `integer` of a read stored `integer`.
 pub fn int_of(value: StoredInteger) -> i32 {
     narrow(value.0)

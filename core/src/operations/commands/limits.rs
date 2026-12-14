@@ -100,7 +100,9 @@ pub struct MaxOpenChanged {
     /// The live bound after the command.
     pub max_open: MaxOpen,
     /// The holders above the new bound: they keep their places until they end.
-    pub holders_above: u64,
+    /// A count above 32 bits cannot be: a holder is a run that holds a place
+    /// of a limit of at most `RUN_LIMIT_MAXIMUM` places in each key.
+    pub holders_above: u32,
     pub effect: crate::operations::commands::types::CommandEffect,
 }
 
@@ -196,12 +198,27 @@ impl SetMaxOpen {
                 .await
                 .map_err(|error| error.failure(&site))?,
         };
+        let holders_above = holders_above_of(holders_above)?;
         Ok(MaxOpenChanged {
             max_open: bound_of(max_open)?,
             holders_above,
             effect,
         })
     }
+}
+
+/// The count of holders above the new bound at the width of v9. A count
+/// above 32 bits is a defect: the command committed, and no count of holders
+/// can pass the places of the keys of one limit.
+pub(super) fn holders_above_of(count: u64) -> Result<u32, Failure> {
+    u32::try_from(count).map_err(|_| {
+        defect(
+            DefectCause::StoredValueCorrupt {
+                what: crate::refusal::StoredWhat::RowShape,
+            },
+            CoreComponent::Conversion,
+        )
+    })
 }
 
 /// The stored bound as a [`MaxOpen`]: the table CHECK keeps it in range.

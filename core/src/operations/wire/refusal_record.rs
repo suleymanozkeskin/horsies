@@ -49,6 +49,7 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::SignalRefusedWorkflowRunEnded { .. } => "SignalRefusedWorkflowRunEnded",
         RefusalKind::AttemptLostClaim => "AttemptLostClaim",
         RefusalKind::OutputAfterLimit => "OutputAfterLimit",
+        RefusalKind::InlineStepHasNoOutput => "InlineStepHasNoOutput",
         RefusalKind::SignalAlreadyReplied => "SignalAlreadyReplied",
         RefusalKind::ScheduleWasRemoved => "ScheduleWasRemoved",
         RefusalKind::RepeatRefusedFirstCallNotCommitted => "RepeatRefusedFirstCallNotCommitted",
@@ -183,6 +184,7 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
         | RefusalKind::SignalRefusedWorkflowRunEnding
         | RefusalKind::AttemptLostClaim
         | RefusalKind::OutputAfterLimit
+        | RefusalKind::InlineStepHasNoOutput
         | RefusalKind::SignalAlreadyReplied
         | RefusalKind::ScheduleWasRemoved
         | RefusalKind::RepeatRefusedFirstCallNotCommitted

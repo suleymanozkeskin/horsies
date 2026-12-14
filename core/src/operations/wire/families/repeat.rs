@@ -22,7 +22,9 @@ use crate::operations::commands::{
     UnblockWorkflowRun,
 };
 use crate::operations::ops::DrainWorker;
-use crate::operations::repeat::{FirstCall, Repeat, RepeatAnswer, RepeatedAnswer};
+use crate::operations::repeat::{
+    FirstCall, LostCallUnreadable, Repeat, RepeatAnswer, RepeatedAnswer,
+};
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::sends::workflow_start::{
@@ -54,6 +56,20 @@ pub struct LostCallArgument {
     pub repeat: Repeat,
     /// The text that was read, as the refusal `OutcomeUnknown` wrote it.
     text: String,
+}
+
+impl LostCallArgument {
+    /// The argument of the lost call text `text`, as the refusal
+    /// `OutcomeUnknown` wrote it.
+    ///
+    /// Errors: [`LostCallUnreadable`] for a text that is no `OutcomeUnknown`
+    /// text form of a repeatable call.
+    pub fn of_text(text: &str) -> Result<Self, LostCallUnreadable> {
+        Repeat::of_text(text).map(|repeat| Self {
+            repeat,
+            text: text.to_owned(),
+        })
+    }
 }
 
 impl WireShape for LostCallArgument {

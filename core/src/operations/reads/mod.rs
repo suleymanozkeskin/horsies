@@ -96,7 +96,7 @@ pub use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEn
 pub use crate::workflow_engine::quarantine::QuarantineId;
 pub use crate::workflow_engine::signals::{ReplyNotComingCause, SentSignalRef};
 pub(crate) use target::{check_task_run_target, check_workflow_run_target};
-pub use task_wait::{WaitOutput, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun};
+pub use task_wait::{OutputPosition, OutputStart, WaitOutput, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun};
 pub use workflow_wait::{
     WaitChange, WaitChangeAfter, WaitWorkflowPublished, WaitWorkflowPublishedAfter, WaitWorkflowRun,
 };

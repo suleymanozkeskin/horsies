@@ -23,7 +23,7 @@ use crate::operations::reads::public_state::{
     PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep,
 };
 use crate::operations::reads::{
-    ExpectedDefinition, OutputWaitAnswer, Page, ReadAttempts, ReadStep, ReadSteps, ReadTaskState,
+    ExpectedDefinition, OutputStart, OutputWaitAnswer, Page, ReadAttempts, ReadStep, ReadSteps, ReadTaskState,
     ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange, WaitOutput, WaitTaskRun,
     WaitWorkflowRun, WorkflowWaitAnswer,
 };
@@ -214,7 +214,7 @@ async fn the_output_wait_of_an_ended_run_holds_no_fact_that_exists_only_in_the_d
         WaitOutput {
             run: id,
             expected: ExpectedDefinition::Any,
-            after: 0,
+            after: OutputStart::Beginning,
             max_wait: Duration::from_secs(5),
         },
     )

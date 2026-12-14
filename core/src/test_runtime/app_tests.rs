@@ -643,7 +643,6 @@ async fn a_stand_in_attempt_in_a_rerun_chain_writes_its_values_under_the_chain_r
     let rerun = json!({
         "source": tree_root.to_string(),
         "reason": "the stand-in publishes",
-        "retention": {"kind": "days", "days": 14},
     });
     let (answer, _) = answered(app_call(&runtime, "rerun_task_run", rerun, &[]).await);
     idle(&runtime).await;

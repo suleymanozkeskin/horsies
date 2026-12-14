@@ -38,7 +38,10 @@ use crate::workflow_engine::signals::ReplyNotComingCause;
 use crate::{wire_answer, wire_answer_rw, wire_union, wire_union_rw};
 
 use super::arguments::{ChangeTokenWire, PageCursorWire};
-use super::codes::{count_of, int_of, integer, unsigned, Code, StoredInteger, UnsignedCount};
+use super::codes::{
+    attempt_of, attempt_wire, count_of, int_of, integer, unsigned, AttemptNumberWire, Code,
+    StoredInteger, UnsignedCount,
+};
 use crate::operations::wire::families::sends::answers::int4_of;
 
 impl WireShape for PlainValue {
@@ -146,12 +149,14 @@ wire_union!(ReplyAnswer, "kind", {
 });
 
 wire_union_rw!(OutputWaitAnswer, "kind", {
-    OutputWaitAnswer::Chunks { chunks, end_marker, has_more, attempt_ended } => "chunks" {
+    OutputWaitAnswer::Chunks { attempt, chunks, end_marker, has_more, attempt_ended } => "chunks" {
+        attempt: AttemptNumberWire = attempt_wire(*attempt),
         chunks: Items<OutputChunkRow, OUTPUT_READ_CHUNKS_MAXIMUM> = Items(chunks.clone()),
         end_marker: Option<StoredInteger> = end_marker.map(integer),
         has_more: bool = *has_more,
         attempt_ended: bool = *attempt_ended,
     } => OutputWaitAnswer::Chunks {
+        attempt: attempt_of(attempt),
         chunks: chunks.0,
         end_marker: end_marker.map(int_of),
         has_more,

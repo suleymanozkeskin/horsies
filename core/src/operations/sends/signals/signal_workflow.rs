@@ -19,7 +19,7 @@ use crate::operations::sends::signals::convert::SignalWorkflowError;
 use crate::operations::sends::signals::refused_run::read_refused_run_facts;
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
-    LostReplyRepair, OperationFuture, StatementAccess,
+    LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf,
@@ -144,6 +144,8 @@ pub(crate) fn lost_call_of(prepared: &PreparedSignal) -> Result<LostCallRecord, 
 }
 
 impl sealed::Sealed for SignalWorkflow {}
+
+impl NoWaitOperation for SignalWorkflow {}
 
 impl CoreOperation for SignalWorkflow {
     const CALL: CallName = CallName::Signal;

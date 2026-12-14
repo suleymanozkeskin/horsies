@@ -33,6 +33,7 @@ use crate::operations::commands::{
 use crate::operations::reads::{
     ReadTaskPublished, ReadTaskState, ReadWorkflowPublished, ReadWorkflowState,
 };
+use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::sends::workflow_start::StartWorkflow;
 use crate::operations::wire::operation::{AttemptAppOperation, BuildContext, WireOperation};
@@ -59,6 +60,8 @@ macro_rules! attempt_app_operations {
 attempt_app_operations!(
     SendTask,
     StartWorkflow,
+    SignalWorkflow,
+    SignalOrStartWorkflow,
     ReadTaskState,
     ReadWorkflowState,
     ReadTaskPublished,
@@ -99,6 +102,10 @@ pub(crate) async fn run_app_here<O: AttemptAppOperation>(
         connected: &connected,
         checked,
         ids,
+        creating_run: match handle.fence() {
+            crate::client::HeldFence::Here(origin) => origin.creating_run(),
+            crate::client::HeldFence::InWorkerParent => None,
+        },
     };
     let operation = O::build(request, &context)
         .await
