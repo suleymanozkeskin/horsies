@@ -623,9 +623,8 @@ mod tests {
     #[test]
     fn a_grace_outside_its_bounds_is_hrs_111() {
         for (execution, milliseconds) in [
-            (ExecutionMode::Isolated, 99),
-            (ExecutionMode::Isolated, 10_001),
-            (ExecutionMode::SharedAsync, 99),
+            (ExecutionMode::Isolated, 0),
+            (ExecutionMode::SharedAsync, 0),
         ] {
             assert_eq!(
                 codes_of(DeclaredTaskOptions {

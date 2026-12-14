@@ -783,19 +783,19 @@ fn a_cancel_grace_inside_the_bounds_is_kept() {
 fn a_cancel_grace_outside_its_rule_is_refused_with_python_text() {
     let cases = [
         (
-            r#"{"cancel_grace_ms": 99}"#,
+            r#"{"cancel_grace_ms": 0}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 100 ms",
+            "stored cancel_grace_ms is below 1 ms",
         ),
         (
             r#"{"cancel_grace_ms": -5}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 100 ms",
+            "stored cancel_grace_ms is below 1 ms",
         ),
         (
-            r#"{"cancel_grace_ms": 10001}"#,
+            r#"{"cancel_grace_ms": 4294967296}"#,
             GraceRefusal::AboveMaximum,
-            "stored cancel_grace_ms is above 10000 ms",
+            "stored cancel_grace_ms is above 4294967295 ms",
         ),
         (
             r#"{"cancel_grace_ms": true}"#,
@@ -829,12 +829,12 @@ fn a_cancel_grace_outside_its_rule_is_refused_with_python_text() {
         (
             r#"{"cancel_grace_ms": 18446744073709551616}"#,
             GraceRefusal::AboveMaximum,
-            "stored cancel_grace_ms is above 10000 ms",
+            "stored cancel_grace_ms is above 4294967295 ms",
         ),
         (
             r#"{"cancel_grace_ms": -18446744073709551616}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 100 ms",
+            "stored cancel_grace_ms is below 1 ms",
         ),
     ];
     for (text, refusal, message) in cases {

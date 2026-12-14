@@ -240,7 +240,7 @@ pub enum HorsiesErrorCode {
     /// and `ISOLATED` take one, since a thread cannot be stopped.
     #[code_catalog(value = "HRS-110")]
     TaskCancelGraceRequiresSharedAsync,
-    /// `cancel_grace_ms` outside 100 to 10,000 ms.
+    /// `cancel_grace_ms` of 0, or above the stored width of 4,294,967,295 ms.
     #[code_catalog(value = "HRS-111")]
     TaskCancelGraceOutOfRange,
     /// A code that a task declares fails the code-text rule: it is empty,

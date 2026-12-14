@@ -267,7 +267,7 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
         dispatch_route(
             ExecutionMode::Isolated,
             plan,
-            &options(r#"{"cancel_grace_ms": 5}"#)
+            &options(r#"{"cancel_grace_ms": 0}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::CancelGraceInvalid(_)),

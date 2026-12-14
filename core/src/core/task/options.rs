@@ -791,16 +791,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cancel_grace_is_from_100_to_10000_ms() {
-        assert_eq!(check_cancel_grace_ms(100), Ok(100));
-        assert_eq!(check_cancel_grace_ms(10_000), Ok(10_000));
+    fn a_cancel_grace_is_above_zero_with_no_maximum_below_the_stored_width() {
+        assert_eq!(check_cancel_grace_ms(1), Ok(1));
+        assert_eq!(check_cancel_grace_ms(10_001), Ok(10_001));
+        assert_eq!(check_cancel_grace_ms(u32::MAX), Ok(u32::MAX));
         assert_eq!(
-            check_cancel_grace_ms(99),
-            Err(CancelGraceOutOfRange { value: 99 })
-        );
-        assert_eq!(
-            check_cancel_grace_ms(10_001),
-            Err(CancelGraceOutOfRange { value: 10_001 })
+            check_cancel_grace_ms(0),
+            Err(CancelGraceOutOfRange { value: 0 })
         );
         assert_eq!(check_cancel_grace_ms(DEFAULT_CANCEL_GRACE_MS), Ok(1_000));
     }

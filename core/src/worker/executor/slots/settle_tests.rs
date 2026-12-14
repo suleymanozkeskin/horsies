@@ -56,10 +56,10 @@ fn unusable_shared_async_rows() -> Vec<Unusable> {
             },
         },
         Unusable {
-            options: r#"{"timeout_ms": 2000, "cancel_grace_ms": 1}"#,
+            options: r#"{"timeout_ms": 2000, "cancel_grace_ms": 0}"#,
             refusal: |refusal: &StoredOptionsRefusal| {
                 matches!(refusal, StoredOptionsRefusal::CancelGraceInvalid(reason)
-                    if reason.as_str() == "stored cancel_grace_ms is below 100 ms")
+                    if reason.as_str() == "stored cancel_grace_ms is below 1 ms")
             },
         },
         Unusable {
