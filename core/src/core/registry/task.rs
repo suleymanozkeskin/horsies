@@ -1,7 +1,17 @@
 use std::collections::HashMap;
 
-use crate::core::error::{HorsiesError, HorsiesErrorCode};
 use crate::core::task::fn_trait::RegisteredTask;
+
+/// Why a task body was not registered. Nothing was registered.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TaskRegistrationRefused {
+    /// The name is empty.
+    #[error("a task name is at least 1 byte")]
+    NameEmpty,
+    /// A body is registered under the name already.
+    #[error("the task {name:?} has a body already")]
+    NameRegistered { name: String },
+}
 
 /// Registry mapping task names to their registered implementations.
 ///
@@ -21,39 +31,29 @@ impl TaskRegistry {
         }
     }
 
-    /// Register a task. Returns an error if the name is already taken.
+    /// Registers `task` as the body of the task `name`.
+    ///
+    /// Errors: [`TaskRegistrationRefused`] for an empty name or a name that
+    /// has a body already; nothing is registered.
     pub fn register(
         &mut self,
         name: impl Into<String>,
         task: RegisteredTask,
-    ) -> Result<(), HorsiesError> {
+    ) -> Result<(), TaskRegistrationRefused> {
         let name = name.into();
-
         if name.is_empty() {
-            return Err(HorsiesError::new("task name must not be empty")
-                .with_code(HorsiesErrorCode::TaskInvalidOptions));
+            return Err(TaskRegistrationRefused::NameEmpty);
         }
-
         if self.tasks.contains_key(&name) {
-            return Err(
-                HorsiesError::new(format!("duplicate task name: '{}'", name))
-                    .with_code(HorsiesErrorCode::TaskDuplicateName)
-                    .with_note(format!("task '{}' is already registered", name))
-                    .with_help("each task must have a unique name"),
-            );
+            return Err(TaskRegistrationRefused::NameRegistered { name });
         }
-
         self.tasks.insert(name, task);
         Ok(())
     }
 
-    /// Look up a task by name. Returns an error if not found.
-    pub fn get(&self, name: &str) -> Result<&RegisteredTask, HorsiesError> {
-        self.tasks.get(name).ok_or_else(|| {
-            HorsiesError::new(format!("task '{}' not registered", name))
-                .with_code(HorsiesErrorCode::TaskNotRegistered)
-                .with_help("register the task with app.register() before sending")
-        })
+    /// The body of the task `name`, or none when no body is registered.
+    pub fn get(&self, name: &str) -> Option<&RegisteredTask> {
+        self.tasks.get(name)
     }
 
     /// Check if a task is registered.
@@ -72,7 +72,7 @@ impl TaskRegistry {
     }
 
     /// Remove a task by name. Returns true if the task was present.
-    pub fn unregister(&mut self, name: &str) -> bool {
+    pub(crate) fn unregister(&mut self, name: &str) -> bool {
         self.tasks.remove(name).is_some()
     }
 
@@ -127,7 +127,7 @@ mod tests {
         let mut registry = TaskRegistry::new();
         registry.register("my_task", dummy_registered()).unwrap();
         assert!(registry.contains("my_task"));
-        assert!(registry.get("my_task").is_ok());
+        assert!(registry.get("my_task").is_some());
         assert_eq!(registry.len(), 1);
     }
 
@@ -137,24 +137,25 @@ mod tests {
         registry.register("dup", dummy_registered()).unwrap();
         let result = registry.register("dup", dummy_registered());
         assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert_eq!(err.code, Some(HorsiesErrorCode::TaskDuplicateName));
+        assert_eq!(
+            result,
+            Err(TaskRegistrationRefused::NameRegistered {
+                name: "dup".to_owned()
+            })
+        );
     }
 
     #[test]
     fn empty_name_rejected() {
         let mut registry = TaskRegistry::new();
         let result = registry.register("", dummy_registered());
-        assert!(result.is_err());
+        assert_eq!(result, Err(TaskRegistrationRefused::NameEmpty));
     }
 
     #[test]
     fn not_registered_error() {
         let registry = TaskRegistry::new();
-        let result = registry.get("missing");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert_eq!(err.code, Some(HorsiesErrorCode::TaskNotRegistered));
+        assert!(registry.get("missing").is_none());
     }
 
     #[test]
@@ -183,7 +184,7 @@ mod tests {
         let removed = registry.unregister("removable");
         assert!(removed);
         assert!(!registry.contains("removable"));
-        assert!(registry.get("removable").is_err());
+        assert!(registry.get("removable").is_none());
     }
 
     #[test]
