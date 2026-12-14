@@ -3,6 +3,11 @@ resolver = "2"
 members = [
     "core",
     "core/derive",
+    "clients/rust/horsies",
+    "clients/rust/macros",
+    "clients/rust/tests/surface",
+    "clients/rust/tests/programs",
+    "clients/rust/tests/acme-billing",
 ]
 # Unported crates remain on disk and are re-included per phase as they port to 0.9.0:
 # - Rust client & tests: deferred to client phase
@@ -11,8 +16,6 @@ members = [
 # - Contract check tool: deferred to client phase
 # - Rust examples & docs-check: deferred to verification phase
 exclude = [
-    "clients/rust/horsies",
-    "clients/rust/macros",
     "clients/rust/examples",
     "clients/rust/examples/showcase",
     "clients/rust/tests/arbitrary-precision",

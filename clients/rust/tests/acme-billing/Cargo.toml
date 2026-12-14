@@ -1,0 +1,13 @@
+[package]
+name = "acme-billing"
+version = "0.9.0"
+edition = "2021"
+description = "acme-billing on the v9 Rust client"
+publish = false
+
+[dependencies]
+horsies = { path = "../../horsies" }
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+
