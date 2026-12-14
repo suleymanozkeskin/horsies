@@ -59,6 +59,11 @@ pub enum FireTimesError {
     },
     #[error("fire_times limit {limit} must be between 1 and {FIRE_TIMES_READ_MAXIMUM}")]
     LimitOutOfRange { limit: usize },
+    #[error("the interval fire times from the anchor {anchor} to {start} do not fit a time")]
+    AnchorOutOfRange {
+        anchor: DateTime<Utc>,
+        start: DateTime<Utc>,
+    },
 }
 
 impl FireTimesError {
@@ -68,6 +73,7 @@ impl FireTimesError {
             Self::InvalidTimezone(_) => InvalidCallCode::TimeZoneMissing,
             Self::EndBeforeStart { .. } => InvalidCallCode::DurationOutOfRange,
             Self::LimitOutOfRange { .. } => InvalidCallCode::CountOutOfRange,
+            Self::AnchorOutOfRange { .. } => InvalidCallCode::DurationOutOfRange,
         }
     }
 }
@@ -521,6 +527,63 @@ pub fn fire_times_between(
         }
     }
     Ok(out)
+}
+
+/// Like [`fire_times_between`], for a stored schedule: the fire times of an
+/// `Interval` pattern are `anchor + k × every` for `k >= 0`, where `anchor` is
+/// the first fire time of the schedule (the first registration, or the last
+/// change of its pattern or time zone), so they do not move with `start`.
+/// The fire times of every other pattern do not depend on the anchor. Pure.
+///
+/// Errors: [`FireTimesError`], as [`fire_times_between`];
+/// [`FireTimesError::AnchorOutOfRange`] when `start` is so far after
+/// `anchor` that the first fire time at or after `start` does not fit a time.
+pub fn fire_times_after_anchor(
+    pattern: &SchedulePattern,
+    timezone: &str,
+    anchor: DateTime<Utc>,
+    window: (DateTime<Utc>, DateTime<Utc>),
+    limit: usize,
+) -> Result<Vec<DateTime<Utc>>, FireTimesError> {
+    let (start, end) = window;
+    let SchedulePattern::Interval(interval) = pattern else {
+        return fire_times_between(pattern, timezone, start, end, limit);
+    };
+    // The checks of `fire_times_between`, on the window that this call keeps.
+    let checked = fire_times_between(pattern, timezone, start, start, limit)?;
+    drop(checked);
+    if end < start {
+        return Err(FireTimesError::EndBeforeStart { start, end });
+    }
+    let Ok(step) = chrono::Duration::from_std(interval.every) else {
+        return Ok(Vec::new());
+    };
+    let step_micros = match step.num_microseconds() {
+        Some(micros) if micros > 0 => micros,
+        Some(_) | None => return Ok(Vec::new()),
+    };
+    let out_of_range = || FireTimesError::AnchorOutOfRange { anchor, start };
+    let first = match start <= anchor {
+        true => anchor,
+        false => {
+            let behind = (start - anchor).num_microseconds().ok_or_else(out_of_range)?;
+            let steps = behind.div_euclid(step_micros) + i64::from(behind % step_micros != 0);
+            let skipped = step.checked_mul(i32::try_from(steps).map_err(|_| out_of_range())?);
+            anchor
+                .checked_add_signed(skipped.ok_or_else(out_of_range)?)
+                .ok_or_else(out_of_range)?
+        }
+    };
+    let mut times = Vec::with_capacity(limit.min(64));
+    let mut current = first;
+    while current < end && times.len() < limit {
+        times.push(current);
+        match current.checked_add_signed(step) {
+            Some(next) => current = next,
+            None => break,
+        }
+    }
+    Ok(times)
 }
 
 /// Check whether `fire_time` is an exact fire time of `pattern` in `timezone`.
@@ -1594,6 +1657,53 @@ mod tests {
             next_long,
             utc(2026, 1, 1, 0, 0, 0) + chrono::Duration::days(400)
         );
+    }
+
+    #[test]
+    fn the_fire_times_of_an_interval_count_from_the_anchor_of_the_schedule() {
+        let every_seven_minutes = SchedulePattern::Interval(IntervalSchedule {
+            every: Duration::from_secs(7 * 60),
+        });
+        let anchor = utc(2026, 1, 1, 12, 0, 0);
+        let start = utc(2026, 1, 1, 12, 20, 0);
+        let end = utc(2026, 1, 1, 12, 45, 0);
+        // From the start of the call, the fire times would be 12:20, 12:27, ...
+        let from_start = fire_times_between(&every_seven_minutes, "UTC", start, end, 10).unwrap();
+        assert_eq!(from_start[0], utc(2026, 1, 1, 12, 20, 0));
+        // From the anchor, they are 12:21, 12:28, 12:35 and 12:42.
+        let from_anchor =
+            fire_times_after_anchor(&every_seven_minutes, "UTC", anchor, (start, end), 10).unwrap();
+        assert_eq!(
+            from_anchor,
+            vec![
+                utc(2026, 1, 1, 12, 21, 0),
+                utc(2026, 1, 1, 12, 28, 0),
+                utc(2026, 1, 1, 12, 35, 0),
+                utc(2026, 1, 1, 12, 42, 0),
+            ]
+        );
+        // A start before the anchor starts at the anchor.
+        let before = fire_times_after_anchor(
+            &every_seven_minutes,
+            "UTC",
+            anchor,
+            (utc(2026, 1, 1, 11, 0, 0), utc(2026, 1, 1, 12, 8, 0)),
+            10,
+        )
+        .unwrap();
+        assert_eq!(before, vec![anchor, utc(2026, 1, 1, 12, 7, 0)]);
+        // Another pattern does not read the anchor.
+        let daily = SchedulePattern::Daily(DailySchedule {
+            time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+        });
+        assert_eq!(
+            fire_times_after_anchor(&daily, "UTC", anchor, (start, end), 10).unwrap(),
+            fire_times_between(&daily, "UTC", start, end, 10).unwrap()
+        );
+        assert!(matches!(
+            fire_times_after_anchor(&every_seven_minutes, "UTC", anchor, (end, start), 10),
+            Err(FireTimesError::EndBeforeStart { .. })
+        ));
     }
 
     #[test]
