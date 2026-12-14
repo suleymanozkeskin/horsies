@@ -856,7 +856,12 @@ fn the_refusal_is_python_s_detail() {
 
 #[test]
 fn a_cancel_grace_inside_the_bounds_is_kept() {
-    for ms in [MIN_CANCEL_GRACE_MS, 1_000, MAX_CANCEL_GRACE_MS] {
+    for ms in [
+        MIN_CANCEL_GRACE_MS,
+        1_000,
+        5_184_000_000,
+        MAX_CANCEL_GRACE_MS,
+    ] {
         let options = read_stored_options(Some(&format!(r#"{{"cancel_grace_ms": {ms}}}"#)));
         assert_eq!(
             options.cancel_grace(),
@@ -884,9 +889,9 @@ fn a_cancel_grace_outside_its_rule_is_refused_with_python_text() {
             "stored cancel_grace_ms is below 1 ms",
         ),
         (
-            r#"{"cancel_grace_ms": 4294967296}"#,
+            r#"{"cancel_grace_ms": 9223372036854775808}"#,
             GraceRefusal::AboveMaximum,
-            "stored cancel_grace_ms is above 4294967295 ms",
+            "stored cancel_grace_ms is above 9223372036854775807 ms",
         ),
         (
             r#"{"cancel_grace_ms": true}"#,
@@ -920,7 +925,7 @@ fn a_cancel_grace_outside_its_rule_is_refused_with_python_text() {
         (
             r#"{"cancel_grace_ms": 18446744073709551616}"#,
             GraceRefusal::AboveMaximum,
-            "stored cancel_grace_ms is above 4294967295 ms",
+            "stored cancel_grace_ms is above 9223372036854775807 ms",
         ),
         (
             r#"{"cancel_grace_ms": -18446744073709551616}"#,

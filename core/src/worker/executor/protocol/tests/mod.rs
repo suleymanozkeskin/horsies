@@ -1581,7 +1581,10 @@ fn value_types_hold_their_bounds() {
     assert!(CancelGraceMs::new(0).is_none());
     assert!(CancelGraceMs::new(1).is_some());
     assert!(CancelGraceMs::new(4_294_967_295).is_some());
-    assert!(CancelGraceMs::new(4_294_967_296).is_none());
+    assert!(CancelGraceMs::new(4_294_967_296).is_some());
+    assert!(CancelGraceMs::new(5_184_000_000).is_some());
+    assert!(CancelGraceMs::new(i64::MAX as u64).is_some());
+    assert!(CancelGraceMs::new((i64::MAX as u64) + 1).is_none());
     assert!(AsyncSeats::new(1_001).is_none());
     assert!(ThreadSeats::new(257).is_none());
     assert!(PoolMinSize::new(0).is_some());

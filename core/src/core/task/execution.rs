@@ -13,9 +13,8 @@ use serde_json::{Map, Value};
 pub const MIN_CANCEL_GRACE_MS: i64 = 1;
 
 /// Greatest cancel grace of a `SHARED_ASYNC` or an `ISOLATED` task, in
-/// milliseconds. v9 states no maximum; this is the width of the stored
-/// value, the same width as the task timeout (a `u32` of milliseconds).
-pub const MAX_CANCEL_GRACE_MS: i64 = u32::MAX as i64;
+/// milliseconds: signed 64-bit millisecond width (`i64::MAX`, ~292 million years).
+pub const MAX_CANCEL_GRACE_MS: i64 = i64::MAX;
 
 /// The execution mode of a seat: how a worker runs a task attempt or a
 /// workflow wake-up. One type for every place that holds it:
@@ -397,7 +396,7 @@ mod tests {
         for value in [
             serde_json::json!({"execution": "SHARED_ASYNC"}),
             serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": 0}),
-            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": 4_294_967_296_u64}),
+            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": 9_223_372_036_854_775_808_u64}),
             serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": 1.5}),
             serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": true}),
             serde_json::json!({"execution": "SHARED_THREAD", "cancel_grace_ms": 1000}),
@@ -420,7 +419,8 @@ mod tests {
         for value in [
             serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 1}),
             serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 10_000}),
-            serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 4_294_967_295_u64}),
+            serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 4_294_967_296_u64}),
+            serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": i64::MAX}),
             serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": null}),
             serde_json::json!({"execution": "ISOLATED"}),
             serde_json::json!({"cancel_grace_ms": 1000}),
@@ -437,8 +437,8 @@ mod tests {
                 "cancel_grace_ms is below 1 ms",
             ),
             (
-                serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 4_294_967_296_u64}),
-                "cancel_grace_ms is above 4294967295 ms",
+                serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 9_223_372_036_854_775_808_u64}),
+                "cancel_grace_ms is above 9223372036854775807 ms",
             ),
             (
                 serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": "500"}),

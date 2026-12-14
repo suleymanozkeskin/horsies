@@ -42,7 +42,7 @@ pub const fn check_max_attempts(max_attempts: i16) -> Result<i16, RetryPolicyErr
     }
 }
 use crate::core::error::HorsiesErrorCode;
-use crate::worker::retry::MIN_TASK_TIMEOUT_MS;
+use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
 
 /// A duration in milliseconds that a task declares, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub enum DeclaredMilliseconds {
     /// The task declares none.
     NotSet,
     /// The task declares this many milliseconds.
-    Set(u32),
+    Set(u64),
 }
 
 /// The longest wait between two retries of an exponential policy.
@@ -127,6 +127,8 @@ pub enum DeclaredOptionRefusal {
     RetryCodeNotDeclared { retry_code: String },
     /// A timeout below [`MIN_TASK_TIMEOUT_MS`] (`HRS-102`).
     TimeoutBelowMinimum,
+    /// A timeout above [`MAX_TASK_TIMEOUT_MS`] (`HRS-102`).
+    TimeoutAboveMaximum,
     /// A class that needs a timeout, with none (`HRS-109`).
     SharedClassWithoutTimeout { execution: ExecutionMode },
     /// A grace on a class that takes none, `SHARED_THREAD` (`HRS-110`).
@@ -144,7 +146,8 @@ impl DeclaredOptionRefusal {
             | Self::RetryCodeText { .. }
             | Self::RetryCodeNotCustomCode { .. }
             | Self::RetryCodeNotDeclared { .. }
-            | Self::TimeoutBelowMinimum => HorsiesErrorCode::TaskInvalidOptions,
+            | Self::TimeoutBelowMinimum
+            | Self::TimeoutAboveMaximum => HorsiesErrorCode::TaskInvalidOptions,
             Self::SharedClassWithoutTimeout { .. } => {
                 HorsiesErrorCode::TaskSharedExecutionRequiresTimeout
             }
@@ -358,9 +361,14 @@ fn checked_timeout(
         }
         (TimeoutUse::Optional, DeclaredMilliseconds::NotSet) => Ok(None),
         (TimeoutUse::Required | TimeoutUse::Optional, DeclaredMilliseconds::Set(milliseconds)) => {
-            match u64::from(milliseconds) < MIN_TASK_TIMEOUT_MS {
-                true => Err(DeclaredOptionRefusal::TimeoutBelowMinimum),
-                false => Ok(Some(milliseconds)),
+            if milliseconds < MIN_TASK_TIMEOUT_MS {
+                Err(DeclaredOptionRefusal::TimeoutBelowMinimum)
+            } else if milliseconds > MAX_TASK_TIMEOUT_MS {
+                Err(DeclaredOptionRefusal::TimeoutAboveMaximum)
+            } else {
+                Ok(Some(
+                    u32::try_from(milliseconds).expect("bounded by MAX_TASK_TIMEOUT_MS"),
+                ))
             }
         }
     }
@@ -372,7 +380,7 @@ fn checked_timeout(
 fn checked_grace(
     execution: ExecutionMode,
     grace: DeclaredMilliseconds,
-) -> Result<Option<u32>, DeclaredOptionRefusal> {
+) -> Result<Option<u64>, DeclaredOptionRefusal> {
     match (execution.grace_use(), grace) {
         (GraceUse::Needed, DeclaredMilliseconds::NotSet) => Ok(Some(DEFAULT_CANCEL_GRACE_MS)),
         (GraceUse::Optional | GraceUse::NotTaken, DeclaredMilliseconds::NotSet) => Ok(None),
@@ -620,7 +628,7 @@ mod tests {
 
     #[test]
     fn a_timeout_below_the_minimum_is_hrs_102() {
-        let below = u32::try_from(MIN_TASK_TIMEOUT_MS - 1).expect("the minimum fits a u32");
+        let below = MIN_TASK_TIMEOUT_MS - 1;
         assert_eq!(
             codes_of(DeclaredTaskOptions {
                 timeout_ms: DeclaredMilliseconds::Set(below),
@@ -628,10 +636,17 @@ mod tests {
             }),
             vec!["HRS-102"]
         );
+        assert_eq!(
+            codes_of(DeclaredTaskOptions {
+                timeout_ms: DeclaredMilliseconds::Set(MAX_TASK_TIMEOUT_MS + 1),
+                ..declared()
+            }),
+            vec!["HRS-102"]
+        );
         let minimum = u32::try_from(MIN_TASK_TIMEOUT_MS).expect("the minimum fits a u32");
         assert_eq!(
             accepted(DeclaredTaskOptions {
-                timeout_ms: DeclaredMilliseconds::Set(minimum),
+                timeout_ms: DeclaredMilliseconds::Set(MIN_TASK_TIMEOUT_MS),
                 ..declared()
             })
             .timeout_ms,
@@ -717,8 +732,10 @@ mod tests {
     #[test]
     fn a_grace_outside_its_bounds_is_hrs_111() {
         for (execution, milliseconds) in [
-            (ExecutionMode::Isolated, 0),
-            (ExecutionMode::SharedAsync, 0),
+            (ExecutionMode::Isolated, 0_u64),
+            (ExecutionMode::SharedAsync, 0_u64),
+            (ExecutionMode::Isolated, (i64::MAX as u64) + 1),
+            (ExecutionMode::SharedAsync, (i64::MAX as u64) + 1),
         ] {
             assert_eq!(
                 codes_of(DeclaredTaskOptions {
@@ -731,6 +748,14 @@ mod tests {
                 "{execution} {milliseconds}"
             );
         }
+        let sixty_days_ms: u64 = 60 * 86_400 * 1_000;
+        let accepted_long = accepted(DeclaredTaskOptions {
+            execution: ExecutionMode::SharedAsync,
+            timeout_ms: DeclaredMilliseconds::Set(10_000),
+            cancel_grace_ms: DeclaredMilliseconds::Set(sixty_days_ms),
+            ..declared()
+        });
+        assert_eq!(accepted_long.cancel_grace_ms, Some(sixty_days_ms));
     }
 
     #[test]

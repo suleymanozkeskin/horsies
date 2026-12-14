@@ -35,11 +35,8 @@ pub const MIN_TASK_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_TASK_TIMEOUT_MS: u64 = 4_294_967_295;
 /// The smallest stored `cancel_grace_ms` (Python `MIN_CANCEL_GRACE_MS`).
 pub const MIN_CANCEL_GRACE_MS: u64 = 1;
-/// The largest stored `cancel_grace_ms` (Python `MAX_CANCEL_GRACE_MS`).
-///
-/// v9 states no maximum. The bound is the width of the stored value: a
-/// `u32` of milliseconds, as for the task timeout.
-pub const MAX_CANCEL_GRACE_MS: u64 = u32::MAX as u64;
+/// The largest stored `cancel_grace_ms` (64-bit signed millisecond width).
+pub const MAX_CANCEL_GRACE_MS: u64 = i64::MAX as u64;
 /// The most retries one task can have (Python `MAX_RETRY_ATTEMPTS`).
 pub const MAX_RETRY_ATTEMPTS: u32 = crate::core::task::options::MAX_RETRIES;
 /// The smallest retry interval in microseconds (1 second).

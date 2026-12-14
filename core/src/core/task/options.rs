@@ -8,7 +8,7 @@ use crate::core::python_text::python_isoformat_utc;
 
 /// The cancel grace of a `SHARED_ASYNC` task that names none, in
 /// milliseconds (Python `DEFAULT_CANCEL_GRACE_MS`).
-pub const DEFAULT_CANCEL_GRACE_MS: u32 = 1_000;
+pub const DEFAULT_CANCEL_GRACE_MS: u64 = 1_000;
 
 /// A cancel grace outside its bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -16,7 +16,7 @@ pub const DEFAULT_CANCEL_GRACE_MS: u32 = 1_000;
     "cancel_grace_ms must be from {MIN_CANCEL_GRACE_MS} to {MAX_CANCEL_GRACE_MS} ms, got {value}"
 )]
 pub struct CancelGraceOutOfRange {
-    pub value: u32,
+    pub value: u64,
 }
 
 /// The cancel grace `milliseconds` when it is from [`MIN_CANCEL_GRACE_MS`]
@@ -24,8 +24,10 @@ pub struct CancelGraceOutOfRange {
 /// when it registers or declares the task. Pure.
 ///
 /// Errors: [`CancelGraceOutOfRange`] outside the bounds.
-pub fn check_cancel_grace_ms(milliseconds: u32) -> Result<u32, CancelGraceOutOfRange> {
-    match (MIN_CANCEL_GRACE_MS..=MAX_CANCEL_GRACE_MS).contains(&i64::from(milliseconds)) {
+pub fn check_cancel_grace_ms(milliseconds: u64) -> Result<u64, CancelGraceOutOfRange> {
+    let within = i64::try_from(milliseconds)
+        .is_ok_and(|ms| (MIN_CANCEL_GRACE_MS..=MAX_CANCEL_GRACE_MS).contains(&ms));
+    match within {
         true => Ok(milliseconds),
         false => Err(CancelGraceOutOfRange {
             value: milliseconds,
@@ -357,7 +359,7 @@ pub struct TaskOptions {
     /// `SHARED_THREAD`, a `SHARED_ASYNC` task without one, and a grace
     /// outside the bounds (`stored_execution`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel_grace_ms: Option<u32>,
+    pub cancel_grace_ms: Option<u64>,
 }
 
 impl TaskOptions {
@@ -490,7 +492,7 @@ struct StoredTaskOptions<'a> {
     good_until: Option<String>,
     timeout_ms: Option<u32>,
     execution: &'static str,
-    cancel_grace_ms: Option<u32>,
+    cancel_grace_ms: Option<u64>,
 }
 
 /// Stored retry policy object inside `task_options`.
@@ -742,7 +744,7 @@ mod tests {
 
     fn options_of(
         execution: ExecutionMode,
-        cancel_grace_ms: Option<u32>,
+        cancel_grace_ms: Option<u64>,
         timeout_ms: Option<u32>,
     ) -> TaskOptions {
         TaskOptions {
@@ -848,10 +850,17 @@ mod tests {
     fn a_cancel_grace_is_above_zero_with_no_maximum_below_the_stored_width() {
         assert_eq!(check_cancel_grace_ms(1), Ok(1));
         assert_eq!(check_cancel_grace_ms(10_001), Ok(10_001));
-        assert_eq!(check_cancel_grace_ms(u32::MAX), Ok(u32::MAX));
+        assert_eq!(check_cancel_grace_ms(5_184_000_000), Ok(5_184_000_000));
+        assert_eq!(check_cancel_grace_ms(i64::MAX as u64), Ok(i64::MAX as u64));
         assert_eq!(
             check_cancel_grace_ms(0),
             Err(CancelGraceOutOfRange { value: 0 })
+        );
+        assert_eq!(
+            check_cancel_grace_ms((i64::MAX as u64) + 1),
+            Err(CancelGraceOutOfRange {
+                value: (i64::MAX as u64) + 1
+            })
         );
         assert_eq!(check_cancel_grace_ms(DEFAULT_CANCEL_GRACE_MS), Ok(1_000));
     }

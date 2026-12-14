@@ -128,7 +128,7 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
         retry_policy,
         timeout_ms: whole_number(name, &options["timeout_ms"]),
         execution: execution(name, options),
-        cancel_grace_ms: whole_number(name, &options["cancel_grace_ms"]),
+        cancel_grace_ms: whole_number(name, &options["cancel_grace_ms"]).map(u64::from),
     }
 }
 
