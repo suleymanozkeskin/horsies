@@ -266,14 +266,90 @@ pub enum CommandEffect {
     AlreadyInTargetState,
 }
 
-/// The answer of a command that committed: v9 `CommandApplied`.
+/// The answer of a command that did what it names: v9 `CommandApplied`.
+///
+/// A command whose target was in its state already commits nothing, so it
+/// has no time of its own: it is a variant with no time, never a time that the
+/// core makes up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CommandApplied {
-    /// When the command committed. For an effect of
-    /// [`CommandEffect::AlreadyInTargetState`] with no stored time, the
-    /// database time at the answer.
-    pub applied_at: DateTime<Utc>,
-    pub effect: CommandEffect,
+pub enum CommandApplied {
+    /// A copy of the command committed at `applied_at`. `repeat`: whether this
+    /// call committed it, or a repeat found the stored answer of the first
+    /// copy.
+    Applied {
+        applied_at: DateTime<Utc>,
+        repeat: AppliedByRepeat,
+    },
+    /// The target was in the state that the command sets already, set by
+    /// another command or by the engine. This copy wrote nothing.
+    AlreadyInTargetState,
+}
+
+/// Whether the call that answered committed the command, or found it
+/// committed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppliedByRepeat {
+    /// This call committed the command.
+    ThisCall,
+    /// A repeat of the call found the stored answer of the first copy.
+    FirstCopyFound,
+}
+
+impl CommandApplied {
+    /// The answer of a command that this call committed at `applied_at`.
+    pub const fn committed(applied_at: DateTime<Utc>) -> Self {
+        Self::Applied {
+            applied_at,
+            repeat: AppliedByRepeat::ThisCall,
+        }
+    }
+
+    /// The answer of a repeat that found the first copy, committed at
+    /// `applied_at`.
+    pub const fn first_copy_found(applied_at: DateTime<Utc>) -> Self {
+        Self::Applied {
+            applied_at,
+            repeat: AppliedByRepeat::FirstCopyFound,
+        }
+    }
+
+    /// The answer of a command whose target was in its state already.
+    pub const fn already_in_target_state() -> Self {
+        Self::AlreadyInTargetState
+    }
+
+    /// When the command committed. `None`: it committed nothing.
+    pub const fn applied_at(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Applied { applied_at, .. } => Some(*applied_at),
+            Self::AlreadyInTargetState => None,
+        }
+    }
+
+    /// What the command did, as the core knows it.
+    pub const fn effect(&self) -> CommandEffect {
+        match self {
+            Self::Applied {
+                repeat: AppliedByRepeat::ThisCall,
+                ..
+            } => CommandEffect::Applied,
+            Self::Applied {
+                repeat: AppliedByRepeat::FirstCopyFound,
+                ..
+            } => CommandEffect::AlreadyApplied,
+            Self::AlreadyInTargetState => CommandEffect::AlreadyInTargetState,
+        }
+    }
+
+    /// The answer for `effect` of a command that committed at `applied_at`.
+    /// The time is read only when the effect is a commit. Pure.
+    pub const fn of_effect(effect: CommandEffect, applied_at: DateTime<Utc>) -> Self {
+        match effect {
+            CommandEffect::Applied => Self::committed(applied_at),
+            CommandEffect::AlreadyApplied => Self::first_copy_found(applied_at),
+            CommandEffect::AlreadyInTargetState => Self::already_in_target_state(),
+        }
+    }
 }
 
 #[cfg(test)]

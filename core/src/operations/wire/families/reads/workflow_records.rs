@@ -56,7 +56,7 @@ use super::codes::{
     bigint, count_of, int_of, integer, small_of, smallint, unsigned, Code, StoredBigint,
     StoredInteger, StoredSmallint, UnsignedCount,
 };
-use super::task_records::{text, DefinitionNameText, ErrorCodeText, ErrorMessageText};
+use super::task_records::{text, DefinitionNameText, ErrorCodeText, ErrorMessageText, TraceIdText};
 
 /// The most commands that a workflow run can allow.
 const ALLOWED_COMMANDS_MAXIMUM: usize = WorkflowCommand::ALL.len();
@@ -154,7 +154,7 @@ wire_answer_rw!(PublicWorkflowRunFacts {
     end_requested_at: Option<DateTime<Utc>> = |run| run.end_requested_at,
     intended_end: Option<Code<WorkflowRunState>> = |run| run.intended_end.map(Code),
     ending_task_policy: Option<Code<EndingTaskPolicy>> = |run| run.ending_task_policy.map(Code),
-    trace_id: Option<Uuid> = |run| run.trace_id,
+    trace_id: Option<TraceIdText> = |run| run.trace_id.map(TraceIdText),
     started_at: DateTime<Utc> = |run| run.started_at,
     due_at: DateTime<Utc> = |run| run.due_at,
     ended_at: Option<DateTime<Utc>> = |run| run.ended_at,
@@ -202,7 +202,7 @@ wire_answer_rw!(PublicWorkflowRunFacts {
     end_requested_at,
     intended_end: intended_end.map(|code| code.0),
     ending_task_policy: ending_task_policy.map(|code| code.0),
-    trace_id,
+    trace_id: trace_id.map(|id| id.0),
     started_at,
     due_at,
     ended_at,
@@ -315,6 +315,7 @@ wire_answer_rw!(PublicWorkflowStep {
     state: Code<WorkflowStepState> = |step| Code(step.state),
     task_run_id: Option<Uuid> = |step| step.task_run_id,
     child_workflow_run_id: Option<Uuid> = |step| step.child_workflow_run_id,
+    target_workflow_run_id: Option<Uuid> = |step| step.target_workflow_run_id,
     due_at: Option<DateTime<Utc>> = |step| step.due_at,
     started_at: Option<DateTime<Utc>> = |step| step.started_at,
     ended_at: Option<DateTime<Utc>> = |step| step.ended_at,
@@ -333,6 +334,7 @@ wire_answer_rw!(PublicWorkflowStep {
     state: state.0,
     task_run_id,
     child_workflow_run_id,
+    target_workflow_run_id,
     due_at,
     started_at,
     ended_at,

@@ -52,6 +52,7 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Items, RawBytes, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::telemetry::trace_carrier::TraceIdHex;
 use crate::{wire_answer, wire_answer_rw, wire_union_rw};
 
 use super::codes::{
@@ -69,6 +70,9 @@ pub type ErrorMessageText = Text<ERROR_MESSAGE_MAXIMUM>;
 
 /// The bytes of an operation key: a hyphenated uuid.
 const OPERATION_KEY_BYTES: usize = 36;
+
+/// The bytes of a trace id: 32 hex digits.
+const TRACE_ID_TEXT_BYTES: usize = 32;
 
 /// The most attempts of a task run.
 const ATTEMPTS_MAXIMUM: usize = MAX_TASK_ATTEMPTS as usize;
@@ -95,6 +99,32 @@ impl ReadWire for OperationKeyText {
     /// failure.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         Uuid::read(from).map(|root| Self(OperationKey::of_chain_root(root)))
+    }
+}
+
+/// The text of a trace id on the wire: 32 lowercase hex digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceIdText(pub TraceIdHex);
+
+impl WireShape for TraceIdText {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: TRACE_ID_TEXT_BYTES,
+    };
+}
+
+impl WriteWire for TraceIdText {
+    fn write(&self, _out: &mut WireOut) -> serde_json::Value {
+        serde_json::Value::String(self.0.to_string())
+    }
+}
+
+impl ReadWire for TraceIdText {
+    /// The trace id of the text. A text that is no 32-digit lowercase hex
+    /// id is a shape failure: the writer of an answer writes that form only.
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        TraceIdHex::parse(from.text()?)
+            .map(Self)
+            .ok_or_else(|| from.shape(ShapeCause::TextNotOfItsType))
     }
 }
 
@@ -190,7 +220,7 @@ wire_answer_rw!(PublicTaskRunFacts {
     skipped_before: Option<StoredInteger> = |run| run.skipped_before.map(integer),
     rerun_of_task_run_id: Option<Uuid> = |run| run.rerun_of_task_run_id,
     rerun_root_task_run_id: Option<Uuid> = |run| run.rerun_root_task_run_id,
-    trace_id: Option<Uuid> = |run| run.trace_id,
+    trace_id: Option<TraceIdText> = |run| run.trace_id.map(TraceIdText),
     sent_at: DateTime<Utc> = |run| run.sent_at,
     due_at: DateTime<Utc> = |run| run.due_at,
     deadline: Option<DateTime<Utc>> = |run| run.deadline,
@@ -217,7 +247,7 @@ wire_answer_rw!(PublicTaskRunFacts {
     skipped_before: skipped_before.map(int_of),
     rerun_of_task_run_id,
     rerun_root_task_run_id,
-    trace_id,
+    trace_id: trace_id.map(|id| id.0),
     sent_at,
     due_at,
     deadline,
@@ -227,7 +257,6 @@ wire_answer_rw!(PublicTaskRunFacts {
 wire_answer_rw!(PublicLiveAttempt {
     state: Code<AttemptQueueState> = |live| Code(live.state),
     state_code: Code<TaskRunStateCode> = |live| Code(live.state_code),
-    limit_place: Code<LimitPlace> = |live| Code(live.limit_place),
     attempt: StoredSmallint = |live| smallint(live.attempt),
     claims: StoredSmallint = |live| smallint(live.claims),
     suspect_count: StoredSmallint = |live| smallint(live.suspect_count),
@@ -244,7 +273,6 @@ wire_answer_rw!(PublicLiveAttempt {
 } reads PublicLiveAttempt {
     state: state.0,
     state_code: state_code.0,
-    limit_place: limit_place.0,
     attempt: small_of(attempt),
     claims: small_of(claims),
     suspect_count: small_of(suspect_count),
@@ -312,7 +340,8 @@ wire_union_rw!(PublicTaskRunLifecycle, "kind", {
 wire_answer_rw!(PublicTaskRunState {
     run: PublicTaskRunFacts = |detail| detail.run.clone(),
     state: PublicTaskRunLifecycle = |detail| detail.state.clone(),
-} reads PublicTaskRunState { run, state });
+    limit_place: Code<LimitPlace> = |detail| Code(detail.limit_place),
+} reads PublicTaskRunState { run, state, limit_place: limit_place.0 });
 
 wire_union_rw!(TaskAttemptEntryStatus, "kind", {
     TaskAttemptEntryStatus::Live(state) => "live" {

@@ -30,8 +30,9 @@ pub struct FeedEventRead {
     /// The position of this event: a reader that saves it and passes it as
     /// `after` resumes at the next event.
     pub position: FeedPositionText,
-    /// When the group of the event was sequenced.
-    pub sequenced_at: DateTime<Utc>,
+    /// When the event happened: the time that its own transaction wrote into
+    /// it, the time that the history of the run gives for the same event.
+    pub at: DateTime<Utc>,
     /// The event, as the event contract states it.
     pub notice: FeedNotice,
 }
@@ -83,7 +84,7 @@ pub(super) async fn decode_window(
         let notice = notice_of(&typed).map_err(|_| undecodable())?;
         decoded.push(FeedEventRead {
             position: item.position.to_form(),
-            sequenced_at: item.sequenced_at,
+            at: item.event.at,
             notice,
         });
     }

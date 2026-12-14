@@ -249,7 +249,7 @@ impl WriteWire for NoticeDocument {
 
 wire_answer!(FeedEventRead {
     position: FeedPositionText = |event| event.position,
-    sequenced_at: DateTime<Utc> = |event| event.sequenced_at,
+    at: DateTime<Utc> = |event| event.at,
     notice: NoticeDocument = |event| NoticeDocument(event.notice.clone()),
 });
 

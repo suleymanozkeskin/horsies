@@ -27,11 +27,12 @@ use std::sync::{Mutex, PoisonError};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
-use crate::broker::workflow_reads::WorkflowStepKind;
+use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowEventKind, WorkflowFailureCause, WorkflowOrigin, WorkflowRunState,
-    WorkflowRunStateCode, WorkflowStateChangeCause, TASK_CANCELLED_CODE,
+    SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause,
+    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause,
+    TASK_CANCELLED_CODE,
 };
 use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::db::{
@@ -51,6 +52,7 @@ use crate::feed::layouts::{
 use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::workflow_engine::durable::version_move::MoveDifference;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
+use crate::workflow_engine::lifecycle::OperatorCommandKind;
 
 /// The reserved signal name of the end request of a durable function run.
 const END_REQUEST_SIGNAL: &str = crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
@@ -631,6 +633,30 @@ pub(crate) fn end_cause_of(
     }
 }
 
+/// The step change event `event` of the run `run`, at the step `step`.
+fn step_recorded(
+    event: &PackedEvent,
+    run: Uuid,
+    step: FeedField<u32>,
+) -> Result<WorkflowRunEvent, EventDecodeError> {
+    Ok(WorkflowRunEvent::StepRecorded {
+        run,
+        event_seq: event.number,
+        step,
+        kind: step_kind_of(event)?,
+        state: step_state_of(event)?,
+    })
+}
+
+/// The state that a step change event holds: its stored code.
+fn step_state_of(event: &PackedEvent) -> Result<WorkflowStepState, EventDecodeError> {
+    WorkflowStepState::from_db_code(event.detail).ok_or(EventDecodeError::CodeNotInCatalog {
+        kind: event.kind,
+        field: "step_state",
+        code: i64::from(event.detail),
+    })
+}
+
 fn decode_attempt_superseded(
     event: &PackedEvent,
     facts: &DecodeFacts,
@@ -792,7 +818,7 @@ fn decode_wake_up_ended(event: &PackedEvent) -> Result<FeedEvent, EventDecodeErr
         },
     )?;
     let ended_how =
-        SeatEndCode::from_db_code(event.code).ok_or(EventDecodeError::CodeNotInCatalog {
+        WakeUpEndCode::from_db_code(event.code).ok_or(EventDecodeError::CodeNotInCatalog {
             kind: event.kind,
             field: "ended_how",
             code: i64::from(event.code),
@@ -934,6 +960,18 @@ fn decode_fire_refused(
 // Kind 8: the stored workflow run events
 // ---------------------------------------------------------------------------
 
+/// The command of a workflow run that a no-state-change event records: its
+/// stored code.
+fn command_action_of(event: &PackedEvent) -> Result<WorkflowCommand, EventDecodeError> {
+    OperatorCommandKind::from_db_code(event.detail)
+        .and_then(OperatorCommandKind::workflow_command)
+        .ok_or(EventDecodeError::CodeNotInCatalog {
+            kind: event.kind,
+            field: "command",
+            code: i64::from(event.detail),
+        })
+}
+
 /// The command facts of the data of a state change or a command event: 16
 /// bytes (an operator), 32 (a task run) or 36 (a durable function run).
 /// Empty data: no command.
@@ -1026,12 +1064,7 @@ fn decode_workflow_event(
             None => state_changed(event, run, trailer)?,
         },
         WorkflowEventKind::Quarantined => quarantined(event, run)?,
-        WorkflowEventKind::NonTaskStepChange => WorkflowRunEvent::StepRecorded {
-            run,
-            event_seq: seq,
-            step: known_step(),
-            kind: step_kind_of(event)?,
-        },
+        WorkflowEventKind::NonTaskStepChange => step_recorded(event, run, known_step())?,
         WorkflowEventKind::UnconsumedSignalAtEnd => WorkflowRunEvent::SignalNotConsumedAtEnd {
             run,
             event_seq: seq,
@@ -1050,6 +1083,7 @@ fn decode_workflow_event(
         WorkflowEventKind::NoStateChangeCommand => WorkflowRunEvent::CommandApplied {
             run,
             event_seq: seq,
+            action: command_action_of(event)?,
             command: command_facts(event)?,
             reason: event.reason.clone(),
         },

@@ -109,8 +109,7 @@ async fn facts_of(fixture: &TaskSendFixture) -> WorkerFactsRead {
 }
 
 fn fact_of(read: &WorkerFactsRead, worker_id: i32) -> &WorkerFacts {
-    read.reported
-        .iter()
+    read.reported()
         .find(|worker| worker.worker_id == worker_id)
         .unwrap_or_else(|| panic!("worker {worker_id} reported"))
 }
@@ -146,14 +145,10 @@ async fn the_list_holds_the_latest_snapshot_of_each_worker() {
     insert_snapshot(&client, &Snapshot::of(second), &[queue]).await;
 
     let read = facts_of(&fixture).await;
-    let ids: Vec<i32> = read
-        .reported
-        .iter()
-        .map(|worker| worker.worker_id)
-        .collect();
+    let ids: Vec<i32> = read.reported().map(|worker| worker.worker_id).collect();
     assert_eq!(ids, [first.min(second), first.max(second)]);
     assert_eq!(fact_of(&read, first).snapshot.attempts_running, 5);
-    assert!(read.not_yet_reported.is_empty());
+    assert_eq!(read.not_yet_reported().count(), 0);
 }
 
 /// The profile of a snapshot reads back; a snapshot with no profile reads as
@@ -192,9 +187,9 @@ async fn a_worker_that_never_reported_is_listed_apart() {
     let client = crate::test_support::connect(fixture.pool.url()).await;
 
     let read = facts_of(&fixture).await;
-    assert!(read.reported.is_empty());
-    assert_eq!(read.not_yet_reported.len(), 1);
-    let silent = &read.not_yet_reported[0];
+    assert_eq!(read.reported().count(), 0);
+    assert_eq!(read.not_yet_reported().count(), 1);
+    let silent = read.not_yet_reported().next().expect("one silent worker");
     assert_eq!(silent.worker_id, fixture.ids.worker_id);
     assert_eq!(silent.state, WorkerStateOfRow::Live);
     drop(client);
@@ -324,10 +319,6 @@ async fn a_reaped_worker_is_not_listed() {
     insert_snapshot(&client, &Snapshot::of(fixture.ids.worker_id), &[queue]).await;
 
     let read = facts_of(&fixture).await;
-    let ids: Vec<i32> = read
-        .reported
-        .iter()
-        .map(|worker| worker.worker_id)
-        .collect();
+    let ids: Vec<i32> = read.reported().map(|worker| worker.worker_id).collect();
     assert_eq!(ids, [fixture.ids.worker_id]);
 }

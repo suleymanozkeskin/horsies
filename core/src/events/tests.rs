@@ -14,7 +14,8 @@ use uuid::Uuid;
 use super::*;
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause,
+    SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
+    WorkflowStateChangeCause,
 };
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
@@ -26,6 +27,7 @@ use crate::feed::event::{
 };
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::{BoundedText, ProcessId};
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
 /// The largest text bound that a field of the contract may have.
 const MOST_TEXT_CHARS: usize = MAX_EVENT_TRACE_CARRIER_CHARS;
@@ -400,7 +402,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
                 ended_at: time(VECTOR_AT + 1_000_000),
                 worker_id: 12,
                 steps_recorded: 3,
-                ended_how: SeatEndCode::ALL[0],
+                ended_how: WakeUpEndCode::ALL[0],
                 exit_kind: OptionalExitKind::Present {
                     value: ChildProcessExitKind::ALL[0],
                 },
@@ -528,6 +530,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             workflow_notice(WorkflowRunNotice::CommandApplied {
                 run: vector_run(),
                 event_seq: 12,
+                action: WorkflowCommand::Pause,
                 command: CommandNotice::Command {
                     command_id: other_run(),
                     issued_by: CommandIssuerNotice::Operator,
@@ -540,7 +543,9 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
             workflow_notice(WorkflowRunNotice::EndHookNotStarted {
                 run: vector_run(),
                 step: OptionalStepField::NotPacked,
-                hook: small_known(1),
+                hook: HookNumberField::Known {
+                    value: HookNumber::try_from(1).expect("a hook number"),
+                },
                 cause: HookNotStartedNotice::RunLimitFull,
             }),
         ),
@@ -553,6 +558,7 @@ fn workflow_vectors() -> Vec<(&'static str, AnyEvent)> {
                 kind: StepKindField::Known {
                     value: StepKindNotice::Sleep,
                 },
+                state: StepStateNotice::Succeeded,
             }),
         ),
         (
@@ -1094,6 +1100,7 @@ fn the_command_facts_and_the_origin_convert_with_their_ids() {
     let event = FeedEvent::WorkflowRun(WorkflowRunEvent::CommandApplied {
         run: vector_run(),
         event_seq: 3,
+        action: WorkflowCommand::Cancel,
         command: Some(CommandFacts {
             command_id: other_run(),
             issued_by: CommandIssuerFacts::TaskRun {
@@ -1108,6 +1115,7 @@ fn the_command_facts_and_the_origin_convert_with_their_ids() {
             event: WorkflowRunNotice::CommandApplied {
                 run: vector_run(),
                 event_seq: 3,
+                action: WorkflowCommand::Cancel,
                 command: CommandNotice::Command {
                     command_id: other_run(),
                     issued_by: CommandIssuerNotice::TaskRun {
@@ -1486,8 +1494,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_two() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 22);
+fn the_contract_version_of_the_feed_notice_is_twenty_three() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 23);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {
@@ -1524,4 +1532,75 @@ fn of_event_gives_the_record_of_its_own_type_only() {
     let ended = vector_event("task_run_ended_completed");
     let record = FeedNotice::of_event(&ended).expect("a FeedNotice event");
     assert_eq!(AnyEvent::from(record.clone()), ended);
+}
+
+// ---------------------------------------------------------------------------
+// Hook numbers count from 1; the store counts hooks from 0
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_notice_of_a_step_event_gives_the_step_as_stored_and_the_hook_counted_from_one() {
+    use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
+    let recorded = FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+        run: vector_run(),
+        event_seq: 1,
+        step: FeedField::Known(0),
+        kind: FeedField::Known(WorkflowStepKind::Sleep),
+        state: WorkflowStepState::Cancelled,
+    });
+    let FeedEventNotice::WorkflowRun {
+        event: WorkflowRunNotice::StepRecorded { step, state, .. },
+    } = converted(&recorded)
+    else {
+        panic!("a step recorded notice");
+    };
+    assert_eq!(
+        step,
+        StepField::Known {
+            value: StepNumber::try_from(0).expect("a step number")
+        }
+    );
+    assert_eq!(state, StepStateNotice::Cancelled);
+    let not_started = FeedEvent::WorkflowRun(WorkflowRunEvent::EndHookNotStarted {
+        run: vector_run(),
+        step: FeedField::Known(Some(2)),
+        hook: FeedField::Known(0),
+        cause: HookNotStartedCause::RunLimitFull,
+    });
+    let FeedEventNotice::WorkflowRun {
+        event: WorkflowRunNotice::EndHookNotStarted { step, hook, .. },
+    } = converted(&not_started)
+    else {
+        panic!("an end hook not started notice");
+    };
+    assert_eq!(
+        step,
+        OptionalStepField::Known {
+            value: OptionalStep::Present {
+                value: StepNumber::try_from(2).expect("a step number")
+            }
+        }
+    );
+    assert_eq!(
+        hook,
+        HookNumberField::Known {
+            value: HookNumber::try_from(1).expect("a hook number")
+        }
+    );
+}
+
+#[test]
+fn a_wake_up_end_code_is_a_seat_end_code_that_a_wake_up_holds() {
+    for seat_end in SeatEndCode::ALL {
+        assert_eq!(
+            WakeUpEndCode::of_seat_end(seat_end).is_some(),
+            seat_end.is_wake_up_code(),
+            "{seat_end:?}"
+        );
+    }
+    assert_eq!(WakeUpEndCode::ALL.len(), 21);
+    for code in WakeUpEndCode::ALL {
+        assert_eq!(WakeUpEndCode::from_db_code(code.to_db_code()), Some(code));
+        assert_eq!(WakeUpEndCode::from_str_code(code.as_str()), Some(code));
+    }
 }

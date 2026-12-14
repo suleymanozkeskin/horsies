@@ -21,7 +21,8 @@ use super::schema::{
 use crate::catalog::{
     BuiltInCode, CallForms, CancelCause, CatalogMember, ChildProcessExitKind, CodeCatalog,
     DeadlineCause, EnumValues, QuarantineReason, RunEndKind, SeatEndCode, TerminalStates,
-    WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause,
+    WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
+    WorkflowStateChangeCause,
 };
 use crate::core::config::bounded::BoundedU32;
 use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
@@ -76,6 +77,10 @@ pub const MAX_EVENT_MOVE_DETAIL_CHARS: usize = 512;
 /// The largest step number: a Postgres `integer`.
 pub const MAX_EVENT_STEP: u32 = i32::MAX as u32;
 
+/// The largest hook number. The store keeps a hook as a `smallint` counted
+/// from 0, and a hook number counts from 1.
+pub const MAX_EVENT_HOOK: u32 = u16::MAX as u32 + 1;
+
 /// The name of a task, workflow, schedule or signal.
 pub type NoticeName = BoundedText<MAX_EVENT_NAME_CHARS>;
 
@@ -96,8 +101,12 @@ pub type MoveDetailText = BoundedText<MAX_EVENT_MOVE_DETAIL_CHARS>;
 /// The reason of an operator command or of an end request.
 pub type ReasonText = BoundedText<MAX_EVENT_REASON_CHARS>;
 
-/// The number of a step, from 0.
+/// The number of a step, from 0 (`step_seq`: a graph counts its nodes from 0, a
+/// durable function counts its calls from 1).
 pub type StepNumber = BoundedU32<0, MAX_EVENT_STEP>;
+
+/// The number of a hook, from 1. The store counts hooks from 0.
+pub type HookNumber = BoundedU32<1, MAX_EVENT_HOOK>;
 
 /// The number of a version, a hook or another count that the feed holds in
 /// a `smallint`.
@@ -200,6 +209,8 @@ catalog_code_value!(
     QuarantineReason,
     RunEndKind,
     SeatEndCode,
+    WakeUpEndCode,
+    WorkflowCommand,
     WorkflowFailureCause,
     WorkflowRunStateCode,
     WorkflowStateChangeCause,
@@ -295,7 +306,12 @@ feed_field!(
 feed_field!(
     SmallNumberField,
     SmallNumber,
-    "A version or hook number that the feed event may not hold."
+    "A version or a count that the feed event may not hold."
+);
+feed_field!(
+    HookNumberField,
+    HookNumber,
+    "A hook number that the feed event may not hold."
 );
 feed_field!(
     StateField,
@@ -394,6 +410,19 @@ pub enum InboxItemNotice {
     Command,
     OtherRunChanged,
     ReplyArrived,
+}
+
+/// The state of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum StepStateNotice {
+    Pending,
+    Ready,
+    Started,
+    Succeeded,
+    Failed,
+    Skipped,
+    Cancelled,
+    Released,
 }
 
 /// The kind of a step.
@@ -574,7 +603,7 @@ pub enum WorkflowRunNotice {
         ended_at: DateTime<Utc>,
         worker_id: i32,
         steps_recorded: i32,
-        ended_how: SeatEndCode,
+        ended_how: WakeUpEndCode,
         exit_kind: OptionalExitKind,
         exit_value: OptionalCount,
     },
@@ -607,6 +636,9 @@ pub enum WorkflowRunNotice {
     CommandApplied {
         run: Uuid,
         event_seq: i64,
+        /// The command of the workflow run that the event records. The event
+        /// records a command that changed no state.
+        action: WorkflowCommand,
         command: CommandNotice,
         reason: OptionalReason,
     },
@@ -614,7 +646,7 @@ pub enum WorkflowRunNotice {
     EndHookNotStarted {
         run: Uuid,
         step: OptionalStepField,
-        hook: SmallNumberField,
+        hook: HookNumberField,
         cause: HookNotStartedNotice,
     },
     /// A step recorded its outcome.
@@ -623,6 +655,8 @@ pub enum WorkflowRunNotice {
         event_seq: i64,
         step: StepField,
         kind: StepKindField,
+        /// The state that the step has after the change.
+        state: StepStateNotice,
     },
     /// A child step was released.
     ChildStepReleased {

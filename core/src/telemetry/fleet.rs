@@ -845,10 +845,10 @@ fn record_workers(handles: &FleetHandles, registry: &Registry, reading: &FleetRe
         return;
     };
     let mut totals = WorkerTotals::default();
-    for worker in &read.reported {
+    for worker in read.reported() {
         totals.add_worker(worker);
     }
-    for not_reported in &read.not_yet_reported {
+    for not_reported in read.not_yet_reported() {
         if let Some(state) = worker_state_of(not_reported.state, 0) {
             totals.count_state(state);
         }
@@ -926,7 +926,7 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::broker::ops::worker_facts::{SeatFacts, SnapshotFacts, WorkerFacts};
+    use crate::broker::ops::worker_facts::{SeatFacts, SnapshotFacts, WorkerEntry, WorkerFacts};
     use crate::worker::worker_state::HandlerChildSnapshotState;
 
     fn answered<T>(value: T) -> QueryOutcome<T> {
@@ -1004,7 +1004,7 @@ mod tests {
             }]),
             wake_up_backlog: answered(WakeUpBacklogRead::default()),
             workers: answered(WorkerFactsRead {
-                reported: vec![
+                workers: vec![
                     worker(WorkerStateOfRow::Live, 0, &["default"]),
                     worker(WorkerStateOfRow::Live, 1, &["default"]),
                     worker(
@@ -1021,8 +1021,10 @@ mod tests {
                         0,
                         &["default"],
                     ),
-                ],
-                not_yet_reported: Vec::new(),
+                ]
+                .into_iter()
+                .map(WorkerEntry::Reported)
+                .collect(),
             }),
             workflows: answered(vec![
                 (LiveWorkflowStatus::Active, 3),

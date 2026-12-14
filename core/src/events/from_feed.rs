@@ -26,16 +26,17 @@ use uuid::Uuid;
 
 use super::feed_values::{
     CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureField, FailureNotice,
-    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
-    IncidentSuspectsNotice, NameField, NoticeName, OptionalCount, OptionalExitKind, OptionalReason,
-    OptionalStep, OptionalStepField, OriginNotice, ReasonText, RunField, SequenceField,
-    SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField, StepField, StepKindField,
-    StepKindNotice, StepNumber, SuspectGroupList, SuspectGroupNotice, SuspectRunIds,
-    TaskEndCauseNotice, TaskRunNotice, TimeField, WorkflowEndCauseNotice, WorkflowRunNotice,
+    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, HookNumberField, InboxItemNotice,
+    IncidentModeNotice, IncidentSuspectsNotice, NameField, NoticeName, OptionalCount,
+    OptionalExitKind, OptionalReason, OptionalStep, OptionalStepField, OriginNotice, ReasonText,
+    RunField, SequenceField, SignalDeliveryNotice, SmallNumber, SmallNumberField, StateField,
+    StepField, StepKindField, StepKindNotice, StepNumber, StepStateNotice, SuspectGroupList,
+    SuspectGroupNotice, SuspectRunIds, TaskEndCauseNotice, TaskRunNotice, TimeField,
+    WorkflowEndCauseNotice, WorkflowRunNotice, MAX_EVENT_HOOK,
 };
 use super::records::FeedNotice;
 use super::schema::ListRefusal;
-use crate::broker::workflow_reads::WorkflowStepKind;
+use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::WorkflowRunStateCode;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::error::ErrorCodeText;
@@ -116,6 +117,20 @@ fn step(field: &'static str, value: u32) -> Result<StepNumber, NoticeRefusal> {
     number(field, value)
 }
 
+/// The number that counts from 1 for a stored index that counts from 0.
+fn counted_from_one<const MIN: u32, const MAX: u32>(
+    field: &'static str,
+    stored: u32,
+) -> Result<BoundedU32<MIN, MAX>, NoticeRefusal> {
+    match stored.checked_add(1) {
+        Some(counted) => number(field, counted),
+        None => Err(NoticeRefusal::NumberOutOfBound {
+            field,
+            value: i64::from(stored),
+        }),
+    }
+}
+
 fn small(field: &'static str, value: u32) -> Result<SmallNumber, NoticeRefusal> {
     number(field, value)
 }
@@ -188,6 +203,19 @@ fn step_kind_field(source: &FeedField<WorkflowStepKind>) -> StepKindField {
     }
 }
 
+fn step_state_notice(state: WorkflowStepState) -> StepStateNotice {
+    match state {
+        WorkflowStepState::Pending => StepStateNotice::Pending,
+        WorkflowStepState::Ready => StepStateNotice::Ready,
+        WorkflowStepState::Started => StepStateNotice::Started,
+        WorkflowStepState::Succeeded => StepStateNotice::Succeeded,
+        WorkflowStepState::Failed => StepStateNotice::Failed,
+        WorkflowStepState::Skipped => StepStateNotice::Skipped,
+        WorkflowStepState::Cancelled => StepStateNotice::Cancelled,
+        WorkflowStepState::Released => StepStateNotice::Released,
+    }
+}
+
 fn step_kind_notice(kind: WorkflowStepKind) -> StepKindNotice {
     match kind {
         WorkflowStepKind::QueuedTask => StepKindNotice::QueuedTask,
@@ -240,6 +268,16 @@ fn small_field(
         field,
         u32::from(*value)
     )))
+}
+
+/// A hook number: the store counts hooks from 0, the number from 1.
+fn hook_field(
+    field: &'static str,
+    source: &FeedField<u16>,
+) -> Result<HookNumberField, NoticeRefusal> {
+    Ok(field_of!(HookNumberField, source, |value: &u16| {
+        counted_from_one::<1, MAX_EVENT_HOOK>(field, u32::from(*value))
+    }))
 }
 
 fn state_field(source: &FeedField<WorkflowRunStateCode>) -> StateField {
@@ -505,11 +543,13 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
         WorkflowRunEvent::CommandApplied {
             run,
             event_seq,
+            action,
             command: issued,
             reason,
         } => Ok(WorkflowRunNotice::CommandApplied {
             run: *run,
             event_seq: *event_seq,
+            action: *action,
             command: command(issued),
             reason: optional_reason("reason", reason)?,
         }),
@@ -524,11 +564,13 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
             event_seq,
             step,
             kind,
+            state,
         } => Ok(WorkflowRunNotice::StepRecorded {
             run: *run,
             event_seq: *event_seq,
             step: step_field("step", step)?,
             kind: step_kind_field(kind),
+            state: step_state_notice(*state),
         }),
         WorkflowRunEvent::ChildStepReleased {
             run,
@@ -602,7 +644,7 @@ fn end_hook_not_started(
     Ok(WorkflowRunNotice::EndHookNotStarted {
         run,
         step: optional_step_field("step", step)?,
-        hook: small_field("hook", hook)?,
+        hook: hook_field("hook", hook)?,
         cause: hook_cause(cause),
     })
 }

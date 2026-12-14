@@ -73,11 +73,13 @@ async fn a_pause_and_a_resume_of_a_workflow_run_answer_the_effect_of_each_copy()
     let run = harness.start_graph("wf.main", 1, b"{}").await;
     let args = json!({"run": run.to_string(), "reason": REASON});
     let (paused, _) = answered(call(&client, "pause_workflow_run", args.clone(), &[]).await);
+    assert_eq!(paused["kind"], "applied");
     assert_eq!(paused["effect"], "APPLIED");
     let (again, _) = answered(call(&client, "pause_workflow_run", args.clone(), &[]).await);
-    assert_eq!(again["effect"], "ALREADY_IN_TARGET_STATE");
+    assert_eq!(again["kind"], "already_in_target_state");
+    assert!(again.get("applied_at").is_none(), "{again}");
     let (resumed, _) = answered(call(&client, "resume_workflow_run", args, &[]).await);
-    assert_eq!(resumed["effect"], "APPLIED");
+    assert_eq!(resumed["kind"], "applied");
     assert!(resumed["applied_at"].is_i64(), "{resumed}");
 }
 

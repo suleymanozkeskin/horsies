@@ -100,8 +100,8 @@ impl CommandView {
     fn applied(command_id: CommandId, answer: CommandApplied) -> Self {
         Self {
             command_id: command_id.uuid(),
-            outcome: effect_text(answer.effect),
-            at: Some(answer.applied_at),
+            outcome: effect_text(answer.effect()),
+            at: answer.applied_at(),
         }
     }
 

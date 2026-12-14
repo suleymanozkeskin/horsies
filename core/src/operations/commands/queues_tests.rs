@@ -78,7 +78,7 @@ async fn a_queue_that_is_not_paused_claims_and_a_paused_queue_says_when() {
     assert_eq!(
         state.claiming,
         QueueClaiming::Paused {
-            paused_at: paused.applied_at
+            paused_at: paused.applied_at().expect("the pause committed")
         }
     );
 }
@@ -138,15 +138,15 @@ async fn a_pause_applies_once_answers_its_repeat_and_a_second_pause_changes_noth
     let on = app_on(fx.pool.url()).await;
     let op = pause("secondary");
     let first = run_first(&on, op.clone()).await.expect("applies");
-    assert_eq!(first.effect, CommandEffect::Applied);
+    assert_eq!(first.effect(), CommandEffect::Applied);
     let repeated = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
-    assert_eq!(repeated.applied_at, first.applied_at);
+    assert_eq!(repeated.effect(), CommandEffect::AlreadyApplied);
+    assert_eq!(repeated.applied_at(), first.applied_at());
     let again = run_first(&on, pause("secondary"))
         .await
         .expect("paused already");
-    assert_eq!(again.effect, CommandEffect::AlreadyInTargetState);
-    assert_eq!(again.applied_at, first.applied_at);
+    assert_eq!(again.effect(), CommandEffect::AlreadyInTargetState);
+    assert_eq!(again.applied_at(), None);
 }
 
 #[tokio::test]
@@ -156,7 +156,7 @@ async fn a_resume_applies_after_a_pause_and_changes_nothing_on_a_claiming_queue(
     let idle = run_first(&on, resume("capped"))
         .await
         .expect("claiming already");
-    assert_eq!(idle.effect, CommandEffect::AlreadyInTargetState);
+    assert_eq!(idle.effect(), CommandEffect::AlreadyInTargetState);
     run_first(&on, pause("capped"))
         .await
         .expect("the pause applies");
@@ -164,9 +164,9 @@ async fn a_resume_applies_after_a_pause_and_changes_nothing_on_a_claiming_queue(
     let resumed = run_first(&on, op.clone())
         .await
         .expect("the resume applies");
-    assert_eq!(resumed.effect, CommandEffect::Applied);
+    assert_eq!(resumed.effect(), CommandEffect::Applied);
     let repeated = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
+    assert_eq!(repeated.effect(), CommandEffect::AlreadyApplied);
 }
 
 #[tokio::test]
@@ -212,7 +212,7 @@ async fn a_lost_reply_of_a_pause_answers_its_record_and_the_repeat_answers_the_s
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
     assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repaired.effect, CommandEffect::AlreadyApplied);
+    assert_eq!(repaired.effect(), CommandEffect::AlreadyApplied);
 }
 
 #[test]
