@@ -351,6 +351,37 @@ async fn two_hundred_seats_that_call_at_once_leave_the_connection_that_a_begin_n
     assert_eq!(line.count(), total);
 }
 
+/// Two sessions that hold the value names and the published values locked in
+/// `ACCESS EXCLUSIVE` mode, the first for the names and the second for the
+/// values.
+async fn lock_names_and_values(url: &str) -> (tokio_postgres::Client, tokio_postgres::Client) {
+    let names = crate::test_support::connect(url).await;
+    names
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("lock the value names");
+    let values = crate::test_support::connect(url).await;
+    values
+        .batch_execute(
+            "BEGIN; LOCK TABLE horsies.horsies_task_run_published_values IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .expect("lock the published values");
+    (names, values)
+}
+
+/// The replies of `line` that are not answers of their operation.
+fn replies_that_are_not_answers(line: &CountingLine) -> Vec<AttemptReply> {
+    line.replies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .map(AttemptReplyFrame::into_reply)
+        .filter(|reply| !matches!(reply, AttemptReply::Reply(WireReply::Answered { .. })))
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_worker_with_the_default_pool_relays_eight_calls_at_once_and_fails_none() {
     let connections = WorkerProfile::default().resolved_parent_pool().get();
@@ -374,18 +405,7 @@ async fn a_worker_with_the_default_pool_relays_eight_calls_at_once_and_fails_non
     // wait, and each statement waits less than the statement bound. The
     // worker has 3 places for 8 calls: the 5 calls above the places wait for
     // a place, and every call is answered.
-    let names_locker = crate::test_support::connect(load.fixture.pool.url()).await;
-    names_locker
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
-        .await
-        .expect("lock the value names");
-    let values_locker = crate::test_support::connect(load.fixture.pool.url()).await;
-    values_locker
-        .batch_execute(
-            "BEGIN; LOCK TABLE horsies.horsies_task_run_published_values IN ACCESS EXCLUSIVE MODE",
-        )
-        .await
-        .expect("lock the published values");
+    let (names_locker, values_locker) = lock_names_and_values(load.fixture.pool.url()).await;
     for index in 1..=DEFAULT_POOL_CALLS {
         assert_eq!(
             relay.accept(frame(&load, 1, seat(index))),
@@ -421,15 +441,7 @@ async fn a_worker_with_the_default_pool_relays_eight_calls_at_once_and_fails_non
         DEFAULT_POOL_PLACES,
         "the worker has the places of its pool, and each is free again"
     );
-    let unanswered: Vec<_> = line
-        .replies
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .cloned()
-        .map(AttemptReplyFrame::into_reply)
-        .filter(|reply| !matches!(reply, AttemptReply::Reply(WireReply::Answered { .. })))
-        .collect();
+    let unanswered = replies_that_are_not_answers(&line);
     assert!(
         unanswered.is_empty(),
         "no call fails on the default pool: {unanswered:?}"
