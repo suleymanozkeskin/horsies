@@ -38,12 +38,13 @@ use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{
     input, select_worker_profile, ChildPreload, ClaimLimits, DatabaseStepConnectionCount,
     DrainTimeout, ExecutorThreadCount, ExecutorThreadsSetting, IsolatedChildCount,
-    IsolatedChildren, IsolatedPool, IsolatedRecycle, IsolatedSetting, MemoryLimitSetting, MemoryMb,
-    ParentCpu, ParentPool, PoolConnectionCount, PoolMinSize, PoolSize, PoolSizeSetting,
-    ProfileRequest, ProfileSelectionRefused, SelectedProfile, SharedAsyncChildCount,
-    SharedAsyncChildren, SharedAsyncSeats, SharedAsyncSetting, SharedPool, SharedRecycle,
-    SharedThreadChildCount, SharedThreadChildren, SharedThreadSeats, SharedThreadSetting,
-    TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT, MAX_TASK_LIMIT,
+    IsolatedChildren, IsolatedPool, IsolatedRecycle, IsolatedSetting, MemoryBytes,
+    MemoryLimitSetting, ParentCpu, ParentPool, PoolConnectionCount, PoolMinSize, PoolSize,
+    PoolSizeSetting, ProfileRequest, ProfileSelectionRefused, SelectedProfile,
+    SharedAsyncChildCount, SharedAsyncChildren, SharedAsyncSeats, SharedAsyncSetting, SharedPool,
+    SharedRecycle, SharedThreadChildCount, SharedThreadChildren, SharedThreadSeats,
+    SharedThreadSetting, TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT,
+    MAX_TASK_LIMIT,
 };
 use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::PostgresConfig;
@@ -95,8 +96,8 @@ bounded_count!(
     LimitTasks(TaskCount) as "TASK_LIMIT"
 );
 bounded_count!(
-    /// A memory limit of one child in MB.
-    LimitMb(MemoryMb) as "MEMORY_LIMIT_MB"
+    /// A memory limit of one child in bytes.
+    LimitBytes(MemoryBytes) as "MEMORY_LIMIT_BYTES"
 );
 bounded_count!(
     /// Isolated children of a profile.
@@ -569,8 +570,8 @@ pub enum TaskLimit {
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum MemoryLimit {
-    /// A limit of `mb` MB of RSS.
-    Megabytes { mb: LimitMb },
+    /// A limit of `bytes` bytes of RSS.
+    Bytes { bytes: LimitBytes },
     /// No limit on the RSS of a child.
     NoLimit,
 }
@@ -617,9 +618,9 @@ pub struct IsolatedRecycleManifest {
 )]
 #[serde(deny_unknown_fields)]
 pub struct SharedRecycleManifest {
-    /// Replace a child after it completes this many tasks per seat.
-    pub after_per_seat: TaskLimit,
-    /// Replace a child when its own RSS reaches this limit.
+    /// Replace a child after it completes this many tasks in the child process.
+    pub after: TaskLimit,
+    /// Replace a child when its own RSS reaches this limit in bytes.
     pub above: MemoryLimit,
 }
 
@@ -1127,7 +1128,7 @@ impl TaskLimit {
 impl MemoryLimit {
     fn setting(self) -> MemoryLimitSetting {
         match self {
-            Self::Megabytes { mb } => MemoryLimitSetting::MemoryLimit { mb: mb.0 },
+            Self::Bytes { bytes } => MemoryLimitSetting::MemoryLimit { bytes: bytes.0 },
             Self::NoLimit => MemoryLimitSetting::NoMemoryLimit {},
         }
     }
@@ -1158,7 +1159,7 @@ impl DefaultExecutor {
 impl SharedRecycleManifest {
     fn setting(self) -> SharedRecycle {
         SharedRecycle {
-            after_per_seat: self.after_per_seat.setting(),
+            after: self.after.setting(),
             above: self.above.setting(),
         }
     }

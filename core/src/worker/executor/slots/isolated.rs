@@ -765,11 +765,8 @@ fn after_task(shared: &PoolShared, tasks_done: u64, rss: RssReading) -> AfterTas
         TaskLimit::After(limit) => tasks_done >= limit.get(),
     };
     let memory_reached = match (shared.config.memory_per_child, rss) {
-        (MemoryLimit::AtMb(limit), RssReading::Mb(rss)) => {
-            // The limit is a whole number of MiB; the RSS a finite number.
-            rss.get() >= limit.get() as f64
-        }
-        (MemoryLimit::Off, _) | (MemoryLimit::AtMb(_), RssReading::Unreadable) => false,
+        (MemoryLimit::AtBytes(limit), RssReading::Mb(rss)) => rss.bytes() >= limit.get() as f64,
+        (MemoryLimit::Off, _) | (MemoryLimit::AtBytes(_), RssReading::Unreadable) => false,
     };
     match (count_reached, memory_reached) {
         (true, _) => AfterTask::Recycle(ReplaceReason::TaskCount),

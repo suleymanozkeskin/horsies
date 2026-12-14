@@ -1493,9 +1493,8 @@ fn note_occupant_finished(
     };
     generation.tasks_done = generation.tasks_done.saturating_add(1);
     let recycle = shared_recycle(
-        pool.config.tasks_per_seat,
+        pool.config.tasks_per_child,
         pool.config.memory_per_child,
-        pool.seats,
         generation.tasks_done,
         rss,
     );

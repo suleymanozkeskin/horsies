@@ -1361,7 +1361,7 @@ mod tests {
                     .expect("0 is a database step pool size"),
         });
         let four = ThreadSeats::new(4).expect("4 thread seats");
-        let limit_mb = std::num::NonZeroU64::new(1536).expect("1536 is above 0");
+        let limit_bytes = std::num::NonZeroU64::new(1_610_612_736).expect("1.5 GiB is above 0");
         let shared_thread = |recycle_above: MemoryLimit| {
             TaskChild::SharedThread(SharedThreadChild {
                 seats: four,
@@ -1381,10 +1381,10 @@ mod tests {
         );
         assert_eq!(fifty.get(), 50);
         assert_eq!(
-            task_start_facts(shared_thread(MemoryLimit::AtMb(limit_mb))),
+            task_start_facts(shared_thread(MemoryLimit::AtBytes(limit_bytes))),
             ChildStartFacts::SharedThread {
                 seats: four,
-                recycle_above: MemoryLimit::AtMb(limit_mb),
+                recycle_above: MemoryLimit::AtBytes(limit_bytes),
             }
         );
         assert_eq!(

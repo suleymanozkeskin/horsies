@@ -542,41 +542,32 @@ fn a_task_goes_to_the_open_child_with_the_fewest_runs() {
 }
 
 #[test]
-fn a_shared_child_recycles_by_task_count_per_seat_or_memory() {
-    let seats = NonZeroUsize::new(4).unwrap();
-    let per_seat = TaskLimit::After(NonZeroU64::new(100).unwrap());
-    let memory = MemoryLimit::AtMb(NonZeroU64::new(512).unwrap());
-    let rss = |mb| RssReading::Mb(RssMb::new(mb).unwrap());
+fn a_shared_child_recycles_by_task_count_per_child_or_exact_memory_bytes() {
+    let per_child = TaskLimit::After(NonZeroU64::new(100).unwrap());
+    let limit_bytes = 512 * 1_048_576 + 1;
+    let memory = MemoryLimit::AtBytes(NonZeroU64::new(limit_bytes).unwrap());
+    let rss_bytes = |bytes: u64| RssReading::Mb(RssMb::new(bytes as f64 / 1_048_576.0).unwrap());
+    // Per child process: 99 serves on, 100 closes (NOT multiplied by seats).
     assert_eq!(
-        shared_recycle(
-            per_seat,
-            MemoryLimit::Off,
-            seats,
-            399,
-            RssReading::Unreadable
-        ),
+        shared_recycle(per_child, MemoryLimit::Off, 99, RssReading::Unreadable),
         Recycle::ServeOn
     );
     assert_eq!(
-        shared_recycle(
-            per_seat,
-            MemoryLimit::Off,
-            seats,
-            400,
-            RssReading::Unreadable
-        ),
+        shared_recycle(per_child, MemoryLimit::Off, 100, RssReading::Unreadable),
         Recycle::Close(CloseReason::TaskCount)
     );
+    // Exact byte boundary: 512 MiB is 1 byte below 512 MiB + 1 byte -> serves on;
+    // 512 MiB + 1 byte reaches the limit -> closes.
     assert_eq!(
-        shared_recycle(TaskLimit::Off, memory, seats, 1, rss(512.0)),
+        shared_recycle(TaskLimit::Off, memory, 1, rss_bytes(512 * 1_048_576)),
+        Recycle::ServeOn
+    );
+    assert_eq!(
+        shared_recycle(TaskLimit::Off, memory, 1, rss_bytes(limit_bytes)),
         Recycle::Close(CloseReason::MemoryLimit)
     );
     assert_eq!(
-        shared_recycle(TaskLimit::Off, memory, seats, 1, rss(511.9)),
-        Recycle::ServeOn
-    );
-    assert_eq!(
-        shared_recycle(TaskLimit::Off, memory, seats, 1, RssReading::Unreadable),
+        shared_recycle(TaskLimit::Off, memory, 1, RssReading::Unreadable),
         Recycle::ServeOn
     );
 }

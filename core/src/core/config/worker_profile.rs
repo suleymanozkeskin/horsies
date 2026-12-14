@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 
-use super::bounded::BoundedU32;
+use super::bounded::{BoundedU32, BoundedU64};
 use super::child_sizing::{
     parent_pool_connections, shared_async_executor_threads, shared_async_pool_connections,
     shared_thread_pool_connections, validate_database_step_connections,
@@ -62,8 +62,8 @@ pub const MAX_ISOLATED_CHILDREN: u32 = 1024;
 /// type that the claim function takes.
 pub const MAX_TASK_LIMIT: u32 = 2_147_483_647;
 
-/// The largest memory limit of one child: 16 TiB, in MB.
-pub const MAX_MEMORY_LIMIT_MB: u32 = 16 * 1024 * 1024;
+/// The largest memory limit of one child: 16 TiB, in bytes.
+pub const MAX_MEMORY_LIMIT_BYTES: u64 = 16 * 1024 * 1024 * 1024 * 1024;
 
 /// The most shared async children that one profile starts.
 pub const MAX_SHARED_ASYNC_CHILDREN: u32 = 1024;
@@ -89,13 +89,9 @@ pub const MAX_CHILD_POOL_CONNECTIONS: u32 = 1000;
 /// The most threads in the default executor of one shared async child.
 pub const MAX_EXECUTOR_THREADS: u32 = 256;
 
-/// Tasks after which an isolated child is replaced when the profile does not
+/// Tasks after which a child process is replaced when the profile does not
 /// say.
 pub const DEFAULT_RECYCLE_AFTER_TASKS: u32 = 100;
-
-/// Tasks per seat after which a shared child is replaced when the profile
-/// does not say.
-pub const DEFAULT_RECYCLE_AFTER_TASKS_PER_SEAT: u32 = 100;
 
 /// Time that a stopping worker waits for running tasks by default.
 pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -108,8 +104,8 @@ pub const PROFILE_NAME_MAX_LENGTH: usize = 64;
 
 /// A task count of a limit, 1 to [`MAX_TASK_LIMIT`].
 pub type TaskCount = BoundedU32<1, MAX_TASK_LIMIT>;
-/// A memory limit of one child in MB, 1 to [`MAX_MEMORY_LIMIT_MB`].
-pub type MemoryMb = BoundedU32<1, MAX_MEMORY_LIMIT_MB>;
+/// A memory limit of one child in bytes, 1 to [`MAX_MEMORY_LIMIT_BYTES`].
+pub type MemoryBytes = BoundedU64<1, MAX_MEMORY_LIMIT_BYTES>;
 /// Isolated children of a profile, 1 to [`MAX_ISOLATED_CHILDREN`].
 pub type IsolatedChildCount = BoundedU32<1, MAX_ISOLATED_CHILDREN>;
 /// Shared async children of a profile, 1 to [`MAX_SHARED_ASYNC_CHILDREN`].
@@ -147,8 +143,8 @@ pub enum TaskLimitSetting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemoryLimitSetting {
-    /// A limit of `mb` MB of RSS.
-    MemoryLimit { mb: MemoryMb },
+    /// A limit of `bytes` bytes of RSS.
+    MemoryLimit { bytes: MemoryBytes },
     /// No limit on the RSS of a child.
     NoMemoryLimit {},
 }
@@ -370,18 +366,19 @@ impl Default for IsolatedRecycle {
 
 /// When the worker replaces a shared child with a new one.
 ///
-/// - `after_per_seat`: replace a child after it completes
-///   `after_per_seat.tasks × seats` tasks.
-/// - `above`: replace a child when its own RSS reaches this limit. Its tasks
-///   share the process, so this bounds the memory of all of them together.
+/// - `after`: replace a child after it completes this many tasks in the child
+///   process.
+/// - `above`: replace a child when its own RSS reaches this limit in bytes.
+///   Its tasks share the process, so this bounds the memory of all of them
+///   together.
 ///
 /// A child that reaches a limit closes: it takes no new task, its running
 /// tasks finish, and then it stops and a new child starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedRecycle {
-    #[serde(default = "default_recycle_after_per_seat")]
-    pub after_per_seat: TaskLimitSetting,
+    #[serde(default = "default_recycle_after")]
+    pub after: TaskLimitSetting,
     #[serde(default = "no_memory_limit")]
     pub above: MemoryLimitSetting,
 }
@@ -389,7 +386,7 @@ pub struct SharedRecycle {
 impl Default for SharedRecycle {
     fn default() -> Self {
         Self {
-            after_per_seat: default_recycle_after_per_seat(),
+            after: default_recycle_after(),
             above: no_memory_limit(),
         }
     }
@@ -874,8 +871,6 @@ impl WorkerProfile {
 
 const DEFAULT_RECYCLE_AFTER_LIMIT: TaskCount =
     TaskCount::from_constant(DEFAULT_RECYCLE_AFTER_TASKS);
-const DEFAULT_RECYCLE_AFTER_PER_SEAT_LIMIT: TaskCount =
-    TaskCount::from_constant(DEFAULT_RECYCLE_AFTER_TASKS_PER_SEAT);
 const DEFAULT_ISOLATED_POOL: PoolConnectionCount =
     PoolConnectionCount::from_constant(DEFAULT_ISOLATED_POOL_CONNECTIONS);
 const DEFAULT_DATABASE_STEP_POOL: DatabaseStepConnectionCount =
@@ -888,12 +883,6 @@ fn no_task_limit() -> TaskLimitSetting {
 fn default_recycle_after() -> TaskLimitSetting {
     TaskLimitSetting::TaskLimit {
         tasks: DEFAULT_RECYCLE_AFTER_LIMIT,
-    }
-}
-
-fn default_recycle_after_per_seat() -> TaskLimitSetting {
-    TaskLimitSetting::TaskLimit {
-        tasks: DEFAULT_RECYCLE_AFTER_PER_SEAT_LIMIT,
     }
 }
 
@@ -946,7 +935,7 @@ pub(crate) fn describe_task_limit(limit: TaskLimitSetting) -> String {
 
 fn describe_memory_limit(limit: MemoryLimitSetting) -> String {
     match limit {
-        MemoryLimitSetting::MemoryLimit { mb } => format!("{} MB", mb.get()),
+        MemoryLimitSetting::MemoryLimit { bytes } => format!("{} bytes", bytes.get()),
         MemoryLimitSetting::NoMemoryLimit {} => "no limit".to_owned(),
     }
 }
@@ -1022,11 +1011,11 @@ fn describe_isolated(isolated: IsolatedSetting) -> String {
 fn describe_shared_async(shared_async: SharedAsyncSetting) -> String {
     match shared_async {
         SharedAsyncSetting::SharedAsyncChildren(children) => format!(
-            "shared_async={}x{} seats (recycle after {} per seat, above {}; {}; executor {} \
+            "shared_async={}x{} seats (recycle after {}, above {}; {}; executor {} \
              threads{})",
             children.count.get(),
             children.seats.get(),
-            describe_task_limit(children.recycle.after_per_seat),
+            describe_task_limit(children.recycle.after),
             describe_memory_limit(children.recycle.above),
             describe_pool(
                 children.pool.min_size,
@@ -1044,10 +1033,10 @@ fn describe_shared_async(shared_async: SharedAsyncSetting) -> String {
 fn describe_shared_thread(shared_thread: SharedThreadSetting) -> String {
     match shared_thread {
         SharedThreadSetting::SharedThreadChildren(children) => format!(
-            "shared_thread={}x{} seats (recycle after {} per seat, above {}; {})",
+            "shared_thread={}x{} seats (recycle after {}, above {}; {})",
             children.count.get(),
             children.seats.get(),
-            describe_task_limit(children.recycle.after_per_seat),
+            describe_task_limit(children.recycle.after),
             describe_memory_limit(children.recycle.above),
             describe_pool(
                 children.pool.min_size,
@@ -1743,9 +1732,9 @@ mod tests {
                 2_147_483_647,
                 |value| json!({"claim": {"claimed_per_worker": {"kind": "task_limit", "tasks": value}}}),
             ),
-            ("memory limit", 1, 16 * 1024 * 1024, |value| {
+            ("memory limit", 1, MAX_MEMORY_LIMIT_BYTES as i64, |value| {
                 json!({"isolated": {"kind": "isolated_children", "count": 1,
-                    "recycle": {"above": {"kind": "memory_limit", "mb": value}}}})
+                    "recycle": {"above": {"kind": "memory_limit", "bytes": value}}}})
             }),
             ("child pool size", 1, 1000, |value| {
                 json!({"isolated": {"kind": "isolated_children", "count": 1,
@@ -1783,10 +1772,10 @@ mod tests {
         assert_eq!(
             (
                 MAX_TASK_LIMIT,
-                MAX_MEMORY_LIMIT_MB,
+                MAX_MEMORY_LIMIT_BYTES,
                 MAX_CHILD_POOL_CONNECTIONS
             ),
-            (2_147_483_647, 16_777_216, 1000),
+            (2_147_483_647, 16 * 1024 * 1024 * 1024 * 1024, 1000),
         );
     }
 
@@ -1867,7 +1856,7 @@ mod tests {
             bounded(40),
             NonZeroU64::new(15_000).expect("15 s"),
         );
-        assert_eq!(async_children.recycle.after_per_seat, task_limit(100));
+        assert_eq!(async_children.recycle.after, task_limit(100));
         assert_eq!(
             async_children.recycle.above,
             MemoryLimitSetting::NoMemoryLimit {}
@@ -1899,7 +1888,7 @@ mod tests {
         let profile = parsed(json!({
             "isolated": {"kind": "isolated_children", "count": 2,
                 "recycle": {"after": {"kind": "no_task_limit"},
-                            "above": {"kind": "memory_limit", "mb": 512}}},
+                            "above": {"kind": "memory_limit", "bytes": 536870912}}},
             "shared_async": {"kind": "shared_async_children", "max_drain_time_ms": 15000, "count": 1, "seats": 4,
                 "pool": {"max_size": {"kind": "pool_size", "connections": 3}},
                 "executor": {"kind": "executor_threads", "threads": 8}},
@@ -1919,7 +1908,9 @@ mod tests {
         );
         assert_eq!(
             isolated_children.recycle.above,
-            MemoryLimitSetting::MemoryLimit { mb: bounded(512) },
+            MemoryLimitSetting::MemoryLimit {
+                bytes: MemoryBytes::try_from(536_870_912).unwrap()
+            },
         );
         let SharedAsyncSetting::SharedAsyncChildren(async_children) = profile.shared_async else {
             panic!("shared async children parse by kind");
@@ -2522,7 +2513,9 @@ mod tests {
         let mut isolated_children = IsolatedChildren::new(bounded(8));
         isolated_children.recycle = IsolatedRecycle {
             after: TaskLimitSetting::NoTaskLimit {},
-            above: MemoryLimitSetting::MemoryLimit { mb: bounded(1024) },
+            above: MemoryLimitSetting::MemoryLimit {
+                bytes: MemoryBytes::try_from(1_073_741_824).unwrap(),
+            },
         };
         let mut profile = WorkerProfile {
             isolated: IsolatedSetting::IsolatedChildren(isolated_children),
@@ -2536,7 +2529,7 @@ mod tests {
 
         assert_eq!(
             describe_worker_profile(&profile),
-            "isolated=8 (recycle after no limit, above 1024 MB; pool 0 to 1 connections, \
+            "isolated=8 (recycle after no limit, above 1073741824 bytes; pool 0 to 1 connections, \
              pre_ping off), shared_async=none, shared_thread=none, \
              pool=5 \
              connections (derived from 8 seats), claim per queue per pass: 4 tasks, claimed per \
@@ -2545,9 +2538,6 @@ mod tests {
         assert!(describe_worker_profile(&WorkerProfile::default()).starts_with("isolated=none, "));
     }
 
-    /// Python `test_worker_profile.py::TestDescribeWorkerProfile::test_shared_async_children_are_named`,
-    /// `::test_shared_thread_children_are_named` and
-    /// `::test_the_parent_pool_names_the_seats_that_it_derives_from`.
     #[test]
     fn the_description_names_derived_sizes_and_their_seats() {
         let mut async_children = SharedAsyncChildren::new(
@@ -2556,8 +2546,10 @@ mod tests {
             NonZeroU64::new(15_000).expect("15 s"),
         );
         async_children.recycle = SharedRecycle {
-            after_per_seat: task_limit(40),
-            above: MemoryLimitSetting::MemoryLimit { mb: bounded(2048) },
+            after: task_limit(40),
+            above: MemoryLimitSetting::MemoryLimit {
+                bytes: MemoryBytes::try_from(2_147_483_648).unwrap(),
+            },
         };
         let async_profile = WorkerProfile {
             shared_async: SharedAsyncSetting::SharedAsyncChildren(async_children),
@@ -2566,7 +2558,7 @@ mod tests {
         let described = describe_worker_profile(&async_profile);
         assert!(
             described.contains(
-                "shared_async=3x25 seats (recycle after 40 tasks per seat, above 2048 MB; pool 0 \
+                "shared_async=3x25 seats (recycle after 40 tasks, above 2147483648 bytes; pool 0 \
                  to 3 connections, derived from seats, pre_ping off; executor 25 threads, derived \
                  from seats), "
             ),
@@ -2579,8 +2571,10 @@ mod tests {
             NonZeroU64::new(15_000).expect("15 s"),
         );
         thread_children.recycle = SharedRecycle {
-            after_per_seat: TaskLimitSetting::NoTaskLimit {},
-            above: MemoryLimitSetting::MemoryLimit { mb: bounded(1024) },
+            after: TaskLimitSetting::NoTaskLimit {},
+            above: MemoryLimitSetting::MemoryLimit {
+                bytes: MemoryBytes::try_from(1_073_741_824).unwrap(),
+            },
         };
         let thread_profile = WorkerProfile {
             shared_thread: SharedThreadSetting::SharedThreadChildren(thread_children),
@@ -2589,7 +2583,7 @@ mod tests {
         let described = describe_worker_profile(&thread_profile);
         assert!(
             described.contains(
-                "shared_thread=2x8 seats (recycle after no limit per seat, above 1024 MB; pool 0 \
+                "shared_thread=2x8 seats (recycle after no limit, above 1073741824 bytes; pool 0 \
                  to 2 connections, derived from seats, pre_ping off), "
             ),
             "{described}",
@@ -2657,9 +2651,9 @@ mod tests {
         for part in [
             "isolated=1 (recycle after 100 tasks, above no limit; pool 1 to 4 connections, \
              pre_ping off), ",
-            "shared_async=1x50 seats (recycle after 100 tasks per seat, above no limit; pool 2 \
+            "shared_async=1x50 seats (recycle after 100 tasks, above no limit; pool 2 \
              to 9 connections, pre_ping on; executor 7 threads), ",
-            "shared_thread=1x6 seats (recycle after 100 tasks per seat, above no limit; pool 0 \
+            "shared_thread=1x6 seats (recycle after 100 tasks, above no limit; pool 0 \
              to 3 connections, pre_ping off), ",
             ", pool=11 connections, claim per queue per pass: ",
         ] {

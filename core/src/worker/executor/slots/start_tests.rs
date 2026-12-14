@@ -30,7 +30,7 @@ fn mb(value: f64) -> RssReading {
 }
 
 fn limit(mb: u64) -> MemoryLimit {
-    MemoryLimit::AtMb(NonZeroU64::new(mb).unwrap())
+    MemoryLimit::AtBytes(NonZeroU64::new(mb * 1_048_576).unwrap())
 }
 
 fn limits(
@@ -394,7 +394,7 @@ async fn a_first_generation_baseline_at_its_limit_fails_the_start() {
     match started {
         Err(ChildrenStartFailed::BaselineOverLimit(over)) => {
             assert_eq!(over.class, ExecutionMode::Isolated);
-            assert_eq!(over.baseline_mb, 120.0);
+            assert_eq!(over.baseline_bytes, 120 * 1_048_576);
         }
         other => panic!("expected a baseline over its limit, got {other:?}"),
     }

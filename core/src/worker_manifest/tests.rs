@@ -17,7 +17,7 @@ pub(crate) fn full_profile() -> Value {
             "count": 2,
             "recycle": {
                 "after": {"kind": "TASKS", "tasks": 50},
-                "above": {"kind": "MEGABYTES", "mb": 512}
+                "above": {"kind": "BYTES", "bytes": 536870912}
             },
             "pool": {"min_size": 0, "max_size": 3, "pre_ping": true}
         },
@@ -26,7 +26,7 @@ pub(crate) fn full_profile() -> Value {
             "count": 1,
             "seats": 20,
             "recycle": {
-                "after_per_seat": {"kind": "NO_LIMIT"},
+                "after": {"kind": "NO_LIMIT"},
                 "above": {"kind": "NO_LIMIT"}
             },
             "pool": {"min_size": 1, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
@@ -223,7 +223,9 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
             count: bounded(2),
             recycle: IsolatedRecycle {
                 after: TaskLimitSetting::TaskLimit { tasks: bounded(50) },
-                above: MemoryLimitSetting::MemoryLimit { mb: bounded(512) },
+                above: MemoryLimitSetting::MemoryLimit {
+                    bytes: MemoryBytes::try_from(536_870_912).unwrap(),
+                },
             },
             pool: IsolatedPool {
                 min_size: bounded(0),
@@ -235,7 +237,7 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
             count: bounded(1),
             seats: bounded(20),
             recycle: SharedRecycle {
-                after_per_seat: TaskLimitSetting::NoTaskLimit {},
+                after: TaskLimitSetting::NoTaskLimit {},
                 above: MemoryLimitSetting::NoMemoryLimit {},
             },
             pool: SharedPool {

@@ -53,9 +53,9 @@ pub struct SharedPoolConfig {
     pub worker_id: i32,
     /// Tasks that wait for a seat, at most.
     pub pending_limit: NonZeroUsize,
-    /// A child closes when the tasks that ended on it reach this many per
-    /// seat.
-    pub tasks_per_seat: TaskLimit,
+    /// A child closes when the tasks that ended on this child process reach
+    /// this many.
+    pub tasks_per_child: TaskLimit,
     pub memory_per_child: MemoryLimit,
     /// The CPUs of each child, set before its init frame.
     pub child_cpus: ChildCpus,

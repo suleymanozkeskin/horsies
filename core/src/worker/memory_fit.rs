@@ -77,10 +77,10 @@ const BYTES_PER_MB: u64 = 1024 * 1024;
 /// it serves and the draining child beside it.
 pub const CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK: u64 = 2;
 
-/// The total RAM of the host, in MB.
+/// The total RAM of the host, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MachineMemory {
-    pub mb: u64,
+    pub bytes: u64,
 }
 
 /// The RAM of the host could not be read.
@@ -99,16 +99,14 @@ pub fn read_machine_memory() -> Result<MachineMemory, MachineMemoryUnreadable> {
     machine_memory_of(system.total_memory())
 }
 
-/// The RAM of `total_bytes` bytes in whole MB. The system reader reports 0
-/// when it could not read the RAM size. Pure.
+/// The RAM of `total_bytes` bytes. The system reader reports 0 when it could
+/// not read the RAM size. Pure.
 pub fn machine_memory_of(total_bytes: u64) -> Result<MachineMemory, MachineMemoryUnreadable> {
     match total_bytes {
         0 => Err(MachineMemoryUnreadable {
             reason: "the host reported no RAM size".to_owned(),
         }),
-        bytes => Ok(MachineMemory {
-            mb: bytes / BYTES_PER_MB,
-        }),
+        bytes => Ok(MachineMemory { bytes }),
     }
 }
 
@@ -405,10 +403,10 @@ impl MemorySource {
     }
 }
 
-/// The memory that the worker can use, in MB, and where it comes from.
+/// The memory that the worker can use, in bytes, and where it comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsableMemory {
-    pub mb: u64,
+    pub bytes: u64,
     pub source: MemorySource,
 }
 
@@ -418,35 +416,32 @@ pub struct UsableMemoryUnreadable {
     pub reason: String,
 }
 
-/// The smaller of the cgroup limit and the host RAM. A cgroup limit at or
-/// above the host RAM (the cgroup v1 value for "no limit" included) leaves
-/// the host RAM. An unreadable cgroup leaves the host RAM; the caller
-/// reports it. Pure.
+/// The smaller of the cgroup limit and the host RAM, in exact bytes. A cgroup
+/// limit at or above the host RAM (the cgroup v1 value for "no limit"
+/// included) leaves the host RAM. An unreadable cgroup leaves the host RAM;
+/// the caller reports it. Pure.
 pub fn usable_memory(
     host: &Result<MachineMemory, MachineMemoryUnreadable>,
     cgroup: &CgroupMemoryLimit,
 ) -> Result<UsableMemory, UsableMemoryUnreadable> {
     match (cgroup, host) {
-        (CgroupMemoryLimit::Limit { limit_bytes }, Ok(host)) => {
-            let container_mb = limit_bytes / BYTES_PER_MB;
-            match container_mb < host.mb {
-                true => Ok(UsableMemory {
-                    mb: container_mb,
-                    source: MemorySource::ContainerLimit,
-                }),
-                false => Ok(UsableMemory {
-                    mb: host.mb,
-                    source: MemorySource::HostRam,
-                }),
-            }
-        }
+        (CgroupMemoryLimit::Limit { limit_bytes }, Ok(host)) => match *limit_bytes < host.bytes {
+            true => Ok(UsableMemory {
+                bytes: *limit_bytes,
+                source: MemorySource::ContainerLimit,
+            }),
+            false => Ok(UsableMemory {
+                bytes: host.bytes,
+                source: MemorySource::HostRam,
+            }),
+        },
         (CgroupMemoryLimit::Limit { limit_bytes }, Err(_unreadable)) => Ok(UsableMemory {
-            mb: limit_bytes / BYTES_PER_MB,
+            bytes: *limit_bytes,
             source: MemorySource::ContainerLimit,
         }),
         (CgroupMemoryLimit::NoLimit | CgroupMemoryLimit::Unreadable { .. }, Ok(host)) => {
             Ok(UsableMemory {
-                mb: host.mb,
+                bytes: host.bytes,
                 source: MemorySource::HostRam,
             })
         }
@@ -458,29 +453,34 @@ pub fn usable_memory(
     }
 }
 
-/// The sum of the per-child memory limits against the usable memory
-/// (`machine_mb`).
+/// The sum of the per-child memory limits against the usable memory, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryLimitsFit {
     /// The sum is at or below the usable memory.
-    Fit { total_mb: u64, machine_mb: u64 },
+    Fit {
+        total_bytes: u64,
+        machine_bytes: u64,
+    },
     /// The sum is above the usable memory.
-    ExceedMachine { total_mb: u64, machine_mb: u64 },
+    ExceedMachine {
+        total_bytes: u64,
+        machine_bytes: u64,
+    },
     /// A mode of the profile has children with no memory limit, so no sum
     /// exists.
     NotSet,
 }
 
-/// The memory limits of the children of one mode.
+/// The memory limits of the children of one mode, in bytes.
 enum ModeMemory {
-    Mb(u64),
+    Bytes(u64),
     NotSet,
 }
 
 fn mode_memory(children: u64, limit: &MemoryLimitSetting) -> ModeMemory {
     match limit {
-        MemoryLimitSetting::MemoryLimit { mb } => {
-            ModeMemory::Mb(children.saturating_mul(u64::from(mb.get())))
+        MemoryLimitSetting::MemoryLimit { bytes } => {
+            ModeMemory::Bytes(children.saturating_mul(bytes.get()))
         }
         MemoryLimitSetting::NoMemoryLimit {} => ModeMemory::NotSet,
     }
@@ -491,7 +491,7 @@ fn isolated_memory(isolated: &IsolatedSetting) -> ModeMemory {
         IsolatedSetting::IsolatedChildren(children) => {
             mode_memory(u64::from(children.count.get()), &children.recycle.above)
         }
-        IsolatedSetting::NoIsolatedChildren {} => ModeMemory::Mb(0),
+        IsolatedSetting::NoIsolatedChildren {} => ModeMemory::Bytes(0),
     }
 }
 
@@ -501,7 +501,7 @@ fn shared_async_memory(shared_async: &SharedAsyncSetting) -> ModeMemory {
             u64::from(children.count.get()) * CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK,
             &children.recycle.above,
         ),
-        SharedAsyncSetting::NoSharedAsyncChildren {} => ModeMemory::Mb(0),
+        SharedAsyncSetting::NoSharedAsyncChildren {} => ModeMemory::Bytes(0),
     }
 }
 
@@ -511,14 +511,14 @@ fn shared_thread_memory(shared_thread: &SharedThreadSetting) -> ModeMemory {
             u64::from(children.count.get()) * CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK,
             &children.recycle.above,
         ),
-        SharedThreadSetting::NoSharedThreadChildren {} => ModeMemory::Mb(0),
+        SharedThreadSetting::NoSharedThreadChildren {} => ModeMemory::Bytes(0),
     }
 }
 
 /// Compare the sum over every mode of the per-child memory limits, at the
-/// drain peak of the shared modes, with the usable memory. Pure.
+/// drain peak of the shared modes, with the usable memory in exact bytes. Pure.
 pub fn compare_memory_limits(profile: &WorkerProfile, machine: &UsableMemory) -> MemoryLimitsFit {
-    let mut total_mb: u64 = 0;
+    let mut total_bytes: u64 = 0;
     for mode in [
         isolated_memory(&profile.isolated),
         shared_async_memory(&profile.shared_async),
@@ -526,17 +526,17 @@ pub fn compare_memory_limits(profile: &WorkerProfile, machine: &UsableMemory) ->
     ] {
         match mode {
             ModeMemory::NotSet => return MemoryLimitsFit::NotSet,
-            ModeMemory::Mb(mb) => total_mb = total_mb.saturating_add(mb),
+            ModeMemory::Bytes(bytes) => total_bytes = total_bytes.saturating_add(bytes),
         }
     }
-    match total_mb > machine.mb {
+    match total_bytes > machine.bytes {
         true => MemoryLimitsFit::ExceedMachine {
-            total_mb,
-            machine_mb: machine.mb,
+            total_bytes,
+            machine_bytes: machine.bytes,
         },
         false => MemoryLimitsFit::Fit {
-            total_mb,
-            machine_mb: machine.mb,
+            total_bytes,
+            machine_bytes: machine.bytes,
         },
     }
 }
@@ -633,15 +633,17 @@ fn comparison_record(profile: &str, comparison: &MemoryComparison) -> BootMemory
             source,
             fit:
                 MemoryLimitsFit::ExceedMachine {
-                    total_mb,
-                    machine_mb,
+                    total_bytes,
+                    machine_bytes,
                 },
         } => BootMemoryLog {
             level: BootLogLevel::Warning,
             message: format!(
-                "Worker profile {profile}: the per-child memory limits add up to {total_mb} MB, \
-                 above the {machine_mb} MB {}. Children can use more memory than the worker \
+                "Worker profile {profile}: the per-child memory limits add up to {total_bytes} bytes ({} MB), \
+                 above the {machine_bytes} bytes ({} MB) {}. Children can use more memory than the worker \
                  has before they are recycled.",
+                total_bytes / BYTES_PER_MB,
+                machine_bytes / BYTES_PER_MB,
                 source.as_str()
             ),
         },
@@ -649,14 +651,16 @@ fn comparison_record(profile: &str, comparison: &MemoryComparison) -> BootMemory
             source,
             fit:
                 MemoryLimitsFit::Fit {
-                    total_mb,
-                    machine_mb,
+                    total_bytes,
+                    machine_bytes,
                 },
         } => BootMemoryLog {
             level: BootLogLevel::Info,
             message: format!(
-                "Worker profile {profile}: per-child memory limits add up to {total_mb} MB of \
-                 the {machine_mb} MB {}",
+                "Worker profile {profile}: per-child memory limits add up to {total_bytes} bytes ({} MB) of \
+                 the {machine_bytes} bytes ({} MB) {}",
+                total_bytes / BYTES_PER_MB,
+                machine_bytes / BYTES_PER_MB,
                 source.as_str()
             ),
         },

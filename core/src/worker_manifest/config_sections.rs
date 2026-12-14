@@ -317,6 +317,18 @@ fn profile_refusal(refusal: &input::ProfileValueRefused) -> ManifestBoundRefused
             u64::from(bound.min),
             u64::from(bound.max),
         ),
+        input::ProfileValueRefused::OutOfBoundsU64 {
+            profile,
+            field,
+            refused: bound,
+        } => refused(
+            ConfigField::WorkerProfile {
+                name: profile.clone(),
+                field: field.clone(),
+            },
+            bound.min,
+            bound.max,
+        ),
         input::ProfileValueRefused::DrainTimeout { profile, .. } => refused(
             ConfigField::WorkerProfile {
                 name: profile.clone(),
@@ -429,7 +441,7 @@ fn shared_thread_manifest(setting: &SharedThreadSetting) -> wire::SharedThread {
 
 fn shared_recycle(recycle: &SharedRecycle) -> wire::SharedRecycleManifest {
     wire::SharedRecycleManifest {
-        after_per_seat: task_limit(recycle.after_per_seat),
+        after: task_limit(recycle.after),
         above: memory_limit(recycle.above),
     }
 }
@@ -462,8 +474,8 @@ fn task_limit(setting: TaskLimitSetting) -> wire::TaskLimit {
 
 fn memory_limit(setting: MemoryLimitSetting) -> wire::MemoryLimit {
     match setting {
-        MemoryLimitSetting::MemoryLimit { mb } => wire::MemoryLimit::Megabytes {
-            mb: wire::LimitMb(mb),
+        MemoryLimitSetting::MemoryLimit { bytes } => wire::MemoryLimit::Bytes {
+            bytes: wire::LimitBytes(bytes),
         },
         MemoryLimitSetting::NoMemoryLimit {} => wire::MemoryLimit::NoLimit,
     }

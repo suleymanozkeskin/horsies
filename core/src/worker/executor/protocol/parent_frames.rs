@@ -872,7 +872,7 @@ struct PoolWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MemoryLimitWire {
     Off,
-    AtMb { mb: u64 },
+    AtBytes { bytes: u64 },
 }
 
 #[derive(Serialize)]
@@ -997,7 +997,7 @@ fn pool_wire(pool: ChildPool) -> PoolWire {
 fn memory_limit_wire(limit: MemoryLimit) -> MemoryLimitWire {
     match limit {
         MemoryLimit::Off => MemoryLimitWire::Off,
-        MemoryLimit::AtMb(mb) => MemoryLimitWire::AtMb { mb: mb.get() },
+        MemoryLimit::AtBytes(bytes) => MemoryLimitWire::AtBytes { bytes: bytes.get() },
     }
 }
 
@@ -1715,10 +1715,12 @@ fn decode_memory_limit(limit: &Fields<'_>) -> Result<MemoryLimit, MalformedFrame
             limit.only(&["kind"])?;
             Ok(MemoryLimit::Off)
         }
-        "at_mb" => {
-            limit.only(&["kind", "mb"])?;
-            let mb: NonZeroU32 = config_count(limit, "mb")?;
-            Ok(MemoryLimit::AtMb(NonZeroU64::from(mb)))
+        "at_bytes" => {
+            limit.only(&["kind", "bytes"])?;
+            let bytes = limit.whole("bytes")?;
+            let bytes = crate::core::config::worker_profile::MemoryBytes::try_from(bytes)
+                .map_err(|_| limit.out_of_bounds("bytes"))?;
+            Ok(MemoryLimit::AtBytes(NonZeroU64::from(bytes)))
         }
         other => Err(limit.unknown_kind(other)),
     }

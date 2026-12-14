@@ -580,8 +580,10 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
 #[test]
 fn the_init_frame_of_a_shared_thread_child_carries_its_memory_limit() {
     assert_parent_bytes(
-        &shared_thread_init(MemoryLimit::AtMb(NonZeroU64::new(1536).unwrap())),
-        &shared_thread_init_bytes(Some(r#"{"kind":"at_mb","mb":1536}"#)),
+        &shared_thread_init(MemoryLimit::AtBytes(
+            NonZeroU64::new(1_610_612_736).unwrap(),
+        )),
+        &shared_thread_init_bytes(Some(r#"{"kind":"at_bytes","bytes":1610612736}"#)),
     );
 }
 
@@ -607,10 +609,10 @@ fn a_shared_thread_init_frame_without_its_memory_limit_is_refused() {
 fn a_shared_thread_init_frame_with_a_zero_memory_limit_is_refused() {
     assert_eq!(
         malformed_parent(&shared_thread_init_bytes(Some(
-            r#"{"kind":"at_mb","mb":0}"#
+            r#"{"kind":"at_bytes","bytes":0}"#
         ))),
         MalformedFrame::OutOfBounds {
-            field: "child_kind.recycle_above.mb".to_owned(),
+            field: "child_kind.recycle_above.bytes".to_owned(),
         },
     );
 }

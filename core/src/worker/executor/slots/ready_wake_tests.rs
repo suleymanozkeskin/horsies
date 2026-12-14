@@ -108,9 +108,9 @@ async fn a_replacement_shared_child_wakes_the_claim_loop_when_it_opens() {
         act_on_runs(&actions, tasks.len()),
     );
     let spawner = Spawner::start().unwrap();
-    // One task per seat: the child closes after two tasks and retires.
+    // Two tasks per child: the child closes after two tasks and retires.
     let config = SharedPoolConfig {
-        tasks_per_seat: TaskLimit::After(NonZeroU64::MIN),
+        tasks_per_child: TaskLimit::After(NonZeroU64::new(2).unwrap()),
         ..shared_config(shell(&script), shared_async_init(SEATS))
     };
     let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));

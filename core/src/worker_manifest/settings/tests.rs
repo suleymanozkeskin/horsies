@@ -45,7 +45,7 @@ fn settings() -> WorkerSettings {
             count: 2,
             recycle: RecycleSettings {
                 after_count: RecycleAfterCount::Attempts(50),
-                above_memory: RecycleAboveMemory::Bytes(512 * MIB + 1),
+                above_memory: RecycleAboveMemory::Bytes(512 * 1_048_576 + 1),
             },
         },
         shared_async: SharedProcessesSettings::Processes(SharedProcessSettings {
@@ -133,11 +133,11 @@ fn the_worker_settings_give_the_profile_of_their_values() {
             tasks: LimitTasks(bounded_count(50))
         }
     );
-    // 512 MiB and one byte count as the next whole MiB.
+    // 512 MiB and one byte stay exact bytes (no rounding up to MiB).
     assert_eq!(
         recycle.above,
-        MemoryLimit::Megabytes {
-            mb: LimitMb(bounded_count(513))
+        MemoryLimit::Bytes {
+            bytes: LimitBytes(bounded_u64(512 * 1_048_576 + 1))
         }
     );
     let SharedAsync::Children {
@@ -150,11 +150,11 @@ fn the_worker_settings_give_the_profile_of_their_values() {
         panic!("the profile has shared async child processes");
     };
     assert_eq!(seats.0.get(), 20);
-    // 30 attempts of a child of 20 seats: 2 for each seat, rounded up.
+    // 30 attempts per child process (not divided by 20 seats).
     assert_eq!(
-        recycle.after_per_seat,
+        recycle.after,
         TaskLimit::Tasks {
-            tasks: LimitTasks(bounded_count(2))
+            tasks: LimitTasks(bounded_count(30))
         }
     );
     assert_eq!(max_drain_time_ms.get(), 15_000);
@@ -207,6 +207,11 @@ fn the_worker_settings_give_the_sections_of_their_values() {
 /// A count inside the bound of its field.
 fn bounded_count<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
     BoundedU32::try_from(value).expect("the test count is inside its bound")
+}
+
+/// A 64-bit count inside the bound of its field.
+fn bounded_u64<const MIN: u64, const MAX: u64>(value: u64) -> BoundedU64<MIN, MAX> {
+    BoundedU64::try_from(value).expect("the test count is inside its bound")
 }
 
 #[test]
@@ -262,7 +267,7 @@ fn a_memory_limit_of_zero_bytes_is_refused_with_its_bound_in_bytes() {
             field: WorkerSettingField::Isolated(ProcessSettingField::RecycleAboveMemoryBytes),
             cause: WorkerSettingCause::OutsideBound {
                 minimum: 1,
-                maximum: u64::from(MAX_MEMORY_LIMIT_MB) * MIB,
+                maximum: MAX_MEMORY_LIMIT_BYTES,
             },
         }
     );

@@ -1062,7 +1062,7 @@ pub(super) fn shared_config(command: ChildCommand, init: InitFrame) -> SharedPoo
         init,
         worker_id: WORKER_ID,
         pending_limit: NonZeroUsize::new(16).unwrap(),
-        tasks_per_seat: TaskLimit::Off,
+        tasks_per_child: TaskLimit::Off,
         memory_per_child: MemoryLimit::Off,
         child_cpus: ChildCpus::Inherited,
         kill_wait: CHILD_KILL_WAIT,

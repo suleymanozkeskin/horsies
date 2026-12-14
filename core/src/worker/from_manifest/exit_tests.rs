@@ -66,7 +66,7 @@ fn one_shared_async_child(max_drain_time_ms: u64) -> Value {
             "kind": "CHILDREN",
             "count": 1,
             "seats": 2,
-            "recycle": {"after_per_seat": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
+            "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
             "pool": {"min_size": 0, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
             "executor": {"kind": "THREADS", "threads": 1},
             "max_drain_time_ms": max_drain_time_ms,
