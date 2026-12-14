@@ -65,8 +65,8 @@ pub use input::{ReadTaskInput, ReadWorkflowInput};
 pub use paging::PageAsked;
 pub use public_state::{
     OperationKey, PublicLiveAttempt, PublicLiveWakeUp, PublicQuarantine, PublicTaskRunEnd,
-    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState, PublicWorkflowRunFacts,
-    PublicWorkflowRunState,
+    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState, PublicWorkflowRunEnd,
+    PublicWorkflowRunFacts, PublicWorkflowRunState,
 };
 pub use published::{ReadTaskPublished, ReadWorkflowPublished};
 pub use reply::WaitReply;

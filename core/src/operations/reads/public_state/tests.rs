@@ -19,11 +19,11 @@ use uuid::Uuid;
 
 use super::{
     OperationKey, PublicLiveAttempt, PublicLiveWakeUp, PublicQuarantine, PublicTaskRunEnd,
-    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState, PublicWorkflowRunFacts,
-    PublicWorkflowRunState,
+    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState, PublicWorkflowRunEnd,
+    PublicWorkflowRunFacts, PublicWorkflowRunState,
 };
-use crate::broker::workflow_reads::{WorkflowRunFailureCause, WorkflowRunFailureRead};
-use crate::catalog::{BuiltInCode, CancelCause, DeadlineCause};
+use crate::broker::workflow_reads::StepFailureCode;
+use crate::catalog::{BuiltInCode, CancelCause, DeadlineCause, WorkflowFailureCause};
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText, RunQueue};
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
@@ -34,7 +34,6 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, V
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::write::WriteWire;
 use crate::operations::wire::WireReply;
-use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
 use crate::workflow_engine::quarantine::QuarantineId;
 
 pub(super) fn id(number: u128) -> Uuid {
@@ -354,9 +353,10 @@ pub(super) fn workflow_state(populated: bool) -> PublicWorkflowRunState {
     PublicWorkflowRunState {
         run: workflow_facts(populated),
         live_wake_up: populated.then(wake_up),
-        result_or_error: populated.then(|| DecodedValue::Decoded(b"{\"n\":1}".to_vec())),
-        failure: None,
-        end_cause: populated.then_some(ResolvedEndCause::StoredError),
+        end: populated.then(|| PublicWorkflowRunEnd::Completed {
+            value: Some(DecodedValue::Decoded(b"{\"n\":1}".to_vec())),
+            ended_at: at(8),
+        }),
     }
 }
 
@@ -371,47 +371,56 @@ fn a_workflow_run_with_no_optional_fact_reads_back_as_written() {
 }
 
 #[test]
-fn a_workflow_run_reads_back_as_written_for_each_cause_of_its_end() {
-    let causes = [
-        ResolvedEndCause::NoCause,
-        ResolvedEndCause::StoredError,
-        ResolvedEndCause::FailedByCommand {
-            issuer: any::<FailCommandIssuer>(1),
-            reason: "stuck".to_owned(),
+fn a_workflow_run_reads_back_as_written_for_each_variant_of_its_typed_end() {
+    let ends = [
+        PublicWorkflowRunEnd::Completed {
+            value: Some(DecodedValue::Decoded(b"{\"n\":1}".to_vec())),
+            ended_at: at(1),
         },
-        ResolvedEndCause::Cancel(any::<CancelCause>(0)),
-        ResolvedEndCause::Deadline(any::<DeadlineCause>(0)),
-    ];
-    for cause in causes {
-        let mut state = workflow_state(true);
-        state.end_cause = Some(cause);
-        round_trip(&state);
-    }
-}
-
-#[test]
-fn a_workflow_run_reads_back_as_written_for_each_cause_of_its_failure() {
-    let causes = [
-        WorkflowRunFailureCause::Declared(DeclaredErrorCode {
-            code: ErrorCodeText::parse("CARD_DECLINED").expect("a code"),
-        }),
-        WorkflowRunFailureCause::BuiltIn(BuiltInCode::TaskTimeout),
-        WorkflowRunFailureCause::FailedByOperator,
-        WorkflowRunFailureCause::FailedByRun,
-        WorkflowRunFailureCause::EndJoinNotMet {
-            not_completed: vec!["pack".to_owned(), "ship".to_owned()],
-            total: 5,
+        PublicWorkflowRunEnd::Completed {
+            value: None,
+            ended_at: at(2),
         },
-    ];
-    for cause in causes {
-        let mut state = workflow_state(true);
-        state.failure = Some(WorkflowRunFailureRead {
+        PublicWorkflowRunEnd::Failed {
             code: "CARD_DECLINED".to_owned(),
-            cause,
             message: Some("declined".to_owned()),
             data: Some(DecodedValue::Decoded(b"{}".to_vec())),
-        });
-        state.result_or_error = None;
+            ended_at: at(3),
+        },
+        PublicWorkflowRunEnd::SystemFailure {
+            code: StepFailureCode::BuiltIn(BuiltInCode::TaskTimeout),
+            message: Some("timed out".to_owned()),
+            ended_at: at(4),
+        },
+        PublicWorkflowRunEnd::SystemFailure {
+            code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByOperator),
+            message: Some("stuck".to_owned()),
+            ended_at: at(5),
+        },
+        PublicWorkflowRunEnd::Cancelled {
+            cause: any::<CancelCause>(0),
+            ended_at: at(6),
+        },
+        PublicWorkflowRunEnd::DeadlinePassed {
+            cause: any::<DeadlineCause>(0),
+            ended_at: at(7),
+        },
+        PublicWorkflowRunEnd::EndJoinNotMet {
+            not_completed: vec!["pack".to_owned(), "ship".to_owned()],
+            total: 5,
+            ended_at: at(8),
+        },
+        PublicWorkflowRunEnd::EndJoinNotMetErased {
+            erased: ValueErased {
+                role: CodecRole::ErrorData,
+                root: CodecRoot::workflow_run(id(9)),
+            },
+            ended_at: at(9),
+        },
+    ];
+    for end in ends {
+        let mut state = workflow_state(true);
+        state.end = Some(end);
         round_trip(&state);
     }
 }

@@ -50,6 +50,7 @@ use crate::core::history::reads::{
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    ValueErased,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
@@ -355,6 +356,8 @@ pub enum WorkflowRunFailureCause {
         /// How many nodes did not complete, past the cap too.
         total: u32,
     },
+    /// A graph run ended with an unmet end join whose stored detail was erased.
+    EndJoinNotMetErased(ValueErased),
 }
 
 /// Decoded structured failure details from a failed workflow run's stored error envelope.
@@ -513,6 +516,9 @@ pub enum WorkflowStepOutcomeRead {
         not_completed: Vec<String>,
         total: u32,
     },
+    /// A child workflow step whose child run ended with an unmet end join whose
+    /// stored detail was erased.
+    EndJoinNotMetErased(ValueErased),
     /// A graph node that never ran: its `waits_for` join can no longer hold.
     NodeSkipped { node: String },
     /// The parent run ended and left this child step's run running.
@@ -2519,21 +2525,26 @@ fn failure_cause_of(
             Ok(WorkflowRunFailureCause::FailedByOperator)
         }
         Some(WorkflowFailureCause::FailedByRun) => Ok(WorkflowRunFailureCause::FailedByRun),
-        Some(WorkflowFailureCause::EndJoinNotMet) => {
-            let Some(DecodedValue::Decoded(json)) = data else {
-                return Err(shape(
-                    "an unmet end join stores no readable detail".to_owned(),
-                ));
-            };
-            let detail = serde_json::from_slice::<EndJoinNotMetDetail>(json)
-                .map_err(|cause| shape(format!("the end join detail does not read: {cause}")))?;
-            let total = u32::try_from(detail.total_not_completed)
-                .map_err(|_| shape("the end join total is over u32".to_owned()))?;
-            Ok(WorkflowRunFailureCause::EndJoinNotMet {
-                not_completed: detail.not_completed_node_ids,
-                total,
-            })
-        }
+        Some(WorkflowFailureCause::EndJoinNotMet) => match data {
+            Some(DecodedValue::Decoded(json)) => {
+                let detail =
+                    serde_json::from_slice::<EndJoinNotMetDetail>(json).map_err(|cause| {
+                        shape(format!("the end join detail does not read: {cause}"))
+                    })?;
+                let total = u32::try_from(detail.total_not_completed)
+                    .map_err(|_| shape("the end join total is over u32".to_owned()))?;
+                Ok(WorkflowRunFailureCause::EndJoinNotMet {
+                    not_completed: detail.not_completed_node_ids,
+                    total,
+                })
+            }
+            Some(DecodedValue::Erased(erased)) => {
+                Ok(WorkflowRunFailureCause::EndJoinNotMetErased(*erased))
+            }
+            None => Err(shape(
+                "an unmet end join stores no readable detail".to_owned(),
+            )),
+        },
         None => ErrorCodeText::parse(code)
             .map(|text| WorkflowRunFailureCause::Declared(DeclaredErrorCode { code: text }))
             .map_err(|refusal| shape(format!("the failure code is refused: {refusal}"))),
@@ -2869,21 +2880,26 @@ fn classify_failed_step(
         return Ok(WorkflowStepOutcomeRead::DeadlinePassed { cause });
     }
     match WorkflowFailureCause::from_str_code(&code) {
-        Some(WorkflowFailureCause::EndJoinNotMet) => {
-            let Some(DecodedValue::Decoded(json)) = data.as_ref() else {
-                return Err(shape(
-                    "an unmet end join stores no readable detail".to_owned(),
-                ));
-            };
-            let detail = serde_json::from_slice::<EndJoinNotMetDetail>(json)
-                .map_err(|cause| shape(format!("the end join detail does not read: {cause}")))?;
-            let total = u32::try_from(detail.total_not_completed)
-                .map_err(|_| shape("the end join total is over u32".to_owned()))?;
-            Ok(WorkflowStepOutcomeRead::EndJoinNotMet {
-                not_completed: detail.not_completed_node_ids,
-                total,
-            })
-        }
+        Some(WorkflowFailureCause::EndJoinNotMet) => match data {
+            Some(DecodedValue::Decoded(json)) => {
+                let detail =
+                    serde_json::from_slice::<EndJoinNotMetDetail>(&json).map_err(|cause| {
+                        shape(format!("the end join detail does not read: {cause}"))
+                    })?;
+                let total = u32::try_from(detail.total_not_completed)
+                    .map_err(|_| shape("the end join total is over u32".to_owned()))?;
+                Ok(WorkflowStepOutcomeRead::EndJoinNotMet {
+                    not_completed: detail.not_completed_node_ids,
+                    total,
+                })
+            }
+            Some(DecodedValue::Erased(erased)) => {
+                Ok(WorkflowStepOutcomeRead::EndJoinNotMetErased(erased))
+            }
+            None => Err(shape(
+                "an unmet end join stores no readable detail".to_owned(),
+            )),
+        },
         Some(
             cause @ (WorkflowFailureCause::FailedByOperator | WorkflowFailureCause::FailedByRun),
         ) => Ok(WorkflowStepOutcomeRead::SystemFailure {

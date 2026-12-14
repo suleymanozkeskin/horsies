@@ -16,15 +16,17 @@ use uuid::Uuid;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{
-    LiveWakeUpFacts, WorkflowRunDetail, WorkflowRunFailureRead, WorkflowRunRecord,
+    LiveWakeUpFacts, StepFailureCode, WorkflowRunDetail, WorkflowRunFailureCause, WorkflowRunRecord,
 };
 use crate::catalog::{
-    EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason, RunEndKind,
-    WakeUpQueueState, WorkflowCommand, WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
+    CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason,
+    QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand, WorkflowFailureCause,
+    WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::core::cut_text::cut_text_to_bytes;
 use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
+use crate::core::value_codec::ValueErased;
 use crate::workflow_engine::hooks::end_cause::ResolvedEndCause;
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineId};
@@ -106,18 +108,60 @@ pub struct PublicLiveWakeUp {
     pub priority: i16,
 }
 
+/// How an ended workflow run ended, with the data of its kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublicWorkflowRunEnd {
+    /// The run completed. `value` is `None` for a graph run with no completed
+    /// output node.
+    Completed {
+        value: Option<DecodedValue>,
+        ended_at: DateTime<Utc>,
+    },
+    /// The run failed with a declared error code.
+    Failed {
+        code: String,
+        message: Option<String>,
+        data: Option<DecodedValue>,
+        ended_at: DateTime<Utc>,
+    },
+    /// The run failed with a code that horsies wrote (a built-in code,
+    /// `FAILED_BY_OPERATOR`, or `FAILED_BY_RUN`).
+    SystemFailure {
+        code: StepFailureCode,
+        message: Option<String>,
+        ended_at: DateTime<Utc>,
+    },
+    /// The run ended cancelled.
+    Cancelled {
+        cause: CancelCause,
+        ended_at: DateTime<Utc>,
+    },
+    /// The run's deadline passed before it ended.
+    DeadlinePassed {
+        cause: DeadlineCause,
+        ended_at: DateTime<Utc>,
+    },
+    /// A graph run ended because its `completes_when` end join was not met.
+    EndJoinNotMet {
+        not_completed: Vec<String>,
+        total: u32,
+        ended_at: DateTime<Utc>,
+    },
+    /// A graph run ended with an unmet end join whose stored detail was erased.
+    EndJoinNotMetErased {
+        erased: ValueErased,
+        ended_at: DateTime<Utc>,
+    },
+}
+
 /// The public state of a workflow run: the answer of `state`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicWorkflowRunState {
     pub run: PublicWorkflowRunFacts,
     pub live_wake_up: Option<PublicLiveWakeUp>,
-    /// The decoded output of a completed run, or the raw error payload of a
-    /// failed run that has no structured error.
-    pub result_or_error: Option<DecodedValue>,
-    /// The structured error of a run that failed with one.
-    pub failure: Option<WorkflowRunFailureRead>,
-    /// Why an ended run ended as it did. `None`: the run has not ended.
-    pub end_cause: Option<ResolvedEndCause>,
+    /// How an ended run ended, with the data of its kind. `None`: the run has
+    /// not ended.
+    pub end: Option<PublicWorkflowRunEnd>,
 }
 
 impl From<&ListedQuarantine> for PublicQuarantine {
@@ -203,14 +247,116 @@ impl From<&LiveWakeUpFacts> for PublicLiveWakeUp {
     }
 }
 
-impl From<&WorkflowRunDetail> for PublicWorkflowRunState {
-    fn from(detail: &WorkflowRunDetail) -> Self {
-        Self {
+impl PublicWorkflowRunEnd {
+    /// Builds the typed end of an ended run from its stored detail.
+    /// `Ok(None)`: the run has not ended. `Err`: the stored end contradicts
+    /// the schema invariants.
+    pub fn from_detail(detail: &WorkflowRunDetail) -> Result<Option<Self>, &'static str> {
+        let Some(end_kind) = detail.run.end_kind else {
+            return Ok(None);
+        };
+        let Some(ended_at) = detail.run.ended_at else {
+            return Err("an ended workflow run has no ended_at");
+        };
+        match end_kind {
+            RunEndKind::Completed => Ok(Some(Self::Completed {
+                value: detail.result_or_error.clone(),
+                ended_at,
+            })),
+            RunEndKind::Failed => failed_end_of(detail, ended_at).map(Some),
+            RunEndKind::Cancelled => match &detail.end_cause {
+                Some(ResolvedEndCause::Cancel(cause)) => Ok(Some(Self::Cancelled {
+                    cause: *cause,
+                    ended_at,
+                })),
+                Some(
+                    ResolvedEndCause::NoCause
+                    | ResolvedEndCause::StoredError
+                    | ResolvedEndCause::FailedByCommand { .. }
+                    | ResolvedEndCause::Deadline(_),
+                )
+                | None => Err("a cancelled workflow run has no cancel cause"),
+            },
+            RunEndKind::DeadlinePassed => match &detail.end_cause {
+                Some(ResolvedEndCause::Deadline(cause)) => Ok(Some(Self::DeadlinePassed {
+                    cause: *cause,
+                    ended_at,
+                })),
+                Some(
+                    ResolvedEndCause::NoCause
+                    | ResolvedEndCause::StoredError
+                    | ResolvedEndCause::FailedByCommand { .. }
+                    | ResolvedEndCause::Cancel(_),
+                )
+                | None => Err("an expired workflow run has no deadline cause"),
+            },
+        }
+    }
+}
+
+/// Builds the typed end of a failed workflow run.
+fn failed_end_of(
+    detail: &WorkflowRunDetail,
+    ended_at: DateTime<Utc>,
+) -> Result<PublicWorkflowRunEnd, &'static str> {
+    if let Some(failure) = &detail.failure {
+        return Ok(match &failure.cause {
+            WorkflowRunFailureCause::Declared(_) => PublicWorkflowRunEnd::Failed {
+                code: failure.code.clone(),
+                message: failure.message.clone(),
+                data: failure.data.clone(),
+                ended_at,
+            },
+            WorkflowRunFailureCause::BuiltIn(code) => PublicWorkflowRunEnd::SystemFailure {
+                code: StepFailureCode::BuiltIn(*code),
+                message: failure.message.clone(),
+                ended_at,
+            },
+            WorkflowRunFailureCause::FailedByOperator => PublicWorkflowRunEnd::SystemFailure {
+                code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByOperator),
+                message: failure.message.clone(),
+                ended_at,
+            },
+            WorkflowRunFailureCause::FailedByRun => PublicWorkflowRunEnd::SystemFailure {
+                code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByRun),
+                message: failure.message.clone(),
+                ended_at,
+            },
+            WorkflowRunFailureCause::EndJoinNotMet {
+                not_completed,
+                total,
+            } => PublicWorkflowRunEnd::EndJoinNotMet {
+                not_completed: not_completed.clone(),
+                total: *total,
+                ended_at,
+            },
+            WorkflowRunFailureCause::EndJoinNotMetErased(erased) => {
+                PublicWorkflowRunEnd::EndJoinNotMetErased {
+                    erased: *erased,
+                    ended_at,
+                }
+            }
+        });
+    }
+    if let Some(ResolvedEndCause::FailedByCommand { issuer, reason }) = &detail.end_cause {
+        return Ok(PublicWorkflowRunEnd::SystemFailure {
+            code: StepFailureCode::Workflow(issuer.failure_cause()),
+            message: Some(reason.clone()),
+            ended_at,
+        });
+    }
+    Err("a failed workflow run stores no failure envelope and no fail command cause")
+}
+
+impl TryFrom<&WorkflowRunDetail> for PublicWorkflowRunState {
+    type Error = &'static str;
+
+    fn try_from(detail: &WorkflowRunDetail) -> Result<Self, Self::Error> {
+        let end = PublicWorkflowRunEnd::from_detail(detail)?;
+        Ok(Self {
             run: PublicWorkflowRunFacts::from(&detail.run),
             live_wake_up: detail.live_wake_up.as_ref().map(PublicLiveWakeUp::from),
-            result_or_error: detail.result_or_error.clone(),
-            failure: detail.failure.clone(),
-            end_cause: detail.end_cause.clone(),
-        }
+            end,
+        })
     }
 }

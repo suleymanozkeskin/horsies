@@ -46,7 +46,8 @@ pub use task::{
     PublicTaskRunState,
 };
 pub use workflow::{
-    PublicLiveWakeUp, PublicQuarantine, PublicWorkflowRunFacts, PublicWorkflowRunState,
+    PublicLiveWakeUp, PublicQuarantine, PublicWorkflowRunEnd, PublicWorkflowRunFacts,
+    PublicWorkflowRunState,
 };
 
 #[cfg(test)]

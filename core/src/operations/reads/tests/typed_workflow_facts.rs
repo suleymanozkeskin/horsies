@@ -17,24 +17,28 @@ use std::time::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::support::{connect_plain, run};
+use super::support::{connect_app, connect_plain, refusal_of, run, ErasableCodec};
 use super::workflow_world::{durable_turn, raises, run_id, world, yields};
 use crate::broker::core_rows::StatementLog;
-use crate::broker::workflow_reads::{WorkflowRunFailureCause, WorkflowRunLocation};
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     CancelCause, EndingTaskPolicy, QuarantineReason, RunEndKind, WorkflowRunState,
     WorkflowRunStateCode,
 };
 use crate::core::history::reads::RunKeyText;
-use crate::operations::reads::paging::PageAsked;
-use crate::operations::reads::public_state::PublicStepOutcome;
-use crate::operations::reads::*;
-use crate::operations::wire::families::reads::{MaxWait, PageSize};
-use crate::operations::wire::run::encode_answer;
-use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+use crate::core::value_codec::{
+    CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM,
 };
-use crate::workflow_engine::hooks::end_cause::ResolvedEndCause;
+use crate::operations::reads::paging::PageAsked;
+use crate::operations::reads::public_state::{PublicStepOutcome, PublicWorkflowRunEnd};
+use crate::operations::reads::*;
+use crate::operations::wire::families::reads::{MaxWait, PageSize, StepAddress, StepDefinition};
+use crate::operations::wire::run::encode_answer;
+use crate::refusal::{RefusalKind, RegisteredName};
+use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
@@ -80,15 +84,158 @@ async fn an_unmet_end_join_reads_back_the_nodes_that_did_not_complete_and_their_
     let on = connect_plain(h.db.url()).await;
     let detail = run(&on, state_of(id)).await.expect("the failed run");
     assert_eq!(detail.run.state, WorkflowRunState::Failed);
-    let failure = detail.failure.expect("a failure");
+    let ended_at = detail.run.ended_at.expect("ended_at");
     assert_eq!(
-        failure.cause,
-        WorkflowRunFailureCause::EndJoinNotMet {
+        detail.end,
+        Some(PublicWorkflowRunEnd::EndJoinNotMet {
             not_completed: vec!["after_fail".to_owned()],
             total: 1,
-        }
+            ended_at,
+        })
     );
-    assert_eq!(detail.end_cause, Some(ResolvedEndCause::StoredError));
+    h.teardown().await;
+}
+
+/// Rewrites an `EndJoinNotMet` error envelope's payload so its detail bytes are
+/// codec-encoded under `root` and therefore erase when `codec` erases its key.
+fn encode_end_join_envelope_with_codec(raw: &[u8], codec: &ErasableCodec, root: Uuid) -> Vec<u8> {
+    let env = decode_step_error_envelope(raw).expect("stored error envelope");
+    let plain_data = env.data_stored.expect("end join detail stored");
+    let ctx = CodecContext::new(CodecRole::ErrorData, CodecRoot::workflow_run(root));
+    let mut encoded = vec![CODEC_HEADER_CUSTOM];
+    encoded.extend_from_slice(&codec.encode(&plain_data[1..], &ctx));
+    encode_step_error_envelope(&env.code, env.message.as_deref(), Some(&encoded))
+}
+
+/// A parent graph whose child workflow ends with an unmet end join.
+async fn parent_with_end_join_failed_child() -> (GraphTestHarness, Uuid, Uuid) {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.on_task("t.fail", |_| {
+        TaskHandlerOutcome::fail("BOOM", "required node failed")
+    });
+    h.on_task("t.c", |_| TaskHandlerOutcome::ok_json(&json!("never")));
+    h.register_builder("wf.child", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "req_fail", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(
+                    2,
+                    "after_fail",
+                    GraphTaskNodeSpec::new("t.c"),
+                    vec![GraphEdge::succeeded(1)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::child(
+                1,
+                "sub",
+                GraphChildNodeSpec::new("wf.child"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let parent_id = h.start_graph("wf.main", 1, b"{}").await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let child_id: Uuid = client
+        .query_one(
+            "SELECT child_workflow_run_id FROM horsies.horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND step_seq = 1",
+            &[&parent_id],
+        )
+        .await
+        .expect("child step row")
+        .get(0);
+    (h, parent_id, child_id)
+}
+
+async fn store_codec_encoded_end_join(
+    db_url: &str,
+    parent_id: Uuid,
+    child_id: Uuid,
+    codec: &ErasableCodec,
+) {
+    let client = crate::test_support::connect(db_url).await;
+    let child_raw: Vec<u8> = client
+        .query_one(
+            "SELECT result_or_error FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&child_id],
+        )
+        .await
+        .expect("child result_or_error")
+        .get(0);
+    let encoded_child = encode_end_join_envelope_with_codec(&child_raw, codec, parent_id);
+    client
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET result_or_error = $2 WHERE id = $1",
+            &[&child_id, &encoded_child],
+        )
+        .await
+        .expect("store codec-encoded child end-join detail");
+    let step_raw: Vec<u8> = client
+        .query_one(
+            "SELECT envelope FROM horsies.horsies_workflow_run_step_outcomes \
+             WHERE workflow_run_id = $1 AND step_seq = 1",
+            &[&parent_id],
+        )
+        .await
+        .expect("parent step outcome envelope")
+        .get(0);
+    let encoded_step = encode_end_join_envelope_with_codec(&step_raw, codec, parent_id);
+    client
+        .execute(
+            "UPDATE horsies.horsies_workflow_run_step_outcomes SET envelope = $2 \
+             WHERE workflow_run_id = $1 AND step_seq = 1",
+            &[&parent_id, &encoded_step],
+        )
+        .await
+        .expect("store codec-encoded step end-join detail");
+}
+
+#[tokio::test]
+async fn an_erased_end_join_detail_refuses_wait_and_step_with_value_erased_and_reads_typed_end_on_state(
+) {
+    let (h, parent_id, child_id) = parent_with_end_join_failed_child().await;
+    let codec = ErasableCodec::new();
+    store_codec_encoded_end_join(h.db.url(), parent_id, child_id, &codec).await;
+    codec.erase();
+    let on = connect_app(h.db.url(), codec).await;
+    let state = run(&on, state_of(child_id))
+        .await
+        .expect("state read succeeds with erased end-join variant");
+    assert!(matches!(
+        state.end,
+        Some(PublicWorkflowRunEnd::EndJoinNotMetErased { erased, .. })
+            if erased.root == CodecRoot::workflow_run(parent_id)
+    ));
+    let wait_refusal = refusal_of(
+        &on,
+        WaitWorkflowRun {
+            run: run_id(child_id),
+            expected: ExpectedDefinition::Any,
+            max_wait: MaxWait(Duration::from_millis(500)),
+        },
+    )
+    .await;
+    assert_eq!(wait_refusal, RefusalKind::ValueErased);
+    let step_refusal = refusal_of(
+        &on,
+        ReadStep {
+            run: run_id(parent_id),
+            expected: ExpectedDefinition::Any,
+            step: StepAddress::number(1),
+            definition: StepDefinition::workflow(
+                RegisteredName::new("wf.child".to_owned()).expect("name"),
+            ),
+        },
+    )
+    .await;
+    assert_eq!(step_refusal, RefusalKind::ValueErased);
     h.teardown().await;
 }
 
@@ -177,7 +324,7 @@ async fn a_cancelled_durable_run_reads_back_the_cause_of_its_end() {
     let (h, on) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     durable_turn(&h, yields).await;
-    assert_eq!(run(&on, state_of(id)).await.expect("open").end_cause, None);
+    assert_eq!(run(&on, state_of(id)).await.expect("open").end, None);
     h.command_applies(
         id,
         WorkflowRunCommandAction::Cancel {
@@ -188,9 +335,13 @@ async fn a_cancelled_durable_run_reads_back_the_cause_of_its_end() {
     durable_turn(&h, yields).await;
     let detail = run(&on, state_of(id)).await.expect("the cancelled run");
     assert_eq!(detail.run.end_kind, Some(RunEndKind::Cancelled));
+    let ended_at = detail.run.ended_at.expect("ended_at");
     assert_eq!(
-        detail.end_cause,
-        Some(ResolvedEndCause::Cancel(CancelCause::CancelledByOperator))
+        detail.end,
+        Some(PublicWorkflowRunEnd::Cancelled {
+            cause: CancelCause::CancelledByOperator,
+            ended_at,
+        })
     );
     h.teardown().await;
 }
