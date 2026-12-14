@@ -17,8 +17,8 @@ use crate::db::{ParameterType, TypedStatement};
 
 /// Fast-path attempt claim when no individual queue cap is tighter than `effective_limit`.
 ///
-/// `CROSS JOIN LATERAL ... LIMIT $6` halts scanning lower-priority routes as soon as
-/// `$6` rows have been locked from higher-priority routes.
+/// `CROSS JOIN LATERAL ... LIMIT $5` halts scanning lower-priority routes as soon as
+/// `$5` rows have been locked from higher-priority routes.
 pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_simple",
     "WITH w AS MATERIALIZED ( \

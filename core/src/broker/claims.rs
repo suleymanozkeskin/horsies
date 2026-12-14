@@ -3,13 +3,14 @@
 //! queue and partitioned task tables.
 //!
 //! Design invariants:
-//! - Claim executes in a single `READ COMMITTED` transaction with
-//!   `SET LOCAL synchronous_commit = off` (claims are ephemeral and reclaimed
-//!   on failure).
-//! - Queue and cluster permit stripes are locked in ascending
-//!   `(pool_id, stripe)` order with `FOR UPDATE SKIP LOCKED`, and only stripes
-//!   actually consumed by claimed rows are updated. `Cap::Unlimited` queues
-//!   and clusters have no row in `horsies_queue_permit_pools`.
+//! - A claim with no permit pool is one statement in autocommit; a claim with a
+//!   permit pool runs in one `READ COMMITTED` transaction. Either way the take
+//!   statement sets `synchronous_commit = off` for its own commit (claims are
+//!   ephemeral and reclaimed on failure). See `claims/take.rs`.
+//! - Queue and cluster permit stripes are locked with `FOR UPDATE SKIP LOCKED`
+//!   (a claim never waits for a stripe), and only stripes actually consumed by
+//!   claimed rows are updated, inside the take statement. `Cap::Unlimited`
+//!   queues and clusters have no row in `horsies_queue_permit_pools`.
 //! - Paused queues are filtered inside the claim statement via
 //!   `NOT EXISTS (SELECT 1 FROM horsies_queue_pauses qp WHERE qp.queue_id = r.queue_id)`.
 //! - Skipped task name ids are filtered via
@@ -25,6 +26,12 @@
 //!   never inserts directly into `horsies_task_run_ends` or
 //!   `horsies_task_run_superseded_attempts` (all terminalization delegates to
 //!   `horsies_end_task_run`).
+//! - A group that takes no lock first (Group A with no run-limit key to lock)
+//!   runs its batch update in autocommit, one round trip. The items that the
+//!   update does not begin are classified in a transaction of their own,
+//!   after it. A group that locks first runs in one transaction; Group B
+//!   reads the state of each owning workflow run inside its batch update, one
+//!   statement for each leaf of the owners.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
@@ -1570,7 +1577,7 @@ async fn classify_unbegun(
         // or entry present with another owner/generation -> LostClaim.
         let Some(live) = live_by_id.get(&item.task_run_id) else {
             let ended_or_lost =
-                probe_ended_task_run_in(tx, log, item, &class_meta, deadline).await?;
+                probe_ended_task_run_in(tx, log, item, class_meta, deadline).await?;
             outcomes.insert(item.task_run_id, ended_or_lost);
             continue;
         };
@@ -2302,6 +2309,25 @@ pub async fn release_attempt(
     delay: Option<Duration>,
     drain: NoticeDrain<'_>,
 ) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let parsed =
+        release_attempt_without_drain(pool, log, task_run_id, worker_id, claim_generation, delay)
+            .await?;
+    if parsed == ReleaseAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(parsed)
+}
+
+/// [`release_attempt`] without the drain of the notice that a release owes: the
+/// notice stays in the outbox until the next drain.
+pub(crate) async fn release_attempt_without_drain(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    delay: Option<Duration>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
     let delay_us: Option<i64> = match delay {
         Some(d) if !d.is_zero() => Some(duration_to_micros_i64(d, "release delay")?),
         _ => None,
@@ -2319,23 +2345,17 @@ pub async fn release_attempt(
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_RELEASE_ATTEMPT)?;
     let status: String = column(&row, &CALL_RELEASE_ATTEMPT, "outcome")?;
-    let parsed = match status.as_str() {
-        "RELEASED" => ReleaseAttemptOutcome::Released,
-        "SOURCE_STATE_CONFLICT" => ReleaseAttemptOutcome::SourceStateConflict,
-        "LOST_CLAIM" => ReleaseAttemptOutcome::LostClaim,
-        "TASK_ABSENT" => ReleaseAttemptOutcome::TaskAbsent,
-        other => {
-            return Err(RowDecodeError::Shape {
-                statement: CALL_RELEASE_ATTEMPT.name(),
-                reason: format!("unexpected horsies_release_attempt outcome {other:?}"),
-            }
-            .into());
+    match status.as_str() {
+        "RELEASED" => Ok(ReleaseAttemptOutcome::Released),
+        "SOURCE_STATE_CONFLICT" => Ok(ReleaseAttemptOutcome::SourceStateConflict),
+        "LOST_CLAIM" => Ok(ReleaseAttemptOutcome::LostClaim),
+        "TASK_ABSENT" => Ok(ReleaseAttemptOutcome::TaskAbsent),
+        other => Err(RowDecodeError::Shape {
+            statement: CALL_RELEASE_ATTEMPT.name(),
+            reason: format!("unexpected horsies_release_attempt outcome {other:?}"),
         }
-    };
-    if parsed == ReleaseAttemptOutcome::Released {
-        drain.after_commit();
+        .into()),
     }
-    Ok(parsed)
 }
 
 /// Extends `lease_until` for claimed-not-begun (`state = 2`) attempts owned by

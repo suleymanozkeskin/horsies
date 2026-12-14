@@ -32,14 +32,13 @@ use super::take_sql::{
     CLAIM_ATTEMPTS_CAPPED, CLAIM_ATTEMPTS_SIMPLE, CLAIM_WAKE_UPS_CAPPED, CLAIM_WAKE_UPS_SIMPLE,
 };
 use super::{
-    commit_or_error, duration_to_micros_i64, release_attempt, ClaimAttemptsOutcome,
+    commit_or_error, duration_to_micros_i64, release_attempt_without_drain, ClaimAttemptsOutcome,
     ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsOutcome, ClaimWakeUpsRequest,
     ClaimedAttempt, ClaimedWakeUp, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::{
     checkout_batch, column, query_in, query_on, roll_back, RowDecodeError, StatementLog,
 };
-use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::ExecutionMode;
 use crate::db::{
@@ -407,14 +406,13 @@ impl ClaimKind for AttemptsPass<'_> {
             let Some((Some(task_run_id), claim_generation)) = key else {
                 continue;
             };
-            let released = release_attempt(
+            let released = release_attempt_without_drain(
                 pool,
                 log,
                 task_run_id,
                 self.request.worker_id,
                 claim_generation,
                 None,
-                NoticeDrain::LeaveInOutbox,
             )
             .await;
             if let Err(error) = released {
@@ -683,7 +681,7 @@ enum PermitPlan {
         cluster_permits_exhausted: bool,
         exhausted_queue_ids: Vec<i16>,
     },
-    Claim(TakeBindings),
+    Claim(Box<TakeBindings>),
 }
 
 /// What the pools of a pass locked.
@@ -721,12 +719,12 @@ async fn plan_permits(
             exhausted_queue_ids,
         });
     }
-    Ok(PermitPlan::Claim(bindings_of(
+    Ok(PermitPlan::Claim(Box::new(bindings_of(
         &eligible,
         &locked,
         effective_limit,
         exhausted_queue_ids,
-    )))
+    ))))
 }
 
 /// The pools of `routes` and their locked stripes: the first stripe of each
