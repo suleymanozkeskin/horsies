@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, read_task_run_inputs, BeginAttemptItem,
-    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ReplacedAttempt,
-    SkippedTaskNameIds, TaskRunInputKey,
+    BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimedAttempt, ReplacedAttempt,
+    SkippedTaskNameIds, TaskRunInputKey, UnbegunClassification,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{
@@ -33,6 +33,7 @@ use crate::broker::enqueue_task::{
     SendTaskError,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::expiry_and_orphans::run_lease_expiry_pass;
 use crate::broker::outbox::{
     call_answer_outbox, ensure_app_outbox_schema, outbox_send_in_tx, verify_separate_app_database,
     AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
@@ -75,6 +76,7 @@ use crate::db::{CorePool, IsolationLevel, StatementFailure};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
+use crate::worker::claim_pass::{begin_claimed_ahead, ClaimedAheadAttempt, ReadAttempt};
 use crate::worker::probation::{
     classify_child_exit, record_child_process_incident, ChildExitTrigger, ChildOccupantFacts,
 };
@@ -293,7 +295,8 @@ fn try_trigger_rule(shared: &ProxySharedState, expected: WireFaultRule) -> bool 
     if *guard == expected {
         *guard = WireFaultRule::PassThrough;
         match expected {
-            WireFaultRule::ResetOnNextCommitReply | WireFaultRule::ResetOnNextReplyContaining(_) => {
+            WireFaultRule::ResetOnNextCommitReply
+            | WireFaultRule::ResetOnNextReplyContaining(_) => {
                 shared
                     .intercepted_commit_replies
                     .fetch_add(1, Ordering::SeqCst);
@@ -824,6 +827,267 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
         .expect("count ends");
     assert_eq!(end_count, 2);
     proxy_pool.close();
+}
+
+/// Two plain attempts, both claimed. The first can be begun. The claim lease
+/// of the second has run out, so the update of the begin does not begin it and
+/// its classification writes (it gives the attempt back to waiting).
+async fn claim_one_live_and_one_expired_attempt(
+    fx: &TaskSendFixture,
+) -> (ClaimedAttempt, ClaimedAttempt) {
+    let mut sent_ids = Vec::new();
+    for payload in [b"classify-fault-live".as_slice(), b"classify-fault-expired"] {
+        let prepared = prepare_plain_send(
+            fx,
+            "plain_task",
+            payload,
+            3,
+            None,
+            TaskSendDue::Immediate,
+            None,
+        )
+        .await;
+        match send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send task")
+        .item
+        {
+            SendItemOutcome::Sent { task_run_id, .. } => sent_ids.push(task_run_id),
+            other => panic!("expected Sent, got {other:?}"),
+        }
+    }
+    let (route_id, queue_id) = route_for_queue_mode(fx, "default", ExecutionMode::Isolated).await;
+    let claimed = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id,
+                queue_id,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            limit: 4,
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+        },
+    )
+    .await
+    .expect("claim both attempts")
+    .claimed;
+    assert_eq!(claimed.len(), 2);
+    let take = |id: Uuid| {
+        claimed
+            .iter()
+            .find(|c| c.task_run_id == id)
+            .expect("claimed attempt")
+            .clone()
+    };
+    let (live, expired) = (take(sent_ids[0]), take(sent_ids[1]));
+    sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET claimed_at = horsies.horsies_now() - interval '10 seconds', \
+             lease_until = horsies.horsies_now() - interval '1 second' \
+         WHERE task_run_id = $1",
+    )
+    .bind(expired.task_run_id)
+    .execute(&fx.pool)
+    .await
+    .expect("expire the claim lease of one attempt");
+    (live, expired)
+}
+
+async fn attempt_queue_state(fx: &TaskSendFixture, task_run_id: Uuid) -> i16 {
+    sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
+        .bind(task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("attempt row present")
+}
+
+/// The classification transaction of a begin batch fails after its update
+/// has committed. The batch answers with the begun attempt and names the
+/// attempt that it could not classify. That attempt stays claimed and not
+/// begun, its claim expires, and it is claimed again with no attempt spent.
+#[tokio::test]
+async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_claimed() {
+    let fx = TaskSendFixture::new().await;
+    seed_all_builtin_error_codes(&fx).await;
+    let (live, expired) = claim_one_live_and_one_expired_attempt(&fx).await;
+    let items = [
+        BeginAttemptItem::from_claimed(&live, None),
+        BeginAttemptItem::from_claimed(&expired, None),
+    ];
+
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
+    // The update is in autocommit and sends no COMMIT. The first COMMIT is the one of
+    // the classification transaction.
+    proxy.arm_reset_before_next_commit();
+    let result = begin_attempt_batch(
+        &proxy_pool,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &items,
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("a failed classification does not fail the batch");
+    assert_eq!(proxy.intercepted_before_commits(), 1);
+
+    assert!(matches!(
+        result.outcomes.get(&live.task_run_id),
+        Some(BeginAttemptOutcome::Begun { .. })
+    ));
+    assert!(!result.outcomes.contains_key(&expired.task_run_id));
+    match &result.unbegun {
+        UnbegunClassification::Failed(failure) => {
+            assert_eq!(failure.not_classified, vec![expired.task_run_id]);
+            assert!(
+                matches!(failure.cause, BrokerError::Statement(_)),
+                "the cause is the failed statement, got {:?}",
+                failure.cause
+            );
+        }
+        UnbegunClassification::Complete => panic!("the classification failure was dropped"),
+    }
+    proxy_pool.close();
+
+    // The classification rolled back: the expired claim is still a claim.
+    assert_eq!(attempt_queue_state(&fx, live.task_run_id).await, 3);
+    assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 2);
+
+    // The begun attempt runs to its end, one attempt.
+    let ended = end_task_run_batch(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        &[EndTaskRunItem::worker_completed(
+            AttemptFence {
+                task_run_id: live.task_run_id,
+                worker_id: fx.ids.worker_id,
+                claim_generation: live.claim_generation,
+                attempt: live.attempt,
+            },
+            fx.period_14d_class,
+            Some(b"ok".to_vec()),
+        )],
+        EndBatchOptions::default(),
+        None,
+    )
+    .await
+    .expect("end the begun attempt");
+    assert!(ended
+        .results
+        .iter()
+        .all(|(_, o)| matches!(o, EndTaskRunItemOutcome::Applied { .. })));
+
+    // The claim of the other attempt expires as a claim that never began, and the attempt
+    // is claimed again as the same attempt.
+    assert_eq!(
+        run_lease_expiry_pass(&fx.core, StatementLog::Off, 64)
+            .await
+            .expect("lease expiry pass"),
+        1
+    );
+    assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 1);
+    let (route_id, queue_id) = route_for_queue_mode(&fx, "default", ExecutionMode::Isolated).await;
+    let again = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id,
+                queue_id,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            limit: 4,
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+        },
+    )
+    .await
+    .expect("claim again")
+    .claimed;
+    let reclaimed = again
+        .iter()
+        .find(|c| c.task_run_id == expired.task_run_id)
+        .expect("the attempt is claimed again");
+    assert_eq!(reclaimed.attempt, expired.attempt, "no attempt was spent");
+    let begun = begin_attempt_batch(
+        &fx.core,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &[BeginAttemptItem::from_claimed(reclaimed, None)],
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("begin the claimed again attempt");
+    assert!(matches!(
+        begun.outcomes.get(&expired.task_run_id),
+        Some(BeginAttemptOutcome::Begun { .. })
+    ));
+    assert!(matches!(begun.unbegun, UnbegunClassification::Complete));
+}
+
+/// The same failure inside the worker's begin pass: the begun attempt goes to
+/// dispatch, and the attempt that was not classified is counted as left
+/// claimed, not as reconciled, and does not fail the pass.
+#[tokio::test]
+async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails() {
+    let fx = TaskSendFixture::new().await;
+    seed_all_builtin_error_codes(&fx).await;
+    let (live, expired) = claim_one_live_and_one_expired_attempt(&fx).await;
+    let ahead = |claimed: &ClaimedAttempt| ClaimedAheadAttempt {
+        read: ReadAttempt {
+            claimed: claimed.clone(),
+            options_encoded: Vec::new(),
+            max_attempts: 3,
+            deadline_scope: None,
+            trace_id: None,
+            trace_carrier: None,
+            rerun_root_task_run_id: None,
+            tree_root: claimed.task_run_id,
+            step_seq: None,
+            replaced_attempt: ReplacedAttempt::FirstAttempt,
+        },
+        input: b"input".to_vec(),
+    };
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
+    proxy.arm_reset_before_next_commit();
+
+    let pass = begin_claimed_ahead(
+        &proxy_pool,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &[ahead(&live), ahead(&expired)],
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("a failed classification does not fail the pass");
+    proxy_pool.close();
+
+    assert_eq!(proxy.intercepted_before_commits(), 1);
+    let dispatched: Vec<Uuid> = pass
+        .ready_to_dispatch
+        .iter()
+        .map(|a| a.task_run_id)
+        .collect();
+    assert_eq!(dispatched, vec![live.task_run_id]);
+    assert_eq!(pass.left_claimed_after_failed_classification, 1);
+    assert_eq!(pass.reconciled_without_dispatch, 0);
+    assert_eq!(attempt_queue_state(&fx, live.task_run_id).await, 3);
+    assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 2);
 }
 
 // ===========================================================================

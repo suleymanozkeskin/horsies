@@ -758,9 +758,61 @@ pub enum BeginAttemptOutcome {
 }
 
 /// Batch result of [`begin_attempt_batch`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// `outcomes` holds the attempts that the batch begun and the ones that it
+/// classified. `unbegun` states whether every other attempt has an outcome.
+#[derive(Debug)]
 pub struct BeginBatchResult {
     pub outcomes: HashMap<Uuid, BeginAttemptOutcome>,
+    pub unbegun: UnbegunClassification,
+}
+
+impl Default for BeginBatchResult {
+    fn default() -> Self {
+        Self {
+            outcomes: HashMap::new(),
+            unbegun: UnbegunClassification::Complete,
+        }
+    }
+}
+
+/// What became of the attempts that the batch update did not begin.
+#[derive(Debug)]
+pub enum UnbegunClassification {
+    /// Every attempt of the batch has an outcome in `outcomes`.
+    Complete,
+    /// The classification failed and rolled back. The attempts of
+    /// [`UnbegunClassificationFailure::not_classified`] have no outcome and
+    /// stay claimed and not begun: their claims expire as claims that never
+    /// began, which spends no attempt. The attempts that the update began
+    /// stay in `outcomes`.
+    Failed(UnbegunClassificationFailure),
+}
+
+/// The failed classification of the unbegun attempts of a batch.
+#[derive(Debug)]
+pub struct UnbegunClassificationFailure {
+    /// The attempts that have no outcome.
+    pub not_classified: Vec<Uuid>,
+    /// Why the classification failed.
+    pub cause: BrokerError,
+}
+
+/// The result of the begin of one group of a batch.
+struct GroupBegun {
+    outcomes: HashMap<Uuid, BeginAttemptOutcome>,
+    emitted_notices: bool,
+    unbegun: UnbegunClassification,
+}
+
+impl GroupBegun {
+    fn complete(outcomes: HashMap<Uuid, BeginAttemptOutcome>, emitted_notices: bool) -> Self {
+        Self {
+            outcomes,
+            emitted_notices,
+            unbegun: UnbegunClassification::Complete,
+        }
+    }
 }
 
 /// Outcome of [`release_attempt`].
@@ -1947,12 +1999,17 @@ fn update_values(update_items: &[&BeginAttemptItem]) -> (Vec<Uuid>, Vec<i64>, Ve
 /// Begins the items of a Group A that needs no lock first: the batch update
 /// in autocommit, one round trip. Items that it does not begin are classified
 /// in a transaction of their own.
+///
+/// The update has committed when its reply arrives. A failure of the
+/// classification therefore does not fail the group: the begun items stay in
+/// the outcomes, and the unbegun items are named in the failure. Their claims
+/// stay.
 async fn begin_in_autocommit(
     conn: &mut PooledConnection,
     log: StatementLog,
     group: &BeginGroup<'_>,
     deadline: WorkDeadline,
-) -> Result<(HashMap<Uuid, BeginAttemptOutcome>, bool), BrokerError> {
+) -> Result<GroupBegun, BrokerError> {
     let mut update_items: Vec<&BeginAttemptItem> = group.items.to_vec();
     update_items.sort_by_key(|item| item.task_run_id);
     let (ids, generations, clears) = update_values(&update_items);
@@ -1964,15 +2021,41 @@ async fn begin_in_autocommit(
         .value(&group.worker_id)
         .finish();
     let rows = query_on(conn, log, &bound, deadline).await?;
-    let mut outcomes = HashMap::with_capacity(group.items.len());
+    let mut begun = HashMap::with_capacity(group.items.len());
     for row in &rows {
-        let (id, begun) = begun_of_row(row, BEGIN_UPDATE_BATCH.name())?;
-        outcomes.insert(id, begun);
+        let (id, outcome) = begun_of_row(row, BEGIN_UPDATE_BATCH.name())?;
+        begun.insert(id, outcome);
     }
-    let remaining = items_not_begun(group.items, &outcomes);
+    let remaining = items_not_begun(group.items, &begun);
     if remaining.is_empty() {
-        return Ok((outcomes, false));
+        return Ok(GroupBegun::complete(begun, false));
     }
+    let not_classified: Vec<Uuid> = remaining.iter().map(|item| item.task_run_id).collect();
+    match classify_after_update(conn, log, group, deadline, remaining, begun.clone()).await {
+        Ok((outcomes, emitted_notices)) => Ok(GroupBegun::complete(outcomes, emitted_notices)),
+        Err(cause) => Ok(GroupBegun {
+            outcomes: begun,
+            emitted_notices: false,
+            unbegun: UnbegunClassification::Failed(UnbegunClassificationFailure {
+                not_classified,
+                cause,
+            }),
+        }),
+    }
+}
+
+/// Classifies `remaining` in a transaction of its own, after the update of
+/// [`begin_in_autocommit`] has committed. On an error the transaction has
+/// rolled back (or its end is unknown) and nothing of the classification
+/// stays.
+async fn classify_after_update(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    group: &BeginGroup<'_>,
+    deadline: WorkDeadline,
+    remaining: Vec<&BeginAttemptItem>,
+    outcomes: HashMap<Uuid, BeginAttemptOutcome>,
+) -> Result<(HashMap<Uuid, BeginAttemptOutcome>, bool), BrokerError> {
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let class_meta =
         load_retention_classes_in(&mut tx, log, &group.distinct_classes(), deadline).await?;
@@ -2028,7 +2111,7 @@ async fn begin_in_transaction(
     log: StatementLog,
     group: &BeginGroup<'_>,
     deadline: WorkDeadline,
-) -> Result<(HashMap<Uuid, BeginAttemptOutcome>, bool), BrokerError> {
+) -> Result<GroupBegun, BrokerError> {
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     lock_before_update(&mut tx, log, group, deadline).await?;
     let class_meta =
@@ -2056,7 +2139,9 @@ async fn begin_in_transaction(
         wf_states: &wf_states,
         is_group_b: group.is_group_b,
     };
-    finish_begin(tx, log, deadline, remaining, &facts, outcomes).await
+    let (outcomes, emitted_notices) =
+        finish_begin(tx, log, deadline, remaining, &facts, outcomes).await?;
+    Ok(GroupBegun::complete(outcomes, emitted_notices))
 }
 
 /// The advisory locks that come before the queue rows: `S(R)` of each owning
@@ -2229,9 +2314,9 @@ async fn run_begin_group_tx(
     worker_id: i32,
     items: &[&BeginAttemptItem],
     is_group_b: bool,
-) -> Result<(HashMap<Uuid, BeginAttemptOutcome>, bool), BrokerError> {
+) -> Result<GroupBegun, BrokerError> {
     if items.is_empty() {
-        return Ok((HashMap::new(), false));
+        return Ok(GroupBegun::complete(HashMap::new(), false));
     }
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &BEGIN_UPDATE_BATCH, deadline).await?;
@@ -2248,6 +2333,11 @@ async fn run_begin_group_tx(
 /// (`origin = 4`, owning workflow run locked under `S(R)`), running each non-empty
 /// group in one synchronous `READ COMMITTED` transaction with full 8-case
 /// reconciliation for any item not transitioned `state = 2 -> 3`.
+///
+/// A Group A with no lock to take first begins in autocommit. If the
+/// classification of its unbegun items then fails, the batch still answers:
+/// the begun items are in `outcomes`, and `unbegun` names the items without
+/// an outcome and the cause. Their claims stay.
 pub(crate) async fn begin_attempt_batch(
     pool: &CorePool,
     log: StatementLog,
@@ -2271,26 +2361,26 @@ pub(crate) async fn begin_attempt_batch(
 
     let mut outcomes = HashMap::with_capacity(items.len());
     let mut emitted_notices = false;
+    let mut unbegun = UnbegunClassification::Complete;
 
     if !group_a.is_empty() {
-        let (a_outcomes, a_notices) =
-            run_begin_group_tx(pool, log, worker_id, &group_a, false).await?;
-        outcomes.extend(a_outcomes);
-        emitted_notices |= a_notices;
+        let begun = run_begin_group_tx(pool, log, worker_id, &group_a, false).await?;
+        outcomes.extend(begun.outcomes);
+        emitted_notices |= begun.emitted_notices;
+        unbegun = begun.unbegun;
     }
 
     if !group_b.is_empty() {
-        let (b_outcomes, b_notices) =
-            run_begin_group_tx(pool, log, worker_id, &group_b, true).await?;
-        outcomes.extend(b_outcomes);
-        emitted_notices |= b_notices;
+        let begun = run_begin_group_tx(pool, log, worker_id, &group_b, true).await?;
+        outcomes.extend(begun.outcomes);
+        emitted_notices |= begun.emitted_notices;
     }
 
     if emitted_notices {
         drain.after_commit();
     }
 
-    Ok(BeginBatchResult { outcomes })
+    Ok(BeginBatchResult { outcomes, unbegun })
 }
 
 // ---------------------------------------------------------------------------
