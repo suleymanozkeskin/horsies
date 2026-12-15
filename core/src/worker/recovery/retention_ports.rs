@@ -120,7 +120,10 @@ async fn the_pass_keeps_a_leaf_inside_its_period_and_drops_it_past_it() {
 
     fx.advance_clock(2 * DAY).await;
     let closing = maintenance_pass(&fx).await;
-    assert!(closing.close.closed_count() >= 1, "{closing:?}");
+    assert!(
+        closing.close.expect_done().closed_count() >= 1,
+        "{closing:?}"
+    );
     assert!(
         relation_exists(&fx, &first_leaf).await,
         "closed, inside its period"
@@ -128,7 +131,10 @@ async fn the_pass_keeps_a_leaf_inside_its_period_and_drops_it_past_it() {
 
     fx.advance_clock(12 * DAY).await;
     let inside = maintenance_pass(&fx).await;
-    assert!(inside.drop.fact_outcomes.is_empty(), "{inside:?}");
+    assert!(
+        inside.drop.expect_done().fact_outcomes.is_empty(),
+        "{inside:?}"
+    );
     assert!(
         relation_exists(&fx, &first_leaf).await,
         "still inside its period"
@@ -136,7 +142,10 @@ async fn the_pass_keeps_a_leaf_inside_its_period_and_drops_it_past_it() {
 
     fx.advance_clock(3 * DAY).await;
     let past = maintenance_pass(&fx).await;
-    assert!(!past.drop.fact_outcomes.is_empty(), "{past:?}");
+    assert!(
+        !past.drop.expect_done().fact_outcomes.is_empty(),
+        "{past:?}"
+    );
     assert!(!relation_exists(&fx, &first_leaf).await, "past its period");
 }
 

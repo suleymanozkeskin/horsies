@@ -106,12 +106,89 @@ impl RecoveryStep {
     }
 }
 
-/// A step that ran and failed. The pass went on with the next step.
+/// Outcome of one step of a reaper pass: every non-done state is a distinct
+/// variant, so an empty value never stands for off, not due, not reached, or
+/// failed.
+#[derive(Debug, Default)]
+pub enum StepOutcome<T, E> {
+    /// Turned off by [`super::ReaperPassOptions`].
+    Off,
+    /// Enabled, but its cadence was not yet due on this pass.
+    NotDue,
+    /// Not reached because the pass ended earlier (worker stop or closed pool).
+    #[default]
+    NotReached,
+    /// Ran and failed with its typed error.
+    Failed(E),
+    /// Ran and produced its facts.
+    Done(T),
+}
+
+impl<T, E> StepOutcome<T, E> {
+    /// The facts when the step ran to completion.
+    pub fn done(&self) -> Option<&T> {
+        match self {
+            Self::Done(value) => Some(value),
+            Self::Off | Self::NotDue | Self::NotReached | Self::Failed(_) => None,
+        }
+    }
+
+    /// The typed error when the step ran and failed.
+    pub fn error(&self) -> Option<&E> {
+        match self {
+            Self::Failed(error) => Some(error),
+            Self::Off | Self::NotDue | Self::NotReached | Self::Done(_) => None,
+        }
+    }
+
+    /// Whether the step ran and succeeded.
+    pub fn is_done(&self) -> bool {
+        matches!(self, Self::Done(_))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expect_done(&self) -> &T
+    where
+        T: std::fmt::Debug,
+        E: std::fmt::Debug,
+    {
+        match self {
+            Self::Done(value) => value,
+            other => panic!("expected StepOutcome::Done, got {other:?}"),
+        }
+    }
+}
+
+/// Summary of a step that ran and failed, derived from [`StepOutcome::Failed`]
+/// (or a failed partition sub-step/unit) for log cadence and metrics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryStepFailure {
     pub step: RecoveryStep,
     /// What failed, where and why, as text.
     pub cause: String,
+}
+
+/// Whether a step error means its database pool is closed.
+pub(crate) trait StepPoolClosed {
+    fn is_pool_closed(&self) -> bool;
+}
+
+impl StepPoolClosed for BrokerError {
+    fn is_pool_closed(&self) -> bool {
+        self.pool_is_closed()
+    }
+}
+
+impl StepPoolClosed for HistoryError {
+    fn is_pool_closed(&self) -> bool {
+        self.pool_is_closed()
+    }
+}
+
+impl StepPoolClosed for RelayError {
+    fn is_pool_closed(&self) -> bool {
+        self.pool_is_closed()
+    }
 }
 
 /// Why a reaper pass ended.
@@ -125,28 +202,6 @@ pub enum PassEnd {
     /// A pool of the worker is closed, so no later statement can run. The
     /// steps after it did not run.
     PoolClosed,
-}
-
-/// The error of one step, from the layer that ran it.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum StepError {
-    #[error(transparent)]
-    Broker(#[from] BrokerError),
-    #[error(transparent)]
-    History(#[from] HistoryError),
-    #[error(transparent)]
-    Relay(#[from] RelayError),
-}
-
-impl StepError {
-    /// Whether the step failed because its pool is closed. Pure.
-    pub(crate) fn pool_is_closed(&self) -> bool {
-        match self {
-            Self::Broker(error) => error.pool_is_closed(),
-            Self::History(error) => error.pool_is_closed(),
-            Self::Relay(error) => error.pool_is_closed(),
-        }
-    }
 }
 
 #[cfg(test)]

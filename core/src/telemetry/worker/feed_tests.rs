@@ -210,25 +210,13 @@ fn the_purge_of_a_pass_counts_its_deleted_rows_by_kind_over_all_its_ranges() {
 /// a purge that deleted nothing counts nothing.
 #[test]
 fn a_reaper_pass_with_a_purge_counts_the_purge_rows_and_one_without_rows_counts_none() {
-    use crate::worker::recovery::{OperationalSweepReport, ReaperPassReport};
+    use crate::worker::recovery::{ReaperPassReport, StepOutcome};
     let pass = |purge: Option<PurgePassReport>| ReaperPassReport {
-        declared_dead: Vec::new(),
-        reaped: Default::default(),
-        lease_expired_returned: 0,
-        deadline_pass: None,
-        wake_up_deadline_pass: None,
-        arrival_pass: None,
-        workflow_arrival_pass: None,
-        grow_pass: None,
-        idle_keys_swept: None,
-        partition_maintenance: None,
-        operational_sweep: OperationalSweepReport::default(),
-        relay: None,
-        change_waiter_pass: None,
-        purge,
-        failures: Vec::new(),
-        succeeded: Vec::new(),
-        end: Default::default(),
+        purge: match purge {
+            Some(report) => StepOutcome::Done(report),
+            None => StepOutcome::NotDue,
+        },
+        ..ReaperPassReport::default()
     };
     let watched = WatchedTelemetry::new();
     watched.telemetry.reaper_pass(&pass(Some(PurgePassReport {
@@ -260,15 +248,15 @@ fn a_reaper_pass_with_a_purge_counts_the_purge_rows_and_one_without_rows_counts_
 /// the next pass that handles the same rows counts each of them once.
 #[test]
 fn a_failed_relay_pass_counts_one_failure_and_no_command_and_the_next_pass_counts_the_rows() {
-    use crate::worker::recovery::{ReaperPassReport, RecoveryStep, RecoveryStepFailure};
-    use crate::worker::relay::RelayPassReport;
+    use crate::broker::BrokerError;
+    use crate::worker::recovery::{ReaperPassReport, StepOutcome};
+    use crate::worker::relay::{RelayError, RelayPassReport};
     let watched = WatchedTelemetry::new();
 
     watched.telemetry.reaper_pass(&ReaperPassReport {
-        failures: vec![RecoveryStepFailure {
-            step: RecoveryStep::Relay,
-            cause: "the relay read failed before a row lock".to_owned(),
-        }],
+        relay: StepOutcome::Failed(RelayError::Broker(BrokerError::ConnectionFailed(
+            "the relay read failed before a row lock".to_owned(),
+        ))),
         ..ReaperPassReport::default()
     });
     assert_eq!(

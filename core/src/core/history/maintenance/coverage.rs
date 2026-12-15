@@ -8,9 +8,7 @@ use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptio
 use crate::core::history::errors::HistoryError;
 #[cfg(test)]
 use crate::core::history::outcomes::AnalyzePassReport;
-use crate::core::history::outcomes::{
-    CoveragePassReport, MaintenancePassReport, PartitionSubStep, SubStepFailure,
-};
+use crate::core::history::outcomes::{CoveragePassReport, MaintenancePassReport, SubStepOutcome};
 use crate::core::history::partitions::{manager, retirement};
 use crate::db::CorePool;
 
@@ -44,35 +42,26 @@ pub async fn analyze_grown_open_leaves(
     manager::analyze_grown_open_leaves(pool, log, options).await
 }
 
-/// Keeps the report of a sub-step that ran, or records the failure of one
-/// that did not and keeps its default report, so the next sub-step runs.
+/// Settles one sub-step of [`run_maintenance_pass`]: moves the report into
+/// [`SubStepOutcome::Done`] on success or the typed error into
+/// [`SubStepOutcome::Failed`] on a non-pool-closed failure.
 ///
 /// Errors: the failure itself when its pool is closed; every later sub-step
 /// would fail the same way.
-fn settle_sub_step<T: Default>(
-    failed_sub_steps: &mut Vec<SubStepFailure>,
-    sub_step: PartitionSubStep,
-    result: Result<T, HistoryError>,
-) -> Result<T, HistoryError> {
+fn settle_sub_step<T>(result: Result<T, HistoryError>) -> Result<SubStepOutcome<T>, HistoryError> {
     match result {
-        Ok(report) => Ok(report),
+        Ok(report) => Ok(SubStepOutcome::Done(report)),
         Err(error) if error.pool_is_closed() => Err(error),
-        Err(error) => {
-            failed_sub_steps.push(SubStepFailure {
-                sub_step,
-                cause: error.to_string(),
-            });
-            Ok(T::default())
-        }
+        Err(error) => Ok(SubStepOutcome::Failed(error)),
     }
 }
 
 /// Runs one full partition maintenance pass in order: coverage, close, drop,
 /// and 32-page open-leaf `ANALYZE`. Each sub-step runs on its own, with
-/// coverage first: a failed sub-step is recorded in
-/// [`MaintenancePassReport::failed_sub_steps`] and the next one runs. A unit
-/// inside a sub-step (a class, a leaf, a range) is contained the same way, in
-/// the `failures` of its report.
+/// coverage first: a failed sub-step is stored as [`SubStepOutcome::Failed`]
+/// with its typed [`HistoryError`] and the next one runs. A unit inside a
+/// sub-step (a class, a leaf, a range) is contained the same way, in the
+/// `failures` of its report.
 ///
 /// Errors: [`HistoryError`] only when the pool is closed. The sub-steps
 /// before it committed their own work.
@@ -84,33 +73,17 @@ pub async fn run_maintenance_pass(
     drop_options: &DropOptions,
     analyze_options: &AnalyzeOptions,
 ) -> Result<MaintenancePassReport, HistoryError> {
-    let mut failed_sub_steps = Vec::new();
-    let coverage = settle_sub_step(
-        &mut failed_sub_steps,
-        PartitionSubStep::Coverage,
-        manager::ensure_partition_coverage(pool, log, coverage_options).await,
-    )?;
-    let close = settle_sub_step(
-        &mut failed_sub_steps,
-        PartitionSubStep::Close,
-        retirement::close_eligible_ranges(pool, log, close_options).await,
-    )?;
-    let drop = settle_sub_step(
-        &mut failed_sub_steps,
-        PartitionSubStep::Drop,
-        retirement::drop_expired_ranges(pool, log, drop_options).await,
-    )?;
-    let analyze = settle_sub_step(
-        &mut failed_sub_steps,
-        PartitionSubStep::Analyze,
-        manager::analyze_grown_open_leaves(pool, log, analyze_options).await,
-    )?;
+    let coverage =
+        settle_sub_step(manager::ensure_partition_coverage(pool, log, coverage_options).await)?;
+    let close = settle_sub_step(retirement::close_eligible_ranges(pool, log, close_options).await)?;
+    let drop = settle_sub_step(retirement::drop_expired_ranges(pool, log, drop_options).await)?;
+    let analyze =
+        settle_sub_step(manager::analyze_grown_open_leaves(pool, log, analyze_options).await)?;
 
     Ok(MaintenancePassReport {
         coverage,
         close,
         drop,
         analyze,
-        failed_sub_steps,
     })
 }

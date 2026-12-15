@@ -33,7 +33,7 @@ use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::defaults::{END_BATCH_MAXIMUM, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH};
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
-use crate::core::history::outcomes::{MaintenancePassReport, PartitionSubStep};
+use crate::core::history::outcomes::{MaintenancePassReport, PartitionUnitFailure, SubStepOutcome};
 use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::ValueCodec;
@@ -58,8 +58,8 @@ pub use owner_gone::{
     DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions, ReapWorkersReport,
 };
 pub use pass_memory::ReaperPassMemory;
-use step::StepError;
-pub use step::{PassEnd, RecoveryStep, RecoveryStepFailure};
+use step::StepPoolClosed;
+pub use step::{PassEnd, RecoveryStep, RecoveryStepFailure, StepOutcome};
 
 /// Default maximum rows deleted per operational table per sweep call.
 pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;
@@ -627,36 +627,221 @@ impl Default for ReaperPassOptions {
     }
 }
 
-/// Combined outcome of [`run_reaper_pass`]. Each step runs on its own, so a
-/// field is empty (`None`, zero or the default report) when its step is off,
-/// is not due, did not run, or failed; `failures`, `succeeded` and `end` tell
-/// which.
+/// Combined outcome of [`run_reaper_pass`]. Every step holds its own
+/// [`StepOutcome`] (`Off`, `NotDue`, `NotReached`, `Failed(TypedError)`, or
+/// `Done(Facts)`), so an empty field never stands for four distinct states.
 #[derive(Debug, Default)]
 pub struct ReaperPassReport {
-    pub declared_dead: Vec<DeadWorkerDeclared>,
-    pub reaped: ReapWorkersReport,
-    pub lease_expired_returned: usize,
-    pub deadline_pass: Option<DeadlinePassReport>,
-    pub wake_up_deadline_pass: Option<WakeUpDeadlinePassReport>,
-    pub arrival_pass: Option<ArrivalPassReport>,
-    pub workflow_arrival_pass: Option<ArrivalPassReport>,
-    pub grow_pass: Option<GrowPassReport>,
+    pub declared_dead: StepOutcome<Vec<DeadWorkerDeclared>, BrokerError>,
+    pub reaped: StepOutcome<ReapWorkersReport, BrokerError>,
+    pub lease_expired_returned: StepOutcome<usize, BrokerError>,
+    pub deadline_pass: StepOutcome<DeadlinePassReport, BrokerError>,
+    pub wake_up_deadline_pass: StepOutcome<WakeUpDeadlinePassReport, BrokerError>,
+    pub arrival_pass: StepOutcome<ArrivalPassReport, BrokerError>,
+    pub workflow_arrival_pass: StepOutcome<ArrivalPassReport, BrokerError>,
+    pub grow_pass: StepOutcome<GrowPassReport, BrokerError>,
     /// The idle run limit keys that the sweep deleted.
-    pub idle_keys_swept: Option<usize>,
-    /// The four partition steps. Its own `failed_sub_steps` and the
-    /// `failures` of its reports hold the causes of their failures.
-    pub partition_maintenance: Option<MaintenancePassReport>,
-    pub operational_sweep: OperationalSweepReport,
-    pub relay: Option<RelayPassReport>,
-    pub change_waiter_pass: Option<ChangeWaiterPassReport>,
-    /// The purge step: `None` when it was off or not due.
-    pub purge: Option<PurgePassReport>,
-    /// The steps that ran and failed, in pass order, one entry for each.
-    pub failures: Vec<RecoveryStepFailure>,
-    /// The steps that ran and succeeded, in pass order.
-    pub succeeded: Vec<RecoveryStep>,
+    pub idle_keys_swept: StepOutcome<usize, BrokerError>,
+    /// The four partition steps, each with its own [`SubStepOutcome`].
+    pub partition_maintenance: StepOutcome<MaintenancePassReport, HistoryError>,
+    pub operational_sweep: StepOutcome<OperationalSweepReport, BrokerError>,
+    pub relay: StepOutcome<RelayPassReport, RelayError>,
+    pub change_waiter_pass: StepOutcome<ChangeWaiterPassReport, BrokerError>,
+    /// The purge step: `Off` when disabled, `NotDue` when its cadence has not elapsed.
+    pub purge: StepOutcome<PurgePassReport, HistoryError>,
     /// Why the pass ended.
     pub end: PassEnd,
+}
+
+fn collect_step<T, E: std::fmt::Display>(
+    step: RecoveryStep,
+    outcome: &StepOutcome<T, E>,
+    failures: &mut Vec<RecoveryStepFailure>,
+    succeeded: &mut Vec<RecoveryStep>,
+) {
+    match outcome {
+        StepOutcome::Done(_) => succeeded.push(step),
+        StepOutcome::Failed(error) => failures.push(RecoveryStepFailure {
+            step,
+            cause: error.to_string(),
+        }),
+        StepOutcome::Off | StepOutcome::NotDue | StepOutcome::NotReached => {}
+    }
+}
+
+fn collect_partition_sub_step<T>(
+    step: RecoveryStep,
+    outcome: &SubStepOutcome<T>,
+    unit_failures: impl FnOnce(&T) -> &[PartitionUnitFailure],
+    failures: &mut Vec<RecoveryStepFailure>,
+    succeeded: &mut Vec<RecoveryStep>,
+) {
+    match outcome {
+        SubStepOutcome::NotReached => {}
+        SubStepOutcome::Failed(error) => failures.push(RecoveryStepFailure {
+            step,
+            cause: error.to_string(),
+        }),
+        SubStepOutcome::Done(report) => {
+            let units = unit_failures(report);
+            match units.first() {
+                Some(unit) => failures.push(RecoveryStepFailure {
+                    step,
+                    cause: format!(
+                        "{} of its units failed; the first, {:?}: {}",
+                        units.len(),
+                        unit.unit,
+                        unit.error
+                    ),
+                }),
+                None => succeeded.push(step),
+            }
+        }
+    }
+}
+
+impl ReaperPassReport {
+    /// Collects the failed steps (with formatted causes) and succeeded steps
+    /// in pass order, derived directly from the typed [`StepOutcome`] and
+    /// [`SubStepOutcome`] fields.
+    pub fn step_summaries(&self) -> (Vec<RecoveryStepFailure>, Vec<RecoveryStep>) {
+        let mut failures = Vec::new();
+        let mut succeeded = Vec::new();
+        collect_step(
+            RecoveryStep::DeclareDead,
+            &self.declared_dead,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::ReapDeadWorkers,
+            &self.reaped,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::LeaseExpiry,
+            &self.lease_expired_returned,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::TaskDeadlines,
+            &self.deadline_pass,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::WakeUpDeadlines,
+            &self.wake_up_deadline_pass,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::TaskArrivals,
+            &self.arrival_pass,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::WorkflowArrivals,
+            &self.workflow_arrival_pass,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::LimitGrow,
+            &self.grow_pass,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::IdleLimitKeys,
+            &self.idle_keys_swept,
+            &mut failures,
+            &mut succeeded,
+        );
+        self.collect_partition_summaries(&mut failures, &mut succeeded);
+        collect_step(
+            RecoveryStep::OperationalSweeps,
+            &self.operational_sweep,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::Relay,
+            &self.relay,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::ChangeWaiters,
+            &self.change_waiter_pass,
+            &mut failures,
+            &mut succeeded,
+        );
+        collect_step(
+            RecoveryStep::Purge,
+            &self.purge,
+            &mut failures,
+            &mut succeeded,
+        );
+        (failures, succeeded)
+    }
+
+    fn collect_partition_summaries(
+        &self,
+        failures: &mut Vec<RecoveryStepFailure>,
+        succeeded: &mut Vec<RecoveryStep>,
+    ) {
+        match &self.partition_maintenance {
+            StepOutcome::Off | StepOutcome::NotDue | StepOutcome::NotReached => {}
+            StepOutcome::Failed(error) => failures.push(RecoveryStepFailure {
+                step: RecoveryStep::PartitionCoverage,
+                cause: error.to_string(),
+            }),
+            StepOutcome::Done(maint) => {
+                collect_partition_sub_step(
+                    RecoveryStep::PartitionCoverage,
+                    &maint.coverage,
+                    |r| &r.failures,
+                    failures,
+                    succeeded,
+                );
+                collect_partition_sub_step(
+                    RecoveryStep::PartitionClose,
+                    &maint.close,
+                    |r| &r.failures,
+                    failures,
+                    succeeded,
+                );
+                collect_partition_sub_step(
+                    RecoveryStep::PartitionDrop,
+                    &maint.drop,
+                    |r| &r.failures,
+                    failures,
+                    succeeded,
+                );
+                collect_partition_sub_step(
+                    RecoveryStep::PartitionAnalyze,
+                    &maint.analyze,
+                    |r| &r.failures,
+                    failures,
+                    succeeded,
+                );
+            }
+        }
+    }
+
+    /// The steps that ran and failed, in pass order.
+    pub fn failures(&self) -> Vec<RecoveryStepFailure> {
+        self.step_summaries().0
+    }
+
+    /// The steps that ran and succeeded, in pass order.
+    pub fn succeeded_steps(&self) -> Vec<RecoveryStep> {
+        self.step_summaries().1
+    }
 }
 
 #[cfg(test)]
@@ -664,10 +849,11 @@ impl ReaperPassReport {
     /// The report itself, after a check that no step failed and the pass
     /// completed. Panics with the failures otherwise.
     pub(crate) fn expect_no_failed_step(self) -> Self {
+        let failures = self.failures();
         assert!(
-            self.failures.is_empty() && self.end == PassEnd::Completed,
+            failures.is_empty() && self.end == PassEnd::Completed,
             "a step failed or the pass ended early: {:?}, {:?}",
-            self.failures,
+            failures,
             self.end
         );
         self
@@ -720,91 +906,19 @@ impl PassRun<'_> {
         true
     }
 
-    /// Takes the outcome of `step`: its value on success. A failure is
-    /// recorded and gives `None`, so the next step runs. A closed pool ends
-    /// the pass.
-    fn settle<T, E: Into<StepError>>(
-        &mut self,
-        step: RecoveryStep,
-        result: Result<T, E>,
-    ) -> Option<T> {
+    /// Settles one step's `Result` into a [`StepOutcome`]: `Done(value)` on
+    /// success, `NotReached` (with `end = PassEnd::PoolClosed`) when the pool
+    /// is closed, or `Failed(error)` carrying the typed error so the next step
+    /// runs.
+    fn settle<T, E: StepPoolClosed>(&mut self, result: Result<T, E>) -> StepOutcome<T, E> {
         match result {
-            Ok(value) => {
-                self.report.succeeded.push(step);
-                Some(value)
+            Ok(value) => StepOutcome::Done(value),
+            Err(error) if error.is_pool_closed() => {
+                self.report.end = PassEnd::PoolClosed;
+                StepOutcome::NotReached
             }
-            Err(error) => {
-                let error: StepError = error.into();
-                match error.pool_is_closed() {
-                    true => self.report.end = PassEnd::PoolClosed,
-                    false => self.report.failures.push(RecoveryStepFailure {
-                        step,
-                        cause: error.to_string(),
-                    }),
-                }
-                None
-            }
+            Err(error) => StepOutcome::Failed(error),
         }
-    }
-
-    /// Takes the outcome of the four partition steps. A sub-step is failed
-    /// when its own run failed or when a unit of it failed.
-    fn settle_partition(
-        &mut self,
-        result: Result<MaintenancePassReport, HistoryError>,
-    ) -> Option<MaintenancePassReport> {
-        let report = match result {
-            Ok(report) => report,
-            Err(error) => {
-                self.settle::<(), _>(RecoveryStep::PartitionCoverage, Err::<(), _>(error));
-                return None;
-            }
-        };
-        let sub_steps = [
-            (
-                PartitionSubStep::Coverage,
-                RecoveryStep::PartitionCoverage,
-                &report.coverage.failures,
-            ),
-            (
-                PartitionSubStep::Close,
-                RecoveryStep::PartitionClose,
-                &report.close.failures,
-            ),
-            (
-                PartitionSubStep::Drop,
-                RecoveryStep::PartitionDrop,
-                &report.drop.failures,
-            ),
-            (
-                PartitionSubStep::Analyze,
-                RecoveryStep::PartitionAnalyze,
-                &report.analyze.failures,
-            ),
-        ];
-        for (sub_step, step, units) in sub_steps {
-            let own = report
-                .failed_sub_steps
-                .iter()
-                .find(|failure| failure.sub_step == sub_step);
-            match (own, units.first()) {
-                (Some(failure), _) => self.report.failures.push(RecoveryStepFailure {
-                    step,
-                    cause: failure.cause.clone(),
-                }),
-                (None, Some(unit)) => self.report.failures.push(RecoveryStepFailure {
-                    step,
-                    cause: format!(
-                        "{} of its units failed; the first, {:?}: {}",
-                        units.len(),
-                        unit.unit,
-                        unit.cause
-                    ),
-                }),
-                (None, None) => self.report.succeeded.push(step),
-            }
-        }
-        Some(report)
     }
 }
 
@@ -825,9 +939,7 @@ async fn run_worker_steps(
             context.self_worker_id,
         )
         .await;
-        if let Some(declared) = run.settle(RecoveryStep::DeclareDead, declared) {
-            run.report.declared_dead = declared;
-        }
+        run.report.declared_dead = run.settle(declared);
     }
     if run.may_run() {
         let reaped = reap_unreaped_workers(
@@ -837,9 +949,7 @@ async fn run_worker_steps(
             Some(context.release_hook),
         )
         .await;
-        if let Some(reaped) = run.settle(RecoveryStep::ReapDeadWorkers, reaped) {
-            run.report.reaped = reaped;
-        }
+        run.report.reaped = run.settle(reaped);
     }
 }
 
@@ -851,29 +961,37 @@ async fn run_task_steps(
     options: &ReaperPassOptions,
     run: &mut PassRun<'_>,
 ) {
-    if options.run_lease_expiry && run.may_run() {
+    if !options.run_lease_expiry {
+        run.report.lease_expired_returned = StepOutcome::Off;
+    } else if run.may_run() {
         let result = run_lease_expiry_pass(main_pool, log, options.lease_expiry_batch).await;
-        if let Some(returned) = run.settle(RecoveryStep::LeaseExpiry, result) {
-            run.report.lease_expired_returned = returned;
-        }
+        run.report.lease_expired_returned = run.settle(result);
     }
-    if options.run_deadline_expiry && run.may_run() {
+    if !options.run_deadline_expiry {
+        run.report.deadline_pass = StepOutcome::Off;
+    } else if run.may_run() {
         let result = run_deadline_pass(main_pool, log, options.deadline_expiry_batch).await;
-        run.report.deadline_pass = run.settle(RecoveryStep::TaskDeadlines, result);
+        run.report.deadline_pass = run.settle(result);
     }
-    if options.run_wake_up_deadline_pass && run.may_run() {
+    if !options.run_wake_up_deadline_pass {
+        run.report.wake_up_deadline_pass = StepOutcome::Off;
+    } else if run.may_run() {
         let result =
             run_wake_up_deadline_pass(main_pool, log, options.wake_up_deadline_batch).await;
-        run.report.wake_up_deadline_pass = run.settle(RecoveryStep::WakeUpDeadlines, result);
+        run.report.wake_up_deadline_pass = run.settle(result);
     }
-    if options.run_arrival_pass && run.may_run() {
+    if !options.run_arrival_pass {
+        run.report.arrival_pass = StepOutcome::Off;
+    } else if run.may_run() {
         let result = run_arrival_pass(main_pool, log, options.arrival_batch).await;
-        run.report.arrival_pass = run.settle(RecoveryStep::TaskArrivals, result);
+        run.report.arrival_pass = run.settle(result);
     }
-    if options.run_workflow_arrival_pass && run.may_run() {
+    if !options.run_workflow_arrival_pass {
+        run.report.workflow_arrival_pass = StepOutcome::Off;
+    } else if run.may_run() {
         let result =
             run_workflow_arrival_pass(main_pool, log, options.workflow_arrival_batch).await;
-        run.report.workflow_arrival_pass = run.settle(RecoveryStep::WorkflowArrivals, result);
+        run.report.workflow_arrival_pass = run.settle(result);
     }
 }
 
@@ -884,18 +1002,22 @@ async fn run_limit_steps(
     options: &ReaperPassOptions,
     run: &mut PassRun<'_>,
 ) {
-    if options.run_grow_pass && run.may_run() {
+    if !options.run_grow_pass {
+        run.report.grow_pass = StepOutcome::Off;
+    } else if run.may_run() {
         let result = run_grow_pass(main_pool, log, options.grow_batch).await;
-        run.report.grow_pass = run.settle(RecoveryStep::LimitGrow, result);
+        run.report.grow_pass = run.settle(result);
     }
-    if options.run_idle_key_sweep && run.may_run() {
+    if !options.run_idle_key_sweep {
+        run.report.idle_keys_swept = StepOutcome::Off;
+    } else if run.may_run() {
         let result = sweep_idle_limit_keys(main_pool, log, options.idle_key_sweep_batch).await;
-        run.report.idle_keys_swept = run.settle(RecoveryStep::IdleLimitKeys, result);
+        run.report.idle_keys_swept = run.settle(result);
     }
 }
 
 /// Runs the purge step when `options` turn it on and it is due on the
-/// monotonic clock `now`, and records the pass in `memory`. The pass is
+/// monotonic/wall clock `now`, and records the pass in `memory`. The pass is
 /// recorded only when it ended without an error, so a failed pass is tried
 /// again at the next turn.
 async fn run_purge_step(
@@ -906,17 +1028,23 @@ async fn run_purge_step(
     options: &ReaperPassOptions,
     run: &mut PassRun<'_>,
 ) {
-    if !options.run_purge || !memory.purge_cadence.is_due(now, options.purge_every) {
+    if !options.run_purge {
+        run.report.purge = StepOutcome::Off;
+        return;
+    }
+    if !memory.purge_cadence.is_due(now, options.purge_every) {
+        run.report.purge = StepOutcome::NotDue;
         return;
     }
     if !run.may_run() {
         return;
     }
     let result = run_purge_pass(session_pool, log, &options.purge).await;
-    if let Some(report) = run.settle(RecoveryStep::Purge, result) {
+    let settled = run.settle(result);
+    if settled.is_done() {
         memory.record_purge_pass(now);
-        run.report.purge = Some(report);
     }
+    run.report.purge = settled;
 }
 
 /// Runs the partition, sweep, relay, change-waiter and purge steps that
@@ -935,7 +1063,9 @@ async fn run_closing_steps(
         relay_inputs,
         ..
     } = *context;
-    if options.run_partition_maintenance && run.may_run() {
+    if !options.run_partition_maintenance {
+        run.report.partition_maintenance = StepOutcome::Off;
+    } else if run.may_run() {
         let result = run_partition_maintenance_pass(
             session_pool,
             log,
@@ -945,16 +1075,16 @@ async fn run_closing_steps(
             &options.analyze,
         )
         .await;
-        run.report.partition_maintenance = run.settle_partition(result);
+        run.report.partition_maintenance = run.settle(result);
     }
     if run.may_run() {
         let result =
             sweep_operational_tables(main_pool, log, options.operational_sweep_batch).await;
-        if let Some(swept) = run.settle(RecoveryStep::OperationalSweeps, result) {
-            run.report.operational_sweep = swept;
-        }
+        run.report.operational_sweep = run.settle(result);
     }
-    if options.run_relay && run.may_run() {
+    if !options.run_relay {
+        run.report.relay = StepOutcome::Off;
+    } else if run.may_run() {
         let result = relay_same_db_commands(
             main_pool,
             log,
@@ -963,14 +1093,17 @@ async fn run_closing_steps(
             options.relay_batch,
         )
         .await;
-        if let Some(report) = run.settle(RecoveryStep::Relay, result) {
-            log_relay_failures(RelaySource::HorsiesDatabase, &report);
-            run.report.relay = Some(report);
+        let settled = run.settle(result);
+        if let Some(report) = settled.done() {
+            log_relay_failures(RelaySource::HorsiesDatabase, report);
         }
+        run.report.relay = settled;
     }
-    if options.run_change_waiter_pass && run.may_run() {
+    if !options.run_change_waiter_pass {
+        run.report.change_waiter_pass = StepOutcome::Off;
+    } else if run.may_run() {
         let result = run_change_waiter_pass(main_pool, log).await;
-        run.report.change_waiter_pass = run.settle(RecoveryStep::ChangeWaiters, result);
+        run.report.change_waiter_pass = run.settle(result);
     }
     run_purge_step(session_pool, log, memory, now, options, run).await;
 }
@@ -1020,9 +1153,8 @@ pub async fn run_reaper_pass(
     run_closing_steps(&context, memory, now, options, &mut run).await;
 
     let report = run.report;
-    let lines = memory
-        .failure_streaks
-        .record_pass(&report.failures, &report.succeeded);
+    let (failures, succeeded) = report.step_summaries();
+    let lines = memory.failure_streaks.record_pass(&failures, &succeeded);
     log_failure_lines(&lines);
     report
 }
@@ -1213,7 +1345,7 @@ mod dead_worker_releaser_tests {
         )
         .await
         .expect_no_failed_step();
-        assert!(p1.declared_dead.is_empty());
+        assert!(p1.declared_dead.expect_done().is_empty());
 
         // Pass 2 declares dead_worker_id dead and reaps ALL 4 entries via default TaskEndDeadWorkerReleaser!
         let p2 = run_reaper_pass(
@@ -1232,10 +1364,10 @@ mod dead_worker_releaser_tests {
         )
         .await
         .expect_no_failed_step();
-        assert_eq!(p2.declared_dead.len(), 1);
-        assert_eq!(p2.declared_dead[0].worker_id, dead_worker_id);
-        assert_eq!(p2.reaped.total_reaped_workers(), 1);
-        assert_eq!(p2.reaped.total_claimed_attempts_released(), 1);
+        assert_eq!(p2.declared_dead.expect_done().len(), 1);
+        assert_eq!(p2.declared_dead.expect_done()[0].worker_id, dead_worker_id);
+        assert_eq!(p2.reaped.expect_done().total_reaped_workers(), 1);
+        assert_eq!(p2.reaped.expect_done().total_claimed_attempts_released(), 1);
 
         // 1. State-2 claimed returned to state = 1, worker_id = NULL.
         let (s_claimed, w_claimed): (i16, Option<i32>) = sql::query_as(
@@ -1528,10 +1660,13 @@ mod dead_worker_releaser_tests {
         )
         .await
         .expect_no_failed_step();
-        assert_eq!(p2.declared_dead.len(), 1);
-        assert_eq!(p2.reaped.workers[0].claimed_wake_ups_released, 1);
+        assert_eq!(p2.declared_dead.expect_done().len(), 1);
+        assert_eq!(
+            p2.reaped.expect_done().workers[0].claimed_wake_ups_released,
+            1
+        );
         assert!(
-            p2.reaped.workers[0].reaped_at.is_none(),
+            p2.reaped.expect_done().workers[0].reaped_at.is_none(),
             "reaped_at MUST remain NULL while dead worker still owns a state-2 wake-up"
         );
 
@@ -1552,8 +1687,11 @@ mod dead_worker_releaser_tests {
         )
         .await
         .expect_no_failed_step();
-        assert_eq!(p3.reaped.workers[0].claimed_wake_ups_released, 1);
-        assert!(p3.reaped.workers[0].reaped_at.is_some());
+        assert_eq!(
+            p3.reaped.expect_done().workers[0].claimed_wake_ups_released,
+            1
+        );
+        assert!(p3.reaped.expect_done().workers[0].reaped_at.is_some());
 
         // All permits returned, wake-up facts recorded with ended_how = 10, wake_up_state reset to 1.
         let free_after: i64 = db
@@ -1675,13 +1813,13 @@ mod dead_worker_releaser_tests {
 
         let before = turn(Instant::now()).await;
         assert_eq!(
-            before.idle_keys_swept,
-            Some(0),
+            *before.idle_keys_swept.expect_done(),
+            0,
             "the reuse delay holds the key"
         );
         fx.advance_clock(Duration::from_secs(65)).await;
         let after = turn(Instant::now()).await;
-        assert_eq!(after.idle_keys_swept, Some(1));
+        assert_eq!(*after.idle_keys_swept.expect_done(), 1);
         let keys: i64 = sql::query_scalar(
             "SELECT count(*) FROM horsies.horsies_run_limit_places WHERE run_limit_id = $1",
         )
@@ -1815,24 +1953,30 @@ mod dead_worker_releaser_tests {
         let pass1 = run_reaper_pass(ctx, &mut memory, t0, &options)
             .await
             .expect_no_failed_step();
-        assert!(pass1.declared_dead.is_empty());
+        assert!(pass1.declared_dead.expect_done().is_empty());
 
         let pass2 = run_reaper_pass(ctx, &mut memory, t0 + Duration::from_secs(31), &options)
             .await
             .expect_no_failed_step();
-        assert_eq!(pass2.declared_dead.len(), 1);
-        assert_eq!(pass2.declared_dead[0].worker_id, stalled_worker_id);
-        assert_eq!(pass2.reaped.workers.len(), 1);
-        assert_eq!(pass2.reaped.workers[0].begun_attempts_handled, 1);
-        assert!(pass2.reaped.workers[0].reaped_at.is_some());
-        assert!(pass2.deadline_pass.is_some());
-        assert!(pass2.wake_up_deadline_pass.is_some());
-        assert!(pass2.arrival_pass.is_some());
-        assert!(pass2.workflow_arrival_pass.is_some());
-        assert!(pass2.grow_pass.is_some());
-        assert!(pass2.idle_keys_swept.is_some());
-        assert!(pass2.relay.is_some());
-        assert!(pass2.change_waiter_pass.is_some());
+        assert_eq!(pass2.declared_dead.expect_done().len(), 1);
+        assert_eq!(
+            pass2.declared_dead.expect_done()[0].worker_id,
+            stalled_worker_id
+        );
+        assert_eq!(pass2.reaped.expect_done().workers.len(), 1);
+        assert_eq!(
+            pass2.reaped.expect_done().workers[0].begun_attempts_handled,
+            1
+        );
+        assert!(pass2.reaped.expect_done().workers[0].reaped_at.is_some());
+        assert!(pass2.deadline_pass.is_done());
+        assert!(pass2.wake_up_deadline_pass.is_done());
+        assert!(pass2.arrival_pass.is_done());
+        assert!(pass2.workflow_arrival_pass.is_done());
+        assert!(pass2.grow_pass.is_done());
+        assert!(pass2.idle_keys_swept.is_done());
+        assert!(pass2.relay.is_done());
+        assert!(pass2.change_waiter_pass.is_done());
 
         let paused = crate::broker::paused_queue_timers::run_paused_queue_timer_pass(
             &pool,
