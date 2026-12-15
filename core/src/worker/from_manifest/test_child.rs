@@ -583,7 +583,7 @@ fn succeeded(what: &str, outcome: DurableStepOutcome) -> Result<Vec<u8>, Durable
     match outcome {
         DurableStepOutcome::Succeeded(output) => Ok(output),
         other @ (DurableStepOutcome::Failed { .. }
-        | DurableStepOutcome::Cancelled
+        | DurableStepOutcome::Cancelled { .. }
         | DurableStepOutcome::Released) => Err(code_raised(&format!("{what} ended {other:?}"))),
     }
 }

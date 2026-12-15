@@ -176,26 +176,28 @@ pub fn child_spawn_path(
     }
 }
 
+use crate::core::config::bounded::ClaimLimit;
+
 /// The claim budget of the worker (`B`): `max(seats + prefetch_buffer,
 /// claimed_per_worker)`, with no claimed limit as 0. One claim pass claims
 /// at most this many attempts. Pure.
-pub fn claim_budget(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
+pub fn claim_budget(profile: &WorkerProfile, prefetch_buffer: u32) -> ClaimLimit {
     let claimed_per_worker = match profile.claim.claimed_per_worker {
         TaskLimitSetting::TaskLimit { tasks } => u64::from(tasks.get()),
         TaskLimitSetting::NoTaskLimit {} => 0,
     };
     let budget =
         (u64::from(profile.seat_count()) + u64::from(prefetch_buffer)).max(claimed_per_worker);
-    match NonZeroUsize::new(usize::try_from(budget).unwrap_or(usize::MAX)) {
-        Some(budget) => budget,
-        None => panic!("a selected worker profile has at least one seat"),
-    }
+    ClaimLimit::try_from(budget)
+        .expect("a selected worker profile has a positive claim budget within i32::MAX")
 }
 
 /// The most tasks that may wait for a slot or a seat in one pool: twice the
 /// claim budget of the worker ([`claim_budget`]). Pure.
 pub fn pending_task_limit(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
-    claim_budget(profile, prefetch_buffer).saturating_mul(PENDING_TASKS_PER_CLAIM_BUDGET)
+    NonZeroUsize::new(claim_budget(profile, prefetch_buffer).get())
+        .expect("ClaimLimit is >= 1")
+        .saturating_mul(PENDING_TASKS_PER_CLAIM_BUDGET)
 }
 
 /// The bound of the end batch queue of the worker (`Q`):

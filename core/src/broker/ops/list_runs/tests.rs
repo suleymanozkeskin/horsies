@@ -320,7 +320,7 @@ async fn claim_one(fixture: &TaskSendFixture) {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },

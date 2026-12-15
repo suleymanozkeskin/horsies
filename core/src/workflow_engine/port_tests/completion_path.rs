@@ -4,10 +4,11 @@
 //! step-end inbox + wake-up delivery + single-store invariant, deterministic
 //! engine-minted UUIDv8s, `check_graph_inputs`, and `GRAPH_TOO_MANY_NODES`.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{TimeDelta, Utc};
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
@@ -19,14 +20,16 @@ use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::reads::DecodedValue;
 use crate::test_support::partitions::covered_workflow_range;
+use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     check_graph_inputs, mint_child_workflow_run_id, mint_step_task_run_id,
-    validate_graph_blueprint, GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec,
-    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget, GraphValidationProblem,
+    validate_graph_blueprint, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule,
+    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+    GraphValidationProblem,
 };
 use crate::workflow_engine::port_tests::support::{
-    plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskHandlerOutcome,
-    WorkflowSpecConfig,
+    plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskExecContext,
+    TaskHandlerOutcome, WorkflowSpecConfig,
 };
 
 #[tokio::test]
@@ -574,4 +577,280 @@ async fn the_step_state_check_accepts_each_state_of_the_enum_and_refuses_another
             }
         }
     }
+}
+
+async fn deliver_signal_and_arm(
+    h: &GraphTestHarness,
+    workflow_name: &str,
+    signal_name: &str,
+    run_id: Uuid,
+    payload: &[u8],
+) {
+    let sig_name_id = h.ids.signal_names[&(workflow_name.to_owned(), signal_name.to_owned())];
+    let client = crate::test_support::connect(h.db.url()).await;
+    let _covered = covered_workflow_range(
+        &h.pool,
+        h.workflow_class_id,
+        uuid_time_birth_at(run_id).unwrap(),
+    )
+    .await;
+    let dedup = Uuid::from_u128(0x2222_3333_4444_5555_6666_7777_8888_9999);
+    let req_id = Uuid::from_u128(0xaaaa_bbbb_cccc_dddd_eeee_ffff_0001_0002);
+    let pay_digest = Uuid::from_u128(0x2345_6789_abcd_ef01_2345_6789_abcd_ef01);
+    let sig_seq: i64 = client
+        .query_one(
+            "INSERT INTO horsies.horsies_workflow_run_signals \
+             (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, \
+              signal_name_id, retention_class_id, accept_answer, payload) \
+             VALUES ($1, $2, $3, $4, nextval('horsies.horsies_workflow_run_signal_seq'), \
+                     horsies.horsies_now(), $5, $6, 1, $7) RETURNING signal_seq",
+            &[
+                &run_id,
+                &dedup,
+                &req_id,
+                &pay_digest,
+                &sig_name_id,
+                &h.workflow_class_id,
+                &payload,
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_workflow_run_inbox (workflow_run_id, seq, kind, signal_seq) \
+             VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 2, $2)",
+            &[&run_id, &sig_seq],
+        )
+        .await
+        .unwrap();
+    let wf_ver_id = h.ids.workflow_versions[&(workflow_name.to_owned(), 1)];
+    let route_id = h
+        .all_wake_up_routes()
+        .into_iter()
+        .find(|r| r.workflow_version_id == wf_ver_id)
+        .expect("workflow wake-up route")
+        .route_id;
+    let armed_at = Utc::now();
+    let (no_limit, no_key): (Option<i32>, Option<Uuid>) = (None, None);
+    let status: String = client
+        .query_one(
+            "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7)",
+            &[
+                &run_id,
+                &h.workflow_class_id,
+                &route_id,
+                &50_i16,
+                &armed_at,
+                &no_limit,
+                &no_key,
+            ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(matches!(status.as_str(), "ARMED" | "UPDATED"), "{status}");
+}
+
+fn downstream_signal_blueprint() -> GraphBlueprint {
+    let mut consumer = GraphTaskNodeSpec::new("t.consume");
+    consumer.input_bindings.push(NodeInputBinding::NodeValue {
+        field: "approval".to_owned(),
+        source_step_seq: 1,
+    });
+    consumer.input_bindings.push(NodeInputBinding::NodeOutcome {
+        field: "outcome".to_owned(),
+        source_step_seq: 1,
+    });
+    let mut child = GraphChildNodeSpec::new("wf.sig_child");
+    child.input_bindings.push(NodeInputBinding::NodeValue {
+        field: "child_approval".to_owned(),
+        source_step_seq: 1,
+    });
+    GraphBlueprint {
+        nodes: vec![
+            GraphNodeSpec::signal_wait(
+                1,
+                "wait_approval",
+                GraphSignalWaitNodeSpec {
+                    signal_name: "approval".to_owned(),
+                    match_key_digest: None,
+                    until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
+                    publish_as: None,
+                },
+                vec![],
+            ),
+            GraphNodeSpec::task(2, "consume", consumer, vec![GraphEdge::succeeded(1)]),
+            GraphNodeSpec::child(3, "child", child, vec![GraphEdge::succeeded(1)]),
+        ],
+        end: GraphEndRule::all_of(
+            Some(2),
+            vec![GraphEdge::succeeded(2), GraphEdge::succeeded(3)],
+        ),
+    }
+}
+
+#[tokio::test]
+async fn graph_signal_wait_value_and_outcome_reach_downstream_task_and_child() {
+    let cfg = HarnessConfig::default()
+        .with_task("t.consume", None)
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig_downstream").with_signal("approval", 8))
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig_child"));
+    let mut h = GraphTestHarness::new(cfg).await;
+
+    let task_input: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let task_capture = Arc::clone(&task_input);
+    h.on_task("t.consume", move |ctx: &TaskExecContext| {
+        let parsed: Value = serde_json::from_str(&ctx.plain_text()).expect("task input JSON");
+        *task_capture.lock().unwrap() = Some(parsed.clone());
+        TaskHandlerOutcome::ok_json(&parsed)
+    });
+
+    let child_input: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let child_capture = Arc::clone(&child_input);
+    h.on_task("t.echo", move |ctx: &TaskExecContext| {
+        let parsed: Value = serde_json::from_str(&ctx.plain_text()).expect("child task JSON");
+        *child_capture.lock().unwrap() = Some(parsed.clone());
+        TaskHandlerOutcome::ok_json(&parsed)
+    });
+
+    h.register_builder("wf.sig_child", 1, |ctx| {
+        let mut echo = GraphTaskNodeSpec::new("t.echo");
+        echo.static_input = Some(ctx.stored_input.clone());
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(1, "echo", echo, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder(
+        "wf.sig_downstream",
+        1,
+        |_| Ok(downstream_signal_blueprint()),
+    );
+
+    let run_id = h.start_graph("wf.sig_downstream", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Active
+    );
+
+    let payload = plain_stored(br#"{"approved":true,"by":"alice"}"#);
+    deliver_signal_and_arm(&h, "wf.sig_downstream", "approval", run_id, &payload).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    let expected_sig = json!({"approved": true, "by": "alice"});
+    let seen_task = task_input.lock().unwrap().clone().expect("t.consume ran");
+    assert_eq!(seen_task["approval"], expected_sig);
+    assert_eq!(seen_task["outcome"]["kind"], json!("ok"));
+    assert_eq!(seen_task["outcome"]["value"], expected_sig);
+    let seen_child = child_input.lock().unwrap().clone().expect("child ran");
+    assert_eq!(seen_child["child_approval"], expected_sig);
+
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn graph_downstream_outcome_binding_carries_ended_at_and_causes() {
+    use crate::core::history::enqueue::TaskSendDeadline;
+    use crate::DeadlineScope;
+
+    let cfg = HarnessConfig::default()
+        .with_task("t.expire", None)
+        .with_task("t.inspect", None)
+        .with_workflow(WorkflowSpecConfig::graph("wf.child_fail"))
+        .with_workflow(WorkflowSpecConfig::graph("wf.outcome_facts"));
+    let mut h = GraphTestHarness::new(cfg).await;
+
+    h.on_task("t.fail", |_ctx| {
+        TaskHandlerOutcome::fail("BOOM", "child task failed")
+    });
+    let inspected: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&inspected);
+    h.on_task("t.inspect", move |ctx: &TaskExecContext| {
+        let parsed: Value = serde_json::from_str(&ctx.plain_text()).expect("inspect JSON");
+        *capture.lock().unwrap() = Some(parsed.clone());
+        TaskHandlerOutcome::ok_json(&parsed)
+    });
+
+    h.register_builder("wf.child_fail", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "failing",
+                GraphTaskNodeSpec::new("t.fail"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.outcome_facts", 1, |_| {
+        let mut exp_task = GraphTaskNodeSpec::new("t.expire");
+        exp_task.deadline = Some(TaskSendDeadline::At {
+            instant: Utc::now() - TimeDelta::seconds(5),
+            scope: DeadlineScope::BeforeFirstAttempt,
+        });
+        let child = GraphChildNodeSpec::new("wf.child_fail");
+        let mut inspect = GraphTaskNodeSpec::new("t.inspect");
+        inspect.input_bindings.push(NodeInputBinding::NodeOutcome {
+            field: "expired".to_owned(),
+            source_step_seq: 1,
+        });
+        inspect.input_bindings.push(NodeInputBinding::NodeOutcome {
+            field: "child_err".to_owned(),
+            source_step_seq: 2,
+        });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "exp_node", exp_task, vec![]),
+                GraphNodeSpec::child(2, "child_node", child, vec![]),
+                GraphNodeSpec::task(
+                    3,
+                    "inspect_node",
+                    inspect,
+                    vec![GraphEdge::ended(1), GraphEdge::ended(2)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
+        })
+    });
+
+    let run_id = h.start_graph("wf.outcome_facts", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    let seen = inspected.lock().unwrap().clone().expect("t.inspect ran");
+    assert_eq!(seen["expired"]["kind"], json!("err"));
+    assert_eq!(
+        seen["expired"]["code"],
+        json!("DEADLINE_PASSED_BEFORE_ATTEMPT")
+    );
+    assert!(
+        seen["expired"]["ended_at"].as_str().is_some(),
+        "expired outcome must carry ended_at: {seen}"
+    );
+    assert_eq!(seen["expired"]["cancel_cause"], Value::Null);
+    assert_eq!(
+        seen["expired"]["deadline_cause"],
+        json!("DEADLINE_PASSED_BEFORE_ATTEMPT")
+    );
+
+    assert_eq!(seen["child_err"]["kind"], json!("err"));
+    assert_eq!(seen["child_err"]["code"], json!("END_JOIN_NOT_MET"));
+    assert!(
+        seen["child_err"]["ended_at"].as_str().is_some(),
+        "EndJoinNotMet outcome must carry ended_at: {seen}"
+    );
+    assert_eq!(seen["child_err"]["cancel_cause"], Value::Null);
+    assert_eq!(seen["child_err"]["deadline_cause"], Value::Null);
+
+    h.teardown().await;
 }

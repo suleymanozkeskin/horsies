@@ -1023,13 +1023,19 @@ async fn fixture_with_classes_below() -> GraphTestHarness {
     GraphTestHarness::new(cfg).await
 }
 
-/// The ranges that open transactions hold by the shared admission lock.
+/// The ranges that open transactions in `h`'s database hold by the shared
+/// admission lock. Scoped to `current_database()` because `pg_locks` is
+/// cluster-wide and parallel tests run in sibling databases on the same server.
 async fn admitted_ranges(h: &GraphTestHarness) -> Vec<i32> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
             "SELECT objid::integer FROM pg_locks \
-             WHERE locktype = 'advisory' AND classid = $1::oid AND mode = 'ShareLock' AND granted \
+             WHERE locktype = 'advisory' \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND classid = $1::oid \
+               AND mode = 'ShareLock' \
+               AND granted \
              ORDER BY objid",
             &[&LOCK_NS_ID_RANGE.cast_unsigned()],
         )
@@ -1138,4 +1144,23 @@ async fn a_held_signal_to_a_run_of_a_class_that_is_not_the_lowest_applies() {
         1,
         "the run of the higher class got the signal"
     );
+}
+
+#[tokio::test]
+async fn admitted_ranges_ignores_advisory_locks_in_sibling_databases() {
+    let h = fixture_with_classes_below().await;
+    let mut sibling_client = crate::test_support::connect(&crate::test_support::server_url()).await;
+    let tx = sibling_client.transaction().await.expect("sibling tx");
+    tx.execute(
+        "SELECT pg_advisory_xact_lock_shared($1, $2)",
+        &[&LOCK_NS_ID_RANGE, &999_i32],
+    )
+    .await
+    .expect("sibling advisory lock");
+
+    assert!(
+        admitted_ranges(&h).await.is_empty(),
+        "admitted_ranges must ignore advisory locks held in other databases"
+    );
+    tx.rollback().await.expect("rollback sibling tx");
 }

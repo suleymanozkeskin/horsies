@@ -454,7 +454,7 @@ fn a_refused_blueprint_text_is_an_invalid_call_graph_build_refused_with_its_fiel
         lost_reply: LostReplyRepair::ReadOnly,
     };
     match refused.failure(&site) {
-        Failure::Refused { kind, detail } => {
+        Failure::Refused { kind, detail, .. } => {
             assert_eq!(
                 kind,
                 RefusalKind::InvalidCall {

@@ -818,6 +818,73 @@ async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
     assert!(served.is_empty(), "{served:?}");
 }
 
+#[tokio::test]
+async fn check_live_waiting_work_on_a_route_with_no_serving_capacity() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":2}"#.to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let _sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send");
+    let queue_id = fx.ids.queues["default"];
+    insert_serving_worker(&client, fx.ids.worker_id, queue_id).await;
+    // Mark all 2 isolated seats on the serving live worker as down -> NoCapacity.
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states SET seats_down = 2 WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .expect("mark all seats down");
+
+    let config = config_of(fx.pool.url());
+    let request = declared(&[], &[]);
+    let inputs = LiveCheckInputs {
+        declared: &request,
+        config: &config,
+        workload: WorkerWorkloadKind::WithWorkflows,
+        codec: None,
+        sample: DecodeSample::new(10).expect("a sample"),
+        separate_databases: &[],
+        host: &empty_host(),
+        wake_up_time_limit: WakeUpTimeLimit::NoWorker,
+    };
+
+    let no_capacity: Vec<(String, ExecutionMode, usize)> =
+        match check_live(&fx.core, StatementLog::Off, &inputs)
+            .await
+            .expect("the live check runs")
+        {
+            LiveCheckAnswer::Passed => Vec::new(),
+            LiveCheckAnswer::Problems(findings) => findings
+                .into_iter()
+                .filter_map(|finding| {
+                    let LiveFinding::WaitingWorkOnRouteWithNoCapacity {
+                        queue,
+                        execution,
+                        workers,
+                    } = finding
+                    else {
+                        return None;
+                    };
+                    Some((queue, execution, workers))
+                })
+                .collect(),
+        };
+
+    assert_eq!(
+        no_capacity,
+        [("default".to_owned(), ExecutionMode::Isolated, 1)]
+    );
+}
+
 /// The routes of the unserved-route findings of one live check.
 async fn route_findings_of(
     fx: &TaskSendFixture,

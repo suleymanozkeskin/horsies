@@ -41,6 +41,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::client::IdClock;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::future::Future;
 use std::pin::Pin;
@@ -213,6 +214,9 @@ pub struct DatabaseStepTarget {
     /// The app database entry on the horsies database: the step's task sends
     /// are caller's-transaction calls of it.
     pub app_database: AppDatabaseName,
+    /// Where the run ids that the step's calls mint come from: the wall
+    /// clock, or the database clock of a test runtime.
+    pub ids: IdClock,
 }
 
 /// Configuration for one durable database step execution.
@@ -289,6 +293,7 @@ pub struct DatabaseStepTx<'a, 'tx> {
     stored_value_limit: usize,
     creating_run: Uuid,
     pool: &'a CorePool,
+    ids: IdClock,
 }
 
 impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
@@ -305,6 +310,11 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// Server-side `SET LOCAL` timeout budget (ms) applied to this transaction.
     pub const fn remaining_ms(&self) -> u64 {
         self.remaining_ms
+    }
+
+    /// Where the run ids that this step's calls mint come from.
+    pub(crate) const fn id_clock(&self) -> IdClock {
+        self.ids
     }
 
     pub(crate) fn caller_parts(
@@ -1070,6 +1080,7 @@ where
             stored_value_limit: call.req.config.stored_value_limit,
             creating_run: call.req.workflow_run_id,
             pool: &call.target.pool,
+            ids: call.target.ids,
         };
         body(step_tx).await
     };

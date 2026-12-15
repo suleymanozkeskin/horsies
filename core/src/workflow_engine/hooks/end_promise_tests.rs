@@ -455,7 +455,7 @@ pub(super) async fn begin_at_crash_limit(h: &GraphTestHarness, run: Uuid, crash_
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await

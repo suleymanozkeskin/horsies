@@ -28,7 +28,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::catalog::QuarantineReason;
+use crate::catalog::{CancelCause, DeadlineCause, QuarantineReason};
 use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, MAX_STEPS_PER_SEGMENT_MAXIMUM};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
@@ -307,6 +307,7 @@ pub struct ReplayCursor {
     max_steps_per_segment: i32,
     recorded_steps: BTreeMap<i32, RecordedStepRow>,
     recorded_outcomes: HashMap<i32, RecordedStepOutcomeRow>,
+    cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
     armed_suspend: Option<DurableSuspendSignal>,
     new_steps_recorded: i32,
 }
@@ -342,6 +343,7 @@ impl ReplayCursor {
             max_steps_per_segment: cap,
             recorded_steps,
             recorded_outcomes,
+            cancelled_step_causes: HashMap::new(),
             armed_suspend: None,
             new_steps_recorded: 0,
         }
@@ -520,6 +522,25 @@ impl ReplayCursor {
         }
     }
 
+    /// Installs resolved cancel/deadline causes for cancelled active-segment steps.
+    pub fn set_cancelled_step_causes(
+        &mut self,
+        causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
+    ) {
+        self.cancelled_step_causes = causes;
+    }
+
+    /// Records the cancel or deadline cause for one cancelled step in memory.
+    pub fn record_step_cancel_cause(
+        &mut self,
+        step_seq: i32,
+        cancel_cause: Option<CancelCause>,
+        deadline_cause: Option<DeadlineCause>,
+    ) {
+        self.cancelled_step_causes
+            .insert(step_seq, (cancel_cause, deadline_cause));
+    }
+
     /// Whether every recorded step of the active segment was replayed: no
     /// recorded step is at or after the next step number.
     pub fn journal_replayed(&self) -> bool {
@@ -567,7 +588,16 @@ impl ReplayCursor {
                 return Ok(None);
             }
             DurableStepState::Cancelled | DurableStepState::Skipped => {
-                return Ok(Some(DurableStepOutcome::Cancelled));
+                let (cancel_cause, deadline_cause) = self
+                    .cancelled_step_causes
+                    .get(&step_seq)
+                    .copied()
+                    .unwrap_or((None, None));
+                return Ok(Some(DurableStepOutcome::Cancelled {
+                    ended_at: step.ended_at,
+                    cancel_cause,
+                    deadline_cause,
+                }));
             }
             DurableStepState::Released => {
                 return Ok(Some(DurableStepOutcome::Released));
@@ -666,10 +696,14 @@ impl ReplayCursor {
                     ),
                     None => None,
                 };
+                let error_code = raw.error_code.clone().unwrap_or(decoded_err.code);
+                let deadline_cause = DeadlineCause::from_str_code(&error_code);
                 Ok(Some(DurableStepOutcome::Failed {
-                    error_code: raw.error_code.clone().unwrap_or(decoded_err.code),
+                    error_code,
                     error_message: decoded_err.message,
                     error_data,
+                    ended_at: step.ended_at,
+                    deadline_cause,
                 }))
             }
             other => Err(ReplayMismatch::of(

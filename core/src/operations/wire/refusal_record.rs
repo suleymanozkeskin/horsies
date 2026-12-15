@@ -322,6 +322,12 @@ fn subject_json(refusal: &Refusal) -> Value {
         SubjectTarget::NoTarget => Value::Null,
         SubjectTarget::Run(run) => json!({"kind": "run", "run": run_json(run)}),
         SubjectTarget::Named(named) => json!({"kind": "named", "named": named_json(named)}),
+        SubjectTarget::SchemaVersions(versions) => json!({
+            "kind": "schema_versions",
+            "found": versions.found,
+            "build": versions.build,
+            "oldest_served": versions.oldest_served,
+        }),
     };
     json!({"call": refusal.subject.call.wire_value(), "target": target})
 }

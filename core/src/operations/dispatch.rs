@@ -138,8 +138,18 @@ pub(crate) fn refusal_of_failure(
 ) -> Refusal {
     match failure {
         Failure::Defect(defect) => defect.raise(),
-        Failure::Refused { kind, detail } => match allowed.contains(&kind.code()) {
-            true => Refusal::new(kind, subject, detail),
+        Failure::Refused {
+            kind,
+            detail,
+            target,
+        } => match allowed.contains(&kind.code()) {
+            true => {
+                let subject = RefusalSubject {
+                    call: subject.call,
+                    target: target.unwrap_or(subject.target),
+                };
+                Refusal::new(kind, subject, detail)
+            }
             false => dispatch_defect(DefectCause::RefusalOutsideCallContract { code: kind.code() }),
         },
     }

@@ -597,7 +597,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: std::time::Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         };

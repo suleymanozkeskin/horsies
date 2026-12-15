@@ -19,6 +19,8 @@
 
 use std::time::Duration;
 
+use crate::catalog::BuiltInCode;
+
 use super::error::{
     check_error_code_text, BuiltInTaskCode, CodeTextRefusal, CustomCode, CustomCodeRefused,
     TaskErrorCode,
@@ -333,11 +335,14 @@ fn retry_code(code: &str, scope: &RetryCodeScope) -> Result<TaskErrorCode, Decla
         code: code.to_owned(),
         refusal,
     })?;
-    let user = match BuiltInTaskCode::parse(code) {
-        Some(built_in) => return Ok(TaskErrorCode::BuiltIn(built_in)),
-        None => CustomCode::parse(code)
-            .map_err(|refused| DeclaredOptionRefusal::RetryCodeNotCustomCode { refused })?,
-    };
+    if let Some(built_in) = BuiltInTaskCode::parse(code) {
+        return Ok(TaskErrorCode::BuiltIn(built_in));
+    }
+    if let Some(catalog_code) = BuiltInCode::from_str_code(code) {
+        return Ok(TaskErrorCode::from_built_in_code(catalog_code));
+    }
+    let user = CustomCode::parse(code)
+        .map_err(|refused| DeclaredOptionRefusal::RetryCodeNotCustomCode { refused })?;
     match scope {
         RetryCodeScope::AnyCustomCode => Ok(TaskErrorCode::Custom(user)),
         RetryCodeScope::Declared(declared) => match declared.iter().any(|known| known == code) {
@@ -624,6 +629,31 @@ mod tests {
             ..declared()
         });
         assert_eq!(options.retry_for.map(|codes| codes.len()), Some(2));
+    }
+
+    /// Every process loss code of the catalog is a built-in retry code: it is
+    /// accepted with any scope of custom codes, and it is the code that the
+    /// engine writes for the loss.
+    #[test]
+    fn each_process_loss_code_is_accepted_as_a_built_in_retry_code() {
+        for loss in crate::catalog::PROCESS_LOSS_CODES {
+            for scope in [
+                RetryCodeScope::AnyCustomCode,
+                RetryCodeScope::Declared(vec!["CARD_DECLINED".to_owned()]),
+            ] {
+                let options = accepted(DeclaredTaskOptions {
+                    retry: fixed_retry(&[loss.as_str()]),
+                    retry_codes: scope,
+                    ..declared()
+                });
+                assert_eq!(
+                    options.retry_for,
+                    Some(vec![TaskErrorCode::from_built_in_code(loss)]),
+                    "{} is a built-in retry code",
+                    loss.as_str()
+                );
+            }
+        }
     }
 
     #[test]

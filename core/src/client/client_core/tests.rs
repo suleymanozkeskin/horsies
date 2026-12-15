@@ -618,12 +618,12 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
         .expect_err("the read after the interval sees the breaking migration");
     assert_eq!(refused.code(), RefusalCode::DatabaseSchemaNewerThanClient);
     assert_eq!(
-        refused.detail.schema_versions(),
-        crate::refusal::SchemaVersionFacts::Newer {
+        refused.subject.target,
+        SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
             found: 2,
-            client: 1,
-            minimum_compatible: 2,
-        }
+            build: 1,
+            oldest_served: Some(2),
+        })
     );
     let again = client
         .run(ProbeWait, CallForm::Async)

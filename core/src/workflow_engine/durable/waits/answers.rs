@@ -30,9 +30,7 @@ use crate::broker::core_rows::{column, execute_in, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::durable::waits::ChangeAnswer;
-
-const STORED_ANSWER_MAGIC: &[u8; 4] = b"HWR1";
+use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 
 static INSERT_WAIT_ANSWER: TypedStatement = TypedStatement::new(
     "durable_waits_insert_member_answer",
@@ -85,8 +83,8 @@ impl MemberPosition {
     }
 }
 
-/// The answered members of one open wait, by position.
-pub(in crate::workflow_engine::durable) type AnsweredMembers = BTreeMap<usize, ChangeAnswer>;
+/// The answered members of one open wait, by position (codec-free stored form).
+pub(in crate::workflow_engine::durable) type AnsweredMembers = BTreeMap<usize, StoredChangeAnswer>;
 
 /// One answer row to insert.
 pub(in crate::workflow_engine::durable) struct MemberAnswerRow<'a> {
@@ -94,27 +92,25 @@ pub(in crate::workflow_engine::durable) struct MemberAnswerRow<'a> {
     pub step_seq: i32,
     pub member: MemberPosition,
     pub answered_at: DateTime<Utc>,
-    pub answer: &'a ChangeAnswer,
+    pub answer: &'a StoredChangeAnswer,
 }
 
-fn encode_answer(answer: &ChangeAnswer) -> Result<Vec<u8>, BrokerError> {
-    let mut out = STORED_ANSWER_MAGIC.to_vec();
-    serde_json::to_writer(&mut out, answer).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("a wait member answer did not encode: {err}"))
-    })?;
-    Ok(out)
+fn encode_answer(answer: &StoredChangeAnswer) -> Result<Vec<u8>, BrokerError> {
+    answer.encode_member_answer().map_err(|cause| {
+        BrokerError::HistoryReadContract(format!("a wait member answer did not encode: {cause}"))
+    })
 }
 
-fn decode_answer(step_seq: i32, member: i16, bytes: &[u8]) -> Result<ChangeAnswer, BrokerError> {
-    let unreadable = |cause: String| {
+fn decode_answer(
+    step_seq: i32,
+    member: i16,
+    bytes: &[u8],
+) -> Result<StoredChangeAnswer, BrokerError> {
+    StoredChangeAnswer::decode_member_answer(bytes).map_err(|cause| {
         BrokerError::HistoryReadContract(format!(
             "the stored answer of member {member} of wait step {step_seq} is unreadable: {cause}"
         ))
-    };
-    let body = bytes
-        .strip_prefix(STORED_ANSWER_MAGIC.as_slice())
-        .ok_or_else(|| unreadable("no answer header".to_owned()))?;
-    serde_json::from_slice(body).map_err(|err| unreadable(err.to_string()))
+    })
 }
 
 /// Inserts the answer row of one member. A second answer of one member is a
@@ -185,8 +181,8 @@ pub(in crate::workflow_engine::durable) async fn delete_member_answers_in_tx(
 #[cfg(test)]
 mod pure_tests {
     use super::*;
-    use crate::catalog::WorkflowRunState;
-    use crate::workflow_engine::change_waiters::ObservedFact;
+    use crate::catalog::{CancelCause, WorkflowRunState};
+    use crate::workflow_engine::durable::journal_state::StoredObservedFact;
 
     #[test]
     fn a_member_position_covers_zero_to_the_member_maximum_minus_one() {
@@ -198,12 +194,17 @@ mod pure_tests {
 
     #[test]
     fn a_stored_member_answer_round_trips_and_a_foreign_header_is_unreadable() {
-        let answer = ChangeAnswer::Observed(ObservedFact::WorkflowState {
-            state: WorkflowRunState::Paused,
-            state_change_seq: 2,
+        let answer = StoredChangeAnswer::Observed(StoredObservedFact::WorkflowEnded {
+            state: WorkflowRunState::Cancelled,
+            ended_at: DateTime::<Utc>::from_timestamp_micros(2_000_000).expect("ts"),
+            cancel_cause: Some(CancelCause::CancelledByOperator),
+            deadline_cause: None,
+            stored_result: None,
+            codec_root: Uuid::from_u128(1),
         });
         let bytes = encode_answer(&answer).expect("encode");
         assert_eq!(decode_answer(4, 1, &bytes).expect("decode"), answer);
+        assert!(decode_answer(4, 1, b"HWR1{}").is_err());
         assert!(decode_answer(4, 1, b"HWA1{}").is_err());
     }
 }

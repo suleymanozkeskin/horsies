@@ -141,6 +141,7 @@ fn slot_occupant_reports_time_left_stuck_and_stop_request_facts() {
     let base_exit = SharedExit {
         closer: CloseCulprit::NotNamed,
         trigger: ChildExitTrigger::DrainingKill { exit_facts },
+        blocked_loop: None,
         backstop: None,
         killed: KillSent::Sent(KillReason::PastDeadlines),
         occupants_done: 0,
@@ -169,6 +170,7 @@ fn slot_occupant_reports_time_left_stuck_and_stop_request_facts() {
     let backstop_exit = SharedExit {
         closer: base_exit.closer,
         trigger: base_exit.trigger,
+        blocked_loop: None,
         backstop: Some(run),
         killed: base_exit.killed,
         occupants_done: base_exit.occupants_done,

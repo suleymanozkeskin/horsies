@@ -121,7 +121,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
                 execution_mode: ExecutionMode::Isolated,
             },
         ],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -227,7 +227,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -405,7 +405,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -441,11 +441,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
 /// none left gives none, whatever the other modes hold.
 #[test]
 fn a_begin_room_gives_each_mode_its_own_places_and_no_place_past_them() {
-    let mut room = BeginRoom {
-        isolated: 1,
-        shared_async: 0,
-        shared_thread: 2,
-    };
+    let mut room = BeginRoom::for_direct_modes(1, 0, 2);
     assert_eq!(room.take(ExecutionMode::Isolated), PlaceTaken::Taken);
     assert_eq!(room.take(ExecutionMode::Isolated), PlaceTaken::NoPlaceLeft);
     assert_eq!(
@@ -457,6 +453,35 @@ fn a_begin_room_gives_each_mode_its_own_places_and_no_place_past_them() {
     assert_eq!(
         room.take(ExecutionMode::SharedThread),
         PlaceTaken::NoPlaceLeft
+    );
+}
+
+#[test]
+fn a_begin_room_routes_fallback_modes_through_the_claim_plan_and_refuses_unserved_modes() {
+    let fallback_plan = ClaimPlan::for_children(1, 1, 0);
+    let mut room = BeginRoom::for_plan(1, 4, 0, fallback_plan);
+    assert_eq!(room.take(ExecutionMode::SharedThread), PlaceTaken::Taken);
+    assert_eq!(room.isolated, 0);
+    assert_eq!(
+        room.take(ExecutionMode::SharedThread),
+        PlaceTaken::NoPlaceLeft
+    );
+    assert_eq!(room.take(ExecutionMode::SharedAsync), PlaceTaken::Taken);
+    assert_eq!(room.shared_async, 3);
+
+    let shared_only = ClaimPlan::for_children(0, 1, 0);
+    let mut no_isolated = BeginRoom::for_plan(0, 4, 0, shared_only);
+    assert_eq!(
+        no_isolated.take(ExecutionMode::SharedThread),
+        PlaceTaken::NotServed
+    );
+    assert_eq!(
+        no_isolated.take(ExecutionMode::Isolated),
+        PlaceTaken::NotServed
+    );
+    assert_eq!(
+        no_isolated.take(ExecutionMode::SharedAsync),
+        PlaceTaken::Taken
     );
 }
 
@@ -486,7 +511,7 @@ async fn an_empty_claim_pass_reports_nothing() {
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };

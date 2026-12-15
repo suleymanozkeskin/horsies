@@ -460,7 +460,7 @@ impl HeldGraph {
             &ClaimWakeUpsRequest {
                 worker_id: self.h.ids.worker_id,
                 routes: self.h.all_wake_up_routes(),
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await

@@ -216,6 +216,7 @@ fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
     DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
+        ids: crate::client::IdClock::Wall,
     }
 }
 
@@ -608,7 +609,7 @@ async fn queued_step_turn(fx: &DurableFixture) -> DurableTurnOutcome {
                         Ok(DurableBodyResult::Completed(output))
                     }
                     other @ (DurableStepOutcome::Failed { .. }
-                    | DurableStepOutcome::Cancelled
+                    | DurableStepOutcome::Cancelled { .. }
                     | DurableStepOutcome::Released) => panic!("the step ended {other:?}"),
                 }
             })
@@ -633,7 +634,7 @@ async fn claim_the_step(fx: &DurableFixture) {
                 queue_priority: 50,
                 execution_mode: crate::broker::registries::ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: STEP_CLAIM_LEASE,
             skipped_task_name_ids: crate::broker::claims::SkippedTaskNameIds::none(),
         },
@@ -675,7 +676,8 @@ async fn a_durable_step_claimed_by_a_worker_that_stops_renewing_returns_to_waiti
     let returned = crate::broker::expiry_and_orphans::run_lease_expiry_pass(
         &fx.pool,
         StatementLog::Off,
-        LEASE_EXPIRY_BATCH,
+        crate::broker::expiry_and_orphans::PassBatchSize::try_from(LEASE_EXPIRY_BATCH)
+            .expect("positive batch"),
     )
     .await
     .expect("the lease expiry pass runs");
@@ -783,6 +785,7 @@ async fn a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and
     let through_proxy = DatabaseStepTarget {
         pool: Arc::clone(&proxied),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
+        ids: crate::client::IdClock::Wall,
     };
 
     let cut = database_step_with_a_cut(

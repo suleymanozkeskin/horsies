@@ -39,13 +39,14 @@ const TRANSIENT_CODES: [RefusalCode; 15] = [
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not
 /// ready.
-const DEPLOY_CODES: [RefusalCode; 55] = [
+const DEPLOY_CODES: [RefusalCode; 56] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
     RefusalCode::DatabaseSchemaObjectMissing,
     RefusalCode::DatabaseSchemaNewerThanClient,
     RefusalCode::DatabaseSchemaOlderThanClient,
+    RefusalCode::SchemaMigrationBlockedByOlderWorkers,
     RefusalCode::DatabaseSchemaNotOwnChain,
     RefusalCode::DatabaseSchemaVersionDiffersFromClient,
     RefusalCode::DatabaseOfOtherClientFamily,
@@ -98,7 +99,7 @@ const DEPLOY_CODES: [RefusalCode; 55] = [
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
-const INVALID_CALL_CODES: [RefusalCode; 45] = [
+const INVALID_CALL_CODES: [RefusalCode; 47] = [
     RefusalCode::InputRefused,
     RefusalCode::PayloadRefused,
     RefusalCode::ValueTooLarge,
@@ -144,6 +145,8 @@ const INVALID_CALL_CODES: [RefusalCode; 45] = [
     RefusalCode::WaitNeedsUntil,
     RefusalCode::WaitAllSignalNotEarly,
     RefusalCode::TimeBeforeMinimum,
+    RefusalCode::TimeNotWholeMicroseconds,
+    RefusalCode::DurationNotWholeMicroseconds,
 ];
 
 /// Joins two code lists into one array of length `N`. Evaluated at compile
@@ -170,9 +173,9 @@ pub(crate) const fn join<const N: usize>(
     joined
 }
 
-const SERVICE_JOINED: [RefusalCode; 70] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
+const SERVICE_JOINED: [RefusalCode; 71] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
 
-const INFRASTRUCTURE_JOINED: [RefusalCode; 115] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+const INFRASTRUCTURE_JOINED: [RefusalCode; 118] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
 
 /// `DeployError | TransientError`: the refusals of a call with no validated
 /// input.

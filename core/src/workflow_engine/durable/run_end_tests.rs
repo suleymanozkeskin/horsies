@@ -1252,11 +1252,7 @@ async fn an_inline_rerun_of_a_limited_workflow_that_arrives_at_a_full_refuse_key
     let ended = h.read_run(rerun, None).await;
     assert_eq!(ended.run.state, WorkflowRunState::Cancelled);
     let refused = h.read_events(rerun).await.into_iter().any(|event| {
-        event.code
-            == Some(
-                crate::catalog::WorkflowStateChangeCause::EndingByRunLimitRefusalAtArrival
-                    .to_db_code(),
-            )
+        event.code == Some(crate::catalog::WorkflowStateChangeCause::RefusedByRunLimit.to_db_code())
     });
     assert!(refused, "the end event names the refusal by the run limit");
     h.teardown().await;

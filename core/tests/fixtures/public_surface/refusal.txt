@@ -42,7 +42,7 @@ use RunIdListRefused
 use RunKey
 use RunStateCode
 use RunsToReconcile
-use SchemaVersionFacts
+use SchemaVersions
 use StoredWhat
 use SubjectTarget
 use TRUNCATION_MARK

@@ -507,7 +507,7 @@ pub enum StartWorkflowError {
         item_index: usize,
         key_digest: Uuid,
         existing_workflow_run_id: Uuid,
-        existing_end_kind: Option<i16>,
+        existing_end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     #[error(

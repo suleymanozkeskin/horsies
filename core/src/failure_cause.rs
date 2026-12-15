@@ -269,7 +269,6 @@ impl BrokerError {
             | Self::ClientFamilyMismatch { .. }
             | Self::SchemaRefused(_)
             | Self::InstallLock(_)
-            | Self::InvalidClaimArgument(_)
             | Self::PoolSettings(_)
             | Self::ProcessRuntime(_) => FailureCause::PreconditionFailed,
         }

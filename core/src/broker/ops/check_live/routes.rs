@@ -17,9 +17,9 @@ use crate::broker::core_rows::{ReadUnit, StatementLog};
 use crate::db::CorePool;
 
 /// One finding for each route (queue and execution class) that holds waiting
-/// entries and that no live worker serves, in the order of the queue name and
-/// the execution class. A route that live workers serve with no free seat is
-/// served, so it has no finding.
+/// entries and that either no live worker serves, or whose serving live
+/// workers all have zero capacity (all seats down), in the order of the queue
+/// name and the execution class.
 ///
 /// Reads only.
 ///
@@ -37,7 +37,14 @@ pub(super) async fn unserved_route_findings(
                 queue: stream.queue,
                 execution: stream.execution,
             }),
-            StreamCoverageState::Served { .. } | StreamCoverageState::NoCapacity { .. } => None,
+            StreamCoverageState::NoCapacity { workers } => {
+                Some(LiveFinding::WaitingWorkOnRouteWithNoCapacity {
+                    queue: stream.queue,
+                    execution: stream.execution,
+                    workers,
+                })
+            }
+            StreamCoverageState::Served { .. } => None,
         })
         .collect())
 }

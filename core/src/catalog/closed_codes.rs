@@ -675,7 +675,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (55 variants)
+// 7. DeployCode (56 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -688,6 +688,7 @@ pub enum DeployCode {
     DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
+    SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
@@ -740,13 +741,14 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
         Self::DatabaseSchemaObjectMissing,
         Self::DatabaseSchemaNewerThanClient,
         Self::DatabaseSchemaOlderThanClient,
+        Self::SchemaMigrationBlockedByOlderWorkers,
         Self::DatabaseSchemaNotOwnChain,
         Self::DatabaseSchemaVersionDiffersFromClient,
         Self::DatabaseOfOtherClientFamily,
@@ -806,6 +808,9 @@ impl DeployCode {
             Self::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
             Self::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             Self::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
+            Self::SchemaMigrationBlockedByOlderWorkers => {
+                "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
+            }
             Self::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
             Self::DatabaseSchemaVersionDiffersFromClient => {
                 "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
@@ -868,6 +873,9 @@ impl DeployCode {
             "DATABASE_SCHEMA_OBJECT_MISSING" => Some(Self::DatabaseSchemaObjectMissing),
             "DATABASE_SCHEMA_NEWER_THAN_CLIENT" => Some(Self::DatabaseSchemaNewerThanClient),
             "DATABASE_SCHEMA_OLDER_THAN_CLIENT" => Some(Self::DatabaseSchemaOlderThanClient),
+            "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" => {
+                Some(Self::SchemaMigrationBlockedByOlderWorkers)
+            }
             "DATABASE_SCHEMA_NOT_OWN_CHAIN" => Some(Self::DatabaseSchemaNotOwnChain),
             "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" => {
                 Some(Self::DatabaseSchemaVersionDiffersFromClient)
@@ -983,10 +991,12 @@ pub enum InvalidCallCode {
     WaitNeedsUntil,
     WaitAllSignalNotEarly,
     TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1032,6 +1042,8 @@ impl InvalidCallCode {
         Self::WaitNeedsUntil,
         Self::WaitAllSignalNotEarly,
         Self::TimeBeforeMinimum,
+        Self::TimeNotWholeMicroseconds,
+        Self::DurationNotWholeMicroseconds,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1081,6 +1093,8 @@ impl InvalidCallCode {
             Self::WaitNeedsUntil => "WAIT_NEEDS_UNTIL",
             Self::WaitAllSignalNotEarly => "WAIT_ALL_SIGNAL_NOT_EARLY",
             Self::TimeBeforeMinimum => "TIME_BEFORE_MINIMUM",
+            Self::TimeNotWholeMicroseconds => "TIME_NOT_WHOLE_MICROSECONDS",
+            Self::DurationNotWholeMicroseconds => "DURATION_NOT_WHOLE_MICROSECONDS",
         }
     }
 
@@ -1131,6 +1145,8 @@ impl InvalidCallCode {
             "WAIT_NEEDS_UNTIL" => Some(Self::WaitNeedsUntil),
             "WAIT_ALL_SIGNAL_NOT_EARLY" => Some(Self::WaitAllSignalNotEarly),
             "TIME_BEFORE_MINIMUM" => Some(Self::TimeBeforeMinimum),
+            "TIME_NOT_WHOLE_MICROSECONDS" => Some(Self::TimeNotWholeMicroseconds),
+            "DURATION_NOT_WHOLE_MICROSECONDS" => Some(Self::DurationNotWholeMicroseconds),
             _ => None,
         }
     }
@@ -2842,7 +2858,7 @@ pub enum WorkflowStateChangeCause {
     EndingByCodeAfterEndRequest,
     EndingByDeadlineWaitingForLimitPlace,
     EndingByEndWindowWaitingForLimitPlace,
-    EndingByRunLimitRefusalAtArrival,
+    RefusedByRunLimit,
     /// A cancel by an operator lifted the quarantine of a run that was
     /// quarantined while ending. The run goes on ending toward its intended end.
     QuarantineLiftedByOperatorCancel,
@@ -2875,7 +2891,7 @@ impl WorkflowStateChangeCause {
         Self::EndingByCodeAfterEndRequest,
         Self::EndingByDeadlineWaitingForLimitPlace,
         Self::EndingByEndWindowWaitingForLimitPlace,
-        Self::EndingByRunLimitRefusalAtArrival,
+        Self::RefusedByRunLimit,
         Self::QuarantineLiftedByOperatorCancel,
         Self::QuarantineLiftedByRunCancel,
     ];
@@ -2908,7 +2924,7 @@ impl WorkflowStateChangeCause {
             Self::EndingByEndWindowWaitingForLimitPlace => {
                 "ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE"
             }
-            Self::EndingByRunLimitRefusalAtArrival => "ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL",
+            Self::RefusedByRunLimit => "REFUSED_BY_RUN_LIMIT",
             Self::QuarantineLiftedByOperatorCancel => "QUARANTINE_LIFTED_BY_OPERATOR_CANCEL",
             Self::QuarantineLiftedByRunCancel => "QUARANTINE_LIFTED_BY_RUN_CANCEL",
         }
@@ -2944,9 +2960,7 @@ impl WorkflowStateChangeCause {
             "ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE" => {
                 Some(Self::EndingByEndWindowWaitingForLimitPlace)
             }
-            "ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL" => {
-                Some(Self::EndingByRunLimitRefusalAtArrival)
-            }
+            "REFUSED_BY_RUN_LIMIT" => Some(Self::RefusedByRunLimit),
             "QUARANTINE_LIFTED_BY_OPERATOR_CANCEL" => Some(Self::QuarantineLiftedByOperatorCancel),
             "QUARANTINE_LIFTED_BY_RUN_CANCEL" => Some(Self::QuarantineLiftedByRunCancel),
             _ => None,
@@ -2977,7 +2991,7 @@ impl WorkflowStateChangeCause {
             Self::EndingByCodeAfterEndRequest => 20,
             Self::EndingByDeadlineWaitingForLimitPlace => 21,
             Self::EndingByEndWindowWaitingForLimitPlace => 22,
-            Self::EndingByRunLimitRefusalAtArrival => 23,
+            Self::RefusedByRunLimit => 23,
             Self::QuarantineLiftedByOperatorCancel => 24,
             Self::QuarantineLiftedByRunCancel => 25,
         }
@@ -3007,7 +3021,7 @@ impl WorkflowStateChangeCause {
             20 => Some(Self::EndingByCodeAfterEndRequest),
             21 => Some(Self::EndingByDeadlineWaitingForLimitPlace),
             22 => Some(Self::EndingByEndWindowWaitingForLimitPlace),
-            23 => Some(Self::EndingByRunLimitRefusalAtArrival),
+            23 => Some(Self::RefusedByRunLimit),
             24 => Some(Self::QuarantineLiftedByOperatorCancel),
             25 => Some(Self::QuarantineLiftedByRunCancel),
             _ => None,
@@ -3042,6 +3056,25 @@ mod tests {
         assert!("__UNKNOWN_CODE__".parse::<T>().is_err());
     }
 
+    /// The state change cause of a run refused by a full run limit at its
+    /// arrival has the one name of the cause of a task run that the limit
+    /// refused (`REFUSED_BY_RUN_LIMIT`) and the stored code 23. The former
+    /// name is not a code.
+    #[test]
+    fn the_run_limit_refusal_state_change_cause_has_the_name_of_the_refusal() {
+        let cause = WorkflowStateChangeCause::RefusedByRunLimit;
+        assert_eq!(cause.as_str(), "REFUSED_BY_RUN_LIMIT");
+        assert_eq!(cause.to_db_code(), 23);
+        assert_eq!(
+            WorkflowStateChangeCause::from_str_code("REFUSED_BY_RUN_LIMIT"),
+            Some(cause)
+        );
+        assert_eq!(
+            WorkflowStateChangeCause::from_str_code("ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL"),
+            None
+        );
+    }
+
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
         assert_eq!(BuiltInCode::ALL.len(), 25);
@@ -3051,8 +3084,8 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
-        assert_eq!(DeployCode::ALL.len(), 55);
-        assert_eq!(InvalidCallCode::ALL.len(), 45);
+        assert_eq!(DeployCode::ALL.len(), 56);
+        assert_eq!(InvalidCallCode::ALL.len(), 47);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

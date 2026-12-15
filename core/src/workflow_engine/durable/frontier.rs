@@ -144,6 +144,7 @@ use crate::workflow_engine::wake_up::{
 
 pub(crate) mod dry_replay;
 mod phase1;
+pub(crate) use phase1::resolve_step_cancel_cause_in;
 use phase1::{
     phase1_reconcile_in_tx, start_phase1_step_hooks_in, Phase1Input, Phase1Output, Phase1Result,
 };
@@ -1785,7 +1786,11 @@ impl DurableContext {
                     role,
                 )
                 .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-            return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
+            return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled {
+                ended_at: step.ended_at,
+                cancel_cause: None,
+                deadline_cause: None,
+            }));
         }
 
         let reason = match step.kind {
@@ -3196,6 +3201,11 @@ impl DurableContext {
                         Some(rank),
                         None,
                     );
+                    self.cursor.record_step_cancel_cause(
+                        mseq,
+                        Some(crate::catalog::CancelCause::StoppedByWorkflowCode),
+                        None,
+                    );
                 }
                 self.open_steps = new_open_steps;
                 self.next_ended_rank = new_next_rank;
@@ -3681,7 +3691,11 @@ impl DurableContext {
                         CodecRole::Output,
                     )
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
+                return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled {
+                    ended_at: row.ended_at,
+                    cancel_cause: None,
+                    deadline_cause: None,
+                }));
             }
             // A started step has a retry due (or a lost attempt that a
             // later wake-up recovered): its next attempt runs now, and its
@@ -3805,10 +3819,13 @@ impl DurableContext {
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
+                let deadline_cause = crate::catalog::DeadlineCause::from_str_code(&error_code);
                 Ok(DurableStepOutcome::Failed {
                     error_code,
                     error_message,
                     error_data,
+                    ended_at: Some(ended_at),
+                    deadline_cause,
                 })
             }
             InlineStepOutcome::StoppedByWakeUpTimeLimit {
@@ -3918,7 +3935,11 @@ impl DurableContext {
                         CodecRole::Output,
                     )
                     .map_err(|m| DurableBodyError::Quarantine(m.detail))?;
-                return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled));
+                return Ok(decoded.unwrap_or(DurableStepOutcome::Cancelled {
+                    ended_at: row.ended_at,
+                    cancel_cause: None,
+                    deadline_cause: None,
+                }));
             }
             // A started step has a retry due: its next attempt runs when due,
             // and its end closes one of the run's open steps.
@@ -4041,10 +4062,13 @@ impl DurableContext {
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
+                let deadline_cause = crate::catalog::DeadlineCause::from_str_code(&error_code);
                 Ok(DurableStepOutcome::Failed {
                     error_code,
                     error_message,
                     error_data,
+                    ended_at: Some(ended_at),
+                    deadline_cause,
                 })
             }
             DatabaseStepOutcome::WakeUpTimeLimit { step_seq, .. } => {
@@ -4550,6 +4574,8 @@ impl DurableContext {
                             error_code: code.to_owned(),
                             error_message: Some(msg),
                             error_data: None,
+                            ended_at: Some(db_now),
+                            deadline_cause: None,
                         },
                         true,
                     ))
@@ -4807,6 +4833,7 @@ where
         stored_value_limit,
         steps,
         outcomes,
+        cancelled_step_causes,
         child_cascades,
         emitted_notices,
         quarantine_defect,
@@ -4977,13 +5004,14 @@ where
     let max_cap = options
         .max_steps_per_segment
         .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
-    let cursor = ReplayCursor::new(
+    let mut cursor = ReplayCursor::new(
         run.segment,
         run.segment_first_seq,
         Some(max_cap),
         steps,
         outcomes,
     );
+    cursor.set_cancelled_step_causes(cancelled_step_causes);
 
     let context = DurableContext {
         pool: Arc::clone(&pool),

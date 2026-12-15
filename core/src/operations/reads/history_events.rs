@@ -168,7 +168,7 @@ fn state_after_change(
         | C::EndingByCodeAfterEndRequest
         | C::EndingByDeadlineWaitingForLimitPlace
         | C::EndingByEndWindowWaitingForLimitPlace
-        | C::EndingByRunLimitRefusalAtArrival => {
+        | C::RefusedByRunLimit => {
             debug_assert!(ending_event_cause(cause).is_some());
             match before {
                 S::Active | S::Paused | S::Quarantined | S::QuarantinedWhilePaused => {

@@ -36,7 +36,7 @@ use horsies_core::process_runtime::{
 use napi_derive::napi;
 use tokio::sync::watch;
 
-use horsies_core::{HostCoreState, HostCoreStop};
+use horsies_core::host::{HostCoreState, HostCoreStop};
 
 use crate::call::thrown::{NativeThrown, StateAfter};
 use crate::child::exit::child_process_exit;
@@ -264,6 +264,7 @@ fn end_task_child_at_refused_call(report: &PanicReport) -> ! {
 }
 
 /// The state of the core in this process. Starts nothing.
+#[cfg(any(test, feature = "test-probes"))]
 pub fn core_status() -> CoreStatus {
     match CORE.get() {
         None => match PANIC_BEFORE_START.get() {

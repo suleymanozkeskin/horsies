@@ -1,6 +1,7 @@
-//! The recorded read of another run (step kind 11): its state or one
-//! published value, read once in the frontier and recorded as a step written
-//! ended. A replay reads the record and never reads the target again.
+//! The recorded read of another run (step kind 11): its full public state or
+//! one published value, read once in the frontier and recorded as a step
+//! written ended (`HJR1` binary-framed envelope). A replay reads the record
+//! and never reads the target again.
 //!
 //! The answer is the value (completed), or a recorded failure: the target is
 //! gone, the run is of another definition than the caller's ref names, or the
@@ -20,31 +21,33 @@ use uuid::Uuid;
 
 use super::send_start::NewRecordedStep;
 use super::{
-    decode_record, encode_record, RecordedOutcome, RecordedRefusalCode, RecordedStepWrite,
-    RECORDED_CALL_CHECKOUT,
+    encode_record, RecordedOutcome, RecordedRefusalCode, RecordedStepWrite, RECORDED_CALL_CHECKOUT,
 };
-use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::claims::{load_retention_classes_in, retention_leaf_name, RetentionClassMeta};
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::history_reads::read_stored_task_run_state_in_tx;
 use crate::broker::workflow_reads::{
-    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+    classify_absent_run_in, read_stored_workflow_run_state_in_tx, LeafPresence,
+    WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::catalog::{TaskRunStateCode, WorkflowRunState};
-use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::{
-    read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead, ObservedFact, SeenToken,
-    TaskRunLocation, WatchedFact, WorkflowRunFact,
+    read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead, SeenToken, TaskRunLocation,
+    WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::{read_clock_and_limit_in, DurableContext};
+use crate::workflow_engine::durable::journal_state::{StoredObservedFact, StoredRecordedRead};
 use crate::workflow_engine::durable::observed_definitions::{
     require_observed_in, ObservedDefinition,
 };
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind};
+use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::target_run::{
     read_target_run_facts_in, workflow_run_leaves_in, RunRowLock,
 };
@@ -111,15 +114,15 @@ pub enum RecordedReadRefusal {
     RunOfAnotherDefinition,
 }
 
-/// The recorded answer of a read. Stored values stay in their stored form;
-/// `codec_root` names their codec context (a task run is its own root).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The recorded answer of a read. State reads return the full public state;
+/// published values stay in their stored form with their codec root.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordedRead {
     WorkflowState {
-        state: WorkflowRunState,
+        state: Box<PublicWorkflowRunState>,
     },
     TaskState {
-        state: TaskRunStateCode,
+        state: Box<PublicTaskRunState>,
     },
     WorkflowPublished {
         step_seq: i32,
@@ -135,33 +138,44 @@ pub enum RecordedRead {
     Refused(RecordedReadRefusal),
 }
 
-impl RecordedRead {
-    /// How the step ends: completed with a value or a state; failed otherwise.
-    fn outcome(&self) -> Result<RecordedOutcome, DurableBodyError> {
-        let code = match self {
-            Self::WorkflowState { .. }
-            | Self::TaskState { .. }
-            | Self::WorkflowPublished { .. }
-            | Self::TaskPublished { .. } => {
-                return Ok(RecordedOutcome::Completed(encode_record(self)?))
-            }
-            Self::NotPublished => RecordedRefusalCode::ValueNotPublished,
-            Self::Refused(RecordedReadRefusal::RunNotFound) => RecordedRefusalCode::RunNotFound,
-            Self::Refused(RecordedReadRefusal::RunNotFoundMayStillCommit) => {
-                RecordedRefusalCode::RunNotFoundMayStillCommit
-            }
-            Self::Refused(RecordedReadRefusal::RunDroppedByRetention) => {
-                RecordedRefusalCode::RunDroppedByRetention
-            }
-            Self::Refused(RecordedReadRefusal::RunOfAnotherDefinition) => {
-                RecordedRefusalCode::RunOfAnotherDefinition
-            }
-        };
-        Ok(RecordedOutcome::Refused {
-            code,
-            detail: encode_record(self)?,
-        })
-    }
+fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, DurableBodyError> {
+    let encoded = stored.encode().map_err(|detail| {
+        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
+            "recorded read did not encode: {detail}"
+        )))
+    })?;
+    let code = match stored {
+        StoredRecordedRead::WorkflowState { .. }
+        | StoredRecordedRead::TaskState { .. }
+        | StoredRecordedRead::WorkflowPublished { .. }
+        | StoredRecordedRead::TaskPublished { .. } => {
+            return Ok(RecordedOutcome::Completed(encoded))
+        }
+        StoredRecordedRead::NotPublished => RecordedRefusalCode::ValueNotPublished,
+        StoredRecordedRead::Refused(RecordedReadRefusal::RunNotFound) => {
+            RecordedRefusalCode::RunNotFound
+        }
+        StoredRecordedRead::Refused(RecordedReadRefusal::RunNotFoundMayStillCommit) => {
+            RecordedRefusalCode::RunNotFoundMayStillCommit
+        }
+        StoredRecordedRead::Refused(RecordedReadRefusal::RunDroppedByRetention) => {
+            RecordedRefusalCode::RunDroppedByRetention
+        }
+        StoredRecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition) => {
+            RecordedRefusalCode::RunOfAnotherDefinition
+        }
+    };
+    Ok(RecordedOutcome::Refused {
+        code,
+        detail: encoded,
+    })
+}
+
+fn unreadable_recorded_read(step_seq: i32, detail: &str) -> DurableBodyError {
+    DurableBodyError::Quarantine(QuarantineDetail::record_unreadable(
+        UnreadableRecord::RecordedCall,
+        &format!("recorded read step {step_seq}: {detail}"),
+    ))
 }
 
 #[derive(Serialize)]
@@ -192,8 +206,18 @@ fn read_digest(
 }
 
 impl DurableContext {
-    /// Reads the state or one published value of another run as a recorded
-    /// call (step kind 11).
+    fn decode_recorded_read_step(
+        &self,
+        step_seq: i32,
+        stored: &StoredRecordedRead,
+    ) -> Result<RecordedRead, DurableBodyError> {
+        stored
+            .decode_public(Some(self.codec.as_ref()))
+            .map_err(|detail| unreadable_recorded_read(step_seq, &detail))
+    }
+
+    /// Reads the full public state or one published value of another run as a
+    /// recorded call (step kind 11).
     pub async fn read_other_run(
         &mut self,
         target: RecordedReadTarget,
@@ -206,7 +230,9 @@ impl DurableContext {
             .await?
         {
             ReplayDecision::Replayed(row) => {
-                return decode_record(row.step_seq, &self.replayed_record(&row)?)
+                let stored = StoredRecordedRead::decode(&self.replayed_record(&row)?)
+                    .map_err(|detail| unreadable_recorded_read(row.step_seq, &detail))?;
+                return self.decode_recorded_read_step(row.step_seq, &stored);
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -242,7 +268,7 @@ impl DurableContext {
             deadline,
         )
         .await?;
-        let recorded = match &target {
+        let stored = match &target {
             RecordedReadTarget::WorkflowRun { run, workflow_name } => {
                 read_workflow_run(&mut tx, self.log, *run, workflow_name, what, deadline).await?
             }
@@ -258,10 +284,10 @@ impl DurableContext {
             input_digest: step.input_digest,
             target_text: step.target_text,
             now: db_now,
-            outcome: recorded.outcome()?,
+            outcome: stored_read_outcome(&stored)?,
         };
         self.finish_recorded_call(tx, write, deadline).await?;
-        Ok(recorded)
+        self.decode_recorded_read_step(step.step_seq, &stored)
     }
 }
 
@@ -273,9 +299,9 @@ async fn absent_target(
     absent_id: (Uuid, i16),
     leaf: LeafPresence,
     deadline: WorkDeadline,
-) -> Result<RecordedRead, DurableBodyError> {
+) -> Result<StoredRecordedRead, DurableBodyError> {
     let reason = classify_absent_run_in(tx, log, absent_id, leaf, deadline).await?;
-    Ok(RecordedRead::Refused(match reason {
+    Ok(StoredRecordedRead::Refused(match reason {
         WorkflowAbsenceReason::RunNotFound => RecordedReadRefusal::RunNotFound,
         WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
             RecordedReadRefusal::RunNotFoundMayStillCommit
@@ -291,24 +317,38 @@ async fn read_workflow_run(
     workflow_name: &str,
     what: RecordedReadWhat,
     deadline: WorkDeadline,
-) -> Result<RecordedRead, DurableBodyError> {
+) -> Result<StoredRecordedRead, DurableBodyError> {
     let absent_id = (run.workflow_run_id, run.retention_class_id);
     let Some(leaves) = workflow_run_leaves_in(tx, log, run, deadline).await? else {
         return absent_target(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     };
+    if matches!(what, RecordedReadWhat::State) {
+        let Some((stored, _)) =
+            read_stored_workflow_run_state_in_tx(tx, log, &leaves, run, deadline).await?
+        else {
+            return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
+        };
+        if stored.run.workflow_name != workflow_name {
+            return Ok(StoredRecordedRead::Refused(
+                RecordedReadRefusal::RunOfAnotherDefinition,
+            ));
+        }
+        return Ok(StoredRecordedRead::WorkflowState {
+            state: Box::new(stored),
+        });
+    }
     let facts =
         read_target_run_facts_in(tx, log, &leaves, run, RunRowLock::NoRowLock, deadline).await?;
     let Some(facts) = facts else {
         return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
     if facts.workflow_name != workflow_name {
-        return Ok(RecordedRead::Refused(
+        return Ok(StoredRecordedRead::Refused(
             RecordedReadRefusal::RunOfAnotherDefinition,
         ));
     }
-    let value_name_id = match what {
-        RecordedReadWhat::State => return Ok(RecordedRead::WorkflowState { state: facts.state }),
-        RecordedReadWhat::PublishedValue { value_name_id } => value_name_id,
+    let RecordedReadWhat::PublishedValue { value_name_id } = what else {
+        unreachable!("State handled above");
     };
     let watched = WatchedFact::WorkflowRun {
         run,
@@ -319,33 +359,33 @@ async fn read_workflow_run(
 }
 
 /// A workflow run's published value, from the change fact read with no token.
-fn published_read(read: MemberFactRead) -> Result<RecordedRead, DurableBodyError> {
+fn published_read(read: MemberFactRead) -> Result<StoredRecordedRead, DurableBodyError> {
     match read {
-        MemberFactRead::Changed(ObservedFact::WorkflowPublished {
+        MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
             step_seq,
             publish_count: _,
             stored_value,
             codec_root,
-        }) => Ok(RecordedRead::WorkflowPublished {
+        }) => Ok(StoredRecordedRead::WorkflowPublished {
             step_seq,
             stored_value,
             codec_root,
         }),
-        MemberFactRead::Unchanged(_) => Ok(RecordedRead::NotPublished),
-        MemberFactRead::Refused(ChangeMemberRefusal::RunNotFound) => {
-            Ok(RecordedRead::Refused(RecordedReadRefusal::RunNotFound))
-        }
+        MemberFactRead::Unchanged(_) => Ok(StoredRecordedRead::NotPublished),
+        MemberFactRead::Refused(ChangeMemberRefusal::RunNotFound) => Ok(
+            StoredRecordedRead::Refused(RecordedReadRefusal::RunNotFound),
+        ),
         MemberFactRead::Refused(ChangeMemberRefusal::RunDroppedByRetention) => Ok(
-            RecordedRead::Refused(RecordedReadRefusal::RunDroppedByRetention),
+            StoredRecordedRead::Refused(RecordedReadRefusal::RunDroppedByRetention),
         ),
         MemberFactRead::Refused(ChangeMemberRefusal::RunNotFoundMayStillCommit) => Ok(
-            RecordedRead::Refused(RecordedReadRefusal::RunNotFoundMayStillCommit),
+            StoredRecordedRead::Refused(RecordedReadRefusal::RunNotFoundMayStillCommit),
         ),
         other @ (MemberFactRead::Changed(
-            ObservedFact::WorkflowEnded { .. }
-            | ObservedFact::WorkflowState { .. }
-            | ObservedFact::TaskEnded { .. }
-            | ObservedFact::TaskPublished { .. },
+            StoredObservedFact::WorkflowEnded { .. }
+            | StoredObservedFact::WorkflowState { .. }
+            | StoredObservedFact::TaskEnded { .. }
+            | StoredObservedFact::TaskPublished { .. },
         )
         | MemberFactRead::Refused(ChangeMemberRefusal::WaitTargetRunsInsideWakeUp)) => panic!(
             "a published value read of a workflow run answered {other:?}, which that read never \
@@ -356,8 +396,8 @@ fn published_read(read: MemberFactRead) -> Result<RecordedRead, DurableBodyError
 
 /// The leaf tables of one task run's facts; `None`: its leaves are gone.
 struct TaskLeaves {
+    meta: RetentionClassMeta,
     runs: String,
-    ends: String,
     published: String,
 }
 
@@ -374,8 +414,8 @@ async fn task_leaves_in(
     };
     let leaf = |table: &str| retention_leaf_name(table, run.task_run_id, class_id, meta);
     let leaves = TaskLeaves {
+        meta,
         runs: leaf("horsies_task_runs")?,
-        ends: leaf("horsies_task_run_ends")?,
         published: leaf("horsies_task_run_published_values")?,
     };
     let rows = query_in(
@@ -399,76 +439,57 @@ async fn read_task_run(
     task_name: &str,
     what: RecordedReadWhat,
     deadline: WorkDeadline,
-) -> Result<RecordedRead, DurableBodyError> {
+) -> Result<StoredRecordedRead, DurableBodyError> {
     let absent_id = (run.task_run_id, run.retention_class_id);
     let Some(leaves) = task_leaves_in(tx, log, run, deadline).await? else {
         return absent_target(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     };
-    let sql = format!(
-        "SELECT tn.name AS task_name, q.state AS entry_state, e.outcome AS end_outcome \
-         FROM horsies.{runs} t \
-         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-         LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
-         LEFT JOIN horsies.{ends} e ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
-         WHERE t.id = $1 AND t.retention_class_id = $2",
-        runs = leaves.runs,
-        ends = leaves.ends
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        TASK_READ,
-        &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&run.task_run_id, &run.retention_class_id],
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    let Some(row) = first_row(rows) else {
-        return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
-    };
-    if task_value::<String>(&row, "task_name")? != task_name {
-        return Ok(RecordedRead::Refused(
-            RecordedReadRefusal::RunOfAnotherDefinition,
-        ));
-    }
     match what {
-        RecordedReadWhat::State => Ok(RecordedRead::TaskState {
-            state: task_state(
-                task_value(&row, "entry_state")?,
-                task_value(&row, "end_outcome")?,
-            )?,
-        }),
+        RecordedReadWhat::State => {
+            let Some(stored) =
+                read_stored_task_run_state_in_tx(tx, log, run, leaves.meta, deadline).await?
+            else {
+                return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
+            };
+            if stored.run.task_name != task_name {
+                return Ok(StoredRecordedRead::Refused(
+                    RecordedReadRefusal::RunOfAnotherDefinition,
+                ));
+            }
+            Ok(StoredRecordedRead::TaskState {
+                state: Box::new(stored),
+            })
+        }
         RecordedReadWhat::PublishedValue { value_name_id } => {
+            let sql = format!(
+                "SELECT tn.name AS task_name \
+                 FROM horsies.{runs} t \
+                 JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+                 WHERE t.id = $1 AND t.retention_class_id = $2",
+                runs = leaves.runs
+            );
+            let rows = query_unnamed_in(
+                tx,
+                log,
+                TASK_READ,
+                &sql,
+                &[ParameterType::Uuid, ParameterType::Int2],
+                &[&run.task_run_id, &run.retention_class_id],
+                deadline,
+            )
+            .await
+            .map_err(BrokerError::from)?;
+            let Some(row) = first_row(rows) else {
+                return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
+            };
+            if task_value::<String>(&row, "task_name")? != task_name {
+                return Ok(StoredRecordedRead::Refused(
+                    RecordedReadRefusal::RunOfAnotherDefinition,
+                ));
+            }
             read_task_published(tx, log, &leaves, run, value_name_id, deadline).await
         }
     }
-}
-
-/// The public state of a task run from its entry and its end row.
-fn task_state(
-    entry_state: Option<i16>,
-    end_outcome: Option<i16>,
-) -> Result<TaskRunStateCode, BrokerError> {
-    if end_outcome.is_some() {
-        return Ok(TaskRunStateCode::Ended);
-    }
-    let Some(code) = entry_state else {
-        return Ok(TaskRunStateCode::Waiting);
-    };
-    let state = AttemptQueueState::from_db_code(code).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!("attempt entry state {code} is unknown"))
-    })?;
-    Ok(match state {
-        AttemptQueueState::Waiting
-        | AttemptQueueState::WaitsForLimitPlace
-        | AttemptQueueState::ArrivesWhenDue => TaskRunStateCode::Waiting,
-        AttemptQueueState::Claimed => TaskRunStateCode::Claimed,
-        AttemptQueueState::Begun => TaskRunStateCode::Running,
-        AttemptQueueState::Parked => TaskRunStateCode::WaitsForWorkflowRun,
-        AttemptQueueState::StopRequested => TaskRunStateCode::Cancelling,
-    })
 }
 
 async fn read_task_published(
@@ -478,7 +499,7 @@ async fn read_task_published(
     run: TaskRunLocation,
     value_name_id: i32,
     deadline: WorkDeadline,
-) -> Result<RecordedRead, DurableBodyError> {
+) -> Result<StoredRecordedRead, DurableBodyError> {
     let sql = format!(
         "SELECT publish_count, value FROM horsies.{} \
          WHERE task_run_id = $1 AND value_name_id = $2 AND retention_class_id = $3",
@@ -500,9 +521,9 @@ async fn read_task_published(
     .await
     .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {
-        return Ok(RecordedRead::NotPublished);
+        return Ok(StoredRecordedRead::NotPublished);
     };
-    Ok(RecordedRead::TaskPublished {
+    Ok(StoredRecordedRead::TaskPublished {
         publish_count: task_value(&row, "publish_count")?,
         stored_value: task_value(&row, "value")?,
     })
@@ -519,34 +540,4 @@ fn task_value<'row, T: tokio_postgres::types::FromSql<'row>>(
             cause,
         })
         .map_err(BrokerError::from)
-}
-
-#[cfg(test)]
-mod pure_tests {
-    use super::*;
-
-    #[test]
-    fn a_task_state_is_ended_with_an_end_row_and_follows_the_entry_otherwise() {
-        assert_eq!(
-            task_state(Some(3), Some(1)).expect("ended"),
-            TaskRunStateCode::Ended
-        );
-        assert_eq!(
-            task_state(Some(3), None).expect("begun"),
-            TaskRunStateCode::Running
-        );
-        assert_eq!(
-            task_state(Some(4), None).expect("parked"),
-            TaskRunStateCode::WaitsForWorkflowRun
-        );
-        assert_eq!(
-            task_state(Some(7), None).expect("arrives"),
-            TaskRunStateCode::Waiting
-        );
-        assert_eq!(
-            task_state(None, None).expect("no entry"),
-            TaskRunStateCode::Waiting
-        );
-        assert!(task_state(Some(9), None).is_err());
-    }
 }

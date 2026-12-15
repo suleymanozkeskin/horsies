@@ -29,36 +29,48 @@ pub(crate) fn purge_did_work(purge: &PurgePassReport) -> bool {
 pub(crate) fn report_did_work(report: &ReaperPassReport) -> bool {
     let relay_work = report
         .relay
-        .as_ref()
+        .done()
         .is_some_and(|relay| relay.applied + relay.replayed + relay.refused > 0);
     let grow_work = report
         .grow_pass
-        .as_ref()
+        .done()
         .is_some_and(|grow| grow.keys_grown + grow.waiters_promoted + grow.growths_completed > 0);
-    let purge_work = report.purge.as_ref().is_some_and(purge_did_work);
-    !report.declared_dead.is_empty()
-        || !report.reaped.workers.is_empty()
-        || report.lease_expired_returned > 0
+    let purge_work = report.purge.done().is_some_and(purge_did_work);
+    report
+        .declared_dead
+        .done()
+        .is_some_and(|dead| !dead.is_empty())
+        || report
+            .reaped
+            .done()
+            .is_some_and(|reaped| !reaped.workers.is_empty())
+        || report
+            .lease_expired_returned
+            .done()
+            .is_some_and(|&count| count > 0)
         || report
             .deadline_pass
-            .as_ref()
+            .done()
             .is_some_and(|pass| pass.total_expired() > 0)
         || report
             .wake_up_deadline_pass
-            .as_ref()
+            .done()
             .is_some_and(|pass| pass.total_ended() > 0)
         || report
             .arrival_pass
-            .as_ref()
+            .done()
             .is_some_and(|pass| pass.total_arrived() > 0)
         || report
             .workflow_arrival_pass
-            .as_ref()
+            .done()
             .is_some_and(|pass| pass.total_arrived() > 0)
-        || report.idle_keys_swept.is_some_and(|swept| swept > 0)
+        || report
+            .idle_keys_swept
+            .done()
+            .is_some_and(|&swept| swept > 0)
         || report
             .change_waiter_pass
-            .as_ref()
+            .done()
             .is_some_and(|pass| pass.waiters_woken > 0)
         || relay_work
         || grow_work
@@ -98,11 +110,12 @@ pub(crate) async fn recovery_turn_without_failed_step(
     stop: &CancellationToken,
 ) -> Result<ReaperPassReport, WorkerCoordinatorError> {
     let report = worker.coordinator.run_recovery_turn(now, stop).await;
-    match report.failures.first() {
+    let failures = report.failures();
+    match failures.first() {
         Some(failure) => Err(WorkerCoordinatorError::RecoveryStepFailed {
             step: failure.step,
             cause: failure.cause.clone(),
-            failed_steps: report.failures.len(),
+            failed_steps: failures.len(),
         }),
         None => Ok(report),
     }

@@ -16,12 +16,16 @@
 
 use std::collections::HashMap;
 
-use crate::broker::core_rows::{column, first_row, query_in, StatementLog};
+use chrono::{DateTime, Utc};
+
+use crate::broker::core_rows::{column, first_row, one_row, query_in, StatementLog};
+use crate::broker::ops::database_time::DATABASE_TIME;
 use crate::broker::registries::{RetentionFamily, RetentionKind};
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::client::IdClock;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendBatch};
 use crate::core::history::rerun::caller::OwnTransaction;
@@ -91,6 +95,44 @@ fn require_horsies_database(wire: &CallerDatabaseWire) -> Result<AppDatabaseName
             ),
         ))),
     }
+}
+
+/// The source of the run ids of the step `step_tx`: the wall clock, or
+/// `horsies_now()` read once on the step's transaction (a test runtime's
+/// clock may run ahead of the wall clock).
+///
+/// Errors: the failure of the read of the clock.
+async fn id_source_in(
+    step_tx: &mut DatabaseStepTx<'_, '_>,
+    call: CallName,
+) -> Result<IdSource, Failure> {
+    match step_tx.id_clock() {
+        IdClock::Wall => Ok(IdSource::Wall),
+        IdClock::DatabaseClock => {
+            let site = build_site(call);
+            let (tx, log, deadline, ..) = step_tx.caller_parts();
+            let rows = query_in(tx, log, &DATABASE_TIME.bind().finish(), deadline)
+                .await
+                .map_err(|error| error.failure(&site))?;
+            let row = one_row(rows, &DATABASE_TIME).map_err(|error| error.failure(&site))?;
+            let now: DateTime<Utc> = column(&row, &DATABASE_TIME, "database_time")
+                .map_err(|error| error.failure(&site))?;
+            Ok(IdSource::DatabaseNow {
+                millis: now.timestamp_millis(),
+            })
+        }
+    }
+}
+
+/// The run id of an item: `given`, or none (the prepare step mints it from
+/// the wall clock), or one minted at the clock of the step.
+fn item_id_from(
+    ids: IdSource,
+    given: Option<uuid::Uuid>,
+    call: CallName,
+) -> Result<Option<uuid::Uuid>, Failure> {
+    ids.item_id(given)
+        .map_err(|error| mint_failure(error, call))
 }
 
 fn contract_of<O: CallerOperation>() -> CallContract {
@@ -316,6 +358,9 @@ pub(crate) async fn run_send(
 ) -> Result<CallerSendAnswer, Refusal> {
     let record_name =
         require_horsies_database(&request.database).map_err(build_err::<SendTaskInCaller>)?;
+    let ids = id_source_in(step_tx, SendTaskInCaller::CALL)
+        .await
+        .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let call = SendTaskInCaller::CALL;
     let class = retention_class_id_in(
@@ -345,7 +390,8 @@ pub(crate) async fn run_send(
     )
     .await
     .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
-    let run = request.call.item.run.map(|run| run.uuid());
+    let run = item_id_from(ids, request.call.item.run.map(|run| run.uuid()), call)
+        .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let item = task_send_item(
         &request.call.task,
         request.call.trace.as_ref(),
@@ -367,6 +413,9 @@ pub(crate) async fn run_send_batch(
 ) -> Result<CallerBatchAnswer, Refusal> {
     let record_name =
         require_horsies_database(&request.database).map_err(build_err::<SendTaskBatchInCaller>)?;
+    let ids = id_source_in(step_tx, SendTaskBatchInCaller::CALL)
+        .await
+        .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let call = SendTaskBatchInCaller::CALL;
     let retentions: Vec<_> = request
@@ -399,7 +448,8 @@ pub(crate) async fn run_send_batch(
     .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.call.items.0.into_iter().zip(classes) {
-        let run = item.run.map(|run| run.uuid());
+        let run = item_id_from(ids, item.run.map(|run| run.uuid()), call)
+            .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
         items.push(task_send_item(
             &request.call.task,
             request.call.trace.as_ref(),
@@ -422,6 +472,9 @@ pub(crate) async fn run_start(
 ) -> Result<HeldCallAnswer, Refusal> {
     let record_name =
         require_horsies_database(&request.database).map_err(build_err::<StartWorkflowInCaller>)?;
+    let ids = id_source_in(step_tx, StartWorkflowInCaller::CALL)
+        .await
+        .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowInCaller>();
     let class = retention_class_id_in(
@@ -434,7 +487,12 @@ pub(crate) async fn run_start(
     )
     .await
     .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
-    let run = request.call.item.run.map(|run| run.uuid());
+    let run = item_id_from(
+        ids,
+        request.call.item.run.map(|run| run.uuid()),
+        contract.call,
+    )
+    .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
     let item = workflow_start_item(
         &request.call.workflow,
         request.call.trace.as_ref(),
@@ -463,6 +521,9 @@ pub(crate) async fn run_start_batch(
 ) -> Result<HeldCallAnswer, Refusal> {
     let record_name = require_horsies_database(&request.database)
         .map_err(build_err::<StartWorkflowBatchInCaller>)?;
+    let ids = id_source_in(step_tx, StartWorkflowBatchInCaller::CALL)
+        .await
+        .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowBatchInCaller>();
     let retentions: Vec<_> = request
@@ -484,7 +545,8 @@ pub(crate) async fn run_start_batch(
     .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.call.items.0.into_iter().zip(classes) {
-        let run = item.run.map(|run| run.uuid());
+        let run = item_id_from(ids, item.run.map(|run| run.uuid()), contract.call)
+            .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
         items.push(workflow_start_item(
             &request.call.workflow,
             request.call.trace.as_ref(),
@@ -515,6 +577,9 @@ pub(crate) async fn run_signal(
 ) -> Result<SignalInCallerAnswer, Refusal> {
     let record_name =
         require_horsies_database(&request.database).map_err(build_err::<SignalWorkflowInCaller>)?;
+    let ids = id_source_in(step_tx, SignalWorkflowInCaller::CALL)
+        .await
+        .map_err(|f| build_err::<SignalWorkflowInCaller>(f.into()))?;
     let (tx, log, deadline, codec, _limit, _creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<SignalWorkflowInCaller>();
     let run = request.call.run;
@@ -546,11 +611,9 @@ pub(crate) async fn run_signal(
                 ))
             }
         };
-    let request_id = IdSource::Wall
-        .required_id(request.call.request)
-        .map_err(|error| {
-            build_err::<SignalWorkflowInCaller>(mint_failure(error, contract.call).into())
-        })?;
+    let request_id = ids.required_id(request.call.request).map_err(|error| {
+        build_err::<SignalWorkflowInCaller>(mint_failure(error, contract.call).into())
+    })?;
     let (match_key, dedup) = signal_keys(&request.call.signal);
     let signal = SignalSendRequest {
         target: location,
@@ -573,6 +636,9 @@ pub(crate) async fn run_signal_or_start(
 ) -> Result<HeldCallAnswer, Refusal> {
     let record_name = require_horsies_database(&request.database)
         .map_err(build_err::<SignalOrStartWorkflowInCaller>)?;
+    let ids = id_source_in(step_tx, SignalOrStartWorkflowInCaller::CALL)
+        .await
+        .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
     let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
     let contract = contract_of::<SignalOrStartWorkflowInCaller>();
     let class = retention_class_id_in(
@@ -585,7 +651,12 @@ pub(crate) async fn run_signal_or_start(
     )
     .await
     .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
-    let run = request.call.item.run.map(|run| run.uuid());
+    let run = item_id_from(
+        ids,
+        request.call.item.run.map(|run| run.uuid()),
+        contract.call,
+    )
+    .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
     let item = workflow_start_item(
         &request.call.workflow,
         request.call.trace.as_ref(),
@@ -622,6 +693,9 @@ pub(crate) async fn run_task_rerun(
 ) -> Result<CallerRerunAnswer, Refusal> {
     let record_name =
         require_horsies_database(&request.database).map_err(build_err::<RerunTaskRunInCaller>)?;
+    let ids = id_source_in(step_tx, RerunTaskRunInCaller::CALL)
+        .await
+        .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     let (tx, log, deadline, codec, _limit, _creating_run, pool) = step_tx.caller_parts();
     let call = RerunTaskRunInCaller::CALL;
     let site = build_site(call);
@@ -658,7 +732,8 @@ pub(crate) async fn run_task_rerun(
         source.retention_class_id,
         request.call.reason.0,
     );
-    rerun.command_id = request.call.run.map(|run| run.uuid());
+    rerun.command_id = item_id_from(ids, request.call.run.map(|run| run.uuid()), call)
+        .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     rerun.once = request.call.key.map(|key| key.0);
     rerun.trace = request.call.trace.as_ref().map(task_trace);
     let prepared = RerunTaskRun::prepare(rerun)?;
@@ -677,6 +752,9 @@ pub(crate) async fn run_workflow_rerun(
 ) -> Result<CallerWorkflowRerunOutcome, Refusal> {
     let record_name = require_horsies_database(&request.database)
         .map_err(build_err::<RerunWorkflowRunInCaller>)?;
+    let ids = id_source_in(step_tx, RerunWorkflowRunInCaller::CALL)
+        .await
+        .map_err(|f| build_err::<RerunWorkflowRunInCaller>(f.into()))?;
     let (tx, log, deadline, codec, _limit, _creating_run, pool) = step_tx.caller_parts();
     let contract = contract_of::<RerunWorkflowRunInCaller>();
     let target_run = SubjectTarget::Run(RunId::Workflow(request.call.source));
@@ -685,7 +763,7 @@ pub(crate) async fn run_workflow_rerun(
         .map_err(|failure| {
             build_err::<RerunWorkflowRunInCaller>(contract.refused(target_run, failure))
         })?;
-    let command_id = IdSource::Wall
+    let command_id = ids
         .required_id(request.call.run.map(|run| run.uuid()))
         .map_err(|error| {
             build_err::<RerunWorkflowRunInCaller>(mint_failure(error, contract.call).into())

@@ -48,6 +48,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, RetentionFamily};
 use crate::broker::retention_class_cache::CachedClass;
 use crate::catalog::SeatEndCode;
+pub use crate::core::config::bounded::ClaimLimit;
 use crate::core::defaults::MONITORING_LIST_CAP;
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
@@ -369,7 +370,7 @@ pub struct ClaimRouteInput {
 pub struct ClaimAttemptsRequest {
     pub worker_id: i32,
     pub routes: Vec<ClaimRouteInput>,
-    pub limit: usize,
+    pub limit: ClaimLimit,
     pub lease: Duration,
     pub skipped_task_name_ids: SkippedTaskNameIds,
 }
@@ -425,7 +426,7 @@ pub struct WakeUpClaimRouteInput {
 pub struct ClaimWakeUpsRequest {
     pub worker_id: i32,
     pub routes: Vec<WakeUpClaimRouteInput>,
-    pub limit: usize,
+    pub limit: ClaimLimit,
 }
 
 /// One claimed wake-up entry returned by [`claim_wake_ups`].
@@ -780,17 +781,27 @@ impl Default for BeginBatchResult {
     }
 }
 
-/// What became of the attempts that the batch update did not begin.
+/// What became of the attempts that the batch did not finish.
 #[derive(Debug)]
 pub enum UnbegunClassification {
     /// Every attempt of the batch has an outcome in `outcomes`.
     Complete,
-    /// The classification failed and rolled back. The attempts of
-    /// [`UnbegunClassificationFailure::not_classified`] have no outcome and
-    /// stay claimed and not begun: their claims expire as claims that never
-    /// began, which spends no attempt. The attempts that the update began
-    /// stay in `outcomes`.
-    Failed(UnbegunClassificationFailure),
+    /// One or more groups did not finish (either Group A's classification of
+    /// unbegun attempts failed after its update committed, or Group B failed
+    /// after Group A committed). Every attempt listed in these failures has no
+    /// outcome and stays claimed and not begun: its claim expires as a claim
+    /// that never began, which spends no attempt. The attempts that began stay
+    /// in `outcomes`.
+    Failed(Vec<UnbegunClassificationFailure>),
+}
+
+impl UnbegunClassification {
+    fn push_failure(&mut self, failure: UnbegunClassificationFailure) {
+        match self {
+            Self::Complete => *self = Self::Failed(vec![failure]),
+            Self::Failed(failures) => failures.push(failure),
+        }
+    }
 }
 
 /// The failed classification of the unbegun attempts of a batch.
@@ -2079,10 +2090,10 @@ async fn begin_in_autocommit(
         Err(cause) => Ok(GroupBegun {
             outcomes: begun,
             emitted_notices: false,
-            unbegun: UnbegunClassification::Failed(UnbegunClassificationFailure {
+            unbegun: UnbegunClassification::Failed(vec![UnbegunClassificationFailure {
                 not_classified,
                 cause,
-            }),
+            }]),
         }),
     }
 }
@@ -2414,9 +2425,20 @@ pub(crate) async fn begin_attempt_batch(
     }
 
     if !group_b.is_empty() {
-        let begun = run_begin_group_tx(pool, log, worker_id, &group_b, true).await?;
-        outcomes.extend(begun.outcomes);
-        emitted_notices |= begun.emitted_notices;
+        match run_begin_group_tx(pool, log, worker_id, &group_b, true).await {
+            Ok(begun) => {
+                outcomes.extend(begun.outcomes);
+                emitted_notices |= begun.emitted_notices;
+            }
+            Err(cause) if group_a.is_empty() => return Err(cause),
+            Err(cause) => {
+                let not_classified = group_b.iter().map(|item| item.task_run_id).collect();
+                unbegun.push_failure(UnbegunClassificationFailure {
+                    not_classified,
+                    cause,
+                });
+            }
+        }
     }
 
     if emitted_notices {

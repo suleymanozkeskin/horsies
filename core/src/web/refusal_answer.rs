@@ -171,6 +171,9 @@ fn deploy_answer(code: DeployCode) -> (StatusCode, ApiCode) {
         DeployCode::DatabaseSchemaOlderThanClient => {
             (CONFLICT, ApiCode::DatabaseSchemaOlderThanClient)
         }
+        DeployCode::SchemaMigrationBlockedByOlderWorkers => {
+            (CONFLICT, ApiCode::SchemaMigrationBlockedByOlderWorkers)
+        }
         DeployCode::DatabaseSchemaVersionDiffersFromClient => {
             (CONFLICT, ApiCode::DatabaseSchemaVersionDiffersFromClient)
         }

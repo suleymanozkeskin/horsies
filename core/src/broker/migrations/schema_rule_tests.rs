@@ -176,15 +176,32 @@ async fn a_later_migration_is_refused_while_a_live_worker_runs_an_older_schema_v
         .await
         .expect_err("a live worker of schema version 1 blocks the migration");
 
-    let SchemaInstallError::Refused(SchemaRefusal::LiveWorkersBelowMinimum {
+    let SchemaInstallError::Refused(refusal) = &error else {
+        panic!("expected Refused, got {error:?}");
+    };
+    assert_eq!(
+        refusal.deploy_code(),
+        crate::catalog::DeployCode::SchemaMigrationBlockedByOlderWorkers
+    );
+    assert_eq!(
+        refusal.schema_versions(),
+        Some(crate::refusal::SchemaVersions {
+            found: 1,
+            build: 2,
+            oldest_served: Some(2),
+        })
+    );
+    let SchemaRefusal::LiveWorkersBelowMinimum {
+        stored,
+        build,
         version,
         minimum,
         workers,
-    }) = &error
+    } = refusal
     else {
         panic!("expected LiveWorkersBelowMinimum, got {error:?}");
     };
-    assert_eq!((*version, *minimum), (2, 2));
+    assert_eq!((*stored, *build, *version, *minimum), (1, 2, 2, 2));
     assert_eq!(workers.total, 1);
     assert_eq!(workers.named.len(), 1);
     assert_eq!(workers.named[0].worker_id, 7);
@@ -296,6 +313,206 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
         ),
         "{refused:?}"
     );
+    pool.close();
+    database.drop().await;
+}
+
+fn minimal_worker_registration_request() -> crate::broker::registries::RegistrationRequest {
+    use crate::broker::registries::{
+        ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+    };
+    RegistrationRequest {
+        worker: WorkerIdentity {
+            hostname: "race-host".to_owned(),
+            pid: 9001,
+            process_name: "race-worker".to_owned(),
+            capabilities: vec![1],
+        },
+        prefetch_buffer: 0,
+        cluster_settings: ClusterSettingsDeclaration {
+            stored_value_limit: 1_048_576,
+            cluster_cap: None,
+            worker_snapshot_days: 7,
+            incident_record_days: 14,
+            request_record_days: 7,
+            batches_at_once: 4,
+            lock_entries_for_other_apps: 1_000,
+        },
+        queues: Vec::new(),
+        retention_classes: Vec::new(),
+        error_codes: Vec::new(),
+        run_limits: Vec::new(),
+        tasks: Vec::new(),
+        workflows: Vec::new(),
+        workflow_versions: Vec::new(),
+        code_schedules: Vec::new(),
+    }
+}
+
+/// Registration takes the shared schema-registration lock and re-reads
+/// `horsies_migrations`: while a breaking migration holds the exclusive lock
+/// across its check and commit, a concurrent registration blocks until commit
+/// and is then refused with `SchemaIncompatible` without writing a worker row.
+#[tokio::test]
+async fn a_worker_registration_waits_for_a_breaking_migration_and_is_refused_after_commit() {
+    use crate::broker::registries::{register_worker, RegistrationError};
+    use crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+
+    let (database, pool) = installed_database().await;
+    let mut mig_client = database.connect().await;
+    let mig_tx = mig_client.transaction().await.expect("mig tx");
+    mig_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock($1::integer, 0)",
+            &[&LOCK_NS_SCHEMA_REGISTRATION],
+        )
+        .await
+        .expect("acquire exclusive schema-registration lock");
+    mig_tx
+        .execute(
+            "INSERT INTO horsies.horsies_migrations \
+                 (version, description, installed_on, checksum, execution_time, \
+                  min_compatible_version) \
+             VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
+            &[],
+        )
+        .await
+        .expect("record breaking migration inside tx");
+
+    let mut reg_client = database.connect().await;
+    let reg_task = tokio::spawn(async move {
+        register_worker(&mut reg_client, &minimal_worker_registration_request()).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    assert!(
+        !reg_task.is_finished(),
+        "registration must block while migration holds LOCK_NS_SCHEMA_REGISTRATION"
+    );
+
+    mig_tx.commit().await.expect("commit breaking migration");
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(10), reg_task)
+        .await
+        .expect("registration finishes after migration commit")
+        .expect("reg task joins")
+        .expect_err("older build must be refused after breaking migration commits");
+    assert!(matches!(
+        refused,
+        RegistrationError::SchemaIncompatible {
+            found: 2,
+            client: 1,
+            minimum_compatible: 2
+        }
+    ));
+    let live_workers: i64 = database
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_workers WHERE dead_at IS NULL",
+            &[],
+        )
+        .await
+        .expect("count workers")
+        .get(0);
+    assert_eq!(live_workers, 0, "no older worker row may be inserted");
+    pool.close();
+    database.drop().await;
+}
+
+/// A breaking migration takes the exclusive schema-registration lock before its
+/// live-worker check: while a worker registration holds the shared lock, the
+/// migration waits until registration commits, then sees the new live worker
+/// and refuses with `LiveWorkersBelowMinimum`.
+#[tokio::test]
+async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_after_commit() {
+    use crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+
+    let (database, pool) = installed_database().await;
+    let mut reg_client = database.connect().await;
+    let reg_tx = reg_client.transaction().await.expect("reg tx");
+    reg_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock_shared($1::integer, 0)",
+            &[&LOCK_NS_SCHEMA_REGISTRATION],
+        )
+        .await
+        .expect("acquire shared schema-registration lock");
+    reg_tx
+        .execute(
+            "INSERT INTO horsies.horsies_workers ( \
+                 worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
+                 drain_requested_at, drain_command_id, pid, hostname, process_name, \
+                 capabilities, schema_version \
+             ) VALUES ( \
+                 42, 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, NULL, NULL, \
+                 4242, 'race-host', 'race-worker', '\\x00'::bytea, 1 \
+             )",
+            &[],
+        )
+        .await
+        .expect("insert older live worker inside registration tx");
+
+    let mig_pool = core_pool_for_test_url(database.url());
+    let mig_task = tokio::spawn(async move {
+        let outcome = install_with(&mig_pool, &[later(2, 2)]).await;
+        mig_pool.close();
+        outcome
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    assert!(
+        !mig_task.is_finished(),
+        "migration must wait while registration holds shared LOCK_NS_SCHEMA_REGISTRATION"
+    );
+
+    reg_tx.commit().await.expect("commit registration");
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(10), mig_task)
+        .await
+        .expect("migration finishes after registration commit")
+        .expect("mig task joins")
+        .expect_err("migration must see the committed older live worker and refuse");
+    assert!(matches!(
+        refused,
+        SchemaInstallError::Refused(SchemaRefusal::LiveWorkersBelowMinimum {
+            stored: 1,
+            build: 2,
+            version: 2,
+            minimum: 2,
+            ..
+        })
+    ));
+    assert_eq!(migration_rows(&database).await, vec![(1, 1)]);
+    pool.close();
+    database.drop().await;
+}
+
+/// Worker beats never take `LOCK_NS_SCHEMA_REGISTRATION`, so an exclusive
+/// holder on that lock never blocks beating.
+#[tokio::test]
+async fn worker_beats_never_take_the_schema_registration_lock() {
+    use crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+    use crate::worker::liveness::{write_worker_beat, BeatOutcome};
+
+    let (database, pool) = installed_database().await;
+    insert_worker(&database, 11, 1, false).await;
+
+    let mut locker = database.connect().await;
+    let lock_tx = locker.transaction().await.expect("lock tx");
+    lock_tx
+        .execute(
+            "SELECT pg_advisory_xact_lock($1::integer, 0)",
+            &[&LOCK_NS_SCHEMA_REGISTRATION],
+        )
+        .await
+        .expect("hold exclusive schema-registration lock");
+
+    let beat = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        write_worker_beat(&pool, StatementLog::Off, 11, 1, pool.caller_work_deadline()),
+    )
+    .await
+    .expect("beat must not wait on LOCK_NS_SCHEMA_REGISTRATION")
+    .expect("beat succeeds");
+    assert!(matches!(beat, BeatOutcome::Alive { .. }), "{beat:?}");
+
+    lock_tx.rollback().await.expect("release lock");
     pool.close();
     database.drop().await;
 }

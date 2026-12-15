@@ -65,6 +65,8 @@ pub enum RefusalCode {
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseSchemaOlderThanClient,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    SchemaMigrationBlockedByOlderWorkers,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseSchemaNotOwnChain,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseSchemaVersionDiffersFromClient,
@@ -269,6 +271,10 @@ pub enum RefusalCode {
     WaitAllSignalNotEarly,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     TimeBeforeMinimum,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    TimeNotWholeMicroseconds,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    DurationNotWholeMicroseconds,
     /// The code of a domain or recovery class of refusal.
     KeyConflict,
     /// The code of a domain or recovery class of refusal.
@@ -422,6 +428,9 @@ impl From<DeployCode> for RefusalCode {
             DeployCode::DatabaseSchemaObjectMissing => Self::DatabaseSchemaObjectMissing,
             DeployCode::DatabaseSchemaNewerThanClient => Self::DatabaseSchemaNewerThanClient,
             DeployCode::DatabaseSchemaOlderThanClient => Self::DatabaseSchemaOlderThanClient,
+            DeployCode::SchemaMigrationBlockedByOlderWorkers => {
+                Self::SchemaMigrationBlockedByOlderWorkers
+            }
             DeployCode::DatabaseSchemaNotOwnChain => Self::DatabaseSchemaNotOwnChain,
             DeployCode::DatabaseSchemaVersionDiffersFromClient => {
                 Self::DatabaseSchemaVersionDiffersFromClient
@@ -532,6 +541,8 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::WaitNeedsUntil => Self::WaitNeedsUntil,
             InvalidCallCode::WaitAllSignalNotEarly => Self::WaitAllSignalNotEarly,
             InvalidCallCode::TimeBeforeMinimum => Self::TimeBeforeMinimum,
+            InvalidCallCode::TimeNotWholeMicroseconds => Self::TimeNotWholeMicroseconds,
+            InvalidCallCode::DurationNotWholeMicroseconds => Self::DurationNotWholeMicroseconds,
         }
     }
 }

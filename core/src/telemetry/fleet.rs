@@ -29,7 +29,7 @@
 )]
 
 use crate::core::task::ExecutionMode;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ use crate::telemetry::labels::{
     FleetQuery, FleetWorkerState, LabelValue, LiveTaskStatus, LiveWorkflowStatus,
 };
 use crate::telemetry::registry::{
-    Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry, RegistryLabels,
-    RegistryRefused,
+    Counter, Gauge, HandleRefused, Histogram, LabelSet, ProcessFacts, Registry, RegistryLabels,
+    RegistryRefused, SeriesKey,
 };
 use crate::worker::worker_state::TelemetryState;
 
@@ -717,58 +717,152 @@ fn record_queries(handles: &FleetHandles, reading: &FleetReading, errors: &Fleet
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitingTotal {
+    Exact(u64),
+    MoreThan(u64),
+}
+
+impl WaitingTotal {
+    fn of_count(count: WaitingCount) -> Self {
+        match count {
+            WaitingCount::Exactly(waiting) => Self::Exact(waiting),
+            WaitingCount::PastLimit => Self::MoreThan(FLEET_COUNT_LIMIT as u64),
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Exact(left), Self::Exact(right)) => Self::Exact(left.saturating_add(right)),
+            (
+                Self::Exact(left) | Self::MoreThan(left),
+                Self::Exact(right) | Self::MoreThan(right),
+            ) => Self::MoreThan(left.saturating_add(right)),
+        }
+    }
+}
+
+/// Combines entries whose label sets map to the same [`SeriesKey`] (such as
+/// multiple undeclared queue or schedule names collapsing onto the fallback
+/// label) using `combine`, preserving first-seen series order. Pure.
+fn combined_series<K: LabelSet, V>(
+    entries: impl IntoIterator<Item = (K, V)>,
+    mut combine: impl FnMut(V, V) -> V,
+) -> Vec<(K, V)> {
+    let mut positions: HashMap<SeriesKey, usize> = HashMap::new();
+    let mut series: Vec<(K, Option<V>)> = Vec::new();
+    for (labels, value) in entries {
+        let key = labels.key();
+        if let Some(&pos) = positions.get(&key) {
+            let prev = series[pos]
+                .1
+                .take()
+                .expect("every recorded series slot holds a value");
+            series[pos].1 = Some(combine(prev, value));
+        } else {
+            positions.insert(key, series.len());
+            series.push((labels, Some(value)));
+        }
+    }
+    series
+        .into_iter()
+        .map(|(labels, value)| (labels, value.expect("every series slot holds a value")))
+        .collect()
+}
+
 fn queue_label(registry: &Registry, class: &ClassKey) -> QueueLabel {
     registry.labels().queues.value_of(&class.queue)
 }
 
-fn record_tasks(handles: &FleetHandles, registry: &Registry, reading: &FleetReading) {
-    if let Some(read) = reading.queue_tasks.answered() {
-        for (class, count) in &read.waiting {
-            let label = queue_label(registry, class);
-            match count {
-                WaitingCount::Exactly(waiting) => {
-                    let _set = handles.queue_tasks.set(
-                        (label, class.execution, LiveTaskStatus::Waiting),
-                        *waiting as f64,
-                    );
-                }
-                WaitingCount::PastLimit => {
-                    let _set = handles
-                        .waiting_more_than
-                        .set((label, class.execution), FLEET_COUNT_LIMIT as f64);
-                }
+fn record_queue_task_totals(handles: &FleetHandles, registry: &Registry, read: &QueueTasksRead) {
+    let waiting_entries = read
+        .waiting
+        .iter()
+        .map(|(class, count)| {
+            (
+                (queue_label(registry, class), class.execution),
+                WaitingTotal::of_count(*count),
+            )
+        })
+        .chain(read.other.iter().filter_map(|(class, status, counted)| {
+            if *status != LiveTaskStatus::Waiting {
+                return None;
+            }
+            let total = if *counted > FLEET_COUNT_LIMIT as u64 {
+                WaitingTotal::MoreThan(FLEET_COUNT_LIMIT as u64)
+            } else {
+                WaitingTotal::Exact(*counted)
+            };
+            Some(((queue_label(registry, class), class.execution), total))
+        }));
+    for ((label, execution), total) in combined_series(waiting_entries, WaitingTotal::plus) {
+        match total {
+            WaitingTotal::Exact(count) => {
+                let _set = handles
+                    .queue_tasks
+                    .set((label, execution, LiveTaskStatus::Waiting), count as f64);
+            }
+            WaitingTotal::MoreThan(bound) => {
+                let _set = handles
+                    .waiting_more_than
+                    .set((label, execution), bound as f64);
             }
         }
-        for (class, status, counted) in &read.other {
-            let label = queue_label(registry, class);
-            let _set = handles
-                .queue_tasks
-                .set((label, class.execution, *status), *counted as f64);
+    }
+    let other_entries = read.other.iter().filter_map(|(class, status, counted)| {
+        if *status == LiveTaskStatus::Waiting {
+            return None;
         }
+        Some((
+            (queue_label(registry, class), class.execution, *status),
+            *counted,
+        ))
+    });
+    for ((label, execution, status), count) in combined_series(other_entries, u64::saturating_add) {
+        let _set = handles
+            .queue_tasks
+            .set((label, execution, status), count as f64);
+    }
+}
+
+fn record_tasks(handles: &FleetHandles, registry: &Registry, reading: &FleetReading) {
+    if let Some(read) = reading.queue_tasks.answered() {
+        record_queue_task_totals(handles, registry, read);
     }
     if let Some(ages) = reading.oldest_waiting.answered() {
-        for entry in ages {
-            let _set = handles.oldest_waiting.set(
+        let entries = ages.iter().map(|entry| {
+            (
                 (queue_label(registry, &entry.class), entry.class.execution),
-                entry.age.as_secs_f64(),
-            );
+                entry.age,
+            )
+        });
+        for ((label, execution), age) in combined_series(entries, Duration::max) {
+            let _set = handles
+                .oldest_waiting
+                .set((label, execution), age.as_secs_f64());
         }
     }
     if let Some(read) = reading.wake_up_backlog.answered() {
-        for (class, count) in &read.waiting {
-            let waiting = match count {
-                WaitingCount::Exactly(waiting) => *waiting as f64,
-                WaitingCount::PastLimit => FLEET_COUNT_LIMIT as f64,
+        let waiting_entries = read.waiting.iter().map(|(class, count)| {
+            let add = match count {
+                WaitingCount::Exactly(waiting) => *waiting,
+                WaitingCount::PastLimit => FLEET_COUNT_LIMIT as u64,
             };
+            ((queue_label(registry, class), class.execution), add)
+        });
+        for ((label, execution), total) in combined_series(waiting_entries, u64::saturating_add) {
             let _set = handles
                 .wake_ups_waiting
-                .set((queue_label(registry, class), class.execution), waiting);
+                .set((label, execution), total as f64);
         }
-        for (class, age) in &read.oldest {
-            let _set = handles.wake_ups_oldest.set(
-                (queue_label(registry, class), class.execution),
-                age.as_secs_f64(),
-            );
+        let age_entries = read
+            .oldest
+            .iter()
+            .map(|(class, age)| ((queue_label(registry, class), class.execution), *age));
+        for ((label, execution), age) in combined_series(age_entries, Duration::max) {
+            let _set = handles
+                .wake_ups_oldest
+                .set((label, execution), age.as_secs_f64());
         }
     }
 }
@@ -884,12 +978,12 @@ fn record_unserved(
             waiting.push(class);
         }
     }
-    for class in waiting {
-        let is_served = served.contains(class);
-        let _set = handles.unserved.set(
-            (queue_label(registry, class), class.execution),
-            if is_served { 0.0 } else { 1.0 },
-        );
+    let unserved_entries = waiting.into_iter().map(|class| {
+        let unserved = u64::from(!served.contains(class));
+        ((queue_label(registry, class), class.execution), unserved)
+    });
+    for ((label, execution), total) in combined_series(unserved_entries, u64::saturating_add) {
+        let _set = handles.unserved.set((label, execution), total as f64);
     }
 }
 
@@ -905,11 +999,11 @@ fn record_workflows_and_schedules(
     }
     if let Some(runs) = reading.schedules.answered() {
         let schedules = &registry.labels().schedules;
-        for run in runs {
-            let (label, age) = match run {
-                ScheduleRun::OwnedByCode { name, age } => (schedules.value_of(name), *age),
-                ScheduleRun::OwnedByData { age } => (schedules.data_schedule(), *age),
-            };
+        let entries = runs.iter().map(|run| match run {
+            ScheduleRun::OwnedByCode { name, age } => ((schedules.value_of(name),), *age),
+            ScheduleRun::OwnedByData { age } => ((schedules.data_schedule(),), *age),
+        });
+        for ((label,), age) in combined_series(entries, Duration::max) {
             let _set = handles.schedule_age.set((label,), age.as_secs_f64());
         }
     }
@@ -1235,6 +1329,137 @@ mod tests {
 
         assert!(
             text.contains("horsies_fleet_workers_telemetry_down 2\n"),
+            "{text}"
+        );
+    }
+
+    fn undeclared_class(name: &str, execution: ExecutionMode) -> ClassKey {
+        ClassKey {
+            queue: name.to_owned(),
+            execution,
+        }
+    }
+
+    #[test]
+    fn undeclared_queues_sum_counts_and_keep_the_largest_age() {
+        let first_iso = undeclared_class("undeclared_alpha", ExecutionMode::Isolated);
+        let second_iso = undeclared_class("undeclared_beta", ExecutionMode::Isolated);
+        let first_async = undeclared_class("undeclared_alpha", ExecutionMode::SharedAsync);
+        let second_async = undeclared_class("undeclared_beta", ExecutionMode::SharedAsync);
+        let mut sample = reading();
+        sample.queue_tasks = answered(QueueTasksRead {
+            waiting: vec![
+                (first_iso.clone(), WaitingCount::Exactly(4)),
+                (second_iso.clone(), WaitingCount::Exactly(7)),
+                (first_async, WaitingCount::Exactly(3)),
+                (second_async, WaitingCount::PastLimit),
+            ],
+            other: vec![
+                (first_iso.clone(), LiveTaskStatus::Running, 2),
+                (second_iso.clone(), LiveTaskStatus::Running, 5),
+            ],
+        });
+        sample.oldest_waiting = answered(vec![
+            ClassAge {
+                class: first_iso,
+                age: Duration::from_secs(42),
+            },
+            ClassAge {
+                class: second_iso,
+                age: Duration::from_secs(9),
+            },
+        ]);
+
+        let text = text_of(&sample);
+        assert!(
+            text.contains(
+                "horsies_queue_tasks{queue=\"(unknown)\",execution=\"ISOLATED\",status=\"WAITING\"} 11\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "horsies_queue_tasks{queue=\"(unknown)\",execution=\"ISOLATED\",status=\"RUNNING\"} 7\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "horsies_queue_waiting_more_than{queue=\"(unknown)\",execution=\"SHARED_ASYNC\"} 100003\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains(
+                "horsies_queue_tasks{queue=\"(unknown)\",execution=\"SHARED_ASYNC\",status=\"WAITING\"}"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "horsies_queue_oldest_waiting_age_seconds{queue=\"(unknown)\",execution=\"ISOLATED\"} 42\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn undeclared_queues_and_schedules_combine_wake_ups_unserved_and_schedule_ages() {
+        let first_iso = undeclared_class("undeclared_alpha", ExecutionMode::Isolated);
+        let second_iso = undeclared_class("undeclared_beta", ExecutionMode::Isolated);
+        let mut sample = reading();
+        sample.queue_tasks = answered(QueueTasksRead {
+            waiting: vec![
+                (first_iso.clone(), WaitingCount::Exactly(1)),
+                (second_iso.clone(), WaitingCount::Exactly(1)),
+            ],
+            other: Vec::new(),
+        });
+        sample.wake_up_backlog = answered(WakeUpBacklogRead {
+            waiting: vec![
+                (first_iso.clone(), WaitingCount::Exactly(2)),
+                (second_iso.clone(), WaitingCount::Exactly(6)),
+            ],
+            oldest: vec![
+                (first_iso, Duration::from_secs(18)),
+                (second_iso, Duration::from_secs(5)),
+            ],
+        });
+        sample.workers = answered(WorkerFactsRead {
+            workers: Vec::new(),
+        });
+        sample.schedules = answered(vec![
+            ScheduleRun::OwnedByCode {
+                name: "undeclared_sched_a".to_owned(),
+                age: Duration::from_secs(33),
+            },
+            ScheduleRun::OwnedByCode {
+                name: "undeclared_sched_b".to_owned(),
+                age: Duration::from_secs(11),
+            },
+        ]);
+
+        let text = text_of(&sample);
+        assert!(
+            text.contains(
+                "horsies_workflow_wake_ups_waiting{queue=\"(unknown)\",execution=\"ISOLATED\"} 8\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "horsies_workflow_wake_ups_oldest_waiting_age_seconds{queue=\"(unknown)\",execution=\"ISOLATED\"} 18\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "horsies_fleet_unserved_classes{queue=\"(unknown)\",execution=\"ISOLATED\"} 2\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("horsies_schedule_last_run_age_seconds{schedule=\"(unknown)\"} 33\n"),
             "{text}"
         );
     }

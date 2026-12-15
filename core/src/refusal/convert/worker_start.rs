@@ -111,6 +111,19 @@ impl RefusalOf for RegistrationError {
             RegistrationError::QueueNotRegistered { .. } => {
                 deploy(DeployCode::QueueNotRegistered, &detail)
             }
+            RegistrationError::SchemaIncompatible {
+                found,
+                client,
+                minimum_compatible,
+            } => Failure::refused_with_target(
+                RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
+                &detail,
+                crate::refusal::SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
+                    found,
+                    build: client,
+                    oldest_served: Some(minimum_compatible),
+                }),
+            ),
         }
     }
 }

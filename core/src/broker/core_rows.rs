@@ -99,8 +99,8 @@ impl ReadUnit {
 
 /// Checks out a connection of `pool` for a unit of broker work whose first
 /// statement is `first` and whose deadline is `deadline`, built by the
-/// caller before this checkout. Broker work is never reserved work, so the
-/// checkout passes the reserve gate ([`CheckoutClass::Batch`]).
+/// caller before this checkout. Broker work passes the reserve gate
+/// ([`CheckoutClass::Batch`]).
 ///
 /// Errors: the failed checkout as `first`'s `NotSent`.
 pub(crate) async fn checkout_batch(
@@ -109,6 +109,26 @@ pub(crate) async fn checkout_batch(
     deadline: WorkDeadline,
 ) -> Result<PooledConnection, BrokerError> {
     pool.checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            BrokerError::Statement(StatementFailure::NotSent {
+                statement: first.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
+        })
+}
+
+/// Checks out a connection of `pool` on the worker's reserved connections
+/// ([`CheckoutClass::Reserved`]) for a reaper pass step whose first statement
+/// is `first` and whose deadline is `deadline`.
+///
+/// Errors: the failed checkout as `first`'s `NotSent`.
+pub(crate) async fn checkout_reserved(
+    pool: &CorePool,
+    first: &TypedStatement,
+    deadline: WorkDeadline,
+) -> Result<PooledConnection, BrokerError> {
+    pool.checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {
             BrokerError::Statement(StatementFailure::NotSent {

@@ -682,3 +682,66 @@ async fn a_stand_in_attempt_in_a_rerun_chain_writes_its_values_under_the_chain_r
     assert_eq!(record["class"], "ValueErased", "{record}");
     runtime.close().await.expect("close");
 }
+
+fn app_reading_stand_in(observed: &Arc<Mutex<Option<(Uuid, String)>>>) -> AsyncStandIn {
+    use crate::operations::reads::{ExpectedDefinition, PublicTaskRunLifecycle, ReadTaskState};
+    use crate::refusal::TaskRunId;
+
+    let observed = Arc::clone(observed);
+    Arc::new(move |handle: AttemptHandle, view: AttemptView| {
+        let observed = Arc::clone(&observed);
+        Box::pin(async move {
+            let typed = handle
+                .run_app::<ReadTaskState>(ReadTaskState {
+                    run: TaskRunId::new(view.task_run_id),
+                    expected: ExpectedDefinition::Any,
+                })
+                .await
+                .expect("run_app read_task_state answers");
+            assert!(
+                matches!(typed.state, PublicTaskRunLifecycle::Live(_)),
+                "expected Live state inside attempt, got {:?}",
+                typed.state
+            );
+            let call = WireCall {
+                meta: serde_json::to_vec(&json!({
+                    "op": "read_task_state",
+                    "args": {"run": view.task_run_id.to_string(), "expected": null},
+                }))
+                .expect("meta"),
+                values: Vec::new(),
+            };
+            let (answer, _) = answered(run_attempt_wire(call, &handle, ClientFamily::Rust).await);
+            let wire_name = answer["run"]["task_name"]
+                .as_str()
+                .expect("task_name")
+                .to_owned();
+            *observed.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((typed.run.task_run_id, wire_name));
+            StandInResult::Completed(b"\"ok\"".to_vec())
+        })
+    })
+}
+
+/// An attempt inside a `TestRuntime` serves `attempt.app.*` through both typed
+/// `AttemptHandle::run_app` and wire `run_attempt_wire`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attempt_in_a_test_runtime_serves_attempt_app_calls() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let observed: Arc<Mutex<Option<(Uuid, String)>>> = Arc::new(Mutex::new(None));
+    runtime
+        .with_body(ECHO, app_reading_stand_in(&observed))
+        .expect("declared");
+    let task_run_id = send_echo(&runtime, b"{}").await;
+    idle(&runtime).await;
+    assert_eq!(end_outcome(&database, task_run_id).await, Some(1));
+    assert_eq!(
+        observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+        Some((task_run_id, ECHO.to_owned()))
+    );
+    runtime.close().await.expect("close");
+}

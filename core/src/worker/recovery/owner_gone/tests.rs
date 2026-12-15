@@ -1010,9 +1010,9 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
     )
     .await
     .expect_no_failed_step();
-    assert!(pass1.declared_dead.is_empty());
-    assert!(pass1.reaped.workers.is_empty());
-    assert!(pass1.partition_maintenance.is_some());
+    assert!(pass1.declared_dead.expect_done().is_empty());
+    assert!(pass1.reaped.expect_done().workers.is_empty());
+    assert!(pass1.partition_maintenance.is_done());
 
     // Second pass past death_span declares peer dead and reaps it in the same pass!
     let pass2 = run_reaper_pass(
@@ -1031,22 +1031,31 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
     )
     .await
     .expect_no_failed_step();
-    assert_eq!(pass2.declared_dead.len(), 1);
-    assert_eq!(pass2.declared_dead[0].worker_id, peer.worker_id);
-    assert_eq!(pass2.reaped.total_reaped_workers(), 1);
-    assert_eq!(pass2.reaped.total_claimed_attempts_released(), 1);
-    assert!(pass2.partition_maintenance.is_some());
+    assert_eq!(pass2.declared_dead.expect_done().len(), 1);
+    assert_eq!(
+        pass2.declared_dead.expect_done()[0].worker_id,
+        peer.worker_id
+    );
+    assert_eq!(pass2.reaped.expect_done().total_reaped_workers(), 1);
+    assert_eq!(
+        pass2.reaped.expect_done().total_claimed_attempts_released(),
+        1
+    );
+    assert!(pass2.partition_maintenance.is_done());
 }
 
-/// One reaper pass at `now` on `pool`; returns its purge report.
-async fn purge_report_of_a_pass(
+/// One reaper pass at `now` on `pool`; returns its purge step outcome.
+async fn purge_outcome_of_a_pass(
     pool: &CorePool,
     releaser: &crate::worker::recovery::TaskEndDeadWorkerReleaser,
     memory: &mut ReaperPassMemory,
     worker_id: i32,
     now: Instant,
     options: &ReaperPassOptions,
-) -> Option<crate::core::history::purge::PurgePassReport> {
+) -> crate::worker::recovery::StepOutcome<
+    crate::core::history::purge::PurgePassReport,
+    crate::core::history::errors::HistoryError,
+> {
     run_reaper_pass(
         ReaperPassContext {
             main_pool: pool,
@@ -1067,10 +1076,12 @@ async fn purge_report_of_a_pass(
 }
 
 /// The purge step of the reaper pass runs once in its interval on the
-/// monotonic clock of the worker, and its report is in the pass report; a pass
-/// with the step off reports none.
+/// monotonic clock of the worker (`Done`), reports `NotDue` inside the
+/// interval, and reports `Off` when disabled.
 #[tokio::test]
 async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_report() {
+    use crate::worker::recovery::StepOutcome;
+
     let db = TestDatabase::create().await;
     let mut client = db.connect().await;
     let pool = core_pool_for(db.url());
@@ -1090,9 +1101,12 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
         ..options
     };
 
-    let first = purge_report_of_a_pass(&pool, &releaser, &mut memory, me.worker_id, t0, &options);
-    assert!(first.await.is_some(), "the first pass");
-    let inside = purge_report_of_a_pass(
+    let first = purge_outcome_of_a_pass(&pool, &releaser, &mut memory, me.worker_id, t0, &options);
+    assert!(
+        matches!(first.await, StepOutcome::Done(_)),
+        "the first pass"
+    );
+    let inside = purge_outcome_of_a_pass(
         &pool,
         &releaser,
         &mut memory,
@@ -1100,8 +1114,11 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
         t0 + every / 2,
         &options,
     );
-    assert!(inside.await.is_none(), "inside the interval");
-    let at = purge_report_of_a_pass(
+    assert!(
+        matches!(inside.await, StepOutcome::NotDue),
+        "inside the interval"
+    );
+    let at = purge_outcome_of_a_pass(
         &pool,
         &releaser,
         &mut memory,
@@ -1109,8 +1126,8 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
         t0 + every,
         &options,
     );
-    assert!(at.await.is_some(), "at the interval");
-    let stepless = purge_report_of_a_pass(
+    assert!(matches!(at.await, StepOutcome::Done(_)), "at the interval");
+    let stepless = purge_outcome_of_a_pass(
         &pool,
         &releaser,
         &mut memory,
@@ -1118,7 +1135,10 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
         t0 + every * 3,
         &off,
     );
-    assert!(stepless.await.is_none(), "with the step off");
+    assert!(
+        matches!(stepless.await, StepOutcome::Off),
+        "with the step off"
+    );
 }
 
 #[test]

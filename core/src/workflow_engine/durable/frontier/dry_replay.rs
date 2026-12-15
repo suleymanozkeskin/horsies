@@ -38,7 +38,7 @@ use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::value_codec::ValueCodec;
-use crate::db::{CorePool, IsolationLevel};
+use crate::db::{CorePool, IsolationLevel, WorkDeadline};
 use crate::host::{DurableBody, DurableContextHandle};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::durable::body_panic::{legacy_result, settle_raw_body_end, CaughtBody};
@@ -179,7 +179,8 @@ async fn load_context(
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let loaded = read_journal(&mut tx, inputs, &leaves).await;
     drop(tx);
-    let Some((row, version_meta, steps, outcomes, stored_value_limit)) = loaded? else {
+    let Some((row, version_meta, steps, outcomes, cancelled_causes, stored_value_limit)) = loaded?
+    else {
         return Ok(Err(NotReplayable::gone(
             "the run or its version has no record",
         )));
@@ -203,13 +204,14 @@ async fn load_context(
                 }))
             }
         };
-    let cursor = ReplayCursor::new(
+    let mut cursor = ReplayCursor::new(
         row.segment,
         row.segment_first_seq,
         Some(inputs.max_steps_per_segment),
         steps,
         outcomes,
     );
+    cursor.set_cancelled_step_causes(cancelled_causes);
     let parts = ContextParts {
         row,
         leaves,
@@ -309,13 +311,48 @@ fn begun_of(
     }
 }
 
+type CancelledCauses = std::collections::HashMap<
+    i32,
+    (
+        Option<crate::catalog::CancelCause>,
+        Option<crate::catalog::DeadlineCause>,
+    ),
+>;
+
 type Journal = (
     super::DurableRunRow,
     VersionMeta,
     Vec<super::RecordedStepRow>,
     Vec<super::RecordedStepOutcomeRow>,
+    CancelledCauses,
     usize,
 );
+
+async fn load_version_meta_in(
+    tx: &mut crate::db::Transaction<'_>,
+    log: StatementLog,
+    workflow_version_id: i32,
+    deadline: WorkDeadline,
+) -> Result<Option<VersionMeta>, BrokerError> {
+    let version_rows = query_in(
+        tx,
+        log,
+        &LOAD_VERSION_META
+            .bind()
+            .value(&workflow_version_id)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    let Some(version_row) = version_rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(VersionMeta {
+        workflow_id: column(version_row, &LOAD_VERSION_META, "workflow_id")?,
+        workflow_version_id: column(version_row, &LOAD_VERSION_META, "workflow_version_id")?,
+        workflow_name: column(version_row, &LOAD_VERSION_META, "workflow_name")?,
+    }))
+}
 
 /// The run row, its version, and the steps and outcomes of its active
 /// segment, in one read transaction; none when the run or its version has
@@ -341,23 +378,10 @@ async fn read_journal(
         return Ok(None);
     };
     let (_now, stored_value_limit) = read_clock_and_limit_in(tx, log, deadline).await?;
-    let version_rows = query_in(
-        tx,
-        log,
-        &LOAD_VERSION_META
-            .bind()
-            .value(&row.workflow_version_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let Some(version_row) = version_rows.first() else {
+    let Some(version_meta) =
+        load_version_meta_in(tx, log, row.workflow_version_id, deadline).await?
+    else {
         return Ok(None);
-    };
-    let version_meta = VersionMeta {
-        workflow_id: column(version_row, &LOAD_VERSION_META, "workflow_id")?,
-        workflow_version_id: column(version_row, &LOAD_VERSION_META, "workflow_version_id")?,
-        workflow_name: column(version_row, &LOAD_VERSION_META, "workflow_name")?,
     };
     let steps = load_active_segment_steps_in(
         tx,
@@ -379,11 +403,20 @@ async fn read_journal(
         deadline,
     )
     .await?;
+    let cancelled_causes = super::phase1::resolve_cancelled_steps_causes_in(
+        tx,
+        log,
+        run.retention_class_id,
+        &steps,
+        deadline,
+    )
+    .await?;
     Ok(Some((
         row,
         version_meta,
         steps,
         outcomes,
+        cancelled_causes,
         stored_value_limit,
     )))
 }

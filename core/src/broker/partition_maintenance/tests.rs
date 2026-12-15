@@ -1104,15 +1104,14 @@ async fn full_maintenance_pass_and_drop_live_work_safety_reopen() {
     .await
     .expect("full maintenance pass succeeds");
 
-    assert!(report.coverage.leaves_attached >= 15);
+    assert!(report.coverage.expect_done().leaves_attached >= 15);
     assert!(
-        report
-            .drop
-            .fact_outcomes
-            .contains(&RangeDropOutcome::ReopenedDueToLiveWork {
+        report.drop.expect_done().fact_outcomes.contains(
+            &RangeDropOutcome::ReopenedDueToLiveWork {
                 range_id: guarded_range.range_id,
                 retention_class_id: 1,
-            }),
+            }
+        ),
         "{:?}",
         report.drop
     );
@@ -1360,6 +1359,7 @@ async fn two_workers_running_every_maintenance_pass_at_the_same_time_leave_one_c
                 .expect("a turn of every pass beside another worker's");
             assert!(report
                 .drop
+                .expect_done()
                 .fact_outcomes
                 .iter()
                 .all(|outcome| !matches!(outcome, RangeDropOutcome::ReopenedDueToLiveWork { .. })));
@@ -2050,7 +2050,10 @@ async fn a_coverage_pass_records_the_failing_class_and_covers_the_classes_after_
         }
     );
     assert!(
-        failure.cause.contains(failing_partition.as_str()),
+        failure
+            .error
+            .to_string()
+            .contains(failing_partition.as_str()),
         "{failure:?}"
     );
     assert!(relation_exists(&pool, class_partition_name(table, 1).unwrap().as_str()).await);
@@ -2093,24 +2096,25 @@ async fn a_maintenance_pass_runs_the_sub_steps_after_a_failed_one() {
     .await
     .expect("a failed sub-step is contained");
 
-    let [failure] = report.failed_sub_steps.as_slice() else {
-        panic!(
-            "one failed sub-step expected: {:?}",
-            report.failed_sub_steps
-        );
+    let crate::core::history::outcomes::SubStepOutcome::Failed(drop_error) = &report.drop else {
+        panic!("expected drop sub-step to fail: {:?}", report.drop);
     };
-    assert_eq!(failure.sub_step, PartitionSubStep::Drop);
     assert!(
-        failure.cause.contains("detach_lock_timeout_ms"),
-        "{failure:?}"
+        matches!(
+            drop_error,
+            crate::core::history::errors::HistoryError::Contract(_)
+        ),
+        "expected typed HistoryError::Contract, got {drop_error:?}"
     );
-    assert_eq!(report.coverage.classes_inspected, 1);
-    assert!(report.coverage.failures.is_empty());
     assert!(
-        report.analyze.candidates_inspected >= 1,
-        "{:?}",
-        report.analyze
+        drop_error.to_string().contains("detach_lock_timeout_ms"),
+        "{drop_error:?}"
     );
+    let coverage = report.coverage.expect_done();
+    assert_eq!(coverage.classes_inspected, 1);
+    assert!(coverage.failures.is_empty());
+    let analyze = report.analyze.expect_done();
+    assert!(analyze.candidates_inspected >= 1, "{analyze:?}");
     core.close();
 }
 

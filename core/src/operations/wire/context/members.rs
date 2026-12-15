@@ -19,13 +19,16 @@ use uuid::Uuid;
 
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::catalog::{EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState};
+use crate::catalog::{
+    CancelCause, DeadlineCause, EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState,
+};
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
     MATCH_KEY_PLAIN_MAXIMUM, OPERATOR_REASON_MAXIMUM,
 };
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
 use crate::operations::wire::context::scalars::{Int32, SignedMicros};
+use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
 use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome};
@@ -276,8 +279,14 @@ context_union! {
             error_code: ErrorCodeText,
             error_message: Option<MessageText>,
             error_data: Option<UserJson>,
+            ended_at: Option<DateTime<Utc>>,
+            deadline_cause: Option<Code<DeadlineCause>>,
         },
-        Cancelled = "cancelled" {},
+        Cancelled = "cancelled" {
+            ended_at: Option<DateTime<Utc>>,
+            cancel_cause: Option<Code<CancelCause>>,
+            deadline_cause: Option<Code<DeadlineCause>>,
+        },
         Released = "released" {},
     }
 }
@@ -292,12 +301,24 @@ impl From<DurableStepOutcome> for StepOutcomeWire {
                 error_code,
                 error_message,
                 error_data,
+                ended_at,
+                deadline_cause,
             } => Self::Failed {
                 error_code: Text(error_code),
                 error_message: error_message.map(Text),
                 error_data: error_data.map(UserJson),
+                ended_at,
+                deadline_cause: deadline_cause.map(Code),
             },
-            DurableStepOutcome::Cancelled => Self::Cancelled {},
+            DurableStepOutcome::Cancelled {
+                ended_at,
+                cancel_cause,
+                deadline_cause,
+            } => Self::Cancelled {
+                ended_at,
+                cancel_cause: cancel_cause.map(Code),
+                deadline_cause: deadline_cause.map(Code),
+            },
             DurableStepOutcome::Released => Self::Released {},
         }
     }

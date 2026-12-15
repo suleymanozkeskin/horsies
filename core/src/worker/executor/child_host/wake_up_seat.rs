@@ -697,6 +697,7 @@ async fn durable_turn(
         HostedCode {
             code: Arc::clone(&turn.app_code),
             database_app: database_step_app_database(),
+            ids: crate::client::IdClock::Wall,
         },
         body.as_ref(),
     )

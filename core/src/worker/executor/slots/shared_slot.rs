@@ -1764,9 +1764,12 @@ async fn lose_child(pool: &SharedPoolShared, mut generation: Generation, lost: C
         0 => {}
         _ => warn_lost_shared_child(pid, held, &lost),
     }
+    let (trigger, blocked_loop) =
+        trigger_of_shared_exit(generation.kill, generation.runs.kill(), &lost);
     let exit = SharedExit {
         closer: generation.service.close_culprit(),
-        trigger: trigger_of_shared_exit(generation.kill, generation.runs.kill(), &lost),
+        trigger,
+        blocked_loop,
         backstop: match generation.kill {
             KillSent::Sent(KillReason::Backstop { run }) => Some(run),
             KillSent::Sent(_) | KillSent::NotSent => None,
@@ -1796,6 +1799,9 @@ struct SharedExit {
     /// The run that closed the child at its deadline, if one did.
     closer: CloseCulprit,
     trigger: ChildExitTrigger,
+    /// Holder location and blocked duration when the child was killed for a
+    /// blocked shared event loop.
+    blocked_loop: Option<super::child_exit::BlockedLoopCause>,
     /// The run whose backstop killed the frozen child, if one did: it is
     /// stuck.
     backstop: Option<RunRef>,
@@ -1811,37 +1817,55 @@ fn trigger_of_shared_exit(
     killed: KillSent,
     kill: &ChildKill,
     lost: &ChildLost,
-) -> ChildExitTrigger {
+) -> (
+    ChildExitTrigger,
+    Option<super::child_exit::BlockedLoopCause>,
+) {
     let exit_facts = exit_facts_of(lost);
     match killed {
-        KillSent::Sent(KillReason::BlockedLoop) => ChildExitTrigger::BlockedEventLoop {
-            culprit: match kill {
+        KillSent::Sent(KillReason::BlockedLoop) => {
+            let (culprit, cause) = match kill {
                 ChildKill::BlockedLoop {
-                    holder: LoopHolder::Run(run),
-                    ..
-                } => Some(run.task_id),
-                ChildKill::BlockedLoop {
-                    holder: LoopHolder::WakeUp { workflow_run_id },
-                    ..
-                } => Some(*workflow_run_id),
-                ChildKill::BlockedLoop {
-                    holder: LoopHolder::Unknown,
-                    ..
+                    holder,
+                    blocked_ms,
+                    location,
+                } => {
+                    let culprit = match holder {
+                        LoopHolder::Run(run) => Some(run.task_id),
+                        LoopHolder::WakeUp { workflow_run_id } => Some(*workflow_run_id),
+                        LoopHolder::Unknown => None,
+                    };
+                    (
+                        culprit,
+                        Some(super::child_exit::BlockedLoopCause {
+                            blocked_ms: *blocked_ms,
+                            location: location.clone(),
+                        }),
+                    )
                 }
-                | ChildKill::NoNamedKill
-                | ChildKill::OwnBackstop { .. } => None,
-            },
-            exit_facts,
-        },
+                ChildKill::NoNamedKill | ChildKill::OwnBackstop { .. } => (None, None),
+            };
+            (
+                ChildExitTrigger::BlockedEventLoop {
+                    culprit,
+                    exit_facts,
+                },
+                cause,
+            )
+        }
         KillSent::Sent(
             KillReason::Backstop { .. } | KillReason::PastDeadlines | KillReason::MaxDrainTime,
-        ) => ChildExitTrigger::DrainingKill { exit_facts },
+        ) => (ChildExitTrigger::DrainingKill { exit_facts }, None),
         KillSent::Sent(KillReason::DrainDeadline | KillReason::RegistryClosed) => {
-            ChildExitTrigger::WorkerShutdown { exit_facts }
+            (ChildExitTrigger::WorkerShutdown { exit_facts }, None)
         }
-        KillSent::Sent(KillReason::SlotDefect) => ChildExitTrigger::SeatDefect { exit_facts },
-        KillSent::Sent(KillReason::SendFailed) => ChildExitTrigger::UnexpectedDeath { exit_facts },
-        KillSent::NotSent => trigger_of_loss(lost),
+        KillSent::Sent(KillReason::SlotDefect) => {
+            (ChildExitTrigger::SeatDefect { exit_facts }, None)
+        }
+        KillSent::Sent(KillReason::SendFailed) => {
+            (ChildExitTrigger::UnexpectedDeath { exit_facts }, None)
+        }
+        KillSent::NotSent => (trigger_of_loss(lost), None),
     }
 }
 
@@ -1886,13 +1910,14 @@ fn end_with_exit(
         .iter()
         .map(|wake_up| wake_up.occupant(now))
         .collect();
-    let report = ChildExitReport::new(
+    let report = ChildExitReport::new_with_blocked_loop(
         mode_of(pool.kind),
         exit.occupants_done,
         exit.trigger,
         occupants,
         wake_up_occupants,
         lost,
+        exit.blocked_loop.clone(),
     );
     for seat in occupant_seats {
         let share = ChildExitReport::share_of(&report, seat.run.task_id);
@@ -2129,21 +2154,31 @@ mod replace_reason_tests {
             blocked_ms: 5_200,
             location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
         };
-        let culprit_of = |holder| match trigger_of_shared_exit(
+        let culprit_and_cause = |holder| match trigger_of_shared_exit(
             KillSent::Sent(KillReason::BlockedLoop),
             &kill(holder),
             &killed,
         ) {
-            ChildExitTrigger::BlockedEventLoop { culprit, .. } => culprit,
+            (ChildExitTrigger::BlockedEventLoop { culprit, .. }, cause) => (culprit, cause),
             other => panic!("expected a blocked event loop, got {other:?}"),
         };
 
-        assert_eq!(culprit_of(LoopHolder::Run(run())), Some(run().task_id));
+        let expected_cause = Some(super::super::child_exit::BlockedLoopCause {
+            blocked_ms: 5_200,
+            location: crate::worker::executor::protocol::BlockedWhere::cut("holder"),
+        });
         assert_eq!(
-            culprit_of(LoopHolder::WakeUp { workflow_run_id }),
-            Some(workflow_run_id)
+            culprit_and_cause(LoopHolder::Run(run())),
+            (Some(run().task_id), expected_cause.clone())
         );
-        assert_eq!(culprit_of(LoopHolder::Unknown), None);
+        assert_eq!(
+            culprit_and_cause(LoopHolder::WakeUp { workflow_run_id }),
+            (Some(workflow_run_id), expected_cause.clone())
+        );
+        assert_eq!(
+            culprit_and_cause(LoopHolder::Unknown),
+            (None, expected_cause)
+        );
     }
 
     #[test]

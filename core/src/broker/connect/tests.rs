@@ -376,6 +376,8 @@ fn the_install_refusals_of_a_worker_connect_have_their_deploy_codes() {
         (
             ProcessConnectError::SchemaInstall(SchemaInstallError::Refused(
                 SchemaRefusal::LiveWorkersBelowMinimum {
+                    stored: 1,
+                    build: 2,
                     version: 2,
                     minimum: 2,
                     workers: LiveWorkersBelow {
@@ -389,7 +391,7 @@ fn the_install_refusals_of_a_worker_connect_have_their_deploy_codes() {
                     },
                 },
             )),
-            DeployCode::DatabaseSchemaOlderThanClient,
+            DeployCode::SchemaMigrationBlockedByOlderWorkers,
         ),
     ];
     for (error, code) in installs {

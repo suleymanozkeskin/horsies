@@ -396,6 +396,7 @@ async fn settle_exit(
             occupants: &occupants,
             wake_ups: &wake_ups,
             loss: exit.loss.as_str(),
+            blocked_loop: exit.blocked_loop.as_ref(),
         })
         .await;
     let tasks: HashMap<Uuid, &ClaimedTask> = occupants

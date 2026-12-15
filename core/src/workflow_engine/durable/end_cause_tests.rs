@@ -548,8 +548,7 @@ async fn an_end_that_creates_its_ending_stores_the_cause_of_the_end_and_an_end_w
     let h = graph_harness().await;
     let waiting_for_a_place =
         WorkflowStateChangeCause::EndingByEndWindowWaitingForLimitPlace.to_db_code();
-    let refused_at_arrival =
-        WorkflowStateChangeCause::EndingByRunLimitRefusalAtArrival.to_db_code();
+    let refused_at_arrival = WorkflowStateChangeCause::RefusedByRunLimit.to_db_code();
 
     let plain_cancel = h.start_graph("wf.main", 1, br#"{}"#).await;
     end_by_sql(&h, plain_cancel, 9, None, Some(waiting_for_a_place)).await;

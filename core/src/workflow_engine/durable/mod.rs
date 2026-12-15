@@ -36,6 +36,7 @@ mod host_contract_tests;
 mod hosted_step_tests;
 pub mod inline_step;
 pub mod invalid_call;
+pub(crate) mod journal_state;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
 pub(crate) mod origin;
@@ -483,8 +484,14 @@ pub enum DurableStepOutcome {
         error_code: String,
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
+        ended_at: Option<DateTime<Utc>>,
+        deadline_cause: Option<crate::catalog::DeadlineCause>,
     },
-    Cancelled,
+    Cancelled {
+        ended_at: Option<DateTime<Utc>>,
+        cancel_cause: Option<crate::catalog::CancelCause>,
+        deadline_cause: Option<crate::catalog::DeadlineCause>,
+    },
     Released,
 }
 

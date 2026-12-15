@@ -37,7 +37,7 @@ use super::{
 use crate::broker::core_rows::checkout_batch;
 use crate::broker::enqueue_task::{
     apply_send_items_with_lineage_on_tx, DurableSendLineage, ReplayedRunEnd, SendItemOutcome,
-    SendLimitDisposition, SendMode, SendTaskError, SendTaskLineage, UnknownRunEndCode,
+    SendLimitDisposition, SendMode, SendTaskError, SendTaskLineage,
 };
 use crate::broker::error::BrokerError;
 use crate::catalog::{DeployCode, RunEndKind};
@@ -166,21 +166,6 @@ pub enum ReplayedRunState {
 }
 
 impl ReplayedRunState {
-    /// From the stored end kind code and keep time of a key row; a code that
-    /// is not a run end kind is refused.
-    fn of_key_row(
-        end_kind: Option<i16>,
-        kept_until: Option<DateTime<Utc>>,
-    ) -> Result<Self, BrokerError> {
-        let end =
-            ReplayedRunEnd::from_stored_code(end_kind).map_err(|UnknownRunEndCode(code)| {
-                BrokerError::HistoryReadContract(format!(
-                    "idempotency key end kind {code} is not a run end kind"
-                ))
-            })?;
-        Ok(Self::of_replayed(end, kept_until))
-    }
-
     /// From the end and keep time of a replayed item; an open run has neither.
     fn of_replayed(end: ReplayedRunEnd, kept_until: Option<DateTime<Utc>>) -> Self {
         let kept = match kept_until {
@@ -771,7 +756,7 @@ fn send_refusal(
         } => Ok(RecordedRunRefusal::KeyConflict {
             key_digest,
             existing_run_id: existing_task_run_id,
-            existing: ReplayedRunState::of_key_row(existing_end_kind, kept_until)?,
+            existing: ReplayedRunState::of_replayed(existing_end_kind, kept_until),
         }),
         SendTaskError::RunLimitFull {
             run_limit_id,
@@ -882,7 +867,7 @@ pub(super) fn start_refusal(
         } => Ok(RecordedRunRefusal::KeyConflict {
             key_digest,
             existing_run_id: existing_workflow_run_id,
-            existing: ReplayedRunState::of_key_row(existing_end_kind, kept_until)?,
+            existing: ReplayedRunState::of_replayed(existing_end_kind, kept_until),
         }),
         StartWorkflowError::RunLimitFull {
             run_limit_id,

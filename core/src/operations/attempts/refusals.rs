@@ -43,6 +43,7 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseSchemaObjectMissing,
     RefusalCode::DatabaseSchemaNewerThanClient,
     RefusalCode::DatabaseSchemaOlderThanClient,
+    RefusalCode::SchemaMigrationBlockedByOlderWorkers,
     RefusalCode::DatabaseSchemaNotOwnChain,
     RefusalCode::DatabaseSchemaVersionDiffersFromClient,
     RefusalCode::DatabaseOfOtherClientFamily,
@@ -141,6 +142,8 @@ pub(super) const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::WaitNeedsUntil,
     RefusalCode::WaitAllSignalNotEarly,
     RefusalCode::TimeBeforeMinimum,
+    RefusalCode::TimeNotWholeMicroseconds,
+    RefusalCode::DurationNotWholeMicroseconds,
 ];
 
 /// The number of codes in `parts`.

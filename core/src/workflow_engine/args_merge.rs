@@ -19,8 +19,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::codec::{check_json_text, object_members};
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, STORED_VALUE_MAXIMUM};
 use crate::core::value_codec::{CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, STORED_WRAPPER_MAXIMUM};
@@ -390,11 +392,22 @@ pub enum UpstreamStepOutcome {
     /// Upstream step succeeded; `stored_value` carries the 1-byte codec header.
     Succeeded { stored_value: Vec<u8> },
     /// Upstream step failed; `error_envelope` carries the `"HSTE\x01"` bytes.
-    Failed { error_envelope: Vec<u8> },
+    Failed {
+        error_envelope: Vec<u8>,
+        ended_at: Option<DateTime<Utc>>,
+        cancel_cause: Option<CancelCause>,
+        deadline_cause: Option<DeadlineCause>,
+    },
     /// Upstream step was skipped (`NodeSkipped`).
     Skipped { node_id: String, step_seq: i32 },
     /// Upstream step was cancelled (`STEP_CANCELLED`).
-    Cancelled { node_id: String, step_seq: i32 },
+    Cancelled {
+        node_id: String,
+        step_seq: i32,
+        ended_at: Option<DateTime<Utc>>,
+        cancel_cause: Option<CancelCause>,
+        deadline_cause: Option<DeadlineCause>,
+    },
     /// Upstream child workflow step was released (`ChildStepReleased`).
     Released { node_id: String, step_seq: i32 },
     /// Upstream join member has not ended yet at `input_rank_bound`.
@@ -512,9 +525,17 @@ pub fn decode_opaque_input_bag(stored: &[u8]) -> Result<GraphOpaqueInputBag, Arg
                 1 => UpstreamStepOutcome::Succeeded {
                     stored_value: cursor.read_len_prefixed_bytes("stored_value")?.to_vec(),
                 },
-                2 => UpstreamStepOutcome::Failed {
-                    error_envelope: cursor.read_len_prefixed_bytes("error_envelope")?.to_vec(),
-                },
+                2 => {
+                    let error_envelope = cursor.read_len_prefixed_bytes("error_envelope")?.to_vec();
+                    let (ended_at, cancel_cause, deadline_cause) =
+                        read_opt_ended_meta(&mut cursor)?;
+                    UpstreamStepOutcome::Failed {
+                        error_envelope,
+                        ended_at,
+                        cancel_cause,
+                        deadline_cause,
+                    }
+                }
                 3..=6 => {
                     let node_id_bytes = cursor.read_len_prefixed_bytes("node_id")?;
                     let node_id = String::from_utf8(node_id_bytes.to_vec()).map_err(|_| {
@@ -525,7 +546,17 @@ pub fn decode_opaque_input_bag(stored: &[u8]) -> Result<GraphOpaqueInputBag, Arg
                     let step_seq = cursor.read_i32("step_seq")?;
                     match tag {
                         3 => UpstreamStepOutcome::Skipped { node_id, step_seq },
-                        4 => UpstreamStepOutcome::Cancelled { node_id, step_seq },
+                        4 => {
+                            let (ended_at, cancel_cause, deadline_cause) =
+                                read_opt_ended_meta(&mut cursor)?;
+                            UpstreamStepOutcome::Cancelled {
+                                node_id,
+                                step_seq,
+                                ended_at,
+                                cancel_cause,
+                                deadline_cause,
+                            }
+                        }
                         5 => UpstreamStepOutcome::Released { node_id, step_seq },
                         _ => UpstreamStepOutcome::NotEnded { node_id, step_seq },
                     }
@@ -583,19 +614,32 @@ fn encode_opaque_input_bag(static_input: Option<&[u8]>, fields: &[OpaqueInputFie
                     out.push(1);
                     push_len_prefixed(&mut out, stored_value);
                 }
-                UpstreamStepOutcome::Failed { error_envelope } => {
+                UpstreamStepOutcome::Failed {
+                    error_envelope,
+                    ended_at,
+                    cancel_cause,
+                    deadline_cause,
+                } => {
                     out.push(2);
                     push_len_prefixed(&mut out, error_envelope);
+                    push_opt_ended_meta(&mut out, *ended_at, *cancel_cause, *deadline_cause);
                 }
                 UpstreamStepOutcome::Skipped { node_id, step_seq } => {
                     out.push(3);
                     push_len_prefixed(&mut out, node_id.as_bytes());
                     out.extend_from_slice(&step_seq.to_be_bytes());
                 }
-                UpstreamStepOutcome::Cancelled { node_id, step_seq } => {
+                UpstreamStepOutcome::Cancelled {
+                    node_id,
+                    step_seq,
+                    ended_at,
+                    cancel_cause,
+                    deadline_cause,
+                } => {
                     out.push(4);
                     push_len_prefixed(&mut out, node_id.as_bytes());
                     out.extend_from_slice(&step_seq.to_be_bytes());
+                    push_opt_ended_meta(&mut out, *ended_at, *cancel_cause, *deadline_cause);
                 }
                 UpstreamStepOutcome::Released { node_id, step_seq } => {
                     out.push(5);
@@ -617,6 +661,106 @@ fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(bytes);
+}
+
+fn push_opt_ended_meta(
+    out: &mut Vec<u8>,
+    ended_at: Option<DateTime<Utc>>,
+    cancel_cause: Option<CancelCause>,
+    deadline_cause: Option<DeadlineCause>,
+) {
+    match ended_at {
+        Some(ts) => {
+            out.push(1);
+            out.extend_from_slice(&ts.timestamp_micros().to_be_bytes());
+        }
+        None => out.push(0),
+    }
+    match cancel_cause {
+        Some(cause) => {
+            out.push(1);
+            push_len_prefixed(out, cause.as_str().as_bytes());
+        }
+        None => out.push(0),
+    }
+    match deadline_cause {
+        Some(cause) => {
+            out.push(1);
+            push_len_prefixed(out, cause.as_str().as_bytes());
+        }
+        None => out.push(0),
+    }
+}
+
+#[cfg(test)]
+type OptEndedMeta = (
+    Option<DateTime<Utc>>,
+    Option<CancelCause>,
+    Option<DeadlineCause>,
+);
+
+#[cfg(test)]
+fn read_opt_ended_meta(cursor: &mut ByteCursor<'_>) -> Result<OptEndedMeta, ArgsMergeError> {
+    let ended_at = match cursor.read_u8("has_ended_at")? {
+        0 => None,
+        1 => {
+            let micros = cursor.read_i64("ended_at_micros")?;
+            let ts = DateTime::<Utc>::from_timestamp_micros(micros).ok_or_else(|| {
+                ArgsMergeError::MalformedEnvelope {
+                    reason: format!("invalid ended_at_micros {micros}"),
+                }
+            })?;
+            Some(ts)
+        }
+        flag => {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("invalid has_ended_at flag {flag}"),
+            });
+        }
+    };
+    let cancel_cause = match cursor.read_u8("has_cancel_cause")? {
+        0 => None,
+        1 => {
+            let bytes = cursor.read_len_prefixed_bytes("cancel_cause")?;
+            let text =
+                std::str::from_utf8(bytes).map_err(|_| ArgsMergeError::MalformedEnvelope {
+                    reason: "cancel_cause is not UTF-8".to_owned(),
+                })?;
+            let cause = CancelCause::from_str_code(text).ok_or_else(|| {
+                ArgsMergeError::MalformedEnvelope {
+                    reason: format!("unknown cancel_cause code {text}"),
+                }
+            })?;
+            Some(cause)
+        }
+        flag => {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("invalid has_cancel_cause flag {flag}"),
+            });
+        }
+    };
+    let deadline_cause = match cursor.read_u8("has_deadline_cause")? {
+        0 => None,
+        1 => {
+            let bytes = cursor.read_len_prefixed_bytes("deadline_cause")?;
+            let text =
+                std::str::from_utf8(bytes).map_err(|_| ArgsMergeError::MalformedEnvelope {
+                    reason: "deadline_cause is not UTF-8".to_owned(),
+                })?;
+            let cause = DeadlineCause::from_str_code(text).ok_or_else(|| {
+                ArgsMergeError::MalformedEnvelope {
+                    reason: format!("unknown deadline_cause code {text}"),
+                }
+            })?;
+            Some(cause)
+        }
+        flag => {
+            return Err(ArgsMergeError::MalformedEnvelope {
+                reason: format!("invalid has_deadline_cause flag {flag}"),
+            });
+        }
+    };
+    Ok((ended_at, cancel_cause, deadline_cause))
 }
 
 // ---------------------------------------------------------------------------
@@ -706,7 +850,7 @@ pub fn assemble_step_input(
                         uses_custom_codec = true;
                     }
                 }
-                UpstreamStepOutcome::Failed { error_envelope } => {
+                UpstreamStepOutcome::Failed { error_envelope, .. } => {
                     if binding.requires_succeeded() {
                         return Err(ArgsMergeError::ValueBindingNotSucceeded {
                             field: field_name.to_owned(),
@@ -927,7 +1071,12 @@ fn write_plain_outcome_json(
             out.extend_from_slice(&stored_value[1..]);
             out.push(b'}');
         }
-        UpstreamStepOutcome::Failed { error_envelope } => {
+        UpstreamStepOutcome::Failed {
+            error_envelope,
+            ended_at,
+            cancel_cause,
+            deadline_cause,
+        } => {
             let env = decode_step_error_envelope(error_envelope)?;
             out.extend_from_slice(br#"{"kind":"err","code":"#);
             write_json_string(out, &env.code);
@@ -948,6 +1097,7 @@ fn write_plain_outcome_json(
                 }
                 None => out.extend_from_slice(b"null"),
             }
+            write_ended_facts_json(out, *ended_at, *cancel_cause, *deadline_cause);
             out.push(b'}');
         }
         UpstreamStepOutcome::Skipped { node_id, step_seq } => {
@@ -959,13 +1109,20 @@ fn write_plain_outcome_json(
             out.extend_from_slice(step_seq.to_string().as_bytes());
             out.push(b'}');
         }
-        UpstreamStepOutcome::Cancelled { node_id, step_seq } => {
+        UpstreamStepOutcome::Cancelled {
+            node_id,
+            step_seq,
+            ended_at,
+            cancel_cause,
+            deadline_cause,
+        } => {
             out.extend_from_slice(br#"{"kind":"cancelled","code":"#);
             write_json_string(out, STEP_CANCELLED_CODE);
             out.extend_from_slice(br#","node_id":"#);
             write_json_string(out, node_id);
             out.extend_from_slice(br#","step_seq":"#);
             out.extend_from_slice(step_seq.to_string().as_bytes());
+            write_ended_facts_json(out, *ended_at, *cancel_cause, *deadline_cause);
             out.push(b'}');
         }
         UpstreamStepOutcome::Released { node_id, step_seq } => {
@@ -986,6 +1143,31 @@ fn write_plain_outcome_json(
         }
     }
     Ok(())
+}
+
+/// Writes `ended_at`, `cancel_cause`, and `deadline_cause` fields inside a
+/// plain JSON outcome object.
+fn write_ended_facts_json(
+    out: &mut Vec<u8>,
+    ended_at: Option<DateTime<Utc>>,
+    cancel_cause: Option<CancelCause>,
+    deadline_cause: Option<DeadlineCause>,
+) {
+    out.extend_from_slice(br#","ended_at":"#);
+    match ended_at {
+        Some(ts) => write_json_string(out, &ts.to_rfc3339_opts(SecondsFormat::Micros, true)),
+        None => out.extend_from_slice(b"null"),
+    }
+    out.extend_from_slice(br#","cancel_cause":"#);
+    match cancel_cause {
+        Some(cause) => write_json_string(out, cause.as_str()),
+        None => out.extend_from_slice(b"null"),
+    }
+    out.extend_from_slice(br#","deadline_cause":"#);
+    match deadline_cause {
+        Some(cause) => write_json_string(out, cause.as_str()),
+        None => out.extend_from_slice(b"null"),
+    }
 }
 
 /// Writes a JSON-escaped UTF-8 string without allocating a `serde_json::Value`.
@@ -1050,6 +1232,17 @@ impl<'a> ByteCursor<'a> {
                 reason: format!("truncated {label}"),
             })?;
         Ok(i32::from_be_bytes(arr))
+    }
+
+    #[cfg(test)]
+    fn read_i64(&mut self, label: &str) -> Result<i64, ArgsMergeError> {
+        let slice = self.read_exact(8, label)?;
+        let arr: [u8; 8] = slice
+            .try_into()
+            .map_err(|_| ArgsMergeError::MalformedEnvelope {
+                reason: format!("truncated {label}"),
+            })?;
+        Ok(i64::from_be_bytes(arr))
     }
 
     fn read_exact(&mut self, len: usize, label: &str) -> Result<&'a [u8], ArgsMergeError> {
@@ -1149,6 +1342,9 @@ mod tests {
             2,
             UpstreamStepOutcome::Failed {
                 error_envelope: failed_env,
+                ended_at: None,
+                cancel_cause: None,
+                deadline_cause: None,
             },
         );
         outcomes.insert(
@@ -1401,5 +1597,120 @@ mod tests {
                 "{text}: {checked:?}"
             );
         }
+    }
+
+    #[test]
+    fn plain_outcome_json_and_opaque_bag_carry_ended_at_and_causes() {
+        let t1 = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("t1");
+        let t2 = DateTime::from_timestamp_micros(1_700_000_001_654_321).expect("t2");
+        let t3 = DateTime::from_timestamp_micros(1_700_000_002_000_000).expect("t3");
+
+        let detail = EndJoinNotMetDetail::bounded(
+            vec!["branch_a".to_owned()],
+            Some("TASK_FAILED".to_owned()),
+            Some("boom".to_owned()),
+        );
+        let outcomes = HashMap::from([
+            (
+                1,
+                UpstreamStepOutcome::Failed {
+                    error_envelope: encode_step_error_envelope(
+                        "DEADLINE_PASSED_BEFORE_ATTEMPT",
+                        None,
+                        None,
+                    ),
+                    ended_at: Some(t1),
+                    cancel_cause: None,
+                    deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
+                },
+            ),
+            (
+                2,
+                UpstreamStepOutcome::Cancelled {
+                    node_id: "cancel_me".to_owned(),
+                    step_seq: 2,
+                    ended_at: Some(t2),
+                    cancel_cause: Some(CancelCause::StoppedByWorkflowCode),
+                    deadline_cause: None,
+                },
+            ),
+            (
+                3,
+                UpstreamStepOutcome::Failed {
+                    error_envelope: encode_end_join_not_met_envelope(&detail),
+                    ended_at: Some(t3),
+                    cancel_cause: None,
+                    deadline_cause: None,
+                },
+            ),
+        ]);
+        let bindings = [
+            NodeInputBinding::NodeOutcome {
+                field: "expired".to_owned(),
+                source_step_seq: 1,
+            },
+            NodeInputBinding::NodeOutcome {
+                field: "cancelled".to_owned(),
+                source_step_seq: 2,
+            },
+            NodeInputBinding::NodeOutcome {
+                field: "join_not_met".to_owned(),
+                source_step_seq: 3,
+            },
+        ];
+
+        let assembled = assemble_step_input(None, &bindings, &outcomes, 1_048_576).unwrap();
+        assert_eq!(assembled[0], CODEC_HEADER_PLAIN);
+        let parsed: serde_json::Value = serde_json::from_slice(&assembled[1..]).unwrap();
+        assert_eq!(parsed["expired"]["kind"], "err");
+        assert_eq!(parsed["expired"]["code"], "DEADLINE_PASSED_BEFORE_ATTEMPT");
+        assert_eq!(
+            parsed["expired"]["ended_at"],
+            t1.to_rfc3339_opts(SecondsFormat::Micros, true)
+        );
+        assert_eq!(parsed["expired"]["cancel_cause"], serde_json::Value::Null);
+        assert_eq!(
+            parsed["expired"]["deadline_cause"],
+            "DEADLINE_PASSED_BEFORE_ATTEMPT"
+        );
+
+        assert_eq!(parsed["cancelled"]["kind"], "cancelled");
+        assert_eq!(
+            parsed["cancelled"]["ended_at"],
+            t2.to_rfc3339_opts(SecondsFormat::Micros, true)
+        );
+        assert_eq!(
+            parsed["cancelled"]["cancel_cause"],
+            "STOPPED_BY_WORKFLOW_CODE"
+        );
+        assert_eq!(
+            parsed["cancelled"]["deadline_cause"],
+            serde_json::Value::Null
+        );
+
+        assert_eq!(parsed["join_not_met"]["kind"], "err");
+        assert_eq!(parsed["join_not_met"]["code"], "END_JOIN_NOT_MET");
+        assert_eq!(
+            parsed["join_not_met"]["ended_at"],
+            t3.to_rfc3339_opts(SecondsFormat::Micros, true)
+        );
+        assert_eq!(
+            parsed["join_not_met"]["cancel_cause"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            parsed["join_not_met"]["deadline_cause"],
+            serde_json::Value::Null
+        );
+
+        let mut custom_static = vec![CODEC_HEADER_CUSTOM];
+        custom_static.extend_from_slice(b"ciphertext");
+        let opaque =
+            assemble_step_input(Some(&custom_static), &bindings, &outcomes, 1_048_576).unwrap();
+        assert!(is_opaque_input_bag(&opaque));
+        let bag = decode_opaque_input_bag(&opaque).unwrap();
+        assert_eq!(bag.fields[0].entries[0], outcomes[&1]);
+        assert_eq!(bag.fields[1].entries[0], outcomes[&2]);
+        assert_eq!(bag.fields[2].entries[0], outcomes[&3]);
     }
 }

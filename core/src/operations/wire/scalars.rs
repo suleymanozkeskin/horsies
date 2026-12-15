@@ -357,14 +357,13 @@ pub enum InstantRefused {
 
 impl InstantRefused {
     /// The `InvalidCall` code of the refusal: `TIME_BEFORE_MINIMUM` below the
-    /// epoch, `DUE_TIME_OVER_MAXIMUM` above the upper bound and for a part
-    /// below one microsecond (v9 has no code for that part).
+    /// epoch, `DUE_TIME_OVER_MAXIMUM` above the upper bound and
+    /// `TIME_NOT_WHOLE_MICROSECONDS` for a part below one microsecond.
     pub const fn invalid_call(&self) -> InvalidCallCode {
         match self {
             Self::BeforeMinimum { .. } => InvalidCallCode::TimeBeforeMinimum,
-            Self::PartBelowMicrosecond | Self::AboveMaximum { .. } => {
-                InvalidCallCode::DueTimeOverMaximum
-            }
+            Self::AboveMaximum { .. } => InvalidCallCode::DueTimeOverMaximum,
+            Self::PartBelowMicrosecond => InvalidCallCode::TimeNotWholeMicroseconds,
         }
     }
 }
@@ -451,7 +450,7 @@ impl<const MAX_MICROS: i64> ReadWire for Span<MAX_MICROS> {
 }
 
 /// A length of time that the wire cannot carry. The reader of the wire
-/// refuses it with `DURATION_OUT_OF_RANGE`.
+/// refuses it with the code of [`LengthRefused::invalid_call`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LengthRefused {
     /// The length has a part below one microsecond.
@@ -463,9 +462,14 @@ pub enum LengthRefused {
 }
 
 impl LengthRefused {
-    /// The `InvalidCall` code of the refusal.
+    /// The `InvalidCall` code of the refusal: `DURATION_OUT_OF_RANGE` above
+    /// the bound, `DURATION_NOT_WHOLE_MICROSECONDS` for a part below one
+    /// microsecond.
     pub const fn invalid_call(&self) -> InvalidCallCode {
-        InvalidCallCode::DurationOutOfRange
+        match self {
+            Self::AboveBound { .. } => InvalidCallCode::DurationOutOfRange,
+            Self::PartBelowMicrosecond => InvalidCallCode::DurationNotWholeMicroseconds,
+        }
     }
 }
 
@@ -501,6 +505,27 @@ impl<T: WriteWire> WriteWire for Option<T> {
             Some(value) => value.write(out),
             None => Value::Null,
         }
+    }
+}
+
+impl<T: WireShape> WireShape for Box<T> {
+    const SHAPE: WireType = T::SHAPE;
+    const PRESENCE: Presence = T::PRESENCE;
+}
+
+impl<T: ReadWire> ReadWire for Box<T> {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        T::read(from).map(Box::new)
+    }
+
+    fn read_absent() -> Option<Self> {
+        T::read_absent().map(Box::new)
+    }
+}
+
+impl<T: WriteWire> WriteWire for Box<T> {
+    fn write(&self, out: &mut WireOut) -> Value {
+        self.as_ref().write(out)
     }
 }
 

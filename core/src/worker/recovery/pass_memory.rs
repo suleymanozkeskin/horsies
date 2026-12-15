@@ -14,28 +14,67 @@
     clippy::unused_result_ok
 )]
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::worker::recovery::failure_log::FailureStreaks;
 use crate::worker::recovery::owner_gone::OwnerDeathTracker;
 
-/// When the purge step ran last, on the monotonic clock of the worker.
+/// A deadline tracked on both the monotonic clock and the wall clock.
+///
+/// The deadline is due once either clock reaches its target: the wall clock
+/// keeps the timer from running late across a host sleep where the monotonic
+/// clock pauses, and the monotonic clock keeps a wall-clock setback from
+/// delaying the timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaintenanceDue {
+    monotonic: Instant,
+    wall: SystemTime,
+}
+
+impl MaintenanceDue {
+    /// A deadline `interval` after `(monotonic, wall)`.
+    pub fn after_from(monotonic: Instant, wall: SystemTime, interval: Duration) -> Self {
+        Self {
+            monotonic: monotonic + interval,
+            wall: wall.checked_add(interval).unwrap_or(wall),
+        }
+    }
+
+    /// Whether the deadline has been reached at `(monotonic, wall)`.
+    pub fn is_due_at(&self, monotonic: Instant, wall: SystemTime) -> bool {
+        monotonic >= self.monotonic || wall >= self.wall
+    }
+}
+
+/// When the purge step ran last, on both the monotonic and wall clocks of the
+/// worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PurgeCadence {
     /// No purge pass ended without an error yet.
     NeverRan,
-    /// The last purge pass that ended without an error ended at `at`.
-    RanAt { at: Instant },
+    /// The last purge pass that ended without an error ended at `(monotonic, wall)`.
+    RanAt {
+        monotonic: Instant,
+        wall: SystemTime,
+    },
 }
 
 impl PurgeCadence {
-    /// Whether the purge step is due at `now`: no pass ran yet, or the last
-    /// one ran `every` or longer ago.
-    pub fn is_due(&self, now: Instant, every: Duration) -> bool {
+    /// Whether the purge step is due at `(now, wall)`: no pass ran yet, or the
+    /// last one ran `every` or longer ago on either clock.
+    pub fn is_due_at(&self, now: Instant, wall: SystemTime, every: Duration) -> bool {
         match self {
             Self::NeverRan => true,
-            Self::RanAt { at } => now.saturating_duration_since(*at) >= every,
+            Self::RanAt {
+                monotonic,
+                wall: ran_wall,
+            } => MaintenanceDue::after_from(*monotonic, *ran_wall, every).is_due_at(now, wall),
         }
+    }
+
+    /// Whether the purge step is due at `now` (reading the current wall clock).
+    pub fn is_due(&self, now: Instant, every: Duration) -> bool {
+        self.is_due_at(now, SystemTime::now(), every)
     }
 }
 
@@ -62,9 +101,18 @@ impl ReaperPassMemory {
         }
     }
 
-    /// Records that a purge pass ended without an error at `now`.
+    /// Records that a purge pass ended without an error at `(now, wall)`.
+    pub fn record_purge_pass_at(&mut self, now: Instant, wall: SystemTime) {
+        self.purge_cadence = PurgeCadence::RanAt {
+            monotonic: now,
+            wall,
+        };
+    }
+
+    /// Records that a purge pass ended without an error at `now` (reading the
+    /// current wall clock).
     pub fn record_purge_pass(&mut self, now: Instant) {
-        self.purge_cadence = PurgeCadence::RanAt { at: now };
+        self.record_purge_pass_at(now, SystemTime::now());
     }
 }
 
@@ -76,12 +124,49 @@ mod tests {
     fn a_purge_is_due_at_the_first_pass_and_again_after_its_interval() {
         let every = Duration::from_secs(60);
         let t0 = Instant::now();
+        let w0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
-        assert!(memory.purge_cadence.is_due(t0, every));
-        memory.record_purge_pass(t0);
+        assert!(memory.purge_cadence.is_due_at(t0, w0, every));
+        memory.record_purge_pass_at(t0, w0);
+        assert!(!memory.purge_cadence.is_due_at(
+            t0 + Duration::from_secs(59),
+            w0 + Duration::from_secs(59),
+            every,
+        ));
+        assert!(memory
+            .purge_cadence
+            .is_due_at(t0 + every, w0 + every, every));
+    }
+
+    #[test]
+    fn a_host_sleep_that_the_monotonic_clock_did_not_count_makes_maintenance_due() {
+        let every = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let w0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+        memory.record_purge_pass_at(t0, w0);
+        // Monotonic clock advanced by 5s, but host slept 120s on wall clock.
+        assert!(memory.purge_cadence.is_due_at(
+            t0 + Duration::from_secs(5),
+            w0 + Duration::from_secs(120),
+            every,
+        ));
+    }
+
+    #[test]
+    fn a_wall_clock_set_back_keeps_the_monotonic_deadline() {
+        let every = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let w0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+        memory.record_purge_pass_at(t0, w0);
+        // Wall clock jumped backwards by 1 hour: monotonic deadline still holds.
+        let earlier_wall = w0 - Duration::from_secs(3_600);
         assert!(!memory
             .purge_cadence
-            .is_due(t0 + Duration::from_secs(59), every));
-        assert!(memory.purge_cadence.is_due(t0 + every, every));
+            .is_due_at(t0 + Duration::from_secs(59), earlier_wall, every,));
+        assert!(memory
+            .purge_cadence
+            .is_due_at(t0 + every, earlier_wall, every));
     }
 }

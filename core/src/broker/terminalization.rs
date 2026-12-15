@@ -1247,8 +1247,28 @@ pub async fn end_task_run_batch_in_tx(
                 AttemptEndOutcome::TaskAbsent => EndTaskRunItemOutcome::TaskAbsent,
             };
 
-            indexed_results.insert(item.input_index, (item.task_run_id, outcome));
+            if indexed_results
+                .insert(item.input_index, (item.task_run_id, outcome))
+                .is_some()
+            {
+                return Err(TerminalizationError::Broker(
+                    BrokerError::HistoryReadContract(format!(
+                        "horsies_end_task_run_batch returned duplicate row for task_run_id {}",
+                        item.task_run_id
+                    )),
+                ));
+            }
         }
+    }
+
+    if indexed_results.len() != items.len() {
+        return Err(TerminalizationError::Broker(
+            BrokerError::HistoryReadContract(format!(
+                "horsies_end_task_run_batch answered {} distinct items for {} inputs",
+                indexed_results.len(),
+                items.len()
+            )),
+        ));
     }
 
     if waited_for_replication {
@@ -2713,7 +2733,7 @@ mod tests {
                     queue_priority: 30,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
                 lease: Duration::from_secs(60),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
             },

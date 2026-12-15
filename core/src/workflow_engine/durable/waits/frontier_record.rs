@@ -28,6 +28,7 @@ use crate::workflow_engine::change_waiters::{
 use crate::workflow_engine::durable::frontier::{
     load_durable_run_row_in, read_clock_and_limit_in, DurableContext, DurableRunRow,
 };
+use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::observed_definitions::{
     require_observed_receiver_in, require_observed_target_in,
 };
@@ -43,9 +44,9 @@ use crate::workflow_engine::durable::waits::store::{
     WaitAnswerWrite,
 };
 use crate::workflow_engine::durable::waits::{
-    ChangeAnswer, ChangeOfMember, ReceivedSignal, RecordedWaitAnswer, SignalArrival, StoredMember,
-    StoredMembers, StoredWaitKind, WaitAllAnswer, WaitAllMemberAnswer, WaitAnswerDraft,
-    WaitFirstAnswer, WaitMember, WaitPlan, WaitUntil,
+    ChangeOfMember, ReceivedSignal, RecordedWaitAnswer, SignalArrival, StoredMember, StoredMembers,
+    StoredWaitKind, WaitAllAnswer, WaitAllMemberAnswer, WaitAnswerDraft, WaitFirstAnswer,
+    WaitMember, WaitPlan, WaitUntil,
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableReplayOp, DurableStepKind, DurableStepOutcome, DurableStepState,
@@ -89,7 +90,7 @@ struct AnswerAtCall {
     answer: Option<RecordedWaitAnswer>,
     /// A wait for all that stays open: its other-run members whose fact was
     /// past their token at the registration (their answers are stored).
-    answered: Vec<(usize, ChangeAnswer)>,
+    answered: Vec<(usize, StoredChangeAnswer)>,
     waiting: Vec<(usize, SeenToken)>,
     remaining_members: i32,
 }
@@ -384,7 +385,7 @@ impl DurableContext {
                 remaining_members: 0,
             });
         }
-        let mut answered: Vec<(usize, ChangeAnswer)> = Vec::new();
+        let mut answered: Vec<(usize, StoredChangeAnswer)> = Vec::new();
         let mut waiting: Vec<(usize, SeenToken)> = Vec::new();
         for (index, member) in stored.members.iter().enumerate() {
             match read_change_member_in_tx(tx, self.log, member, deadline).await? {
@@ -823,7 +824,13 @@ impl DurableContext {
                 }
             }
             EndedWait::Recorded(RecordedWaitAnswer::Changed { member, answer }) => {
-                WaitFirstAnswer::Changed { member, answer }
+                let decoded = answer
+                    .decode_public(Some(self.codec.as_ref()))
+                    .map_err(|detail| record_unreadable(0, &detail))?;
+                WaitFirstAnswer::Changed {
+                    member,
+                    answer: decoded,
+                }
             }
             EndedWait::Recorded(RecordedWaitAnswer::StepEnded { member }) => {
                 WaitFirstAnswer::StepEnded {
@@ -883,19 +890,23 @@ impl DurableContext {
     fn all_member_answers(
         &self,
         plan: &WaitPlan,
-        changes: Vec<(usize, ChangeAnswer)>,
+        changes: Vec<(usize, StoredChangeAnswer)>,
     ) -> Result<Vec<WaitAllMemberAnswer>, DurableBodyError> {
-        let mut by_member: std::collections::BTreeMap<usize, ChangeAnswer> =
+        let mut by_member: std::collections::BTreeMap<usize, StoredChangeAnswer> =
             changes.into_iter().collect();
         let mut answers = Vec::with_capacity(plan.main_members);
         for (index, member) in plan.members.iter().take(plan.main_members).enumerate() {
             answers.push(match member {
                 WaitMember::Step(_) => WaitAllMemberAnswer::Step(self.member_outcome(plan, index)?),
-                WaitMember::Change(_) => WaitAllMemberAnswer::Change(
-                    by_member
+                WaitMember::Change(_) => {
+                    let stored = by_member
                         .remove(&index)
-                        .ok_or_else(|| record_unreadable(0, "an other-run member has no answer"))?,
-                ),
+                        .ok_or_else(|| record_unreadable(0, "an other-run member has no answer"))?;
+                    let decoded = stored
+                        .decode_public(Some(self.codec.as_ref()))
+                        .map_err(|detail| record_unreadable(0, &detail))?;
+                    WaitAllMemberAnswer::Change(decoded)
+                }
                 WaitMember::Signal(_) => {
                     return Err(record_unreadable(0, "a main member is a signal"))
                 }

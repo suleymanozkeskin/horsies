@@ -379,6 +379,17 @@ pub(super) async fn until_begun(database: &TestDatabase, run: Uuid) {
     .await;
 }
 
+/// Waits until a killed child has been replaced (at least two distinct child
+/// PIDs recorded in `worker.pid_directory`) before stopping the worker, so
+/// `worker.stop()` does not race ahead of replacement child boot under load.
+async fn until_child_replaced(worker: &TestWorker) {
+    let path = worker.pid_directory.path();
+    until("the killed child is replaced", BOOT_WAIT, || async {
+        recorded_child_pids(path).len() >= 2
+    })
+    .await;
+}
+
 /// A child that reports a failure of its own worker code for a run is a
 /// seat defect: a shared async child gets a blocking task, which no async
 /// seat runs (the child reports it as a failure of its worker code), while
@@ -419,6 +430,7 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
             "the exit facts of the kill: {run}"
         );
     }
+    until_child_replaced(&worker).await;
     let (_stopped, children) = worker.stop().await;
     assert!(children >= 2, "the killed child was replaced");
 }
@@ -504,6 +516,7 @@ async fn a_blocking_body_past_its_timeout_ends_only_at_the_kill_of_its_draining_
         held < Duration::from_millis(BLOCKING_PAST_EVERY_BOUND_MS / 2),
         "the kill ended the body, not its return: {held:?}"
     );
+    until_child_replaced(&worker).await;
     let (_stopped, children) = worker.stop().await;
     assert!(children >= 2, "the killed child was replaced");
 }
@@ -1486,6 +1499,7 @@ async fn a_draining_shared_thread_child_is_killed_at_its_max_drain_time_with_tas
             "{code}: the kill ended the body: {held:?}"
         );
     }
+    until_child_replaced(&worker).await;
     let (_stopped, children) = worker.stop().await;
     assert!(children >= 2, "the killed child was replaced");
 }
@@ -1879,7 +1893,7 @@ async fn begin_the_retry_on_a_worker_that_is_lost(
     let request = ClaimAttemptsRequest {
         worker_id,
         routes: vec![attempt_route_of(database, run).await],
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
         lease: LOST_WORKER_CLAIM_LEASE,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -2191,7 +2205,7 @@ async fn begin_the_wake_up_on_a_worker_that_is_lost(
     let request = ClaimWakeUpsRequest {
         worker_id,
         routes: vec![wake_up_route_of(database, run).await],
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
     };
     let claimed = claim_wake_ups(pool, StatementLog::Off, &request)
         .await
