@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, cast, get_origin
 
 import horsies._core as _core
-from horsies._catalog.catalog import CheckProblemCode, ExecutionKind
+from horsies._catalog.catalog import CheckProblemCode
 from horsies._results import HorsiesDefect
 from horsies.core.codec import (
     CodecError,
@@ -440,7 +440,7 @@ def check_graph_workflow(
             {
                 'workflow_name': wf.name,
                 'version': wf.version,
-                'check_input': in_bytes,
+                'check_input': _PLAIN_STORED_HEADER + in_bytes,
                 'blueprint_json': bp_json,
             }
         )
@@ -457,6 +457,11 @@ def check_graph_workflow(
         )
 
     return blueprints, problems
+
+
+# The core compares `check_input` with the static input of a child start, which is held in the stored form: one
+# header byte (`0x00`, plain JSON) before the JSON text.
+_PLAIN_STORED_HEADER: Final[bytes] = b'\x00'
 
 
 def _defect_to_graph_problem_code(cause: str) -> CheckProblemCode:
@@ -492,14 +497,8 @@ def _walk_child_nesting(
         except Exception:
             continue
         if target_name == wf_name and target_ver == version and child_bytes == input_bytes:
-            problems.append(
-                _problem(
-                    CheckProblemCode.GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR,
-                    subject,
-                    f'graph {wf_name} v{version} nests itself with identical input and no waits_for',
-                )
-            )
-            return
+            # The core answers GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR for this node; the walk reports no second code.
+            continue
         key = (target_name, target_ver, child_bytes)
         if key in visited or depth + 1 > _MAX_NESTING_WALK_DEPTH:
             problems.append(
@@ -621,21 +620,9 @@ def _check_end_hooks_host(
     subject: str, hooks: Sequence[EndHook], *, is_run_hook: bool, problems: list[dict[str, str]]
 ) -> None:
     from horsies._context import RunEndHookInput, StepEndHookInput
-    from horsies._definitions import DatabaseStepTask
 
     expected_origin = RunEndHookInput if is_run_hook else StepEndHookInput
     for hook in hooks:
-        target_any: Any = hook._target
-        if isinstance(target_any, DatabaseStepTask):
-            db_target = cast('DatabaseStepTask[Any, Any, Any]', target_any)
-            problems.append(
-                _problem(
-                    CheckProblemCode.END_HOOK_TARGET_NOT_QUEUED_TASK,
-                    subject,
-                    f'end hook target {db_target.name!r} is a DatabaseStepTask',
-                )
-            )
-            continue
         target_in = unwrap_type(getattr(hook._target, '_input_type', object))
         if target_in is object or target_in is Any:
             continue
@@ -652,22 +639,6 @@ def _check_end_hooks_host(
 
 def _check_task_host(task: Task[Any, Any, Any], problems: list[dict[str, str]]) -> None:
     subject = f'task:{task.name}'
-    if task._execution.kind is ExecutionKind.SHARED_ASYNC and not task._is_async:
-        problems.append(
-            _problem(
-                CheckProblemCode.EXECUTION_MODE_BODY_KIND_MISMATCH,
-                subject,
-                'SHARED_ASYNC task must have an async def body',
-            )
-        )
-    elif task._execution.kind is ExecutionKind.SHARED_THREAD and task._is_async:
-        problems.append(
-            _problem(
-                CheckProblemCode.EXECUTION_MODE_BODY_KIND_MISMATCH,
-                subject,
-                'SHARED_THREAD task must have a blocking def body',
-            )
-        )
     _check_wire_types_for(
         subject,
         [
@@ -692,22 +663,6 @@ def _check_db_step_host(task: DatabaseStepTask[Any, Any, Any], problems: list[di
 
 def _check_durable_host(wf: DurableFunction[Any, Any, Any], problems: list[dict[str, str]]) -> None:
     subject = f'workflow:{wf.name}:v{wf.version}'
-    if wf._execution.kind is ExecutionKind.SHARED_ASYNC and not wf._is_async:
-        problems.append(
-            _problem(
-                CheckProblemCode.EXECUTION_MODE_BODY_KIND_MISMATCH,
-                subject,
-                'SHARED_ASYNC durable function must have an async def body',
-            )
-        )
-    elif wf._execution.kind is ExecutionKind.SHARED_THREAD and wf._is_async:
-        problems.append(
-            _problem(
-                CheckProblemCode.EXECUTION_MODE_BODY_KIND_MISMATCH,
-                subject,
-                'SHARED_THREAD durable function must have a blocking def body',
-            )
-        )
     _check_wire_types_for(
         subject,
         [
@@ -740,20 +695,7 @@ def _check_graph_host_types(wf: Graph[Any, Any], problems: list[dict[str, str]])
 
 
 def _check_schedule_host(sched: Schedule, problems: list[dict[str, str]]) -> None:
-    from horsies._definitions import DatabaseStepTask
-
     subject = f'schedule:{sched._name}'
-    target_any: Any = sched._target
-    if isinstance(target_any, DatabaseStepTask):
-        db_target = cast('DatabaseStepTask[Any, Any, Any]', target_any)
-        problems.append(
-            _problem(
-                CheckProblemCode.SCHEDULE_TARGET_NOT_QUEUED_TASK,
-                subject,
-                f'schedule target {db_target.name!r} is not a queued task',
-            )
-        )
-        return
     try:
         raw = encode_value(sched._input)
         decode_bytes(raw, sched._target._input_type)

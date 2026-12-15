@@ -68,7 +68,7 @@ def test_v9_public_surface_exact_match() -> None:
     """Every frozen v9 name is exported by `horsies`, with zero missing and zero extra names."""
     assert horsies.__version__ == '0.9.0'
     expected = _extract_v9_exported_names()
-    assert len(expected) == 372
+    assert len(expected) == 373
     actual = set(horsies.__all__) - {'__version__'}
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
     assert actual - expected == set(), f'extra names: {sorted(actual - expected)}'

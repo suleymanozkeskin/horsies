@@ -196,7 +196,7 @@ def _origin_from_wire(origin: Any) -> Origin:
     return SentByCaller()
 
 
-def _origin_from_task_state(run: wo.ReadTaskStateAnsRun) -> Origin:
+def _origin_from_task_state(run: Any) -> Origin:
     return _origin_from_wire(run.origin)
 
 
@@ -212,7 +212,7 @@ def _decode_idempotency_key(raw: object, call: CallName) -> str | ValueErased | 
     return _value_erased(call)
 
 
-def _decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
+def decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
     run = detail.run
     quar: Quarantine | None = None
     if run.quarantine is not None:
@@ -245,11 +245,13 @@ def _decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
     )
 
 
-def _decode_task_state_record(ans: wo.ReadTaskStateAns) -> TaskRunState:
+def decode_task_state_record(ans: Any, call: CallName) -> TaskRunState:
+    """Decode a task run state answer of a plain read or of a context read (both carry `run`, `state`, `limit_place`)."""
     run = ans.run
-    queue_name = run.queue.name if isinstance(run.queue, wo.ReadTaskStateAnsRunQueueNamed) else None
-    if isinstance(ans.state, wo.ReadTaskStateAnsStateLive):
-        state_code = TaskRunStateCode(ans.state.facts.state_code)
+    queue_name: str | None = getattr(run.queue, 'name', None)
+    live_facts = getattr(ans.state, 'facts', None)
+    if live_facts is not None:
+        state_code = TaskRunStateCode(live_facts.state_code)
         end_kind: RunEndKind | None = None
     else:
         state_code = TaskRunStateCode.ENDED
@@ -262,7 +264,7 @@ def _decode_task_state_record(ans: wo.ReadTaskStateAns) -> TaskRunState:
         sent_at=run.sent_at,
         due_at=run.due_at,
         deadline=run.deadline,
-        idempotency_key=_decode_idempotency_key(run.idempotency_key, CallName.STATE),
+        idempotency_key=_decode_idempotency_key(run.idempotency_key, call),
         operation_key=run.operation_key,
         priority=run.priority,
         limit_place=_limit_place_from_wire(ans.limit_place),
@@ -288,8 +290,8 @@ def decode_state_reply(
     if not answered:
         return decode_refusal(meta)
     if isinstance(run, TaskRunRef):
-        return Ok(_decode_task_state_record(wo.decode_read_task_state_answer(meta, values)))
-    return Ok(_decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE))
+        return Ok(decode_task_state_record(wo.decode_read_task_state_answer(meta, values), CallName.STATE))
+    return Ok(decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE))
 
 
 def build_input_call(run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]) -> tuple[bytes, bytes]:
@@ -355,7 +357,7 @@ def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     for item in ans.attempts:
         end_obj: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled | None = None
         if item.ended_at is not None and not isinstance(item.status, wo.ReadAttemptsAnsAttemptsItemStatusLive):
-            end_obj = _decode_attempt_end(item)
+            end_obj = _decode_attempt_end(item, item.ended_at)
         out.append(
             AttemptFacts(
                 number=item.attempt,
@@ -372,8 +374,9 @@ def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     return Ok(tuple(out))
 
 
-def _decode_attempt_end(item: wo.ReadAttemptsAnsAttemptsItem) -> AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled:
-    ended_at = item.ended_at if item.ended_at is not None else _EPOCH
+def _decode_attempt_end(
+    item: wo.ReadAttemptsAnsAttemptsItem, ended_at: datetime
+) -> AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled:
     cause = item.cause
     if isinstance(cause, wo.ReadAttemptsAnsAttemptsItemCauseNoCause):
         return AttemptCompleted(ended_at=ended_at)
@@ -686,7 +689,7 @@ def decode_wait_change_reply(answered: bool, meta: bytes, values: bytes, has_aft
     )
     if isinstance(ans, (wo.WaitChangeAnsTimedOut, wo.WaitChangeAfterAnsTimedOut)):
         return WaitTimedOut(state=WorkflowRunStateCode(ans.state))
-    wf_state = _decode_wf_state_record(ans.value, CallName.WAIT_CHANGE)
+    wf_state = decode_wf_state_record(ans.value, CallName.WAIT_CHANGE)
     return Ok(Seen(wf_state, ChangeToken._from_raw(ans.token), ans.skipped))
 
 
@@ -759,6 +762,16 @@ def decode_wait_published_reply(
     return Ok(Seen(decode_bytes(w_ans.value, published._value_type), ChangeToken._from_raw(w_ans.token), w_ans.skipped))
 
 
+def required_dedup_digest(sent: SignalAwaitingReply[Any], subject: str) -> uuid.UUID:
+    """Return the dedup digest of a sent signal; a missing digest is a defect of the call that produced `sent`."""
+    if sent._dedup_digest is None:
+        raise HorsiesDefect(
+            subject,
+            'the signal send answer carried no dedup digest; the core must give the digest of every signal that awaits a reply',
+        )
+    return sent._dedup_digest
+
+
 def build_wait_signal_reply_call(sent: SignalAwaitingReply[Any], max_wait: timedelta) -> tuple[bytes, bytes]:
     req = wo.WaitReplyReq(
         sent=wo.WaitReplyReqSent(
@@ -766,7 +779,7 @@ def build_wait_signal_reply_call(sent: SignalAwaitingReply[Any], max_wait: timed
                 workflow_run_id=sent.run._uuid,
                 retention_class_id=sent._retention_class_id,
             ),
-            dedup_digest=sent._dedup_digest if sent._dedup_digest is not None else uuid.UUID(int=sent._signal_seq or 0),
+            dedup_digest=required_dedup_digest(sent, 'wire.wait_signal_reply'),
         ),
         max_wait=max_wait,
     )

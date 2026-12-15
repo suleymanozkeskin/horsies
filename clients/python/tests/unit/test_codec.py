@@ -28,6 +28,7 @@ from horsies import (
     Err,
     GraphBuilder,
     GraphEnd,
+    HorsiesDefect,
     NodeOutcome,
     NodeSkipped,
     Ok,
@@ -414,11 +415,19 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
     assert err_val == _PaymentDeclined(reason='limit', retryable=False)
 
     cancel_val = decode_parsed(
-        {'kind': 'cancelled', 'code': CancelCause.CANCELLED_BY_OPERATOR.value},
+        {
+            'kind': 'cancelled',
+            'code': 'STEP_CANCELLED',
+            'ended_at': '2026-01-02T03:04:05.000006Z',
+            'cancel_cause': CancelCause.CANCELLED_BY_OPERATOR.value,
+            'deadline_cause': None,
+        },
         tp,
         error_map=err_map,
     )
-    assert isinstance(cancel_val, Cancelled)
+    assert cancel_val == Cancelled(
+        cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+    )
 
     skipped_val = decode_parsed({'kind': 'skipped', 'node_id': 'n1'}, tp, error_map=err_map)
     assert isinstance(skipped_val, NodeSkipped)
@@ -460,7 +469,7 @@ def test_codec_decode_error_outcome_variants(
     code: str, message: str | None, data: bytes | None, expected_cls: type[object]
 ) -> None:
     """Built-in failure codes, cancel causes, deadline causes, and `EndJoinNotMet` decode cleanly."""
-    outcome = decode_error_outcome(code, message, data, {})
+    outcome = decode_error_outcome(code, message, data, {}, ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
     assert isinstance(outcome, expected_cls)
     if isinstance(outcome, EndJoinNotMet):
         assert outcome.not_completed == ('n2',)
@@ -641,3 +650,94 @@ def test_codec_extract_callable_and_signal_reply_types() -> None:
 
     assert extract_signal_reply_type(_ApproveSignal) is bool
     assert is_never_type(extract_signal_reply_type(_PingSignal))
+
+
+_ENDED_AT_TEXT = '2026-01-02T03:04:05.000006Z'
+_ENDED_AT = datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
+
+
+def test_codec_graph_cancelled_outcome_with_deadline_cause_is_deadline_passed() -> None:
+    """A graph `cancelled` outcome that carries a `deadline_cause` decodes to `DeadlinePassed` with its instant."""
+    tp = NodeOutcome[int, Never]
+    outcome = decode_parsed(
+        {
+            'kind': 'cancelled',
+            'ended_at': _ENDED_AT_TEXT,
+            'cancel_cause': None,
+            'deadline_cause': DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT.value,
+        },
+        tp,
+        error_map={},
+    )
+    assert outcome == DeadlinePassed(cause=DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, ended_at=_ENDED_AT)
+
+
+def test_codec_graph_err_outcome_carries_ended_at() -> None:
+    """A graph `err` outcome that maps to a built-in failure takes its `ended_at` from the core fact."""
+    tp = NodeOutcome[int, Never]
+    outcome = decode_parsed(
+        {'kind': 'err', 'code': BuiltInCode.TASK_TIMEOUT.value, 'message': 'late', 'data': None, 'ended_at': _ENDED_AT_TEXT},
+        tp,
+        error_map={},
+    )
+    assert outcome == SystemFailure(code=BuiltInCode.TASK_TIMEOUT, detail='late', ended_at=_ENDED_AT)
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        pytest.param({'kind': 'cancelled', 'cancel_cause': 'CANCELLED_BY_OPERATOR'}, id='cancelled_without_ended_at'),
+        pytest.param({'kind': 'cancelled', 'ended_at': _ENDED_AT_TEXT}, id='cancelled_without_any_cause'),
+        pytest.param(
+            {'kind': 'err', 'code': BuiltInCode.TASK_TIMEOUT.value, 'message': None, 'data': None, 'ended_at': None},
+            id='err_without_ended_at',
+        ),
+        pytest.param({'kind': 'released', 'node_id': 'c', 'step_seq': 3}, id='released_without_child_and_instant'),
+    ],
+)
+def test_codec_graph_outcome_missing_core_fact_is_a_defect(raw: dict[str, object]) -> None:
+    """A graph node outcome without a fact that its type needs raises a `HorsiesDefect` that names the missing fact."""
+    with pytest.raises(HorsiesDefect, match='core fact missing'):
+        decode_parsed(raw, NodeOutcome[int, Never], error_map={})
+
+
+def test_codec_declared_error_needs_no_ended_at() -> None:
+    """A declared error carries no instant, so a missing `ended_at` is not a defect for it."""
+    err_map = extract_error_classes(_PaymentDeclined)
+    code, _msg, data = extract_declared_error_payload(_PaymentDeclined(reason='x', retryable=False))
+    assert decode_error_outcome(code, None, data, err_map) == _PaymentDeclined(reason='x', retryable=False)
+
+
+def test_codec_built_in_failure_without_ended_at_is_a_defect() -> None:
+    """A built-in failure carries an instant, so a missing `ended_at` raises a `HorsiesDefect`."""
+    with pytest.raises(HorsiesDefect, match='core fact missing'):
+        decode_error_outcome(BuiltInCode.TASK_TIMEOUT.value, 'late', None, {})
+
+
+@pytest.mark.parametrize('hook', ['run', 'step'])
+def test_codec_hook_input_without_ended_at_is_a_defect(hook: str) -> None:
+    """A run end or step end hook input without `ended_at` raises a `HorsiesDefect` that names the missing fact."""
+    run_id = str(uuid.uuid4())
+    if hook == 'run':
+        raw: dict[str, object] = {
+            'run_id': run_id,
+            'workflow_name': 'wf',
+            'workflow_version': 1,
+            'end_kind': 'CANCELLED',
+            'input': 1,
+            'end_cause': {'kind': 'CANCEL', 'code': 'CANCELLED_BY_OPERATOR'},
+            'outcome': {'kind': 'NONE'},
+        }
+        tp: object = RunEndHookInput[int, int, Never]
+    else:
+        raw = {
+            'run_id': run_id,
+            'step_seq': 1,
+            'step_state': 'CANCELLED',
+            'input': 1,
+            'end_cause': {'kind': 'CANCEL', 'code': 'CANCELLED_BY_OPERATOR'},
+            'outcome': {'kind': 'NONE'},
+        }
+        tp = StepEndHookInput[int, int, Never]
+    with pytest.raises(HorsiesDefect, match='core fact missing'):
+        decode_parsed(raw, tp, error_map={})

@@ -369,14 +369,22 @@ def _compile_code_schedule(
     sched: Schedule,
     add_ret: Callable[[str, Retention], None],
 ) -> dict[str, object]:
-    from horsies._definitions import Task
+    from horsies._definitions import DatabaseStepTask, Retention, Task
 
-    ret = sched._retention if sched._retention is not None else sched._target._retention
-    if isinstance(sched._target, Task):
+    target: Any = sched._target  # `Any`: a caller can pass a database step; the core refuses it below
+    if sched._retention is not None:
+        ret = sched._retention
+    elif isinstance(target, DatabaseStepTask):
+        # A database step has no retention. The core refuses this target (`SCHEDULE_TARGET_NOT_QUEUED_TASK`), so the
+        # retention below is never used by a run.
+        ret = Retention.days(1)
+    else:
+        ret = target._retention
+    if isinstance(target, (Task, DatabaseStepTask)):
         add_ret('TASK', ret)
         target_dict: dict[str, object] = {
             'kind': 'TASK',
-            'task_name': sched._target.name,
+            'task_name': target.name,
             'priority': sched._priority,
             'deadline_after_us': None if sched._deadline_after is None else _td_us(sched._deadline_after),
             'retention': _retention_dict(ret),
@@ -385,8 +393,8 @@ def _compile_code_schedule(
         add_ret('WORKFLOW', ret)
         target_dict = {
             'kind': 'WORKFLOW',
-            'workflow_name': sched._target.name,
-            'version': sched._target.version,
+            'workflow_name': target.name,
+            'version': target.version,
             'retention': _retention_dict(ret),
         }
     try:

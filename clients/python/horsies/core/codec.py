@@ -26,6 +26,7 @@ from horsies._catalog.catalog import (
 )
 from horsies._results import (
     Err,
+    HorsiesDefect,
     Ok,
     RunEndKind,
     StepEndKind,
@@ -60,8 +61,6 @@ _BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltIn
 _WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
 _CANCEL_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in CancelCause)
 _DEADLINE_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in DeadlineCause)
-_EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
-
 
 def make_encoded_value(raw: bytes) -> EncodedValue:
     """Wrap raw UTF-8 JSON bytes as an `EncodedValue`."""
@@ -458,19 +457,20 @@ def _try_decode_graph_outcome_union(
         node_name = d.get('node_id')
         return NodeSkipped(node=node_name if isinstance(node_name, str) else '')
     if kind == 'cancelled':
-        code_str = d.get('code')
-        cause = _parse_cancel_cause(code_str)
-        return Cancelled(cause=cause, ended_at=_EPOCH)
+        return cancelled_or_deadline_passed(
+            'graph.node_outcome',
+            ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
+            cancel_cause=_optional_text(d.get('cancel_cause')),
+            deadline_cause=_optional_text(d.get('deadline_cause')),
+        )
     if kind == 'err':
         return _decode_graph_err_object(d, members, error_map=error_map)
     if kind == 'released':
-        child_raw = d.get('child_run_id')
-        child_id = (
-            WorkflowRunId._from_uuid(uuid.UUID(child_raw))
-            if isinstance(child_raw, str)
-            else WorkflowRunId._from_uuid(uuid.UUID(int=0))
+        raise HorsiesDefect(
+            'graph.node_outcome',
+            "core fact missing: the 'released' graph node outcome carries neither the child run id nor the released_at "
+            'instant that `ChildStepReleased` needs',
         )
-        return ChildStepReleased(child=child_id, released_at=_EPOCH)
     return _NOT_HANDLED
 
 
@@ -492,7 +492,13 @@ def _decode_graph_err_object(
         combined_map.update(error_map)
     for m in members:
         combined_map.update(extract_error_classes(m))
-    return decode_error_outcome(code, msg, data_bytes, combined_map)
+    return decode_error_outcome(
+        code,
+        msg,
+        data_bytes,
+        combined_map,
+        ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
+    )
 
 
 def _decode_list(
@@ -816,7 +822,7 @@ def _decode_run_end_hook_input(
     run_ref: WorkflowRunRef[object, object, object] = WorkflowRunRef(run_id, wf_name, wf_ver, None)
     decoded_input = decode_parsed(d.get('input'), in_tp)
     end_kind = RunEndKind(end_kind_str)
-    ended_at = parse_iso_datetime(str(d['ended_at'])) if isinstance(d.get('ended_at'), str) else _EPOCH
+    ended_at = _required_hook_instant(d, 'RunEndHookInput')
     end_val = _decode_hook_end_value(
         end_kind_str=end_kind_str,
         end_cause=d.get('end_cause'),
@@ -848,15 +854,16 @@ def _decode_step_end_hook_input(
     decoded_input = decode_parsed(d.get('input'), in_tp)
     end_cause = d.get('end_cause')
     end_kind = _step_end_kind_from_hook(step_state, end_cause)
-    ended_at = parse_iso_datetime(str(d['ended_at'])) if isinstance(d.get('ended_at'), str) else _EPOCH
+    ended_at = _required_hook_instant(d, 'StepEndHookInput')
     if step_state == 'RELEASED':
         work_dict = cast('dict[str, object]', d.get('work')) if isinstance(d.get('work'), dict) else {}
         child_id_str = work_dict.get('id')
-        child_id = (
-            WorkflowRunId._from_uuid(uuid.UUID(child_id_str))
-            if isinstance(child_id_str, str)
-            else run_id
-        )
+        if not isinstance(child_id_str, str):
+            raise HorsiesDefect(
+                'StepEndHookInput',
+                "core fact missing: the hook input of a RELEASED step carries no child run id in its 'work' member",
+            )
+        child_id = WorkflowRunId._from_uuid(uuid.UUID(child_id_str))
         end_val: object = ChildStepReleased(child=child_id, released_at=ended_at)
     else:
         mapped_kind = 'COMPLETED' if step_state == 'SUCCEEDED' else step_state
@@ -933,6 +940,49 @@ def _decode_hook_end_value(
     )
 
 
+def require_ended_at(ended_at: datetime | None, subject: str, what: str) -> datetime:
+    """Return `ended_at`; a missing instant is a `HorsiesDefect` that names the missing core fact."""
+    if ended_at is None:
+        raise HorsiesDefect(subject, f'core fact missing: the outcome {what} carries no ended_at instant')
+    return ended_at
+
+
+def cancelled_or_deadline_passed(
+    subject: str,
+    *,
+    ended_at: datetime | None,
+    cancel_cause: str | None,
+    deadline_cause: str | None,
+) -> Cancelled | DeadlinePassed:
+    """Build the ended-without-value outcome from the facts the core gives.
+
+    A `deadline_cause` makes `DeadlinePassed`; a `cancel_cause` makes `Cancelled`. A missing instant, or neither
+    cause, is a `HorsiesDefect` that names the missing core fact.
+    """
+    at = require_ended_at(ended_at, subject, 'of a cancelled step')
+    if deadline_cause is not None:
+        return DeadlinePassed(cause=DeadlineCause(deadline_cause), ended_at=at)
+    if cancel_cause is not None:
+        return Cancelled(cause=CancelCause(cancel_cause), ended_at=at)
+    raise HorsiesDefect(subject, 'core fact missing: a cancelled outcome carries neither cancel_cause nor deadline_cause')
+
+
+def _optional_text(raw: object) -> str | None:
+    return raw if isinstance(raw, str) else None
+
+
+def _optional_instant(raw: object, subject: str) -> datetime | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise HorsiesDefect(subject, f'core returned an ended_at that is not text: {raw!r}')
+    return parse_iso_datetime(raw)
+
+
+def _required_hook_instant(d: dict[str, object], subject: str) -> datetime:
+    return require_ended_at(_optional_instant(d.get('ended_at'), subject), subject, 'of a hook input')
+
+
 def parse_iso_datetime(text: str) -> datetime:
     """Parse an RFC 3339 / ISO-8601 timezone-aware timestamp."""
     normalized = text[:-1] + '+00:00' if text.endswith('Z') else text
@@ -977,10 +1027,15 @@ def decode_error_outcome(
     data_bytes: bytes | None,
     error_map: Mapping[str, type],
     *,
-    ended_at: datetime = _EPOCH,
+    ended_at: datetime | None = None,
     return_encoded: bool = False,
 ) -> object:
-    """Decode a failed run/step error into a declared error instance, `EncodedError`, or built-in failure."""
+    """Decode a failed run/step error into a declared error instance, `EncodedError`, or built-in failure.
+
+    `ended_at` is needed only for the outcomes that carry an end instant (everything except a declared error or an
+    `EncodedError`); a missing instant for one of those is a `HorsiesDefect` naming the missing core fact.
+    """
+    subject = 'decode_error_outcome'
     if code == WorkflowFailureCause.END_JOIN_NOT_MET.value:
         not_completed: tuple[str, ...] = ()
         total = 0
@@ -997,15 +1052,15 @@ def decode_error_outcome(
                         total = raw_tot
             except CodecError:
                 pass
-        return EndJoinNotMet(not_completed=not_completed, total=total, ended_at=ended_at)
+        return EndJoinNotMet(not_completed=not_completed, total=total, ended_at=require_ended_at(ended_at, subject, code))
     if code in _CANCEL_CAUSE_VALUES:
-        return Cancelled(cause=CancelCause(code), ended_at=ended_at)
+        return Cancelled(cause=CancelCause(code), ended_at=require_ended_at(ended_at, subject, code))
     if code in _DEADLINE_CAUSE_VALUES:
-        return DeadlinePassed(cause=DeadlineCause(code), ended_at=ended_at)
+        return DeadlinePassed(cause=DeadlineCause(code), ended_at=require_ended_at(ended_at, subject, code))
     if code in _WORKFLOW_FAILURE_VALUES:
-        return SystemFailure(code=WorkflowFailureCause(code), detail=message or '', ended_at=ended_at)
+        return SystemFailure(code=WorkflowFailureCause(code), detail=message or '', ended_at=require_ended_at(ended_at, subject, code))
     if code in _BUILTIN_CODE_VALUES:
-        return SystemFailure(code=BuiltInCode(code), detail=message or '', ended_at=ended_at)
+        return SystemFailure(code=BuiltInCode(code), detail=message or '', ended_at=require_ended_at(ended_at, subject, code))
     if return_encoded:
         return EncodedError(
             code=code,
@@ -1019,7 +1074,7 @@ def decode_error_outcome(
     return SystemFailure(
         code=BuiltInCode.UNHANDLED_EXCEPTION,
         detail=message or f'undeclared error code {code}',
-        ended_at=ended_at,
+        ended_at=require_ended_at(ended_at, subject, code),
     )
 
 

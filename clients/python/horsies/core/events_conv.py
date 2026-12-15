@@ -97,8 +97,6 @@ def decode_workflow_run_event_raw(raw_wire: object) -> WorkflowRunEvent:
 
 def convert_state_change_cause(cause: WorkflowStateChangeCause) -> StateChangeCause:
     """Translate core `WorkflowStateChangeCause` to v9 `StateChangeCause`."""
-    if cause is WorkflowStateChangeCause.ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL:
-        return StateChangeCause.REFUSED_BY_RUN_LIMIT
     return StateChangeCause(cause.value)
 
 

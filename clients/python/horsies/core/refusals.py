@@ -47,6 +47,7 @@ from horsies._results import (
     Refusal,
     RefusalCode,
     RefusalSubject,
+    SchemaVersions,
     RepeatRefusedFirstCallNotCommitted,
     RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded,
@@ -274,6 +275,8 @@ def _decode_subject(call_text: str, raw_target: dict[str, object] | None) -> Ref
         return RefusalSubject(call=call, target=_parse_run_id(raw_target['run']))
     if kind == 'named':
         return RefusalSubject(call=call, target=_parse_named_target(raw_target['named']))
+    if kind == 'schema_versions':
+        return RefusalSubject(call=call, target=_parse_schema_versions(raw_target))
     raise WireDecodeError(f'unknown refusal subject target kind {kind!r}')
 
 
@@ -290,6 +293,15 @@ def _parse_run_id(raw: object) -> TaskRunId | WorkflowRunId:
 
 def _parse_wf_id(raw: object) -> WorkflowRunId:
     return WorkflowRunId._from_uuid(uuid.UUID(_req_str(raw)))
+
+
+def _parse_schema_versions(raw: dict[str, object]) -> SchemaVersions:
+    oldest_served = raw.get('oldest_served')
+    return SchemaVersions(
+        found=_req_int(raw.get('found')),
+        build=_req_int(raw.get('build')),
+        oldest_served=None if oldest_served is None else _req_int(oldest_served),
+    )
 
 
 def _parse_named_target(raw: object) -> NamedTarget:

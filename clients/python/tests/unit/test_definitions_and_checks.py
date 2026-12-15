@@ -514,3 +514,79 @@ def test_check_flags_workflow_form_mismatch_and_duplicate_version() -> None:
     codes = {p.code for p in res.problems}
     assert CheckProblemCode.WORKFLOW_VERSION_LISTED_TWICE in codes
     assert CheckProblemCode.WORKFLOW_FORM_MISMATCH in codes
+
+
+def test_check_core_answers_a_graph_that_nests_itself_without_waits_for() -> None:
+    """The core, not the host, reports `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`; the host adds no second code."""
+
+    @horsies.graph(
+        'nests_itself',
+        version=1,
+        execution=_WF_SHARED,
+        deadline=timedelta(minutes=5),
+        retention=_RET_7D,
+        check_inputs=(1,),
+    )
+    def nests_itself(g: GraphBuilder, x: int) -> GraphEnd[int]:
+        again = g.child('again', nests_itself, x)
+        return g.end(output=again, completes_when=AllOf(again))
+
+    res = horsies.check(Definitions(workflows=(nests_itself,)))
+    assert isinstance(res, InvalidConfig)
+    codes = [p.code for p in res.problems]
+    assert codes.count(CheckProblemCode.GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR) == 1
+    assert CheckProblemCode.CHILD_NESTING_CANNOT_END not in codes
+
+
+def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_target() -> None:
+    """The core reports `END_HOOK_TARGET_NOT_QUEUED_TASK` and `SCHEDULE_TARGET_NOT_QUEUED_TASK` for a database step."""
+
+    @horsies.database_step_task('db_target', timeout=timedelta(seconds=10), retry=Retry.none())
+    async def db_target(tx: AsyncCallerTransaction, h: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+        _ = (tx, h)
+        return Ok(None)
+
+    @horsies.durable_function(
+        'wf_db_hook',
+        version=1,
+        execution=_WF_SHARED,
+        deadline=timedelta(minutes=5),
+        retention=_RET_7D,
+        end_hooks=(EndHook.task(db_target),),  # pyright: ignore[reportArgumentType]
+    )
+    async def wf_db_hook(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+        _ = ctx
+        return Ok(x)
+
+    sched = Schedule(
+        'db_nightly',
+        target=db_target,  # pyright: ignore[reportArgumentType]
+        input=1,
+        pattern=SchedulePattern.daily(hour=3, minute=0),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+    )
+    res = horsies.check(Definitions(tasks=(db_target,), workflows=(wf_db_hook,), schedules=(sched,)))
+    assert isinstance(res, InvalidConfig)
+    codes = {p.code for p in res.problems}
+    assert CheckProblemCode.END_HOOK_TARGET_NOT_QUEUED_TASK in codes
+    assert CheckProblemCode.SCHEDULE_TARGET_NOT_QUEUED_TASK in codes
+
+
+def test_check_core_answers_a_durable_function_body_that_does_not_fit_its_execution_mode() -> None:
+    """The core reports `EXECUTION_MODE_BODY_KIND_MISMATCH` for a durable function body of the wrong kind."""
+
+    @horsies.durable_function('sync_body_async_mode', version=1, execution=_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+    def sync_body(ctx: WorkflowContext, x: int) -> WorkflowResult[int]:
+        _ = ctx
+        return Ok(x)
+
+    @horsies.durable_function('async_body_thread_mode', version=1, execution=_WF_THREADS, deadline=timedelta(minutes=5), retention=_RET_7D)
+    async def async_body(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+        _ = ctx
+        return Ok(x)
+
+    res = horsies.check(Definitions(workflows=(sync_body, async_body)))
+    assert isinstance(res, InvalidConfig)
+    codes = [p.code for p in res.problems]
+    assert codes.count(CheckProblemCode.EXECUTION_MODE_BODY_KIND_MISMATCH) == 2

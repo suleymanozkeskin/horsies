@@ -233,11 +233,21 @@ class NamedTarget:
 
 @final
 @dataclass(frozen=True)
+class SchemaVersions:
+    """Schema versions carried as the refusal target on schema refusals (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`)."""
+
+    found: int
+    build: int
+    oldest_served: int | None
+
+
+@final
+@dataclass(frozen=True)
 class RefusalSubject:
     """What was refused: the call and its target (`None` when the call names no target)."""
 
     call: CallName
-    target: TaskRunId | WorkflowRunId | NamedTarget | None
+    target: TaskRunId | WorkflowRunId | NamedTarget | SchemaVersions | None
 
 
 class StepEndKind(Enum):

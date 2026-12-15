@@ -77,6 +77,7 @@ from horsies import (
     SentByCaller,
     SentByRun,
     SignalAlreadyReplied,
+    SchemaVersions,
     SignalBufferFull,
     SignalDedupKeyConflict,
     SignalRefusedWorkflowRunEnded,
@@ -463,10 +464,7 @@ def test_events_conv_convert_every_state_change_cause(member: cat.StateChangeCau
     """Every core `StateChangeCause` maps cleanly to its v9 `StateChangeCause` member."""
     converted = convert_state_change_cause(member)
     assert isinstance(converted, StateChangeCause)
-    if member.name == 'ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL':
-        assert converted is StateChangeCause.REFUSED_BY_RUN_LIMIT
-    else:
-        assert converted.value == member.value
+    assert converted.value == member.value
 
 
 def test_events_conv_decode_feed_event_json_string() -> None:
@@ -481,3 +479,38 @@ def test_events_conv_decode_feed_event_json_string() -> None:
     assert decoded.task_name == 'pay'
     with pytest.raises(HorsiesDefect):
         decode_feed_event_raw('{not-valid-json')
+
+
+@pytest.mark.parametrize(
+    ('oldest_served_wire', 'expected_oldest_served'),
+    [pytest.param(7, 7, id='oldest_served_given'), pytest.param(None, None, id='database_older_than_build')],
+)
+def test_decode_refusal_schema_versions_target(oldest_served_wire: int | None, expected_oldest_served: int | None) -> None:
+    """A schema refusal carries `SchemaVersions` as its subject target, with `oldest_served` absent when the database is older."""
+    rec = {
+        'class': 'Deploy',
+        'code': RefusalCode.SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS.value,
+        'retry': 'AFTER_DEPLOY',
+        'subject': {
+            'call': 'SEND',
+            'target': {'kind': 'schema_versions', 'found': 9, 'build': 8, 'oldest_served': oldest_served_wire},
+        },
+        'detail': 'blocked',
+    }
+    decoded = decode_refusal(json.dumps(rec).encode('utf-8'))
+    assert isinstance(decoded, DeployError)
+    assert decoded.code is RefusalCode.SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS
+    assert decoded.subject.target == SchemaVersions(found=9, build=8, oldest_served=expected_oldest_served)
+
+
+def test_required_dedup_digest_gives_the_digest_and_refuses_a_missing_one_as_a_defect() -> None:
+    """A signal that awaits a reply carries its dedup digest; a missing digest is a `HorsiesDefect`, not a made-up id."""
+    from horsies._runs import SignalAwaitingReply, SignalDelivery
+    from horsies.core.wire_reads import required_dedup_digest
+
+    digest = uuid.uuid4()
+    with_digest = SignalAwaitingReply[int](WorkflowRunId._from_uuid(_UID), SignalDelivery.DELIVERED, None, 7, int, 1, digest)
+    without_digest = SignalAwaitingReply[int](WorkflowRunId._from_uuid(_UID), SignalDelivery.DELIVERED, None, 7, int, 1, None)
+    assert required_dedup_digest(with_digest, 'test') == digest
+    with pytest.raises(HorsiesDefect, match='no dedup digest'):
+        required_dedup_digest(without_digest, 'test')

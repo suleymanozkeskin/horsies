@@ -6,8 +6,8 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Final, Literal, assert_never, cast
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
@@ -53,15 +53,12 @@ from horsies._results import (
 )
 from horsies._runs import (
     BuiltInCode,
-    CancelCause,
-    Cancelled,
     ChangeToken,
     CommandAlreadyInTargetState,
     CommandCommitted,
     DeadlineCause,
     DeadlinePassed,
     EndRequestRecorded,
-    LimitPlace,
     NotPublishedYet,
     Origin,
     QuarantineId,
@@ -69,31 +66,30 @@ from horsies._runs import (
     ReplyNotComingCause,
     Seen,
     Sent,
-    SentByCaller,
     SignalAwaitingReply,
     SignalDelivery,
     SignalSent,
     Started,
     TaskRunId,
     TaskRunRef,
-    TaskRunState,
-    TaskRunStateCode,
     VersionMoveRecorded,
     WorkflowRunId,
     WorkflowRunRef,
-    WorkflowRunState,
     WorkflowRunStateCode,
 )
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
     decode_bytes,
+    cancelled_or_deadline_passed,
     decode_error_outcome,
     encode_value,
     extract_declared_error_payload,
     extract_signal_reply_type,
     is_never_type,
+    require_ended_at,
 )
 from horsies.core.events_conv import decode_origin_dict
+from horsies.core.wire_reads import decode_task_state_record, decode_wf_state_record, required_dedup_digest
 
 if TYPE_CHECKING:
     from horsies._app import CodecRole, CodecRoot, ValueCodec
@@ -118,9 +114,6 @@ if TYPE_CHECKING:
         Task,
         Workflow,
     )
-
-_EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
-
 
 def encode_ctx_retention[D, F](ret: Retention | None, days_cls: type[D], forever_cls: type[F]) -> D | F:
     """Encode a `Retention` into a generated context-wire retention union."""
@@ -286,7 +279,9 @@ def decode_step_outcome_fields(
             wc.CtxRunChildAnsFailed,
         ),
     ):
-        return decode_error_outcome(ans.error_code, ans.error_message, ans.error_data, error_map)
+        return _decode_failed_step_outcome(
+            ans.error_code, ans.error_message, ans.error_data, ans.ended_at, ans.deadline_cause, error_map
+        )
     if isinstance(
         ans,
         (
@@ -297,8 +292,32 @@ def decode_step_outcome_fields(
             wc.CtxRunChildAnsCancelled,
         ),
     ):
-        return Cancelled(cause=CancelCause.STOPPED_BY_WORKFLOW_CODE, ended_at=_EPOCH)
-    return Cancelled(cause=CancelCause.CANCELLED_BY_PARENT, ended_at=_EPOCH)
+        return cancelled_or_deadline_passed(
+            'ctx.step_outcome',
+            ended_at=ans.ended_at,
+            cancel_cause=ans.cancel_cause,
+            deadline_cause=ans.deadline_cause,
+        )
+    raise HorsiesDefect(
+        'ctx.step_outcome',
+        'core fact missing: the answer of a released step carries neither the child run id nor the released_at instant '
+        'that `ChildStepReleased` needs',
+    )
+
+
+def _decode_failed_step_outcome(
+    error_code: str,
+    error_message: str | None,
+    error_data: bytes | None,
+    ended_at: datetime | None,
+    deadline_cause: str | None,
+    error_map: Mapping[str, type],
+) -> Any:
+    if deadline_cause is not None:
+        return DeadlinePassed(
+            cause=DeadlineCause(deadline_cause), ended_at=require_ended_at(ended_at, 'ctx.step_outcome', error_code)
+        )
+    return decode_error_outcome(error_code, error_message, error_data, error_map, ended_at=ended_at)
 
 
 def _decode_wait_step_outcome(
@@ -310,8 +329,26 @@ def _decode_wait_step_outcome(
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeSucceeded, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded)):
         return Ok(decode_bytes(outcome.output, ok_type, error_map=error_map))
     if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeFailed, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed)):
-        return decode_error_outcome(outcome.error_code, outcome.error_message, outcome.error_data, error_map)
-    return Cancelled(cause=CancelCause.STOPPED_BY_WORKFLOW_CODE, ended_at=_EPOCH)
+        return _decode_failed_step_outcome(
+            outcome.error_code,
+            outcome.error_message,
+            outcome.error_data,
+            outcome.ended_at,
+            outcome.deadline_cause,
+            error_map,
+        )
+    if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeCancelled, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled)):
+        return cancelled_or_deadline_passed(
+            'ctx.wait_step_outcome',
+            ended_at=outcome.ended_at,
+            cancel_cause=outcome.cancel_cause,
+            deadline_cause=outcome.deadline_cause,
+        )
+    raise HorsiesDefect(
+        'ctx.wait_step_outcome',
+        'core fact missing: the outcome of a released step carries neither the child run id nor the released_at '
+        'instant that `ChildStepReleased` needs',
+    )
 
 
 def _workflow_state_enum(text: str) -> WorkflowRunStateCode:
@@ -320,57 +357,12 @@ def _workflow_state_enum(text: str) -> WorkflowRunStateCode:
     return WorkflowRunStateCode(text)
 
 
-def _task_state_enum(text: str) -> TaskRunStateCode:
-    return TaskRunStateCode(text)
-
-
 def _end_kind_from_wf_state(text: str) -> RunEndKind:
     if text == 'EXPIRED':
         return RunEndKind.DEADLINE_PASSED
     if text in ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED'):
         return RunEndKind(text)
     return RunEndKind.FAILED
-
-
-def _stub_wf_state(run_name: str, wf_ver: int, state_code: WorkflowRunStateCode) -> WorkflowRunState:
-    return WorkflowRunState(
-        state=state_code,
-        allowed_commands=frozenset(),
-        workflow_name=run_name,
-        workflow_version=wf_ver,
-        form='DURABLE_FUNCTION',
-        origin=SentByCaller(),
-        started_at=_EPOCH,
-        due_at=_EPOCH,
-        deadline=None,
-        idempotency_key=None,
-        limit_place=LimitPlace.NO_RUN_LIMIT,
-        pause_reason=None,
-        quarantine=None,
-        end_requested_at=None,
-        end_window_ends_at=None,
-        pending_version_move=None,
-        trace_id=None,
-        end=None,
-    )
-
-
-def _stub_task_state(task_name: str, state_code: TaskRunStateCode) -> TaskRunState:
-    return TaskRunState(
-        state=state_code,
-        task_name=task_name,
-        queue=None,
-        origin=SentByCaller(),
-        sent_at=_EPOCH,
-        due_at=_EPOCH,
-        deadline=None,
-        idempotency_key=None,
-        operation_key='',
-        priority=1,
-        limit_place=LimitPlace.NO_RUN_LIMIT,
-        trace_id=None,
-        end=None,
-    )
 
 
 def _decode_absent_reason(reason: str, call: CallName) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit:
@@ -443,7 +435,7 @@ def _decode_change_answer(
         return Ok(decode_bytes(plain, cm._value_type))
     fact = answer.fact
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState)):
-        st = _stub_wf_state(cm._def_name, cm._def_version, _workflow_state_enum(fact.state))
+        st = decode_wf_state_record(fact.state, CallName.WAIT)
         tok = ChangeToken._from_raw(str(fact.state_change_seq))
         return Ok(Seen(st, tok, 0))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished)):
@@ -488,10 +480,13 @@ def _decode_change_answer(
                     return unwrapped
                 plain = unwrapped
             return Ok(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
-        if fact.state == 'CANCELLED':
-            return Cancelled(cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=_EPOCH)
-        if fact.state == 'EXPIRED':
-            return DeadlinePassed(cause=DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED, ended_at=_EPOCH)
+        if fact.state in ('CANCELLED', 'EXPIRED'):
+            return cancelled_or_deadline_passed(
+                'ctx.wait',
+                ended_at=fact.ended_at,
+                cancel_cause=fact.cancel_cause,
+                deadline_cause=fact.deadline_cause,
+            )
         err_plain: bytes | None = None
         if fact.stored_result is not None:
             unwrapped = _unwrap_stored_bytes(
@@ -509,6 +504,7 @@ def _decode_change_answer(
             None,
             err_plain,
             cm._error_map,
+            ended_at=fact.ended_at,
             return_encoded=cm._return_encoded,
         )
     # TaskEnded
@@ -527,10 +523,13 @@ def _decode_change_answer(
                 return unwrapped
             plain = unwrapped
         return Ok(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
-    if fact.outcome == 'CANCELLED':
-        return Cancelled(cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=_EPOCH)
-    if fact.outcome == 'EXPIRED':
-        return DeadlinePassed(cause=DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, ended_at=_EPOCH)
+    if fact.outcome in ('CANCELLED', 'EXPIRED'):
+        return cancelled_or_deadline_passed(
+            'ctx.wait',
+            ended_at=fact.ended_at,
+            cancel_cause=fact.cancel_cause,
+            deadline_cause=fact.deadline_cause,
+        )
     t_err_plain: bytes | None = None
     if fact.stored_result is not None:
         unwrapped = _unwrap_stored_bytes(
@@ -548,6 +547,7 @@ def _decode_change_answer(
         None,
         t_err_plain,
         cm._error_map,
+        ended_at=fact.ended_at,
         return_encoded=cm._return_encoded,
     )
 
@@ -594,7 +594,7 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
                         wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever,
                     ),
                 ),
-                dedup_digest=sent._dedup_digest if sent._dedup_digest is not None else uuid.UUID(int=sent._signal_seq or 0),
+                dedup_digest=required_dedup_digest(sent, 'ctx.wait'),
             )
         )
     after: wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfter = (
@@ -686,7 +686,7 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
                         wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever,
                     ),
                 ),
-                dedup_digest=sent._dedup_digest if sent._dedup_digest is not None else uuid.UUID(int=sent._signal_seq or 0),
+                dedup_digest=required_dedup_digest(sent, 'ctx.wait'),
             )
         )
     after: wc.CtxWaitAllReqMembersItemChangeMemberObserveAfter = (
@@ -1313,12 +1313,9 @@ class DurableContextEngine:
     ) -> Any:
         match ans:
             case wc.CtxReadOtherRunAnsWorkflowState(state=st):
-                name = run.workflow_name if isinstance(run, WorkflowRunRef) else ''
-                ver = run.workflow_version if isinstance(run, WorkflowRunRef) else 1
-                return Ok(_stub_wf_state(name, ver, _workflow_state_enum(st)))
+                return Ok(decode_wf_state_record(st, CallName.STATE))
             case wc.CtxReadOtherRunAnsTaskState(state=st):
-                name = run.task_name if isinstance(run, TaskRunRef) else ''
-                return Ok(_stub_task_state(name, _task_state_enum(st)))
+                return Ok(decode_task_state_record(st, CallName.STATE))
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
                 return _decode_read_other_refusal(r, CallName.STATE)
             case _:
