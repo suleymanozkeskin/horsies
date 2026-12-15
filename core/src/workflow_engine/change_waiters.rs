@@ -31,16 +31,22 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
-    classify_absent_run_in, read_stored_workflow_run_state_in_tx, LeafPresence,
+    classify_absent_run_in, read_stored_workflow_run_state_in_tx, LeafPresence, StepFailureCode,
     WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::catalog::{AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
+use crate::catalog::{
+    AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowFailureCause, WorkflowRunState,
+};
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
-use crate::operations::reads::public_state::PublicWorkflowRunState;
-use crate::workflow_engine::durable::journal_state::StoredObservedFact;
+use crate::broker::history_reads::read_stored_task_run_state_in_tx;
+use crate::broker::claims::RetentionClassMeta;
+use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunState};
+use crate::workflow_engine::durable::journal_state::{
+    StoredObservedFact, StoredTaskRunState, StoredWorkflowRunEnd,
+};
 use crate::workflow_engine::hooks::end_cause::{
     cancel_cause_of_stopper, read_run_ending_event_in, run_end_cause, ResolvedEndCause,
 };
@@ -200,6 +206,32 @@ impl TaskEndOutcome {
     }
 }
 
+/// The message of a failed run: given, or not given by the run.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FailureMessage {
+    Given(String),
+    NotGiven,
+}
+
+impl FailureMessage {
+    /// The message of the stored text `text`: `None` is a failure that gave no
+    /// message. Pure.
+    pub fn of_stored(text: Option<String>) -> Self {
+        match text {
+            Some(text) => Self::Given(text),
+            None => Self::NotGiven,
+        }
+    }
+}
+
+/// Why a run ended FAILED: its code text and its message. Held by an ended
+/// fact exactly when the run failed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EndFailure {
+    pub code: String,
+    pub message: FailureMessage,
+}
+
 /// A fact of a target that answered a member, as the wait returns it. Stored
 /// values of published/ended facts stay in their stored form; `codec_root`
 /// names their codec context. `WorkflowState` holds the full public state.
@@ -210,6 +242,8 @@ pub enum ObservedFact {
         ended_at: DateTime<Utc>,
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
+        /// Held exactly when `state` is `Failed`.
+        failure: Option<EndFailure>,
         stored_result: Option<Vec<u8>>,
         codec_root: Uuid,
     },
@@ -230,7 +264,8 @@ pub enum ObservedFact {
         ended_at: DateTime<Utc>,
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
-        error_code: Option<String>,
+        /// Held exactly when `outcome` is `Failed`.
+        failure: Option<EndFailure>,
         stored_result: Option<Vec<u8>>,
     },
     TaskPublished {
@@ -361,7 +396,72 @@ async fn read_workflow_fact(
     let (cancel_cause, deadline_cause) =
         read_workflow_end_causes_in(tx, log, &leaves, location, fact, decoded.state, deadline)
             .await?;
-    compare_workflow_fact(&decoded, fact, token, cancel_cause, deadline_cause).map_err(Into::into)
+    let failure = match (fact, decoded.state) {
+        (WorkflowRunFact::End, WorkflowRunState::Failed) => {
+            Some(read_workflow_failure_in(tx, log, &leaves, location, deadline).await?)
+        }
+        (
+            WorkflowRunFact::End | WorkflowRunFact::State | WorkflowRunFact::PublishedValue { .. },
+            _,
+        ) => None,
+    };
+    compare_workflow_fact(
+        &decoded,
+        fact,
+        token,
+        EndedCauses {
+            cancel_cause,
+            deadline_cause,
+            failure,
+        },
+    )
+    .map_err(Into::into)
+}
+
+/// The failure of a workflow run that ended FAILED, from its stored end.
+async fn read_workflow_failure_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<EndFailure, BrokerError> {
+    let Some((stored, _)) =
+        read_stored_workflow_run_state_in_tx(tx, log, leaves, location, deadline).await?
+    else {
+        return Err(shape(
+            WORKFLOW_FACT,
+            "a failed workflow run has no row to read its failure from".to_owned(),
+        )
+        .into());
+    };
+    match stored.end {
+        Some(StoredWorkflowRunEnd::Failed { code, message, .. }) => Ok(EndFailure {
+            code,
+            message: FailureMessage::of_stored(message),
+        }),
+        Some(StoredWorkflowRunEnd::SystemFailure { code, message, .. }) => Ok(EndFailure {
+            code: match code {
+                StepFailureCode::BuiltIn(code) => code.as_str().to_owned(),
+                StepFailureCode::Workflow(cause) => cause.as_str().to_owned(),
+            },
+            message: FailureMessage::of_stored(message),
+        }),
+        Some(StoredWorkflowRunEnd::EndJoinNotMet { .. }) => Ok(EndFailure {
+            code: WorkflowFailureCause::EndJoinNotMet.as_str().to_owned(),
+            message: FailureMessage::NotGiven,
+        }),
+        other @ (Some(
+            StoredWorkflowRunEnd::Completed { .. }
+            | StoredWorkflowRunEnd::Cancelled { .. }
+            | StoredWorkflowRunEnd::DeadlinePassed { .. },
+        )
+        | None) => Err(shape(
+            WORKFLOW_FACT,
+            format!("a failed workflow run has the stored end {other:?}"),
+        )
+        .into()),
+    }
 }
 
 async fn read_workflow_end_causes_in(
@@ -505,6 +605,13 @@ fn is_ended(state: WorkflowRunState) -> bool {
     }
 }
 
+/// The facts that an ended workflow run holds besides its state.
+struct EndedCauses {
+    cancel_cause: Option<CancelCause>,
+    deadline_cause: Option<DeadlineCause>,
+    failure: Option<EndFailure>,
+}
+
 /// Compares a workflow run's end or published-value fact with the member's
 /// token (`WorkflowRunFact::State` is handled directly in `read_workflow_fact`
 /// so the full state is loaded only past the token). Pure.
@@ -512,11 +619,21 @@ fn compare_workflow_fact(
     row: &WorkflowFactRow,
     fact: WorkflowRunFact,
     token: SeenToken,
-    cancel_cause: Option<CancelCause>,
-    deadline_cause: Option<DeadlineCause>,
+    causes: EndedCauses,
 ) -> Result<MemberFactRead, RowDecodeError> {
+    let EndedCauses {
+        cancel_cause,
+        deadline_cause,
+        failure,
+    } = causes;
     Ok(match fact {
         WorkflowRunFact::End if is_ended(row.state) => {
+            if matches!(row.state, WorkflowRunState::Failed) != failure.is_some() {
+                return Err(shape(
+                    WORKFLOW_FACT,
+                    format!("the failure of a workflow run in state {:?} is {failure:?}", row.state),
+                ));
+            }
             let ended_at = row.ended_at.ok_or_else(|| {
                 shape(
                     WORKFLOW_FACT,
@@ -528,6 +645,7 @@ fn compare_workflow_fact(
                 ended_at,
                 cancel_cause,
                 deadline_cause,
+                failure,
                 stored_result: row.result.clone(),
                 codec_root: row.root,
             })
@@ -586,6 +704,7 @@ struct TaskRunLeaves {
     runs: String,
     ends: String,
     published: String,
+    meta: RetentionClassMeta,
 }
 
 async fn task_run_leaves_in(
@@ -604,6 +723,7 @@ async fn task_run_leaves_in(
         runs: leaf("horsies_task_runs")?,
         ends: leaf("horsies_task_run_ends")?,
         published: leaf("horsies_task_run_published_values")?,
+        meta,
     }))
 }
 
@@ -745,14 +865,56 @@ async fn read_task_end(
         }
         TaskEndOutcome::Completed | TaskEndOutcome::Failed => (None, None),
     };
+    let failure = match outcome {
+        TaskEndOutcome::Failed => Some(read_task_failure_in(tx, log, leaves, location, deadline).await?),
+        TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => None,
+    };
     Ok(MemberFactRead::Changed(StoredObservedFact::TaskEnded {
         outcome,
         ended_at,
         cancel_cause,
         deadline_cause,
-        error_code,
+        failure,
         stored_result: value(&row, TASK_END, "result")?,
     }))
+}
+
+/// The failure of a task run that ended FAILED: its code and its message,
+/// from the full stored state (a workflow step keeps its message on its
+/// outcome row).
+async fn read_task_failure_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &TaskRunLeaves,
+    location: TaskRunLocation,
+    deadline: WorkDeadline,
+) -> Result<EndFailure, BrokerError> {
+    let stored =
+        read_stored_task_run_state_in_tx(tx, log, location, leaves.meta, deadline).await?;
+    let ended = match stored {
+        Some(StoredTaskRunState {
+            state: PublicTaskRunLifecycle::Ended(ended),
+            ..
+        }) => ended,
+        other => {
+            return Err(shape(
+                TASK_END,
+                format!("a failed task run has no stored end: {other:?}"),
+            )
+            .into())
+        }
+    };
+    match ended.error_code {
+        Some(code) => Ok(EndFailure {
+            code,
+            message: FailureMessage::of_stored(ended.error_message),
+        }),
+        None => Err(shape(
+            TASK_END,
+            "a failed task run has no error code".to_owned(),
+        )
+        .into()),
+    }
 }
 
 async fn read_task_published(
@@ -1197,6 +1359,25 @@ fn shape(statement: &'static str, reason: String) -> RowDecodeError {
 mod pure_tests {
     use super::*;
 
+    fn no_causes() -> EndedCauses {
+        EndedCauses {
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: None,
+        }
+    }
+
+    fn a_failure() -> EndedCauses {
+        EndedCauses {
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(EndFailure {
+                code: "MY_ERROR".to_owned(),
+                message: FailureMessage::NotGiven,
+            }),
+        }
+    }
+
     fn row(
         state: WorkflowRunState,
         state_change_seq: i32,
@@ -1239,7 +1420,7 @@ mod pure_tests {
         let fact = WorkflowRunFact::PublishedValue { value_name_id: 4 };
         let published = row(WorkflowRunState::Active, 1, Some(publish(7, 2)));
         assert!(matches!(
-            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet, None, None)
+            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet, no_causes())
                 .expect("compare"),
             MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
                 step_seq: 7,
@@ -1248,13 +1429,13 @@ mod pure_tests {
             })
         ));
         assert_eq!(
-            compare_workflow_fact(&published, fact, SeenToken::PublishCount(2), None, None)
+            compare_workflow_fact(&published, fact, SeenToken::PublishCount(2), no_causes())
                 .expect("compare"),
             MemberFactRead::Unchanged(SeenToken::PublishCount(2))
         );
         let none = row(WorkflowRunState::Active, 1, None);
         assert_eq!(
-            compare_workflow_fact(&none, fact, SeenToken::NotSeenYet, None, None).expect("compare"),
+            compare_workflow_fact(&none, fact, SeenToken::NotSeenYet, no_causes()).expect("compare"),
             MemberFactRead::Unchanged(SeenToken::PublishCount(0))
         );
     }
@@ -1264,7 +1445,7 @@ mod pure_tests {
         let fact = WorkflowRunFact::PublishedValue { value_name_id: 4 };
         let published = row(WorkflowRunState::Active, 1, Some(publish(1, 1)));
         assert!(matches!(
-            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet, None, None)
+            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet, no_causes())
                 .expect("compare"),
             MemberFactRead::Changed(StoredObservedFact::WorkflowPublished { step_seq: 1, .. })
         ));
@@ -1278,8 +1459,7 @@ mod pure_tests {
                 &ending,
                 WorkflowRunFact::End,
                 SeenToken::NotSeenYet,
-                None,
-                None
+                no_causes()
             )
             .expect("compare"),
             MemberFactRead::Unchanged(SeenToken::NotSeenYet)
@@ -1290,8 +1470,7 @@ mod pure_tests {
                 &failed,
                 WorkflowRunFact::End,
                 SeenToken::NotSeenYet,
-                None,
-                None
+                a_failure()
             )
             .expect("compare"),
             MemberFactRead::Changed(StoredObservedFact::WorkflowEnded {
@@ -1299,5 +1478,10 @@ mod pure_tests {
                 ..
             })
         ));
+        assert!(
+            compare_workflow_fact(&failed, WorkflowRunFact::End, SeenToken::NotSeenYet, no_causes())
+                .is_err(),
+            "a failed workflow run without its failure is a shape failure"
+        );
     }
 }

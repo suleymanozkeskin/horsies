@@ -18,14 +18,14 @@ use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::wire::context::members::{
-    AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText, NameText,
+    AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText, MessageText, NameText,
     ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire, StepOutcomeWire,
     StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
 };
 use crate::operations::wire::context::scalars::{Count, Int32, Small};
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::scalars::{Decimal, Items, RawBytes, Text};
-use crate::workflow_engine::change_waiters::ObservedFact;
+use crate::workflow_engine::change_waiters::{EndFailure, FailureMessage, ObservedFact};
 use crate::workflow_engine::durable::recorded_calls::{
     RecordedEndRequest, RecordedRead, RecordedTaskRunCancel, RecordedWorkflowCommand,
 };
@@ -334,6 +334,7 @@ context_union! {
             ended_at: DateTime<Utc>,
             cancel_cause: Option<Code<CancelCause>>,
             deadline_cause: Option<Code<DeadlineCause>>,
+            failure: Option<EndFailureWire>,
             stored_result: Option<StoredBytes>,
             codec_root: Uuid,
         },
@@ -352,10 +353,38 @@ context_union! {
             ended_at: DateTime<Utc>,
             cancel_cause: Option<Code<CancelCause>>,
             deadline_cause: Option<Code<DeadlineCause>>,
-            error_code: Option<ErrorCodeText>,
+            failure: Option<EndFailureWire>,
             stored_result: Option<StoredBytes>,
         },
         TaskPublished = "task_published" { publish_count: Int32, stored_value: StoredBytes },
+    }
+}
+
+context_union! {
+    /// The message of a failed run: given, or not given by the run.
+    pub enum FailureMessageWire, tag "kind" {
+        Given = "given" { text: MessageText },
+        NotGiven = "not_given" {},
+    }
+}
+
+context_record! {
+    /// Why a run ended FAILED: its code and its message.
+    pub struct EndFailureWire {
+        error_code: ErrorCodeText,
+        message: FailureMessageWire,
+    }
+}
+
+impl From<EndFailure> for EndFailureWire {
+    fn from(failure: EndFailure) -> Self {
+        Self {
+            error_code: Text(failure.code),
+            message: match failure.message {
+                FailureMessage::Given(text) => FailureMessageWire::Given { text: Text(text) },
+                FailureMessage::NotGiven => FailureMessageWire::NotGiven {},
+            },
+        }
     }
 }
 
@@ -367,6 +396,7 @@ impl From<ObservedFact> for ObservedFactWire {
                 ended_at,
                 cancel_cause,
                 deadline_cause,
+                failure,
                 stored_result,
                 codec_root,
             } => Self::WorkflowEnded {
@@ -374,6 +404,7 @@ impl From<ObservedFact> for ObservedFactWire {
                 ended_at,
                 cancel_cause: cancel_cause.map(Code),
                 deadline_cause: deadline_cause.map(Code),
+                failure: failure.map(Into::into),
                 stored_result: stored_result.map(RawBytes),
                 codec_root,
             },
@@ -400,14 +431,14 @@ impl From<ObservedFact> for ObservedFactWire {
                 ended_at,
                 cancel_cause,
                 deadline_cause,
-                error_code,
+                failure,
                 stored_result,
             } => Self::TaskEnded {
                 outcome: outcome.into(),
                 ended_at,
                 cancel_cause: cancel_cause.map(Code),
                 deadline_cause: deadline_cause.map(Code),
-                error_code: error_code.map(Text),
+                failure: failure.map(Into::into),
                 stored_result: stored_result.map(RawBytes),
             },
             ObservedFact::TaskPublished {

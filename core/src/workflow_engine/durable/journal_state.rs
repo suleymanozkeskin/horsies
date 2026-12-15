@@ -49,7 +49,9 @@ use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::read::{ReadWire, Reader, ValueArea};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::workflow_engine::args_merge::EndJoinNotMetDetail;
-use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, ObservedFact, TaskEndOutcome};
+use crate::workflow_engine::change_waiters::{
+    ChangeMemberRefusal, EndFailure, ObservedFact, TaskEndOutcome,
+};
 use crate::workflow_engine::durable::recorded_calls::{RecordedRead, RecordedReadRefusal};
 use crate::workflow_engine::durable::waits::ChangeAnswer;
 use crate::workflow_engine::signals::ReplyNotComingCause;
@@ -135,6 +137,7 @@ pub(crate) enum StoredObservedFact {
         ended_at: DateTime<Utc>,
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
+        failure: Option<EndFailure>,
         stored_result: Option<Vec<u8>>,
         codec_root: Uuid,
     },
@@ -153,7 +156,7 @@ pub(crate) enum StoredObservedFact {
         ended_at: DateTime<Utc>,
         cancel_cause: Option<CancelCause>,
         deadline_cause: Option<DeadlineCause>,
-        error_code: Option<String>,
+        failure: Option<EndFailure>,
         stored_result: Option<Vec<u8>>,
     },
     TaskPublished {
@@ -425,6 +428,7 @@ impl StoredObservedFact {
                 ended_at,
                 cancel_cause,
                 deadline_cause,
+                failure,
                 stored_result,
                 codec_root,
             } => ObservedFact::WorkflowEnded {
@@ -432,6 +436,7 @@ impl StoredObservedFact {
                 ended_at: *ended_at,
                 cancel_cause: *cancel_cause,
                 deadline_cause: *deadline_cause,
+                failure: failure.clone(),
                 stored_result: stored_result.clone(),
                 codec_root: *codec_root,
             },
@@ -458,14 +463,14 @@ impl StoredObservedFact {
                 ended_at,
                 cancel_cause,
                 deadline_cause,
-                error_code,
+                failure,
                 stored_result,
             } => ObservedFact::TaskEnded {
                 outcome: *outcome,
                 ended_at: *ended_at,
                 cancel_cause: *cancel_cause,
                 deadline_cause: *deadline_cause,
-                error_code: error_code.clone(),
+                failure: failure.clone(),
                 stored_result: stored_result.clone(),
             },
             Self::TaskPublished {
@@ -745,6 +750,7 @@ enum ObservedFactMeta {
         ended_at_micros: i64,
         cancel_cause: Option<Value>,
         deadline_cause: Option<Value>,
+        failure: Option<EndFailure>,
         result_slot: Option<u8>,
         codec_root: Uuid,
     },
@@ -763,7 +769,7 @@ enum ObservedFactMeta {
         ended_at_micros: i64,
         cancel_cause: Option<Value>,
         deadline_cause: Option<Value>,
-        error_code: Option<String>,
+        failure: Option<EndFailure>,
         result_slot: Option<u8>,
     },
     TaskPublished {
@@ -1123,6 +1129,7 @@ fn pack_ended_observed_fact<'a>(
             ended_at,
             cancel_cause,
             deadline_cause,
+            failure,
             stored_result,
             codec_root,
         } => {
@@ -1138,6 +1145,7 @@ fn pack_ended_observed_fact<'a>(
                 ended_at_micros: ended_at.timestamp_micros(),
                 cancel_cause,
                 deadline_cause,
+                failure: failure.clone(),
                 result_slot,
                 codec_root: *codec_root,
             })
@@ -1147,7 +1155,7 @@ fn pack_ended_observed_fact<'a>(
             ended_at,
             cancel_cause,
             deadline_cause,
-            error_code,
+            failure,
             stored_result,
         } => {
             let (cancel_cause, deadline_cause) = pack_opt_causes(*cancel_cause, *deadline_cause)?;
@@ -1162,7 +1170,7 @@ fn pack_ended_observed_fact<'a>(
                 ended_at_micros: ended_at.timestamp_micros(),
                 cancel_cause,
                 deadline_cause,
-                error_code: error_code.clone(),
+                failure: failure.clone(),
                 result_slot,
             })
         }
@@ -1225,16 +1233,23 @@ fn unpack_ended_observed_fact(
             ended_at_micros,
             cancel_cause,
             deadline_cause,
+            failure,
             result_slot,
             codec_root,
         } => {
             let (cancel_cause, deadline_cause) =
                 unpack_opt_causes(cancel_cause.as_ref(), deadline_cause.as_ref())?;
+            if matches!(state, WorkflowRunState::Failed) != failure.is_some() {
+                return Err(format!(
+                    "the stored workflow end in state {state:?} holds the failure {failure:?}"
+                ));
+            }
             Ok(StoredObservedFact::WorkflowEnded {
                 state,
                 ended_at: micros_to_utc(ended_at_micros)?,
                 cancel_cause,
                 deadline_cause,
+                failure,
                 stored_result: unpack_opt_slot(
                     slots,
                     result_slot,
@@ -1249,17 +1264,22 @@ fn unpack_ended_observed_fact(
             ended_at_micros,
             cancel_cause,
             deadline_cause,
-            error_code,
+            failure,
             result_slot,
         } => {
             let (cancel_cause, deadline_cause) =
                 unpack_opt_causes(cancel_cause.as_ref(), deadline_cause.as_ref())?;
+            if matches!(outcome, TaskEndOutcome::Failed) != failure.is_some() {
+                return Err(format!(
+                    "the stored task end with the outcome {outcome:?} holds the failure {failure:?}"
+                ));
+            }
             Ok(StoredObservedFact::TaskEnded {
                 outcome,
                 ended_at: micros_to_utc(ended_at_micros)?,
                 cancel_cause,
                 deadline_cause,
-                error_code,
+                failure,
                 stored_result: unpack_opt_slot(
                     slots,
                     result_slot,
@@ -1763,6 +1783,7 @@ mod pure_tests {
             ended_at: ts(9_000_000),
             cancel_cause: Some(CancelCause::CancelledByOperator),
             deadline_cause: None,
+            failure: None,
             stored_result: None,
             codec_root: Uuid::from_u128(10),
         });
