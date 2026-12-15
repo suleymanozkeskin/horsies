@@ -184,11 +184,6 @@ pub enum BrokerError {
     #[error("task-history read contract violation: {0}")]
     HistoryReadContract(String),
 
-    /// A claim-pass argument is outside the range that the claim function
-    /// takes. It is refused, never clamped.
-    #[error("invalid claim argument: {0}")]
-    InvalidClaimArgument(String),
-
     /// A row of the claim, the start, the release, the settle of claimed
     /// workflow tasks, the stale claim requeue or the node read of a task
     /// breaks its function's row contract (`broker::claims`,
@@ -279,7 +274,6 @@ impl BrokerError {
             | Self::InvalidExecutionClass(_)
             | Self::TerminalizationContract(_)
             | Self::HistoryReadContract(_)
-            | Self::InvalidClaimArgument(_)
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }
             | Self::PoolSettings(_)

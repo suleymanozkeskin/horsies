@@ -231,7 +231,12 @@ async fn a_deadline_pass_that_waits_for_a_held_reaper_end_expires_the_promoted_w
         &fx,
         &observer,
         &reaper_end,
-        run_deadline_pass(&fx.core, StatementLog::Off, PASS_BATCH),
+        run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+                .expect("positive batch"),
+        ),
     )
     .await
     .expect("the deadline pass");
@@ -295,7 +300,12 @@ async fn a_lease_expiry_pass_returns_a_claimed_holder_to_waiting_without_waiting
     );
     let returned = finishes_without_waiting(
         "the lease expiry pass",
-        run_lease_expiry_pass(&fx.core, StatementLog::Off, PASS_BATCH),
+        run_lease_expiry_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+                .expect("positive batch"),
+        ),
     )
     .await
     .expect("the lease expiry pass");

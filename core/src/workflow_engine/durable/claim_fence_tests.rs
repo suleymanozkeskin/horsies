@@ -633,7 +633,7 @@ async fn claim_the_step(fx: &DurableFixture) {
                 queue_priority: 50,
                 execution_mode: crate::broker::registries::ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: STEP_CLAIM_LEASE,
             skipped_task_name_ids: crate::broker::claims::SkippedTaskNameIds::none(),
         },
@@ -675,7 +675,8 @@ async fn a_durable_step_claimed_by_a_worker_that_stops_renewing_returns_to_waiti
     let returned = crate::broker::expiry_and_orphans::run_lease_expiry_pass(
         &fx.pool,
         StatementLog::Off,
-        LEASE_EXPIRY_BATCH,
+        crate::broker::expiry_and_orphans::PassBatchSize::try_from(LEASE_EXPIRY_BATCH)
+            .expect("positive batch"),
     )
     .await
     .expect("the lease expiry pass runs");

@@ -1555,7 +1555,7 @@ mod tests {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await

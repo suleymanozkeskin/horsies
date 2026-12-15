@@ -121,7 +121,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
                 execution_mode: ExecutionMode::Isolated,
             },
         ],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -227,7 +227,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -405,7 +405,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -486,7 +486,7 @@ async fn an_empty_claim_pass_reports_nothing() {
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };

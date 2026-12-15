@@ -158,8 +158,6 @@ pub enum ContractDefect {
     HistoryReadContract,
     /// A claim, release or settle row broke its row contract.
     ClaimContract,
-    /// A claim argument is outside the range of the claim function.
-    InvalidClaimArgument,
     /// An engine caller ended a workflow run as cancelled or expired with no
     /// ending cause; the end function refuses it before it writes.
     EndingCauseMissing,

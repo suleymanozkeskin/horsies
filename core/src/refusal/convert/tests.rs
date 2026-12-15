@@ -582,10 +582,6 @@ fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
             defect_of(ContractDefect::ClaimContract),
         ),
         (
-            BrokerError::InvalidClaimArgument("x".to_owned()),
-            defect_of(ContractDefect::InvalidClaimArgument),
-        ),
-        (
             BrokerError::EndingCauseMissing {
                 workflow_run_id: uuid::Uuid::nil(),
                 end_state: crate::catalog::WorkflowRunState::Cancelled,

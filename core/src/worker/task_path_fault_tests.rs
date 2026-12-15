@@ -605,7 +605,7 @@ async fn send_and_claim_begin(
                 queue_priority: 50,
                 execution_mode: mode,
             }],
-            limit: 16,
+            limit: crate::broker::claims::ClaimLimit::from_constant(16),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -707,7 +707,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -874,7 +874,7 @@ async fn claim_one_live_and_one_expired_attempt(
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -992,9 +992,13 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
     // The claim of the other attempt expires as a claim that never began, and the attempt
     // is claimed again as the same attempt.
     assert_eq!(
-        run_lease_expiry_pass(&fx.core, StatementLog::Off, 64)
-            .await
-            .expect("lease expiry pass"),
+        run_lease_expiry_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64)
+        )
+        .await
+        .expect("lease expiry pass"),
         1
     );
     assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 1);
@@ -1010,7 +1014,7 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1168,7 +1172,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
                 queue_priority: 30,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1264,7 +1268,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 64,
+            limit: crate::broker::claims::ClaimLimit::from_constant(64),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1612,7 +1616,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1754,7 +1758,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -2161,7 +2165,7 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -3100,7 +3104,7 @@ fn held_end_coordinator(
             registered_workflow_versions:
                 crate::worker::claim_pass::RegisteredWorkflowVersions::default(),
             wake_up_policy: None,
-            claim_limit: 4,
+            claim_limit: crate::broker::claims::ClaimLimit::from_constant(4),
             claim_lease: Duration::from_secs(60),
             max_claim_renew_age: Duration::from_secs(180),
             end_batch_flushers: std::num::NonZeroUsize::MIN,

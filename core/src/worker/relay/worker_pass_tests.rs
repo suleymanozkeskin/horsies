@@ -232,7 +232,7 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         wake_up_isolated_routes: HashMap::new(),
         registered_workflow_versions: RegisteredWorkflowVersions::default(),
         wake_up_policy: None,
-        claim_limit: 1,
+        claim_limit: crate::broker::claims::ClaimLimit::from_constant(1),
         claim_lease: Duration::from_secs(60),
         max_claim_renew_age: Duration::from_secs(180),
         end_batch_flushers: NonZeroUsize::MIN,

@@ -51,7 +51,7 @@ async fn begin_hook_attempts(h: &GraphTestHarness) -> Vec<PreparedBegunAttempt> 
     let request = ClaimAttemptsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_attempt_routes(),
-        limit: 16,
+        limit: crate::broker::claims::ClaimLimit::from_constant(16),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };

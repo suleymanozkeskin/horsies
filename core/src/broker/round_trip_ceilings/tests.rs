@@ -141,7 +141,7 @@ fn claim_one(worker_id: i32, route: ClaimRouteInput) -> ClaimAttemptsRequest {
     ClaimAttemptsRequest {
         worker_id,
         routes: vec![route],
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     }
@@ -454,7 +454,7 @@ fn wake_up_claim(h: &GraphTestHarness) -> ClaimWakeUpsRequest {
     ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_wake_up_routes(),
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
     }
 }
 
@@ -552,7 +552,7 @@ async fn claimed_step_attempt(h: &GraphTestHarness) -> ClaimedAttempt {
         &ClaimAttemptsRequest {
             worker_id: h.ids.worker_id,
             routes: h.all_attempt_routes(),
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },

@@ -354,7 +354,7 @@ fn coordinator_of(
             wake_up_isolated_routes,
             registered_workflow_versions: versions,
             wake_up_policy: Some(policy),
-            claim_limit: CLAIM_LIMIT,
+            claim_limit: crate::broker::claims::ClaimLimit::from_constant(CLAIM_LIMIT as u32),
             claim_lease: CLAIM_LEASE,
             max_claim_renew_age: MAX_CLAIM_RENEW_AGE,
             end_batch_flushers: END_BATCH_FLUSHERS,

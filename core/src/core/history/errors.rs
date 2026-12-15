@@ -57,7 +57,6 @@ impl HistoryLeafRefusal {
             | BrokerError::ListenerClosed
             | BrokerError::TerminalizationContract(_)
             | BrokerError::HistoryReadContract(_)
-            | BrokerError::InvalidClaimArgument(_)
             | BrokerError::ClaimContract(_)
             | BrokerError::EndingCauseMissing { .. }
             | BrokerError::PoolSettings(_)

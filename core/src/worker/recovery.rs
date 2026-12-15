@@ -555,9 +555,9 @@ pub struct ReaperPassOptions {
     pub reap: ReapWorkersOptions,
     pub operational_sweep_batch: i64,
     pub run_lease_expiry: bool,
-    pub lease_expiry_batch: i32,
+    pub lease_expiry_batch: crate::core::config::bounded::PassBatchSize,
     pub run_deadline_expiry: bool,
-    pub deadline_expiry_batch: i32,
+    pub deadline_expiry_batch: crate::core::config::bounded::PassBatchSize,
     pub run_wake_up_deadline_pass: bool,
     pub wake_up_deadline_batch: i32,
     pub run_arrival_pass: bool,
@@ -595,9 +595,13 @@ impl Default for ReaperPassOptions {
             reap: ReapWorkersOptions::default(),
             operational_sweep_batch: DEFAULT_OPERATIONAL_SWEEP_BATCH,
             run_lease_expiry: true,
-            lease_expiry_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
+            lease_expiry_batch: crate::core::config::bounded::PassBatchSize::from_constant(
+                DEFAULT_TASK_MAINTENANCE_BATCH as u32,
+            ),
             run_deadline_expiry: true,
-            deadline_expiry_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
+            deadline_expiry_batch: crate::core::config::bounded::PassBatchSize::from_constant(
+                DEFAULT_TASK_MAINTENANCE_BATCH as u32,
+            ),
             run_wake_up_deadline_pass: true,
             wake_up_deadline_batch: DEFAULT_TASK_MAINTENANCE_BATCH,
             run_arrival_pass: true,
@@ -1441,7 +1445,7 @@ mod dead_worker_releaser_tests {
             &ClaimWakeUpsRequest {
                 worker_id: dead.worker_id,
                 routes: vec![route],
-                limit: 2,
+                limit: crate::broker::claims::ClaimLimit::from_constant(2),
             },
         )
         .await
@@ -1584,7 +1588,7 @@ mod dead_worker_releaser_tests {
             &ClaimWakeUpsRequest {
                 worker_id: peer.worker_id,
                 routes: vec![route],
-                limit: 2,
+                limit: crate::broker::claims::ClaimLimit::from_constant(2),
             },
         )
         .await

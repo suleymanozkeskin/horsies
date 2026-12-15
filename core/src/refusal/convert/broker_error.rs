@@ -119,9 +119,6 @@ impl RefusalOf for BrokerError {
                 contract_broken(ContractDefect::HistoryReadContract)
             }
             BrokerError::ClaimContract(_) => contract_broken(ContractDefect::ClaimContract),
-            BrokerError::InvalidClaimArgument(_) => {
-                contract_broken(ContractDefect::InvalidClaimArgument)
-            }
             BrokerError::EndingCauseMissing { .. } => {
                 contract_broken(ContractDefect::EndingCauseMissing)
             }

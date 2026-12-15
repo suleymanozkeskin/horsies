@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    release_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimRouteInput,
+    release_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput,
     ClaimWakeUpsRequest, ClaimedWakeUp, ReleaseAttemptOutcome, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
@@ -101,7 +101,7 @@ pub struct WorkerCoordinatorConfig {
     pub registered_workflow_versions: RegisteredWorkflowVersions,
     /// Validated wake-up timing & crash-limit policy (`None` for task-only workers).
     pub wake_up_policy: Option<WakeUpPolicy>,
-    pub claim_limit: usize,
+    pub claim_limit: ClaimLimit,
     pub claim_lease: Duration,
     /// The oldest claimed, not begun attempt whose lease the worker renews.
     pub max_claim_renew_age: Duration,
@@ -352,7 +352,7 @@ pub struct WorkerCoordinator {
     wake_up_isolated_routes: HashMap<i32, i32>,
     registered_workflow_versions: RegisteredWorkflowVersions,
     wake_up_policy: Option<WakeUpPolicy>,
-    claim_limit: usize,
+    claim_limit: ClaimLimit,
     claim_lease: Duration,
     max_claim_renew_age: Duration,
     /// The claimed attempts that wait for a begin, whose leases the worker
@@ -414,7 +414,7 @@ impl WorkerCoordinator {
             wake_up_isolated_routes: config.wake_up_isolated_routes,
             registered_workflow_versions: config.registered_workflow_versions,
             wake_up_policy: config.wake_up_policy,
-            claim_limit: config.claim_limit.max(1),
+            claim_limit: config.claim_limit,
             claim_lease: config.claim_lease,
             max_claim_renew_age: config.max_claim_renew_age,
             held_claims: HeldClaims::default(),
@@ -520,7 +520,7 @@ impl WorkerCoordinator {
         let request = ClaimAttemptsRequest {
             worker_id: self.worker_id,
             routes: self.routes.clone(),
-            limit: self.claim_limit.min(room.get()),
+            limit: self.claim_limit.min_usize(room),
             lease: self.claim_lease,
             skipped_task_name_ids: skipped,
         };
@@ -824,7 +824,14 @@ impl WorkerCoordinator {
             .filter(|route| modes.contains(&route.execution_mode))
             .cloned()
             .collect();
-        if free_seats == 0 || routes.is_empty() {
+        let Some(free_seats_nz) = NonZeroUsize::new(free_seats) else {
+            return Ok(WorkerWakeUpClaimTurn {
+                worker_live: true,
+                cut_at_stop: stop.is_cancelled(),
+                ..Default::default()
+            });
+        };
+        if routes.is_empty() {
             return Ok(WorkerWakeUpClaimTurn {
                 worker_live: true,
                 cut_at_stop: stop.is_cancelled(),
@@ -834,7 +841,7 @@ impl WorkerCoordinator {
         let req = ClaimWakeUpsRequest {
             worker_id: self.worker_id,
             routes,
-            limit: free_seats,
+            limit: self.claim_limit.min_usize(free_seats_nz),
         };
         let crash_limit = self.wake_up_policy.map(|p| p.wake_up_crash_limit);
         let pass = run_wake_up_claim_and_begin_pass(
@@ -1305,7 +1312,7 @@ mod tests {
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 wake_up_policy: None,
-                claim_limit: 16,
+                claim_limit: ClaimLimit::from_constant(16),
                 claim_lease: Duration::from_secs(60),
                 max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(2).unwrap(),
@@ -1749,7 +1756,7 @@ mod tests {
                     ExecutionMode::SharedAsync,
                 )]),
                 wake_up_policy: Some(WakeUpPolicy::with_crash_limit(3).unwrap()),
-                claim_limit: 8,
+                claim_limit: ClaimLimit::from_constant(8),
                 claim_lease: Duration::from_secs(60),
                 max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(1).unwrap(),
@@ -1935,7 +1942,7 @@ mod tests {
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 wake_up_policy: None,
-                claim_limit: 1,
+                claim_limit: ClaimLimit::from_constant(1),
                 claim_lease: Duration::from_secs(60),
                 max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(1).unwrap(),
@@ -2058,7 +2065,7 @@ mod tests {
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 wake_up_policy: None,
-                claim_limit: 16,
+                claim_limit: ClaimLimit::from_constant(16),
                 claim_lease: Duration::from_secs(60),
                 max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(2).expect("2 flushers"),

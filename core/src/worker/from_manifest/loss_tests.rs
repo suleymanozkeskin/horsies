@@ -1879,7 +1879,7 @@ async fn begin_the_retry_on_a_worker_that_is_lost(
     let request = ClaimAttemptsRequest {
         worker_id,
         routes: vec![attempt_route_of(database, run).await],
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
         lease: LOST_WORKER_CLAIM_LEASE,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -2191,7 +2191,7 @@ async fn begin_the_wake_up_on_a_worker_that_is_lost(
     let request = ClaimWakeUpsRequest {
         worker_id,
         routes: vec![wake_up_route_of(database, run).await],
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
     };
     let claimed = claim_wake_ups(pool, StatementLog::Off, &request)
         .await

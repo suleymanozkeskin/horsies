@@ -33,7 +33,7 @@ use super::take_sql::{
 };
 use super::{
     commit_or_error, duration_to_micros_i64, release_attempt_without_drain, ClaimAttemptsOutcome,
-    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsOutcome, ClaimWakeUpsRequest,
+    ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, ClaimWakeUpsOutcome, ClaimWakeUpsRequest,
     ClaimedAttempt, ClaimedWakeUp, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::{
@@ -162,12 +162,12 @@ pub(super) struct TakeBindings {
 impl TakeBindings {
     /// The bindings of a pass that holds no stripe: every route claims up to
     /// `limit`, and the statement claims only when no pool exists.
-    fn without_permits(routes: &[PassRoute], limit: usize) -> Self {
+    fn without_permits(routes: &[PassRoute], limit: ClaimLimit) -> Self {
         Self {
             route_ids: routes.iter().map(|route| route.route_id).collect(),
             queue_ids: routes.iter().map(|route| route.queue_id).collect(),
             queue_priorities: routes.iter().map(|route| route.queue_priority).collect(),
-            effective_limit: i32::try_from(limit).unwrap_or(i32::MAX),
+            effective_limit: limit.as_i32(),
             only_without_permit_pools: true,
             ..Self::default()
         }
@@ -214,7 +214,7 @@ pub(super) trait ClaimKind {
     type Claimed;
 
     fn worker_id(&self) -> i32;
-    fn limit(&self) -> usize;
+    fn limit(&self) -> ClaimLimit;
     fn routes(&self) -> Vec<PassRoute>;
     /// The take statement of `bindings`, bound.
     fn bound<'a>(
@@ -251,12 +251,14 @@ fn take_flags(
 fn execution_mode_of(
     statement: &'static TypedStatement,
     row: &Row,
+    entity: &'static str,
+    id: Uuid,
 ) -> Result<ExecutionMode, BrokerError> {
     let code: i16 = column(row, statement, "execution_mode")?;
     ExecutionMode::from_db_code(code).ok_or_else(|| {
         RowDecodeError::Shape {
             statement: statement.name(),
-            reason: format!("unknown execution_mode code {code}"),
+            reason: format!("claimed {entity} {id} has unknown execution_mode code {code}"),
         }
         .into()
     })
@@ -286,7 +288,7 @@ impl ClaimKind for AttemptsPass<'_> {
         self.request.worker_id
     }
 
-    fn limit(&self) -> usize {
+    fn limit(&self) -> ClaimLimit {
         self.request.limit
     }
 
@@ -376,7 +378,7 @@ impl ClaimKind for AttemptsPass<'_> {
                 deadline: column(row, statement, "deadline")?,
                 route_id: column(row, statement, "route_id")?,
                 queue_id: column(row, statement, "queue_id")?,
-                execution_mode: execution_mode_of(statement, row)?,
+                execution_mode: execution_mode_of(statement, row, "task run", task_run_id)?,
                 task_name_id: column(row, statement, "task_name_id")?,
                 task_name: column(row, statement, "task_name")?,
                 run_limit_id: column(row, statement, "run_limit_id")?,
@@ -438,7 +440,7 @@ impl ClaimKind for WakeUpsPass<'_> {
         self.request.worker_id
     }
 
-    fn limit(&self) -> usize {
+    fn limit(&self) -> ClaimLimit {
         self.request.limit
     }
 
@@ -521,7 +523,7 @@ impl ClaimKind for WakeUpsPass<'_> {
                 claim_generation: column(row, statement, "claim_generation")?,
                 route_id: column(row, statement, "route_id")?,
                 queue_id: column(row, statement, "queue_id")?,
-                execution_mode: execution_mode_of(statement, row)?,
+                execution_mode: execution_mode_of(statement, row, "workflow run", workflow_run_id)?,
                 workflow_version_id: column(row, statement, "workflow_version_id")?,
                 workflow_name: column(row, statement, "workflow_name")?,
                 workflow_version: column(row, statement, "workflow_version")?,
@@ -698,10 +700,11 @@ async fn plan_permits(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     routes: &[PassRoute],
-    limit: usize,
+    limit: ClaimLimit,
     deadline: WorkDeadline,
 ) -> Result<PermitPlan, BrokerError> {
-    let locked = lock_permits(tx, log, routes, limit, deadline).await?;
+    let want = limit.get();
+    let locked = lock_permits(tx, log, routes, want, deadline).await?;
     let effective_limit = match &locked.cluster {
         Some(cluster) if cluster.total_free == 0 => {
             return Ok(PermitPlan::NothingToClaim {
@@ -709,10 +712,11 @@ async fn plan_permits(
                 exhausted_queue_ids: Vec::new(),
             });
         }
-        Some(cluster) => limit.min(cluster.total_free),
+        Some(cluster) => ClaimLimit::try_from(want.min(cluster.total_free))
+            .expect("cluster_free >= 1 and want <= i32::MAX"),
         None => limit,
     };
-    let (eligible, exhausted_queue_ids) = eligible_routes(routes, &locked, effective_limit);
+    let (eligible, exhausted_queue_ids) = eligible_routes(routes, &locked, effective_limit.get());
     if eligible.is_empty() {
         return Ok(PermitPlan::NothingToClaim {
             cluster_permits_exhausted: false,
@@ -909,9 +913,10 @@ fn slots_of(stripes: &LockedPoolStripes, cap: usize) -> Vec<(i32, i16)> {
 fn bindings_of(
     eligible: &[(PassRoute, usize)],
     locked: &LockedPermits,
-    effective_limit: usize,
+    effective_limit: ClaimLimit,
     exhausted_queue_ids: Vec<i16>,
 ) -> TakeBindings {
+    let effective_usize = effective_limit.get();
     let mut bindings = TakeBindings {
         route_ids: eligible.iter().map(|(route, _)| route.route_id).collect(),
         queue_ids: eligible.iter().map(|(route, _)| route.queue_id).collect(),
@@ -921,22 +926,22 @@ fn bindings_of(
             .collect(),
         queue_limits: eligible
             .iter()
-            .map(|(_, limit)| i32::try_from(*limit).unwrap_or(i32::MAX))
+            .map(|(_, limit)| i32::try_from(*limit).expect("route limit <= ClaimLimit <= i32::MAX"))
             .collect(),
-        needs_per_queue_cap: eligible.iter().any(|(_, limit)| *limit < effective_limit),
-        effective_limit: i32::try_from(effective_limit).unwrap_or(i32::MAX),
+        needs_per_queue_cap: eligible.iter().any(|(_, limit)| *limit < effective_usize),
+        effective_limit: effective_limit.as_i32(),
         cluster_pool_id: locked.cluster_pool_id,
         exhausted_queue_ids,
         ..TakeBindings::default()
     };
     if let Some(cluster) = &locked.cluster {
-        for (ord, stripe) in slots_of(cluster, effective_limit) {
+        for (ord, stripe) in slots_of(cluster, effective_usize) {
             bindings.cluster_slot_ords.push(ord);
             bindings.cluster_slot_stripes.push(stripe);
         }
     }
     for (&queue_id, stripes) in &locked.queues {
-        let cap = stripes.total_free.min(effective_limit);
+        let cap = stripes.total_free.min(effective_usize);
         for (ord, stripe) in slots_of(stripes, cap) {
             bindings.queue_slot_queues.push(queue_id);
             bindings.queue_slot_ords.push(ord);
@@ -991,7 +996,7 @@ pub(crate) async fn claim_attempts(
     log: StatementLog,
     request: &ClaimAttemptsRequest,
 ) -> Result<ClaimAttemptsOutcome, BrokerError> {
-    if request.limit == 0 || request.routes.is_empty() {
+    if request.routes.is_empty() {
         return Ok(PassParts::idle(true).into());
     }
     let lease_us = duration_to_micros_i64(request.lease, "claim lease")?;
@@ -1006,7 +1011,7 @@ pub async fn claim_wake_ups(
     log: StatementLog,
     request: &ClaimWakeUpsRequest,
 ) -> Result<ClaimWakeUpsOutcome, BrokerError> {
-    if request.limit == 0 || request.routes.is_empty() {
+    if request.routes.is_empty() {
         return Ok(PassParts::idle(true).into());
     }
     let pass = WakeUpsPass { request };

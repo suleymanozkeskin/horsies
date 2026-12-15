@@ -48,6 +48,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, RetentionFamily};
 use crate::broker::retention_class_cache::CachedClass;
 use crate::catalog::SeatEndCode;
+pub use crate::core::config::bounded::ClaimLimit;
 use crate::core::defaults::MONITORING_LIST_CAP;
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
@@ -369,7 +370,7 @@ pub struct ClaimRouteInput {
 pub struct ClaimAttemptsRequest {
     pub worker_id: i32,
     pub routes: Vec<ClaimRouteInput>,
-    pub limit: usize,
+    pub limit: ClaimLimit,
     pub lease: Duration,
     pub skipped_task_name_ids: SkippedTaskNameIds,
 }
@@ -425,7 +426,7 @@ pub struct WakeUpClaimRouteInput {
 pub struct ClaimWakeUpsRequest {
     pub worker_id: i32,
     pub routes: Vec<WakeUpClaimRouteInput>,
-    pub limit: usize,
+    pub limit: ClaimLimit,
 }
 
 /// One claimed wake-up entry returned by [`claim_wake_ups`].

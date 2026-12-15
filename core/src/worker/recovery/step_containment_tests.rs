@@ -319,7 +319,12 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
     let closed_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
     closed_pool.close();
 
-    let err = run_deadline_pass(&closed_pool, StatementLog::Off, 64).await;
+    let err = run_deadline_pass(
+        &closed_pool,
+        StatementLog::Off,
+        crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+    )
+    .await;
     assert!(
         matches!(err, Err(BrokerError::Statement(_))),
         "expected BrokerError::Statement on closed pool, got {err:?}"
