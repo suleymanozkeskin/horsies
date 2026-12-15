@@ -109,6 +109,8 @@ use FencingToken
 use FencingTokenRefused
 use GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM
 use GRAPH_BLUEPRINT_DATA_VERSION
+use GRAPH_JOIN_TREE_MAX_DEPTH
+use GRAPH_JOIN_TREE_MAX_NODES
 use GraphBlueprint
 use GraphBlueprintDataRefused
 use GraphBuildContext
@@ -119,7 +121,9 @@ use GraphBuilder
 use GraphChildNodeSpec
 use GraphEdge
 use GraphEndRule
+use GraphJoinMember
 use GraphJoinRule
+use GraphJoinTree
 use GraphNodeKind
 use GraphNodeSpec
 use GraphSignalWaitNodeSpec

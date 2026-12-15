@@ -64,7 +64,9 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         }
         GraphValidationProblem::InvalidMaxAttempts { .. }
         | GraphValidationProblem::InvalidPriority { .. }
-        | GraphValidationProblem::InvalidDeadline { .. } => Code(CheckProblemCode::ValueOutOfBound),
+        | GraphValidationProblem::InvalidDeadline { .. }
+        | GraphValidationProblem::JoinTreeTooDeep { .. } => Code(CheckProblemCode::ValueOutOfBound),
+        GraphValidationProblem::JoinTreeTooLarge { .. } => Code(CheckProblemCode::GraphTooLarge),
         GraphValidationProblem::TimerDurationNotPositive { .. } => {
             Code(CheckProblemCode::DurationNotAboveZero)
         }
@@ -308,7 +310,7 @@ fn self_nesting_problems(
             None => newest == Some(built.version),
         };
         let starts_itself = spec.workflow_name == built.workflow_name && same_version;
-        let starts_with_its_parent = node.dependencies.is_empty() && spec.input_bindings.is_empty();
+        let starts_with_its_parent = node.waits_for.is_none() && spec.input_bindings.is_empty();
         let same_input = spec.static_input.as_deref() == Some(built.check_input.as_slice());
         if starts_itself && starts_with_its_parent && same_input {
             found.add(

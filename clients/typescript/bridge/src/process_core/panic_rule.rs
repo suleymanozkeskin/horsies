@@ -380,7 +380,7 @@ mod tests {
     use super::*;
     use crate::process_core::runtime::{core_for_call, core_status, pure_call_refusal};
     use crate::process_core::runtime::{task_child_core_state, CallRefusal, CoreStatus};
-    use horsies_core::{HostCoreState, HostCoreStop};
+    use horsies_core::host::{HostCoreState, HostCoreStop};
 
     /// The child test to run, set in the environment of a child process. The
     /// panic rule and the core are per process, so the tests that set them

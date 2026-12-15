@@ -32,6 +32,7 @@ use crate::broker::core_rows::{column, first_row, query_in, RowDecodeError, Stat
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
 use crate::catalog::WorkflowOrigin;
+pub use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
 use crate::core::defaults::{
     GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
 };
@@ -46,6 +47,10 @@ use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::target_ids::{
     check_end_hook_declaration, EndHookDeclarationRefusal,
 };
+use crate::workflow_engine::join_tree::{
+    required_succeeded_nodes_in_tree, validate_end_join_tree, validate_node_join_tree,
+};
+pub use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
 use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// Maximum UTF-8 byte length of a graph node ID.
@@ -61,7 +66,7 @@ const STEP_TASK_ID_DOMAIN: &[u8] = b"horsies:0.9:step_task";
 const CHILD_WORKFLOW_ID_DOMAIN: &[u8] = b"horsies:0.9:child_workflow";
 
 /// Domain prefix for canonical `horsies_graph_shapes.shape_digest`.
-const GRAPH_SHAPE_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:graph_shape:v1";
+const GRAPH_SHAPE_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:graph_shape:v2";
 
 // ---------------------------------------------------------------------------
 // Prepared SQL statements for `horsies_graph_shapes`
@@ -493,14 +498,21 @@ pub struct GraphNodeSpec {
     /// Stable human-readable node identifier (`1..=255` UTF-8 bytes, unique per graph).
     pub node_id: String,
     pub kind: GraphNodeKind,
-    /// Incoming dependency edges (empty for root nodes).
-    pub dependencies: Vec<GraphEdge>,
-    /// Join rule evaluated over `dependencies`.
-    pub join_rule: GraphJoinRule,
+    /// Join tree evaluated for this node's `waits_for` (`None`: root node,
+    /// runs immediately; `Some`: must be non-empty and within join-tree bounds).
+    pub waits_for: Option<GraphJoinTree>,
 }
 
 impl GraphNodeSpec {
-    /// Creates a task node with `AllOf` join over `dependencies`.
+    fn flat_waits_for(dependencies: Vec<GraphEdge>) -> Option<GraphJoinTree> {
+        if dependencies.is_empty() {
+            None
+        } else {
+            Some(GraphJoinTree::all_of(dependencies))
+        }
+    }
+
+    /// Creates a task node with `AllOf` join over `dependencies` (root node if empty).
     pub fn task(
         step_seq: i32,
         node_id: impl Into<String>,
@@ -511,12 +523,11 @@ impl GraphNodeSpec {
             step_seq,
             node_id: node_id.into(),
             kind: GraphNodeKind::Task(spec),
-            dependencies,
-            join_rule: GraphJoinRule::AllOf,
+            waits_for: Self::flat_waits_for(dependencies),
         }
     }
 
-    /// Creates a child workflow node with `AllOf` join over `dependencies`.
+    /// Creates a child workflow node with `AllOf` join over `dependencies` (root node if empty).
     pub fn child(
         step_seq: i32,
         node_id: impl Into<String>,
@@ -527,8 +538,7 @@ impl GraphNodeSpec {
             step_seq,
             node_id: node_id.into(),
             kind: GraphNodeKind::ChildWorkflow(spec),
-            dependencies,
-            join_rule: GraphJoinRule::AllOf,
+            waits_for: Self::flat_waits_for(dependencies),
         }
     }
 
@@ -543,8 +553,7 @@ impl GraphNodeSpec {
             step_seq,
             node_id: node_id.into(),
             kind: GraphNodeKind::Sleep(GraphSleepNodeSpec { target }),
-            dependencies,
-            join_rule: GraphJoinRule::AllOf,
+            waits_for: Self::flat_waits_for(dependencies),
         }
     }
 
@@ -559,12 +568,11 @@ impl GraphNodeSpec {
             step_seq,
             node_id: node_id.into(),
             kind: GraphNodeKind::SignalWait(spec),
-            dependencies,
-            join_rule: GraphJoinRule::AllOf,
+            waits_for: Self::flat_waits_for(dependencies),
         }
     }
 
-    /// Creates a task-free join node (`step.kind = 17`).
+    /// Creates a task-free join node (`step.kind = 17`) with a flat rule over `dependencies`.
     pub fn join(
         step_seq: i32,
         node_id: impl Into<String>,
@@ -575,14 +583,37 @@ impl GraphNodeSpec {
             step_seq,
             node_id: node_id.into(),
             kind: GraphNodeKind::Join,
-            dependencies,
-            join_rule,
+            waits_for: Some(GraphJoinTree::from_edges(join_rule, dependencies)),
         }
     }
 
-    /// Overrides the join rule of this node.
+    /// Creates a task-free join node (`step.kind = 17`) from a nested [`GraphJoinTree`].
+    pub fn join_tree(step_seq: i32, node_id: impl Into<String>, waits_for: GraphJoinTree) -> Self {
+        Self {
+            step_seq,
+            node_id: node_id.into(),
+            kind: GraphNodeKind::Join,
+            waits_for: Some(waits_for),
+        }
+    }
+
+    /// Overrides the top-level join rule of this node's `waits_for`.
     pub fn with_join_rule(mut self, join_rule: GraphJoinRule) -> Self {
-        self.join_rule = join_rule;
+        match &mut self.waits_for {
+            Some(tree) => tree.rule = join_rule,
+            None => {
+                self.waits_for = Some(GraphJoinTree {
+                    rule: join_rule,
+                    members: Vec::new(),
+                });
+            }
+        }
+        self
+    }
+
+    /// Sets a nested [`GraphJoinTree`] as this node's `waits_for`.
+    pub fn with_waits_for(mut self, waits_for: GraphJoinTree) -> Self {
+        self.waits_for = Some(waits_for);
         self
     }
 }
@@ -592,19 +623,24 @@ impl GraphNodeSpec {
 pub struct GraphEndRule {
     /// Optional output node whose succeeded stored bytes become the workflow's output.
     pub output_step_seq: Option<i32>,
-    /// Join members determining whether the workflow completes or fails (`EndJoinNotMet`).
-    pub completes_when_members: Vec<GraphEdge>,
-    /// Join combinator over `completes_when_members`.
-    pub completes_when_rule: GraphJoinRule,
+    /// Join tree determining whether the workflow completes or fails (`EndJoinNotMet`).
+    pub completes_when: GraphJoinTree,
 }
 
 impl GraphEndRule {
+    /// Builds `g.end(output, completes_when)` from a nested [`GraphJoinTree`].
+    pub fn new(output_step_seq: Option<i32>, completes_when: GraphJoinTree) -> Self {
+        Self {
+            output_step_seq,
+            completes_when,
+        }
+    }
+
     /// Builds `g.end(output, AllOf(members))`.
     pub fn all_of(output_step_seq: Option<i32>, members: Vec<GraphEdge>) -> Self {
         Self {
             output_step_seq,
-            completes_when_members: members,
-            completes_when_rule: GraphJoinRule::AllOf,
+            completes_when: GraphJoinTree::all_of(members),
         }
     }
 
@@ -612,8 +648,7 @@ impl GraphEndRule {
     pub fn any_of(output_step_seq: Option<i32>, members: Vec<GraphEdge>) -> Self {
         Self {
             output_step_seq,
-            completes_when_members: members,
-            completes_when_rule: GraphJoinRule::AnyOf,
+            completes_when: GraphJoinTree::any_of(members),
         }
     }
 
@@ -621,8 +656,7 @@ impl GraphEndRule {
     pub fn quorum_of(output_step_seq: Option<i32>, min_met: u16, members: Vec<GraphEdge>) -> Self {
         Self {
             output_step_seq,
-            completes_when_members: members,
-            completes_when_rule: GraphJoinRule::QuorumOf { min_met },
+            completes_when: GraphJoinTree::quorum_of(min_met, members),
         }
     }
 }
@@ -915,6 +949,18 @@ pub enum GraphValidationProblem {
     /// A node's definition (its task or its child workflow) is outside the
     /// `step_definitions` of the graph's version, or is not registered.
     NodeDefinitionNotInDefinitions { step_seq: i32, definition: String },
+    /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_DEPTH`].
+    JoinTreeTooDeep {
+        context: String,
+        depth: usize,
+        max_depth: usize,
+    },
+    /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_NODES`].
+    JoinTreeTooLarge {
+        context: String,
+        items: usize,
+        max_items: usize,
+    },
 }
 
 impl GraphValidationProblem {
@@ -958,28 +1004,9 @@ impl GraphValidationProblem {
             Self::BuilderRaised { .. } => "GRAPH_BUILDER_RAISED",
             Self::BuilderDataRefused { .. } => "GRAPH_BUILDER_DATA_REFUSED",
             Self::NodeDefinitionNotInDefinitions { .. } => "NODE_DEFINITION_NOT_IN_DEFINITIONS",
+            Self::JoinTreeTooDeep { .. } => "GRAPH_JOIN_TREE_TOO_DEEP",
+            Self::JoinTreeTooLarge { .. } => "GRAPH_JOIN_TREE_TOO_LARGE",
         }
-    }
-}
-
-/// The problem of a quorum of `min_met` over `member_count` members, or none
-/// when it is from 1 to the member count. Pure.
-fn quorum_problem(
-    context: String,
-    min_met: u16,
-    member_count: usize,
-) -> Option<GraphValidationProblem> {
-    match (min_met, usize::from(min_met) > member_count) {
-        (0, _) => Some(GraphValidationProblem::QuorumNotAboveZero {
-            context,
-            member_count,
-        }),
-        (_, true) => Some(GraphValidationProblem::QuorumAboveMemberCount {
-            context,
-            min_met,
-            member_count,
-        }),
-        (_, false) => None,
     }
 }
 
@@ -1125,7 +1152,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 }
             }
             GraphNodeKind::Join => {
-                if node.dependencies.is_empty() {
+                if node.waits_for.is_none() {
                     problems.push(GraphValidationProblem::EmptyJoin {
                         context: format!("join node {}", node.node_id),
                     });
@@ -1133,44 +1160,17 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
             }
         }
 
-        // Validate dependencies & join bounds.
-        let mut seen_deps: HashSet<i32> = HashSet::with_capacity(node.dependencies.len());
-        for edge in &node.dependencies {
-            if edge.from_step_seq == node.step_seq || !node_by_seq.contains_key(&edge.from_step_seq)
-            {
-                problems.push(GraphValidationProblem::DependencyNotFound {
-                    step_seq: node.step_seq,
-                    dep_step_seq: edge.from_step_seq,
-                });
-                continue;
+        // Validate dependencies & nested join-tree bounds.
+        if let Some(ref waits_for) = node.waits_for {
+            let valid_deps = validate_node_join_tree(node, waits_for, &node_by_seq, &mut problems);
+            for dep_seq in valid_deps {
+                if let Some(deg) = in_degree.get_mut(&node.step_seq) {
+                    *deg += 1;
+                }
+                if let Some(outs) = outgoing.get_mut(&dep_seq) {
+                    outs.push(node.step_seq);
+                }
             }
-            if !seen_deps.insert(edge.from_step_seq) {
-                problems.push(GraphValidationProblem::DuplicateDependency {
-                    step_seq: node.step_seq,
-                    dep_step_seq: edge.from_step_seq,
-                });
-                continue;
-            }
-            if let Some(deg) = in_degree.get_mut(&node.step_seq) {
-                *deg += 1;
-            }
-            if let Some(outs) = outgoing.get_mut(&edge.from_step_seq) {
-                outs.push(node.step_seq);
-            }
-        }
-
-        if let GraphJoinRule::QuorumOf { min_met } = node.join_rule {
-            if let Some(problem) = quorum_problem(
-                format!("node {}", node.node_id),
-                min_met,
-                node.dependencies.len(),
-            ) {
-                problems.push(problem);
-            }
-        } else if node.join_rule == GraphJoinRule::AnyOf && node.dependencies.is_empty() {
-            problems.push(GraphValidationProblem::EmptyJoin {
-                context: format!("node {}", node.node_id),
-            });
         }
     }
 
@@ -1220,15 +1220,14 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 }
             }
 
-            let direct_deps: HashSet<i32> =
-                node.dependencies.iter().map(|e| e.from_step_seq).collect();
-            let expanded_join_deps = expanded_join_members(&node.dependencies, &node_by_seq);
-            let guaranteed_succeeded = required_succeeded_nodes(
-                node.join_rule,
-                &node.dependencies,
-                &node_by_seq,
-                &mut HashSet::new(),
-            );
+            let direct_deps: HashSet<i32> = node
+                .waits_for
+                .as_ref()
+                .map_or_else(HashSet::new, GraphJoinTree::leaf_step_seqs);
+            let expanded_join_deps = expanded_join_members(&direct_deps, &node_by_seq);
+            let guaranteed_succeeded = node.waits_for.as_ref().map_or_else(BTreeSet::new, |tree| {
+                required_succeeded_nodes_in_tree(tree, &node_by_seq, &mut HashSet::new())
+            });
 
             let mut seen_fields: HashSet<&str> = HashSet::with_capacity(bindings.len());
             for binding in bindings {
@@ -1299,32 +1298,17 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
     }
 
     // Validate `g.end(output, completes_when)`.
-    if bp.end.completes_when_members.is_empty() {
-        problems.push(GraphValidationProblem::EmptyJoin {
-            context: "g.end(completes_when)".to_owned(),
-        });
-    } else {
-        let mut seen_end_members: HashSet<i32> =
-            HashSet::with_capacity(bp.end.completes_when_members.len());
-        for edge in &bp.end.completes_when_members {
-            if !node_by_seq.contains_key(&edge.from_step_seq)
-                || !seen_end_members.insert(edge.from_step_seq)
-            {
-                problems.push(GraphValidationProblem::EndJoinMemberInvalid {
-                    member_step_seq: edge.from_step_seq,
-                });
-            }
-        }
-        if let GraphJoinRule::QuorumOf { min_met } = bp.end.completes_when_rule {
-            if let Some(problem) = quorum_problem(
-                "g.end(completes_when)".to_owned(),
-                min_met,
-                bp.end.completes_when_members.len(),
-            ) {
-                problems.push(problem);
-            }
-        }
-
+    let end_problems_before = problems.len();
+    let seen_end_members =
+        validate_end_join_tree(&bp.end.completes_when, &node_by_seq, &mut problems);
+    let end_tree_bounded = !problems[end_problems_before..].iter().any(|p| {
+        matches!(
+            p,
+            GraphValidationProblem::JoinTreeTooDeep { .. }
+                | GraphValidationProblem::JoinTreeTooLarge { .. }
+        )
+    });
+    if end_tree_bounded && !bp.end.completes_when.members.is_empty() {
         // Every sink node (out-degree 0) must be named in `completes_when`.
         for node in &bp.nodes {
             let out_deg = outgoing.get(&node.step_seq).map_or(0, Vec::len);
@@ -1341,9 +1325,8 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
             match node_by_seq.get(&out_seq) {
                 Some(out_node) if out_node.kind.produces_value() => {
                     if is_acyclic {
-                        let required = required_succeeded_nodes(
-                            bp.end.completes_when_rule,
-                            &bp.end.completes_when_members,
+                        let required = required_succeeded_nodes_in_tree(
+                            &bp.end.completes_when,
                             &node_by_seq,
                             &mut HashSet::new(),
                         );
@@ -1370,76 +1353,14 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
     }
 }
 
-/// Computes the set of node `step_seq`s that are mathematically guaranteed to
-/// have reached `Succeeded` whenever `(rule, members)` is satisfied.
-fn required_succeeded_nodes(
-    rule: GraphJoinRule,
-    members: &[GraphEdge],
-    node_by_seq: &HashMap<i32, &GraphNodeSpec>,
-    visiting: &mut HashSet<i32>,
-) -> BTreeSet<i32> {
-    if members.is_empty() {
-        return BTreeSet::new();
-    }
-    let needed = rule.needed(members.len());
-    if needed >= members.len() {
-        // All members must satisfy their edge predicate.
-        let mut required = BTreeSet::new();
-        for edge in members {
-            if !edge.allow_failure {
-                required.insert(edge.from_step_seq);
-                if let Some(dep) = node_by_seq.get(&edge.from_step_seq) {
-                    if matches!(dep.kind, GraphNodeKind::Join) && visiting.insert(dep.step_seq) {
-                        let sub = required_succeeded_nodes(
-                            dep.join_rule,
-                            &dep.dependencies,
-                            node_by_seq,
-                            visiting,
-                        );
-                        visiting.remove(&dep.step_seq);
-                        required.extend(sub);
-                    }
-                }
-            }
-        }
-        required
-    } else {
-        // Partial join (`AnyOf` or `QuorumOf(k < n)`): a node is guaranteed only
-        // if EVERY individual member requires it (intersection across members).
-        let mut iter = members.iter().map(|edge| {
-            let mut set = BTreeSet::new();
-            if !edge.allow_failure {
-                set.insert(edge.from_step_seq);
-                if let Some(dep) = node_by_seq.get(&edge.from_step_seq) {
-                    if matches!(dep.kind, GraphNodeKind::Join) && visiting.insert(dep.step_seq) {
-                        let sub = required_succeeded_nodes(
-                            dep.join_rule,
-                            &dep.dependencies,
-                            node_by_seq,
-                            visiting,
-                        );
-                        visiting.remove(&dep.step_seq);
-                        set.extend(sub);
-                    }
-                }
-            }
-            set
-        });
-        let Some(first) = iter.next() else {
-            return BTreeSet::new();
-        };
-        iter.fold(first, |acc, s| acc.intersection(&s).copied().collect())
-    }
-}
-
 /// Expands direct `Join`-node dependencies to their underlying members (for
 /// `join_outcomes_of(...)` validation).
 fn expanded_join_members(
-    dependencies: &[GraphEdge],
+    direct_deps: &HashSet<i32>,
     node_by_seq: &HashMap<i32, &GraphNodeSpec>,
 ) -> HashSet<i32> {
     let mut out = HashSet::new();
-    let mut stack: Vec<i32> = dependencies.iter().map(|e| e.from_step_seq).collect();
+    let mut stack: Vec<i32> = direct_deps.iter().copied().collect();
     let mut seen = HashSet::new();
     while let Some(seq) = stack.pop() {
         if !seen.insert(seq) {
@@ -1447,9 +1368,11 @@ fn expanded_join_members(
         }
         if let Some(node) = node_by_seq.get(&seq) {
             if matches!(node.kind, GraphNodeKind::Join) {
-                for edge in &node.dependencies {
-                    out.insert(edge.from_step_seq);
-                    stack.push(edge.from_step_seq);
+                if let Some(ref tree) = node.waits_for {
+                    for dep_seq in tree.leaf_step_seqs() {
+                        out.insert(dep_seq);
+                        stack.push(dep_seq);
+                    }
                 }
             }
         }
@@ -1554,8 +1477,8 @@ pub struct ShapeNodeMeta {
     pub step_seq: i32,
     pub node_id: String,
     pub kind: GraphNodeKind,
-    pub dependencies: Vec<GraphEdge>,
-    pub join_rule: GraphJoinRule,
+    /// Join tree evaluated for this node's `waits_for` (`None`: root node).
+    pub waits_for: Option<GraphJoinTree>,
     /// The node's end hooks as registered target ids, in hook index order
     /// (empty: no hook).
     pub hook_target_ids: Vec<i32>,
@@ -1623,16 +1546,17 @@ pub fn encode_graph_shape(
             step_seq: node.step_seq,
             node_id: node.node_id.clone(),
             kind: sanitized_kind,
-            dependencies: node.dependencies.clone(),
-            join_rule: node.join_rule,
+            waits_for: node.waits_for.clone(),
             hook_target_ids,
         });
-        for edge in &node.dependencies {
-            edge_tuples.push(ShapeEdgeTuple {
-                from_step_seq: edge.from_step_seq,
-                to_step_seq: node.step_seq,
-                allow_failure: edge.allow_failure,
-            });
+        if let Some(ref waits_for) = node.waits_for {
+            for (from_step_seq, allow_failure) in waits_for.distinct_edges() {
+                edge_tuples.push(ShapeEdgeTuple {
+                    from_step_seq,
+                    to_step_seq: node.step_seq,
+                    allow_failure,
+                });
+            }
         }
     }
     edge_tuples.sort_by_key(|e| (e.from_step_seq, e.to_step_seq, e.allow_failure));

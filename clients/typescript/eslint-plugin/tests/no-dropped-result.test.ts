@@ -24,16 +24,37 @@ const ruleTester = new RuleTester({
   },
 });
 
-// The calls of the client that the cases drop: a send (a Promise of a Result), a read of the handle (a Promise of a
-// Result), and a function of the user that gives a Result.
+// The calls of the client that the cases drop: a send (a Promise of a Result), a wait of a run ref (a Promise of a
+// Result), and a function of the user that gives an Ok | InvalidCall union.
 const header = `
-import { defineTask, h, type Horsies, type Result, type TaskHandle } from "horsies";
+import {
+  defineTask,
+  Duration,
+  Execution,
+  h,
+  Queue,
+  Retention,
+  Retry,
+  type Horsies,
+  type InvalidCall,
+  type Ok,
+  type TaskRunRef,
+} from "horsies";
 
-const report = defineTask({ name: "report", input: { n: h.int() }, output: h.int() });
+const queue = Queue("default", { priority: 50 });
+const report = defineTask({
+  name: "report",
+  signature: { input: h.object({ n: h.int() }), output: h.int() },
+  execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+  timeout: Duration.seconds(30),
+  retry: Retry.none(),
+  retention: Retention.days(7),
+});
 
+type CountResult = Ok<number> | InvalidCall;
 declare const app: Horsies;
-declare const handle: TaskHandle<number, string>;
-declare function parseCount(text: string): Result<number, "notANumber">;
+declare const ref: TaskRunRef<{ readonly n: number }, number, never>;
+declare function parseCount(text: string): CountResult;
 declare const flag: boolean;
 `;
 
@@ -46,11 +67,11 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
       code: `${header}const sent = await app.send(report, { n: 1 });\nif (!sent.ok) { throw new Error("the send was refused"); }`,
     },
     { name: "a returned Result", code: `${header}export function send() { return app.send(report, { n: 1 }); }` },
-    { name: "an assigned Result", code: `${header}let outcome; outcome = await handle.get();\nexport { outcome };` },
+    { name: "an assigned Result", code: `${header}let outcome; outcome = await app.wait(ref, { maxWait: Duration.seconds(5) });\nexport { outcome };` },
     { name: "void discards a Promise.all of sends", code: `${header}void (await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]));` },
     {
       name: "an array of Results that is used",
-      code: `${header}const reads = await Promise.all([handle.get(), handle.get()]);\nconsole.log(reads.length);`,
+      code: `${header}const reads = await Promise.all([app.wait(ref, { maxWait: Duration.seconds(5) }), app.wait(ref, { maxWait: Duration.seconds(5) })]);\nconsole.log(reads.length);`,
     },
     { name: "void discards a Promise.allSettled of sends", code: `${header}void (await Promise.allSettled([app.send(report, { n: 1 })]));` },
     { name: "a settled array of values that are not Results", code: `await Promise.allSettled([Promise.resolve(1)]);` },
@@ -91,7 +112,7 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
     },
     {
       name: "a dropped awaited Result of a read",
-      code: `${header}await handle.get();`,
+      code: `${header}await app.wait(ref, { maxWait: Duration.seconds(5) });`,
       errors: [{ messageId: "droppedResult" }],
     },
     {
@@ -106,22 +127,22 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
     },
     {
       name: "a dropped tuple of Results",
-      code: `${header}declare const pair: [Result<number, "a">, Result<string, "b">];\npair;`,
+      code: `${header}declare const pair: [CountResult, Ok<string> | InvalidCall];\npair;`,
       errors: [{ messageId: "droppedResult" }],
     },
     {
       name: "a dropped array of Results",
-      code: `${header}declare const many: Result<number, "a">[];\nmany;`,
+      code: `${header}declare const many: CountResult[];\nmany;`,
       errors: [{ messageId: "droppedResult" }],
     },
     {
       name: "a dropped readonly array of Results",
-      code: `${header}declare const many: readonly Result<number, "a">[];\nmany;`,
+      code: `${header}declare const many: readonly CountResult[];\nmany;`,
       errors: [{ messageId: "droppedResult" }],
     },
     {
       name: "a dropped array of arrays of Results",
-      code: `${header}declare const grid: Result<number, "a">[][];\ngrid;`,
+      code: `${header}declare const grid: CountResult[][];\ngrid;`,
       errors: [{ messageId: "droppedResult" }],
     },
     {
@@ -131,7 +152,7 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
     },
     {
       name: "a dropped awaited array of reads",
-      code: `${header}declare const handles: TaskHandle<number, string>[];\nawait Promise.all(handles.map((each) => each.get()));`,
+      code: `${header}declare const refs: TaskRunRef<{ readonly n: number }, number, never>[];\nawait Promise.all(refs.map((each) => app.wait(each, { maxWait: Duration.seconds(5) })));`,
       errors: [{ messageId: "droppedResult" }],
     },
     {
@@ -141,7 +162,7 @@ ruleTester.run("no-dropped-result", noDroppedResult, {
     },
     {
       name: "a dropped Promise.allSettled of reads that is not awaited",
-      code: `${header}Promise.allSettled([handle.get()]);`,
+      code: `${header}Promise.allSettled([app.wait(ref, { maxWait: Duration.seconds(5) })]);`,
       errors: [{ messageId: "droppedPromisedResult" }],
     },
     {

@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
+import { checkChildMode } from "../../horsies/src/v9/child_host.ts";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const TS_ROOT = path.resolve(HERE, "../..");
+const BIN_PATH = path.join(TS_ROOT, "horsies/src/tools/bin.ts");
+const HORSIES_INDEX_URL = path.join(TS_ROOT, "horsies/src/index.ts");
+
+function runCli(args: readonly string[]): {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+} {
+  const res = spawnSync(process.execPath, [BIN_PATH, ...args], {
+    cwd: TS_ROOT,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+
+  return {
+    status: res.status,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  };
+}
+
+describe("checkChildMode argv classification", () => {
+  it("returns WORKER when --horsies-child flag is absent", () => {
+    const res = checkChildMode(["node", "app.ts", "--port", "8080"]);
+
+    assert.deepEqual(res, { mode: "WORKER" });
+  });
+
+  it("returns CHILD with socketFd and workerPid for valid --horsies-child argv", () => {
+    const res = checkChildMode(["node", "--horsies-child", "7", "4242"]);
+
+    assert.equal(res.mode, "CHILD");
+    assert.equal(res.socketFd, 7);
+    assert.equal(res.workerPid, 4242);
+    assert.equal(res.error, undefined);
+  });
+
+  it("returns BAD_ARGUMENTS when --horsies-child arguments are missing, non-numeric, or extra", () => {
+    const missing = checkChildMode(["node", "--horsies-child"]);
+
+    assert.equal(missing.mode, "BAD_ARGUMENTS");
+    assert.ok(missing.error !== undefined && missing.error.length > 0);
+
+    const missingPid = checkChildMode(["node", "--horsies-child", "7"]);
+
+    assert.equal(missingPid.mode, "BAD_ARGUMENTS");
+    assert.ok(missingPid.error !== undefined);
+
+    const badFd = checkChildMode(["node", "--horsies-child", "abc", "4242"]);
+
+    assert.equal(badFd.mode, "BAD_ARGUMENTS");
+    assert.ok(badFd.error !== undefined);
+
+    const badPid = checkChildMode(["node", "--horsies-child", "7", "xyz"]);
+
+    assert.equal(badPid.mode, "BAD_ARGUMENTS");
+    assert.ok(badPid.error !== undefined);
+
+    const extra = checkChildMode(["node", "--horsies-child", "7", "4242", "extra"]);
+
+    assert.equal(extra.mode, "BAD_ARGUMENTS");
+    assert.ok(extra.error !== undefined);
+  });
+});
+
+describe("native addon exports and pure helpers", () => {
+  it("loads the native addon and returns non-empty baselineSqlFileTexts", () => {
+    const addon = getAddon();
+    const sqlFiles = unwrapSync("baselineSqlFileTexts", () => addon.baselineSqlFileTexts());
+
+    assert.ok(sqlFiles.length > 0);
+    assert.ok(sqlFiles.some((sql) => /CREATE TABLE/i.test(sql)));
+  });
+
+  it("runs pure formatters, parsers, and blueprint validation cleanly through the native addon", () => {
+    const addon = getAddon();
+    const uuid = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
+
+    const trFormatted = unwrapSync("formatTaskRunId", () => addon.formatTaskRunId(uuid));
+
+    assert.equal(trFormatted.ok, true);
+
+    const trParsed = unwrapSync("parseTaskRunId", () =>
+      addon.parseTaskRunId(trFormatted.value ?? ""),
+    );
+
+    assert.equal(trParsed.ok, true);
+    assert.equal(trParsed.value, uuid);
+
+    const wkFormatted = unwrapSync("formatWorkerId", () => addon.formatWorkerId(99));
+
+    assert.equal(wkFormatted.ok, true);
+
+    const wkParsed = unwrapSync("parseWorkerId", () =>
+      addon.parseWorkerId(wkFormatted.value ?? ""),
+    );
+
+    assert.equal(wkParsed.ok, true);
+    assert.equal(wkParsed.value, 99);
+
+    const badBlueprint = unwrapSync("parseGraphBlueprintData", () =>
+      addon.parseGraphBlueprintData("{}"),
+    );
+
+    assert.equal(badBlueprint.ok, false);
+  });
+});
+
+describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
+  it("prints usage and exits 0 on --help", () => {
+    const res = runCli(["--help"]);
+
+    assert.equal(res.status, 0);
+    assert.match(res.stderr, /Usage:/);
+  });
+
+  it("exits 2 when module path is missing", () => {
+    const missingModule = runCli(["check"]);
+
+    assert.equal(missingModule.status, 2);
+    assert.match(missingModule.stderr, /Usage:/);
+  });
+
+  it("exits 0 on `check` for a valid definitions module, 1 for invalid definitions, and 2 if export missing", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-test-"));
+
+    try {
+      const validMod = path.join(tmpDir, "valid_defs.ts");
+      const invalidMod = path.join(tmpDir, "invalid_defs.ts");
+      const emptyMod = path.join(tmpDir, "empty_defs.ts");
+
+      writeFileSync(
+        validMod,
+        [
+          `import { defineTask, Definitions, Duration, Execution, h, implement, ok, Queue, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `const q = Queue("default", { priority: 1 });`,
+          `const t = defineTask({`,
+          `  name: "cli_ok_task",`,
+          `  signature: { input: h.none(), output: h.none() },`,
+          `  execution: Execution.sharedAsync(q, { cancelGrace: Duration.seconds(5) }),`,
+          `  timeout: Duration.seconds(10),`,
+          `  retry: Retry.none(),`,
+          `  retention: Retention.days(7),`,
+          `});`,
+          `export const definitions = Definitions({ tasks: [implement(t, async () => ok(null))] });`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      writeFileSync(
+        invalidMod,
+        [
+          `import { defineTask, Definitions, Duration, Execution, h, implement, ok, Queue, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `const q = Queue("default", { priority: 1 });`,
+          `const t = defineTask({`,
+          `  name: "",`,
+          `  signature: { input: h.none(), output: h.none() },`,
+          `  execution: Execution.sharedAsync(q, { cancelGrace: Duration.seconds(5) }),`,
+          `  timeout: Duration.seconds(10),`,
+          `  retry: Retry.none(),`,
+          `  retention: Retention.days(7),`,
+          `});`,
+          `export const definitions = Definitions({ tasks: [implement(t, async () => ok(null))] });`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      writeFileSync(emptyMod, "export const notDefinitions = 42;\n", "utf8");
+
+      const okRes = runCli(["check", validMod]);
+
+      assert.equal(okRes.status, 0, okRes.stderr);
+      assert.match(okRes.stdout, /horsies check passed/);
+
+      const invalidRes = runCli(["check", invalidMod]);
+
+      assert.equal(invalidRes.status, 1, invalidRes.stdout);
+      assert.match(invalidRes.stderr, /NAME_INVALID/);
+
+      const missingExportRes = runCli(["check", emptyMod]);
+
+      assert.equal(missingExportRes.status, 2);
+      assert.match(missingExportRes.stderr, /no 'definitions' export found/);
+
+      const unknownCmdRes = runCli(["bogus", validMod]);
+
+      assert.equal(unknownCmdRes.status, 2);
+      assert.match(unknownCmdRes.stderr, /Usage:/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

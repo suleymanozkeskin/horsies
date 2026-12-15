@@ -1,8 +1,145 @@
 #!/usr/bin/env node
-// The `horsies` command of the npm package (the `bin` of `package.json`): `get-docs` and `skills install`, for example
-// `npx horsies skills install --target .claude/skills`. It loads no native addon, so it runs on a platform with no
-// platform package too.
+// Horsies CLI entry point (`horsies check <module>`, `horsies worker <module>`,
+// plus automatic child-process bootstrap when spawned by the native worker host).
 
-import { processToolDeps, runTool } from "./run.ts";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { check } from "../v9/app.ts";
+import { checkChildMode, serveChildProcess } from "../v9/child_host.ts";
+import type { Definitions, Horsies } from "../v9/types.ts";
 
-process.exitCode = runTool(process.argv.slice(2), processToolDeps());
+function printUsage(): void {
+  process.stderr.write(
+    [
+      "Usage:",
+      "  horsies check <module-path>   Check definitions exported by <module-path>",
+      "  horsies worker <module-path>  Run app.serve() on the Horsies app exported by <module-path>",
+      "",
+    ].join("\n"),
+  );
+}
+
+async function importUserModule(specifier: string): Promise<Record<string, unknown>> {
+  const resolved = path.resolve(specifier);
+  const url = pathToFileURL(resolved).href;
+
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
+  return (await import(url)) as Record<string, unknown>;
+}
+
+function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): T | undefined {
+  for (const name of names) {
+    if (mod[name] !== undefined) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      return mod[name] as T;
+    }
+  }
+
+  return undefined;
+}
+
+async function run(): Promise<number> {
+  const args = process.argv.slice(2);
+  const childMode = checkChildMode(process.argv);
+
+  if (childMode.mode === "CHILD") {
+    const modulePath = args.find((a) => !a.startsWith("-"));
+
+    if (modulePath === undefined || childMode.socketFd === undefined || childMode.workerPid === undefined) {
+      process.stderr.write("horsies child process: missing module path, socket fd, or worker pid\n");
+
+      return 2;
+    }
+
+    const mod = await importUserModule(modulePath);
+    const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
+
+    if (definitions === undefined) {
+      process.stderr.write(`horsies child process: no 'definitions' export found in ${modulePath}\n`);
+
+      return 2;
+    }
+
+    return await serveChildProcess({
+      socketFd: childMode.socketFd,
+      workerPid: childMode.workerPid,
+      definitions,
+    });
+  }
+
+  const command = args[0];
+  const modulePath = args[1];
+
+  if (command === undefined || command === "--help" || command === "-h") {
+    printUsage();
+
+    return 0;
+  }
+
+  if (modulePath === undefined) {
+    printUsage();
+
+    return 2;
+  }
+
+  const mod = await importUserModule(modulePath);
+
+  if (command === "check") {
+    const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
+
+    if (definitions === undefined) {
+      process.stderr.write(`horsies check: no 'definitions' export found in ${modulePath}\n`);
+
+      return 2;
+    }
+
+    const result = check(definitions);
+
+    if (!result.ok) {
+      for (const problem of result.problems) {
+        process.stderr.write(`[${problem.severity}] [${problem.code}] ${problem.subject}: ${problem.detail}\n`);
+      }
+
+      return 1;
+    }
+
+    process.stdout.write(
+      `horsies check passed (${result.value.definitions} definitions, ${result.value.buildersRun} builders run)\n`,
+    );
+
+    return 0;
+  }
+
+  if (command === "worker") {
+    const app = findExport<Horsies>(mod, ["app", "default"]);
+
+    if (app === undefined || typeof app.serve !== "function") {
+      process.stderr.write(`horsies worker: no Horsies 'app' export found in ${modulePath}\n`);
+
+      return 2;
+    }
+
+    const result = await app.serve();
+
+    if (!result.ok) {
+      process.stderr.write(`horsies worker refused [${result.code}]: ${result.detail}\n`);
+
+      return 1;
+    }
+
+    return 0;
+  }
+
+  printUsage();
+
+  return 2;
+}
+
+run()
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });

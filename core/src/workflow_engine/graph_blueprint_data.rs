@@ -54,15 +54,15 @@ use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf};
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
 use crate::workflow_engine::graph_runtime::{
     ChildAtParentEnd, GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture,
-    GraphBuildUserError, GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphJoinRule,
-    GraphNodeKind, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
-    GraphTimerTarget,
+    GraphBuildUserError, GraphBuilder, GraphChildNodeSpec, GraphEdge, GraphEndRule,
+    GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::signals::signal_match_key_digest;
 use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// The one graph blueprint data version this core reads.
-pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 1;
+pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 2;
 
 /// The longest text of graph blueprint data that the parse reads: 64 MiB.
 /// Reason: the parse buffers the text, and a host answer is the one input of
@@ -147,8 +147,8 @@ struct GraphBlueprintData {
 struct NodeData {
     step_seq: i32,
     node_id: String,
-    dependencies: Vec<EdgeData>,
-    join: JoinData,
+    #[serde(deserialize_with = "present")]
+    waits_for: Option<JoinTreeData>,
     body: BodyData,
 }
 
@@ -158,6 +158,22 @@ struct NodeData {
 struct EdgeData {
     from_step_seq: i32,
     allow_failure: bool,
+}
+
+/// A join tree: a combinator rule over leaf step edges or nested join trees.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JoinTreeData {
+    rule: JoinData,
+    members: Vec<JoinMemberData>,
+}
+
+/// One member of a join tree.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+enum JoinMemberData {
+    Step(EdgeData),
+    Join(Box<JoinTreeData>),
 }
 
 /// A join rule.
@@ -346,8 +362,7 @@ enum HookDeadlineData {
 struct EndData {
     #[serde(deserialize_with = "present")]
     output_step_seq: Option<i32>,
-    completes_when_members: Vec<EdgeData>,
-    completes_when_rule: JoinData,
+    completes_when: JoinTreeData,
 }
 
 /// Parses the JSON text of a graph blueprint (the graph blueprint data that
@@ -492,20 +507,28 @@ impl NodeData {
             step_seq: self.step_seq,
             node_id: self.node_id,
             kind: self.body.into_kind(),
-            dependencies: edges_of(self.dependencies),
-            join_rule: self.join.into_rule(),
+            waits_for: self.waits_for.map(JoinTreeData::into_tree),
         }
     }
 }
 
-fn edges_of(edges: Vec<EdgeData>) -> Vec<GraphEdge> {
-    edges
-        .into_iter()
-        .map(|edge| GraphEdge {
-            from_step_seq: edge.from_step_seq,
-            allow_failure: edge.allow_failure,
-        })
-        .collect()
+impl JoinTreeData {
+    fn into_tree(self) -> GraphJoinTree {
+        GraphJoinTree {
+            rule: self.rule.into_rule(),
+            members: self
+                .members
+                .into_iter()
+                .map(|member| match member {
+                    JoinMemberData::Step(edge) => GraphJoinMember::Step(GraphEdge {
+                        from_step_seq: edge.from_step_seq,
+                        allow_failure: edge.allow_failure,
+                    }),
+                    JoinMemberData::Join(sub) => GraphJoinMember::Join(Box::new(sub.into_tree())),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl JoinData {
@@ -703,8 +726,7 @@ impl EndData {
     fn into_rule(self) -> GraphEndRule {
         GraphEndRule {
             output_step_seq: self.output_step_seq,
-            completes_when_members: edges_of(self.completes_when_members),
-            completes_when_rule: self.completes_when_rule.into_rule(),
+            completes_when: self.completes_when.into_tree(),
         }
     }
 }

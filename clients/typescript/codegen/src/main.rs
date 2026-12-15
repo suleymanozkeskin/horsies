@@ -18,20 +18,17 @@
 //! (`clients/typescript/horsies`). CI runs `check` and fails on a stale file.
 
 mod catalogs;
-mod constants;
-mod error_catalogs;
-mod error_detail;
+mod defaults;
 mod events;
-mod manifest;
-mod model;
-mod monitoring_models;
 mod output;
 mod package_version;
 mod producer_metrics;
-mod retention_class;
-mod task_code;
 mod ts_text;
-mod wire_json;
+mod wire_common;
+mod wire_context;
+mod wire_ops;
+mod wire_shape;
+mod wire_test_runtime;
 
 use std::ffi::OsString;
 use std::io::Write;

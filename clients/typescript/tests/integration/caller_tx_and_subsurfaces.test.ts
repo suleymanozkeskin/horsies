@@ -1,0 +1,1332 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { Client } from "pg";
+
+import {
+  DeferredCall,
+  Definitions,
+  Duration,
+  EndHook,
+  Execution,
+  Horsies,
+  Once,
+  Queue,
+  Retention,
+  Retry,
+  RunFilter,
+  RunLimit,
+  SchedulePattern,
+  TestRuntime,
+  WorkflowExecution,
+  defineDatabaseStepTask,
+  defineDurableFunction,
+  defineError,
+  defineSignal,
+  defineTask,
+  err,
+  h,
+  implement,
+  ok,
+} from "horsies";
+
+import { withTempDatabase } from "../support/pg.ts";
+
+const WORK_QUEUE = Queue("sub_work", { priority: 50 });
+const PAUSABLE_QUEUE = Queue("sub_pausable", { priority: 40 });
+const WF_QUEUE = Queue("sub_wf", { priority: 20 });
+
+const TaskFailErr = defineError("TASK_FAIL_ERR", h.object({ detail: h.string() }));
+const DbStepRejected = defineError("DB_STEP_REJECTED", h.object({ reason: h.string() }));
+
+const ResumeSig = defineSignal({
+  name: "resume_sig",
+  payload: h.object({ note: h.string() }),
+  bufferLimit: 16,
+});
+
+function assertOk<T>(
+  result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly kind: string },
+): T {
+  assert.equal(result.ok, true, `expected ok, got ${result.ok ? "OK" : JSON.stringify(result)}`);
+
+  return result.value;
+}
+
+async function runIdle(rt: TestRuntime, maxSteps = 500): Promise<number> {
+  return assertOk(await rt.runUntilIdle({ maxSteps }));
+}
+
+describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, Ops, Attempt & Commands", () => {
+  test("CallerTransaction: COMMIT (send, start, sendBatch, sendBatchKeyed, startBatch, signal, rerun, rerunKeyed + DeferredCall.parse) and ROLLBACK (zero rows + CALL_NOT_COMMITTED)", async () => {
+    await withTempDatabase("caller_tx_commit", async (dbUrl) => {
+      const workTask = defineTask({
+        name: "tx_work_task",
+        signature: {
+          input: h.object({ label: h.string(), fail: h.bool() }),
+          output: h.object({ done: h.string() }),
+          errors: [TaskFailErr],
+        },
+        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const waitSigFlow = defineDurableFunction({
+        name: "tx_wait_sig_flow",
+        version: 1,
+        signature: {
+          input: h.object({ name: h.string() }),
+          output: h.object({ name: h.string(), note: h.string() }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+        signals: [ResumeSig],
+      });
+
+      const quickFlow = defineDurableFunction({
+        name: "tx_quick_flow",
+        version: 1,
+        signature: {
+          input: h.object({ tag: h.string() }),
+          output: h.object({ out: h.string() }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+      });
+
+      const defs = Definitions({
+        tasks: [
+          implement(workTask, async (_attempt, input) => {
+            if (input.fail) {
+              return err(TaskFailErr({ detail: `fail:${input.label}` }));
+            }
+
+            return ok({ done: `ok:${input.label}` });
+          }),
+        ],
+        workflows: [
+          implement(waitSigFlow, async (ctx, input) => {
+            const arrived = await ctx.waitFirst([ResumeSig.arrival()], {
+              until: Duration.minutes(5),
+            });
+
+            if (arrived.kind === "SIGNAL_RECEIVED") {
+              return ok({ name: input.name, note: arrived.payload.note });
+            }
+
+            return ok({ name: input.name, note: "timed_out" });
+          }),
+          implement(quickFlow, async (_ctx, input) => {
+            return ok({ out: `wf:${input.tag}` });
+          }),
+        ],
+      });
+
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+      const pg = new Client({ connectionString: dbUrl });
+      await pg.connect();
+
+      try {
+        await pg.query("CREATE TABLE app_orders (id text PRIMARY KEY, status text NOT NULL)");
+
+        // Prepare a live waiting workflow (to signal in tx) and a failed task (to rerun in tx)
+        const waitingWf = assertOk(await rt.app.start(waitSigFlow, { name: "target_wf" }));
+        const failedTask = assertOk(await rt.app.send(workTask, { label: "failed_once", fail: true }));
+        await runIdle(rt);
+
+        const failedOutcome = await rt.app.wait(failedTask.run, { maxWait: Duration.seconds(5) });
+        assert.equal(failedOutcome.kind, "TASK_FAIL_ERR");
+
+        // --- COMMIT transaction exercising every CallerTransaction method ---
+        await pg.query("BEGIN");
+        const tx = rt.app.transaction(pg);
+
+        await tx.connection.query("INSERT INTO app_orders (id, status) VALUES ($1, $2)", [
+          "ord-commit-1",
+          "CREATED",
+        ]);
+
+        const inlineSend = assertOk(await tx.send(workTask, { label: "inline", fail: false }));
+
+        const keyedSendDef = assertOk(
+          await tx.send(workTask, { label: "keyed", fail: false }, { key: Once.forever("tx-k-send") }),
+        );
+
+        const startDef = assertOk(await tx.start(quickFlow, { tag: "started_in_tx" }));
+
+        const inlineBatch = assertOk(
+          await tx.sendBatch(workTask, [
+            { input: { label: "b1", fail: false } },
+            { input: { label: "b2", fail: false } },
+          ]),
+        );
+
+        const keyedBatchDef = assertOk(
+          await tx.sendBatchKeyed(workTask, [
+            { input: { label: "kb1", fail: false }, key: Once.forever("tx-kb-1") },
+            { input: { label: "kb2", fail: false }, key: Once.forever("tx-kb-2") },
+          ]),
+        );
+
+        const startBatchDef = assertOk(
+          await tx.startBatch(quickFlow, [
+            { input: { tag: "sb1" } },
+            { input: { tag: "sb2" } },
+          ]),
+        );
+
+        const signalDef = assertOk(
+          await tx.signal(waitingWf.run, ResumeSig, { note: "from_caller_tx" }),
+        );
+
+        const rerunInline = assertOk(await tx.rerun(failedTask.run, { reason: "inline_rerun" }));
+
+        const rerunKeyedDef = assertOk(
+          await tx.rerunKeyed(failedTask.run, {
+            reason: "keyed_rerun",
+            key: Once.forever("tx-rerun-key"),
+          }),
+        );
+
+        await pg.query("COMMIT");
+
+        // Relay deferred calls and run work to completion
+        await runIdle(rt);
+
+        // Verify app row committed
+        const orderRows = await pg.query<{ readonly id: string; readonly status: string }>(
+          "SELECT id, status FROM app_orders WHERE id = $1",
+          ["ord-commit-1"],
+        );
+
+        assert.equal(orderRows.rows.length, 1);
+        assert.equal(orderRows.rows[0]?.status, "CREATED");
+
+        // Verify inline send + inline batch + inline rerun
+        assert.deepEqual(assertOk(await rt.app.wait(inlineSend.run, { maxWait: Duration.seconds(5) })), {
+          done: "ok:inline",
+        });
+        assert.equal(inlineBatch.answers.length, 2);
+        const batch0 = inlineBatch.answers[0];
+        assert.ok(batch0 !== undefined);
+        assert.deepEqual(assertOk(await rt.app.wait(batch0.run, { maxWait: Duration.seconds(5) })), {
+          done: "ok:b1",
+        });
+        assert.equal(
+          (await rt.app.wait(rerunInline.run, { maxWait: Duration.seconds(5) })).kind,
+          "TASK_FAIL_ERR",
+        );
+
+        // Verify callAnswer on every deferred call
+        const keyedSendAns = assertOk(await rt.app.callAnswer(keyedSendDef));
+        assert.equal(keyedSendAns.replayed, false);
+        assert.deepEqual(
+          assertOk(await rt.app.wait(keyedSendAns.run, { maxWait: Duration.seconds(5) })),
+          { done: "ok:keyed" },
+        );
+
+        // DeferredCall.parse(deferred.toText()) round-trip
+        const defText = startDef.toText();
+        const parsedDef = assertOk(DeferredCall.parse(defText));
+        assert.equal(parsedDef.toText(), defText);
+        assertOk(await rt.app.callAnswer(parsedDef));
+
+        const startAns = assertOk(await rt.app.callAnswer(startDef));
+        assert.deepEqual(assertOk(await rt.app.wait(startAns.run, { maxWait: Duration.seconds(5) })), {
+          out: "wf:started_in_tx",
+        });
+
+        const kbAns = assertOk(await rt.app.callAnswer(keyedBatchDef));
+        assert.equal(kbAns.answers.length, 2);
+
+        const sbAns = assertOk(await rt.app.callAnswer(startBatchDef));
+        assert.equal(sbAns.answers.length, 2);
+
+        const sigAns = assertOk(await rt.app.callAnswer(signalDef));
+        assert.equal(sigAns.delivery, "DELIVERED");
+        assert.deepEqual(assertOk(await rt.app.wait(waitingWf.run, { maxWait: Duration.seconds(5) })), {
+          name: "target_wf",
+          note: "from_caller_tx",
+        });
+
+        const rerunKeyedAns = assertOk(await rt.app.callAnswer(rerunKeyedDef));
+        assert.equal(rerunKeyedAns.replayed, false);
+      } finally {
+        await pg.end();
+        await rt.close();
+      }
+    });
+
+    // Separate temp DB for ROLLBACK verification (closing open range to confirm CALL_NOT_COMMITTED)
+    await withTempDatabase("caller_tx_rollback", async (dbUrl) => {
+      const workTask = defineTask({
+        name: "tx_rb_task",
+        signature: {
+          input: h.object({ label: h.string() }),
+          output: h.object({ ok: h.bool() }),
+        },
+        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const quickFlow = defineDurableFunction({
+        name: "tx_rb_flow",
+        version: 1,
+        signature: {
+          input: h.object({ tag: h.string() }),
+          output: h.object({ ok: h.bool() }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+      });
+
+      const defs = Definitions({
+        tasks: [implement(workTask, async () => ok({ ok: true }))],
+        workflows: [implement(quickFlow, async () => ok({ ok: true }))],
+      });
+
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+      const pg = new Client({ connectionString: dbUrl });
+      await pg.connect();
+
+      try {
+        await pg.query("CREATE TABLE app_rb_items (id text PRIMARY KEY)");
+
+        await pg.query("BEGIN");
+        const tx = rt.app.transaction(pg);
+
+        await tx.connection.query("INSERT INTO app_rb_items (id) VALUES ($1)", ["rb-1"]);
+        const inlineSent = assertOk(await tx.send(workTask, { label: "rolled_back" }));
+        const deferredStart = assertOk(await tx.start(quickFlow, { tag: "rolled_back_wf" }));
+
+        await pg.query("ROLLBACK");
+
+        // Zero rows committed in app table and horsies tables
+        const appCount = await pg.query<{ readonly c: string }>("SELECT count(*)::text AS c FROM app_rb_items");
+        assert.equal(appCount.rows[0]?.c, "0");
+
+        const taskCount = await pg.query<{ readonly c: string }>(
+          "SELECT count(*)::text AS c FROM horsies.horsies_task_runs",
+        );
+
+        assert.equal(taskCount.rows[0]?.c, "0");
+
+        const cmdCount = await pg.query<{ readonly c: string }>(
+          "SELECT count(*)::text AS c FROM horsies.horsies_caller_commands",
+        );
+
+        assert.equal(cmdCount.rows[0]?.c, "0");
+
+        // Inline sent task does not exist
+        const inlineState = await rt.app.state(inlineSent.run);
+        assert.ok(
+          inlineState.kind === "RUN_NOT_FOUND" || inlineState.kind === "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+          `expected absent run after rollback, got ${inlineState.kind}`,
+        );
+
+        // Before range closes, callAnswer reports CALL_NOT_COMMITTED_YET
+        const beforeClose = await rt.app.callAnswer(deferredStart);
+        assert.equal(beforeClose.kind, "CALL_NOT_COMMITTED_YET");
+
+        // Close open partition ranges (simulating range-close maintenance) -> CALL_NOT_COMMITTED
+        await pg.query(
+          "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE state = 1 AND purged_at IS NULL",
+        );
+
+        const afterClose = await rt.app.callAnswer(deferredStart);
+        assert.equal(afterClose.kind, "CALL_NOT_COMMITTED");
+      } finally {
+        await pg.end();
+        await rt.close();
+      }
+    });
+  });
+
+  test("DatabaseStepTask: atomic app SQL + step record + tx.send commit, and savepoint rollback on declared error", async () => {
+    await withTempDatabase("db_step_task", async (dbUrl) => {
+      const sideEffectTask = defineTask({
+        name: "db_step_side_effect",
+        signature: {
+          input: h.object({ entryId: h.string() }),
+          output: h.object({ notified: h.string() }),
+        },
+        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const ledgerDbStep = defineDatabaseStepTask({
+        name: "record_ledger_entry",
+        signature: {
+          input: h.object({ entryId: h.string(), amount: h.int(), rejectAfterInsert: h.bool() }),
+          output: h.object({ entryId: h.string(), sentTaskId: h.string() }),
+          errors: [DbStepRejected],
+        },
+        timeout: Duration.seconds(5),
+      });
+
+      const ledgerFlow = defineDurableFunction({
+        name: "ledger_flow",
+        version: 1,
+        signature: {
+          input: h.object({ entryId: h.string(), amount: h.int(), rejectAfterInsert: h.bool() }),
+          output: h.object({
+            outcomeKind: h.string(),
+            sentTaskId: h.string(),
+            reason: h.string(),
+          }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+      });
+
+      const notifiedIds: string[] = [];
+
+      const defs = Definitions({
+        tasks: [
+          implement(sideEffectTask, async (_attempt, input) => {
+            notifiedIds.push(input.entryId);
+
+            return ok({ notified: input.entryId });
+          }),
+          implement(ledgerDbStep, async (tx, input) => {
+            await tx.connection.query(
+              "INSERT INTO ledger_entries (entry_id, amount) VALUES ($1, $2)",
+              [input.entryId, input.amount],
+            );
+
+            const sent = await tx.send(sideEffectTask, { entryId: input.entryId });
+
+            if (!sent.ok) {
+              return err(DbStepRejected({ reason: `send_failed:${sent.kind}` }));
+            }
+
+            if (input.rejectAfterInsert) {
+              return err(DbStepRejected({ reason: "business_rule_rejected" }));
+            }
+
+            return ok({ entryId: input.entryId, sentTaskId: sent.value.run.id.toText() });
+          }),
+        ],
+        workflows: [
+          implement(ledgerFlow, async (ctx, input) => {
+            const res = await ctx.runDatabaseStep(ledgerDbStep, input);
+
+            if (res.ok) {
+              return ok({
+                outcomeKind: "OK",
+                sentTaskId: res.value.sentTaskId,
+                reason: "",
+              });
+            }
+
+            return ok({
+              outcomeKind: res.kind,
+              sentTaskId: "",
+              reason: res.kind === "DB_STEP_REJECTED" ? res.reason : res.kind,
+            });
+          }),
+        ],
+      });
+
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+      const pg = new Client({ connectionString: dbUrl });
+      await pg.connect();
+
+      try {
+        await pg.query(
+          "CREATE TABLE ledger_entries (entry_id text PRIMARY KEY, amount integer NOT NULL)",
+        );
+
+        // 1) Atomic success: app row + step record + sent task commit together
+        const okRun = assertOk(
+          await rt.app.start(ledgerFlow, {
+            entryId: "entry-ok-1",
+            amount: 500,
+            rejectAfterInsert: false,
+          }),
+        );
+
+        await runIdle(rt);
+
+        const okOut = assertOk(await rt.app.wait(okRun.run, { maxWait: Duration.seconds(5) }));
+        assert.equal(okOut.outcomeKind, "OK");
+        assert.ok(okOut.sentTaskId.startsWith("tr_"));
+
+        const stepRead = assertOk(await rt.app.step(okRun.run, 1, ledgerDbStep));
+        assert.equal(stepRead.facts.kind, "DATABASE_STEP");
+        assert.equal(stepRead.facts.state, "SUCCEEDED");
+
+        const rowsAfterOk = await pg.query<{ readonly entry_id: string; readonly amount: number }>(
+          "SELECT entry_id, amount FROM ledger_entries WHERE entry_id = $1",
+          ["entry-ok-1"],
+        );
+
+        assert.equal(rowsAfterOk.rows.length, 1);
+        assert.equal(rowsAfterOk.rows[0]?.amount, 500);
+        assert.deepEqual(notifiedIds, ["entry-ok-1"]);
+
+        // 2) Declared error -> savepoint rollback undoes app row AND tx.send
+        const errRun = assertOk(
+          await rt.app.start(ledgerFlow, {
+            entryId: "entry-rb-1",
+            amount: 999,
+            rejectAfterInsert: true,
+          }),
+        );
+
+        await runIdle(rt);
+
+        const errOut = assertOk(await rt.app.wait(errRun.run, { maxWait: Duration.seconds(5) }));
+        assert.equal(errOut.outcomeKind, "DB_STEP_REJECTED");
+        assert.equal(errOut.reason, "business_rule_rejected");
+
+        const rowsAfterRb = await pg.query<{ readonly entry_id: string }>(
+          "SELECT entry_id FROM ledger_entries WHERE entry_id = $1",
+          ["entry-rb-1"],
+        );
+
+        assert.equal(rowsAfterRb.rows.length, 0);
+        // Side-effect task from rolled-back savepoint must never have run
+        assert.deepEqual(notifiedIds, ["entry-ok-1"]);
+      } finally {
+        await pg.end();
+        await rt.close();
+      }
+    });
+  });
+
+  test("Schedules, Queues, Limits (whole, perKey, perCreatingRun), and Feed", async () => {
+    await withTempDatabase("subsurfaces_all", async (dbUrl) => {
+      const wholeLim = RunLimit("sub_whole_lim", { initialMaxOpen: 2, whenFull: "WAIT" });
+      const keyLim = RunLimit("sub_key_lim", { initialMaxOpen: 2, whenFull: "WAIT" });
+      const creatorLim = RunLimit("sub_creator_lim", { initialMaxOpen: 2, whenFull: "WAIT" });
+
+      const schedTask = defineTask({
+        name: "sub_sched_task",
+        signature: {
+          input: h.object({ tag: h.string() }),
+          output: h.object({ tag: h.string() }),
+        },
+        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const pausableTask = defineTask({
+        name: "sub_pausable_task",
+        signature: {
+          input: h.object({ n: h.int() }),
+          output: h.object({ n: h.int() }),
+        },
+        execution: Execution.sharedAsync(PAUSABLE_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const wholeLimitedTask = defineTask({
+        name: "sub_whole_limited_task",
+        signature: {
+          input: h.object({ id: h.string() }),
+          output: h.object({ id: h.string() }),
+        },
+        execution: Execution.sharedAsync(PAUSABLE_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+        runLimit: wholeLim,
+      });
+
+      const keyedLimitedTask = defineTask({
+        name: "sub_keyed_limited_task",
+        signature: {
+          input: h.object({ tenant: h.string() }),
+          output: h.object({ tenant: h.string() }),
+        },
+        execution: Execution.sharedAsync(PAUSABLE_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+        runLimit: keyLim.perKey((i: { readonly tenant: string }) => i.tenant, { field: "tenant" }),
+      });
+
+      const creatorLimitedTask = defineTask({
+        name: "sub_creator_limited_task",
+        signature: {
+          input: h.object({ label: h.string() }),
+          output: h.object({ label: h.string() }),
+        },
+        execution: Execution.sharedAsync(PAUSABLE_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+        runLimit: creatorLim.perCreatingRun(),
+      });
+
+      const creatorParentWf = defineDurableFunction({
+        name: "sub_creator_parent_wf",
+        version: 1,
+        signature: {
+          input: h.object({ label: h.string() }),
+          output: h.object({ label: h.string() }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+      });
+
+      const defs = Definitions({
+        tasks: [
+          implement(schedTask, async (_a, i) => ok({ tag: i.tag })),
+          implement(pausableTask, async (_a, i) => ok({ n: i.n })),
+          implement(wholeLimitedTask, async (_a, i) => ok({ id: i.id })),
+          implement(keyedLimitedTask, async (_a, i) => ok({ tenant: i.tenant })),
+          implement(creatorLimitedTask, async (_a, i) => ok({ label: i.label })),
+        ],
+        workflows: [
+          implement(creatorParentWf, async (ctx, input) => {
+            const step = await ctx.runStep(creatorLimitedTask, { label: input.label });
+
+            return ok({ label: step.ok ? step.value.label : step.kind });
+          }),
+        ],
+      });
+
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+
+      try {
+        // --- 1. Feed register before activity ---
+        const pos0 = assertOk(await rt.app.feed.currentPosition());
+
+        const reg = assertOk(
+          await rt.app.feed.register("sub_reader", {
+            start: pos0,
+            maxLag: Duration.minutes(10),
+          }),
+        );
+
+        assert.equal(reg.alreadyRegistered, false);
+
+        // --- 2. Schedules full lifecycle ---
+        const hourlyPattern = SchedulePattern.hourly({ minute: 0 });
+
+        const created = assertOk(
+          await rt.app.schedules.create({
+            name: "dyn_hourly",
+            target: schedTask,
+            input: { tag: "v1" },
+            pattern: hourlyPattern,
+            timezone: "UTC",
+            catchUp: 1,
+            reason: "initial_create",
+          }),
+        );
+
+        assert.ok(created.firstFireAt instanceof Date);
+
+        const st1 = assertOk(await rt.app.schedules.state("dyn_hourly"));
+        assert.equal(st1.state, "FIRING");
+        assert.equal(st1.owner, "DATA");
+        assert.equal(st1.target, "sub_sched_task");
+
+        const changed = assertOk(
+          await rt.app.schedules.change({
+            name: "dyn_hourly",
+            target: schedTask,
+            input: { tag: "v2" },
+            pattern: SchedulePattern.hourly({ minute: 30 }),
+            timezone: "UTC",
+            catchUp: 2,
+            reason: "update_pattern",
+          }),
+        );
+
+        assert.equal(changed.kind, "COMMAND_COMMITTED");
+
+        assertOk(await rt.app.schedules.pause("dyn_hourly", { reason: "pause_sched" }));
+        assert.equal(assertOk(await rt.app.schedules.state("dyn_hourly")).state, "PAUSED");
+
+        assertOk(await rt.app.schedules.resume("dyn_hourly", { reason: "resume_sched" }));
+        const stResumed = assertOk(await rt.app.schedules.state("dyn_hourly"));
+        assert.equal(stResumed.state, "FIRING");
+        assert.ok(stResumed.nextFireAt !== undefined);
+
+        const fired = assertOk(
+          await rt.app.schedules.fire("dyn_hourly", {
+            fireTime: stResumed.nextFireAt,
+            reason: "manual_fire",
+          }),
+        );
+
+        assert.equal(fired.kind, "FIRED_RUN");
+        assert.equal(fired.alreadyFired, false);
+        await runIdle(rt);
+
+        const firesPage = assertOk(await rt.app.schedules.fires("dyn_hourly", { pageSize: 10 }));
+        assert.ok(firesPage.items.length >= 1);
+
+        assertOk(await rt.app.schedules.remove("dyn_hourly", { reason: "cleanup_sched" }));
+        const afterRemove = await rt.app.schedules.state("dyn_hourly");
+        assert.equal(afterRemove.kind, "SCHEDULE_WAS_REMOVED");
+
+        // --- 3. Queues pause / state / resume ---
+        assertOk(await rt.app.queues.pause("sub_pausable", { reason: "hold_for_limits" }));
+        const qPaused = assertOk(await rt.app.queues.state("sub_pausable"));
+        assert.equal(qPaused.state, "PAUSED");
+
+        const heldTask = assertOk(await rt.app.send(pausableTask, { n: 42 }));
+        await runIdle(rt);
+        assert.equal(assertOk(await rt.app.state(heldTask.run)).state, "WAITING");
+
+        // --- 4. Limits: state, setMaxOpen, listRuns (whole, perKey, perCreatingRun) ---
+        const limStateBefore = assertOk(await rt.app.limits.state("sub_whole_lim"));
+        assert.equal(limStateBefore.maxOpen, 2);
+        assert.equal(limStateBefore.initialMaxOpen, 2);
+        assert.equal(limStateBefore.whenFull, "WAIT");
+
+        const changedLim = assertOk(
+          await rt.app.limits.setMaxOpen("sub_whole_lim", { maxOpen: 1, reason: "tighten" }),
+        );
+
+        assert.equal(changedLim.maxOpen, 1);
+
+        // Send 2 whole-limited runs while PAUSABLE_QUEUE is paused -> 1 holds place, 1 waits
+        assertOk(await rt.app.send(wholeLimitedTask, { id: "w1" }));
+        assertOk(await rt.app.send(wholeLimitedTask, { id: "w2" }));
+
+        const wholeHolding = assertOk(
+          await rt.app.limits.listRuns("sub_whole_lim", { pageSize: 10, role: "HOLDS_PLACE" }),
+        );
+
+        assert.equal(wholeHolding.items.length, 1);
+
+        const wholeWaiting = assertOk(
+          await rt.app.limits.listRuns("sub_whole_lim", { pageSize: 10, role: "WAITS_FOR_PLACE" }),
+        );
+
+        assert.equal(wholeWaiting.items.length, 1);
+
+        // perKey limit
+        assertOk(await rt.app.send(keyedLimitedTask, { tenant: "acme" }));
+        assertOk(await rt.app.send(keyedLimitedTask, { tenant: "globex" }));
+
+        const acmeRuns = assertOk(
+          await rt.app.limits.listRuns("sub_key_lim", { pageSize: 10, key: "acme" }),
+        );
+
+        assert.equal(acmeRuns.items.length, 1);
+
+        // perCreatingRun limit: external caller (CREATED_BY_NO_RUN) + workflow parent
+        assertOk(await rt.app.send(creatorLimitedTask, { label: "top_level" }));
+        const parentStarted = assertOk(await rt.app.start(creatorParentWf, { label: "from_wf" }));
+        await runIdle(rt);
+
+        const noRunCreator = assertOk(
+          await rt.app.limits.listRuns("sub_creator_lim", {
+            pageSize: 10,
+            key: { kind: "CREATED_BY_NO_RUN" },
+          }),
+        );
+
+        assert.equal(noRunCreator.items.length, 1);
+
+        const wfCreator = assertOk(
+          await rt.app.limits.listRuns("sub_creator_lim", {
+            pageSize: 10,
+            key: parentStarted.run.id,
+          }),
+        );
+
+        assert.equal(wfCreator.items.length, 1);
+
+        // Resume queue and let everything drain cleanly
+        assertOk(await rt.app.queues.resume("sub_pausable", { reason: "resume_all" }));
+        assert.equal(assertOk(await rt.app.queues.state("sub_pausable")).state, "CLAIMING");
+        await runIdle(rt);
+        assert.deepEqual(assertOk(await rt.app.wait(heldTask.run, { maxWait: Duration.seconds(5) })), {
+          n: 42,
+        });
+
+        // --- 5. Feed read & unregister ---
+        const feedWin = assertOk(
+          await rt.app.feed.read("sub_reader", {
+            after: reg.position,
+            maxWait: Duration.seconds(2),
+          }),
+        );
+
+        assert.ok(feedWin.events.length > 0);
+        assert.ok(feedWin.lastPosition.toText().length > 0);
+
+        const unreg = assertOk(await rt.app.feed.unregister("sub_reader"));
+        assert.equal(unreg.alreadyAbsent, false);
+
+        const afterUnreg = await rt.app.feed.read("sub_reader", {
+          after: feedWin.lastPosition,
+          maxWait: Duration.seconds(1),
+        });
+
+        assert.equal(afterUnreg.kind, "FEED_READER_NOT_REGISTERED");
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("Ops (databaseTime, listRuns with all RunFilters, health, registeredWorkflow, checkLive, replayTest, webUi), Attempt (output.write + app.send), reads & commands", async () => {
+    await withTempDatabase("ops_attempt_commands", async (dbUrl) => {
+      let quarantineShouldThrow = true;
+
+      const childSpawnedTask = defineTask({
+        name: "ops_spawned_by_attempt",
+        signature: {
+          input: h.object({ from: h.string() }),
+          output: h.object({ ack: h.string() }),
+        },
+        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const streamingTask = defineTask({
+        name: "ops_streaming_task",
+        signature: {
+          input: h.object({ tag: h.string(), fail: h.bool() }),
+          output: h.object({ spawnedId: h.string() }),
+          errors: [TaskFailErr],
+        },
+        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const hookTargetSig = {
+        input: h.object({ label: h.string() }),
+        output: h.object({ done: h.string() }),
+      };
+
+      const runHookTask = defineTask({
+        name: "ops_run_end_hook",
+        signature: {
+          input: h.runEndHookInput(hookTargetSig),
+          output: h.object({ ok: h.bool() }),
+        },
+        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const childWf = defineDurableFunction({
+        name: "ops_child_wf",
+        version: 1,
+        signature: {
+          input: h.object({ x: h.int() }),
+          output: h.object({ y: h.int() }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+      });
+
+      const parentWf = defineDurableFunction({
+        name: "ops_parent_wf",
+        version: 1,
+        signature: hookTargetSig,
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+        signals: [ResumeSig],
+        endHooks: [EndHook.task(runHookTask)],
+      });
+
+      // Versioned durable function v1 & v2 for moveToVersion
+      const versionedWfV1 = defineDurableFunction({
+        name: "ops_versioned_wf",
+        version: 1,
+        signature: {
+          input: h.object({ tag: h.string() }),
+          output: h.object({ ver: h.int(), note: h.string() }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+        signals: [ResumeSig],
+      });
+
+      const versionedWfV2 = defineDurableFunction({
+        name: "ops_versioned_wf",
+        version: 2,
+        signature: {
+          input: h.object({ tag: h.string() }),
+          output: h.object({ ver: h.int(), note: h.string() }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+        signals: [ResumeSig],
+      });
+
+      const quarantineWf = defineDurableFunction({
+        name: "ops_quarantine_wf",
+        version: 1,
+        signature: {
+          input: h.object({ tag: h.string() }),
+          output: h.object({ recovered: h.bool() }),
+        },
+        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+      });
+
+      const defs = Definitions({
+        tasks: [
+          implement(childSpawnedTask, async (_a, i) => ok({ ack: `ack:${i.from}` })),
+          implement(streamingTask, async (attempt, input) => {
+            const encoder = new TextEncoder();
+            assertOk(await attempt.output.write(encoder.encode("chunk-1:")));
+            assertOk(await attempt.output.write(encoder.encode(input.tag)));
+
+            if (input.fail) {
+              return err(TaskFailErr({ detail: "requested_fail" }));
+            }
+
+            return ok({ spawnedId: `output-ok:${input.tag}` });
+          }),
+          implement(runHookTask, async () => ok({ ok: true })),
+        ],
+        workflows: [
+          implement(childWf, async (_ctx, input) => ok({ y: input.x + 1 })),
+          implement(parentWf, async (ctx, input) => {
+            const s = await ctx.runStep(childSpawnedTask, { from: input.label });
+            const c = await ctx.runChild(childWf, { x: 10 });
+            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
+            const note = sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none";
+
+            return ok({
+              done: `${s.ok ? s.value.ack : s.kind}|${c.ok ? c.value.y : c.kind}|${note}`,
+            });
+          }),
+          implement(versionedWfV1, async (ctx, _input) => {
+            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
+
+            return ok({ ver: 1, note: sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none" });
+          }),
+          implement(versionedWfV2, async (ctx, _input) => {
+            const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
+
+            return ok({ ver: 2, note: sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none" });
+          }),
+          implement(quarantineWf, async (_ctx, _input) => {
+            if (quarantineShouldThrow) {
+              throw new Error("intentional_quarantine_error");
+            }
+
+            return ok({ recovered: true });
+          }),
+        ],
+      });
+
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl, wakeUpCrashLimit: 1 }));
+
+      try {
+        // --- 1. Attempt output.write + app.waitOutput + attempt.app.send + app.attempts + app.input + app.runForKey ---
+        const streamSent = assertOk(
+          await rt.app.send(
+            streamingTask,
+            { tag: "stream1", fail: false },
+            { key: Once.forever("stream-key-1") },
+          ),
+        );
+
+        await runIdle(rt);
+
+        const streamOut = assertOk(
+          await rt.app.wait(streamSent.run, { maxWait: Duration.seconds(5) }),
+        );
+
+        assert.equal(streamOut.spawnedId, "output-ok:stream1");
+
+        const outRead = assertOk(
+          await rt.app.waitOutput(streamSent.run, { maxWait: Duration.seconds(5) }),
+        );
+
+        assert.equal(outRead.chunks.length, 2);
+        const decoder = new TextDecoder();
+        const combinedOutput = outRead.chunks.map((c) => decoder.decode(c.data)).join("");
+        assert.equal(combinedOutput, "chunk-1:stream1");
+
+        const lastChunk = outRead.chunks[outRead.chunks.length - 1];
+        assert.ok(lastChunk !== undefined);
+
+        const outDone = await rt.app.waitOutput(streamSent.run, {
+          after: { attempt: outRead.attempt, number: lastChunk.number },
+          maxWait: Duration.seconds(2),
+        });
+
+        assert.equal(outDone.kind, "OUTPUT_DONE");
+
+        const attempts = assertOk(await rt.app.attempts(streamSent.run));
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0]?.end?.kind, "ATTEMPT_COMPLETED");
+
+        const readIn = assertOk(await rt.app.input(streamSent.run));
+        assert.deepEqual(readIn, { tag: "stream1", fail: false });
+
+        const keyedLookup = assertOk(await rt.app.runForKey(streamingTask, "stream-key-1"));
+        assert.equal(keyedLookup.run.id.toText(), streamSent.run.id.toText());
+        assert.equal(keyedLookup.end, "COMPLETED");
+
+        const noKey = await rt.app.runForKey(streamingTask, "missing-key");
+        assert.equal(noKey.kind, "NO_KEY_ROW");
+
+        // --- 2. app.sendBatch / app.startBatch + app.cancel (task) + app.rerun (task) ---
+        const batchTasks = assertOk(
+          await rt.app.sendBatch(childSpawnedTask, [
+            { input: { from: "bt1" } },
+            { input: { from: "bt2" } },
+          ]),
+        );
+
+        assert.equal(batchTasks.answers.length, 2);
+        const batch0 = batchTasks.answers[0];
+        assert.ok(batch0 !== undefined);
+        assertOk(
+          await rt.app.cancel(batch0.run, {
+            scope: "ONLY_IF_NOT_RUNNING",
+            reason: "cancel_before_run",
+          }),
+        );
+
+        const batchWfs = assertOk(
+          await rt.app.startBatch(childWf, [{ input: { x: 1 } }, { input: { x: 2 } }]),
+        );
+
+        assert.equal(batchWfs.answers.length, 2);
+
+        const failSent = assertOk(await rt.app.send(streamingTask, { tag: "f1", fail: true }));
+        await runIdle(rt);
+        assert.equal(
+          (await rt.app.wait(failSent.run, { maxWait: Duration.seconds(5) })).kind,
+          "TASK_FAIL_ERR",
+        );
+
+        const taskRerun = assertOk(await rt.app.rerun(failSent.run, { reason: "retry_failed_task" }));
+        await runIdle(rt);
+
+        // --- 3. Workflow commands: pause, resume, fail, cancel, unblock (quarantine), moveToVersion, rerun ---
+        const parentStarted = assertOk(await rt.app.start(parentWf, { label: "p1" }));
+        await runIdle(rt);
+
+        // pause -> resume -> signal -> complete -> steps / step / endHooks / history
+        assertOk(await rt.app.pause(parentStarted.run, { reason: "operator_pause" }));
+        assert.equal(assertOk(await rt.app.state(parentStarted.run)).state, "PAUSED");
+
+        assertOk(await rt.app.resume(parentStarted.run, { reason: "operator_resume" }));
+        assert.equal(assertOk(await rt.app.state(parentStarted.run)).state, "ACTIVE");
+
+        assertOk(await rt.app.signal(parentStarted.run, ResumeSig, { note: "go" }));
+        await runIdle(rt);
+
+        const parentOut = assertOk(
+          await rt.app.wait(parentStarted.run, { maxWait: Duration.seconds(5) }),
+        );
+
+        assert.equal(parentOut.done, "ack:p1|11|go");
+
+        const stepsPage = assertOk(await rt.app.steps(parentStarted.run, { pageSize: 20 }));
+        assert.ok(stepsPage.items.length >= 2);
+        const step1 = assertOk(await rt.app.step(parentStarted.run, 1, childSpawnedTask));
+        assert.equal(step1.facts.state, "SUCCEEDED");
+        const endHooksRes = assertOk(await rt.app.endHooks(parentStarted.run));
+        assert.equal(endHooksRes.runs.length, 1);
+        const histPage = assertOk(await rt.app.history(parentStarted.run, { pageSize: 50 }));
+        assert.ok(histPage.items.length > 0);
+
+        // fail + rerun workflow
+        const toFailWf = assertOk(await rt.app.start(parentWf, { label: "to_fail" }));
+        await runIdle(rt);
+        assertOk(
+          await rt.app.fail(toFailWf.run, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "operator_fail",
+          }),
+        );
+        await runIdle(rt);
+        assert.equal(
+          (await rt.app.wait(toFailWf.run, { maxWait: Duration.seconds(5) })).kind,
+          "SYSTEM_FAILURE",
+        );
+        const wfRerun = assertOk(await rt.app.rerun(toFailWf.run, { reason: "rerun_failed_wf" }));
+        await runIdle(rt);
+
+        // cancel workflow
+        assertOk(
+          await rt.app.cancel(wfRerun.run, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "cancel_rerun_wf",
+          }),
+        );
+        await runIdle(rt);
+        assert.equal(
+          (await rt.app.wait(wfRerun.run, { maxWait: Duration.seconds(5) })).kind,
+          "CANCELLED",
+        );
+
+        // moveToVersion: v1 -> v2
+        const v1Run = assertOk(await rt.app.start(versionedWfV1, { tag: "mv" }));
+        await runIdle(rt);
+
+        const moved = assertOk(
+          await rt.app.moveToVersion(v1Run.run, { version: 2, reason: "upgrade_to_v2" }),
+        );
+
+        assert.equal(moved.version, 2);
+        assertOk(await rt.app.signal(v1Run.run, ResumeSig, { note: "after_move" }));
+        await runIdle(rt);
+        const v2Ref = versionedWfV2.ref(v1Run.run.id);
+        const v2Out = assertOk(await rt.app.wait(v2Ref, { maxWait: Duration.seconds(5) }));
+        assert.deepEqual(v2Out, { ver: 2, note: "after_move" });
+
+        // quarantine + RunFilter.quarantined + unblock
+        const qRun = assertOk(await rt.app.start(quarantineWf, { tag: "q1" }));
+        await runIdle(rt);
+        const qState = assertOk(await rt.app.state(qRun.run));
+        assert.equal(qState.state, "QUARANTINED");
+        assert.ok(qState.quarantine !== undefined);
+
+        // Also start an open workflow for replayTest
+        const openForReplay = assertOk(await rt.app.start(versionedWfV1, { tag: "replay_open" }));
+        await runIdle(rt);
+
+        // --- 4. Ops: databaseTime, listRuns (all RunFilters), health, registeredWorkflow, checkLive, replayTest ---
+        const dbNow = assertOk(await rt.app.ops.databaseTime());
+        assert.ok(dbNow instanceof Date);
+
+        const fTaskRuns = assertOk(
+          await rt.app.ops.listRuns(RunFilter.taskRuns({ task: streamingTask }), { pageSize: 20 }),
+        );
+
+        assert.ok(fTaskRuns.items.length >= 1);
+
+        const fWfRuns = assertOk(
+          await rt.app.ops.listRuns(RunFilter.workflowRuns({ workflow: parentWf }), { pageSize: 20 }),
+        );
+
+        assert.ok(fWfRuns.items.length >= 2);
+
+        const fQuar = assertOk(
+          await rt.app.ops.listRuns(RunFilter.quarantined({ workflow: quarantineWf }), {
+            pageSize: 20,
+          }),
+        );
+
+        assert.equal(fQuar.items.length, 1);
+        assert.equal(fQuar.items[0]?.run.toText(), qRun.run.id.toText());
+
+        const fNotCompTasks = assertOk(
+          await rt.app.ops.listRuns(RunFilter.notCompletedTaskRuns({ task: streamingTask }), {
+            pageSize: 20,
+          }),
+        );
+
+        assert.ok(fNotCompTasks.items.length >= 1);
+
+        const fNotCompWfs = assertOk(
+          await rt.app.ops.listRuns(RunFilter.notCompletedWorkflowRuns({ workflow: parentWf }), {
+            pageSize: 20,
+          }),
+        );
+
+        assert.ok(fNotCompWfs.items.length >= 1);
+
+        const fLiveTasks = assertOk(
+          await rt.app.ops.listRuns(RunFilter.liveTaskRuns(), { pageSize: 20 }),
+        );
+
+        assert.ok(Array.isArray(fLiveTasks.items));
+
+        const fChildren = assertOk(
+          await rt.app.ops.listRuns(RunFilter.childrenOf(parentStarted.run), { pageSize: 20 }),
+        );
+
+        assert.equal(fChildren.items.length, 1);
+
+        const fSteps = assertOk(
+          await rt.app.ops.listRuns(RunFilter.stepsOf(parentStarted.run), { pageSize: 20 }),
+        );
+
+        assert.ok(fSteps.items.length >= 1);
+
+        const fRerunsTask = assertOk(
+          await rt.app.ops.listRuns(RunFilter.rerunsOf(failSent.run), { pageSize: 20 }),
+        );
+
+        assert.equal(fRerunsTask.items.length, 1);
+        assert.equal(fRerunsTask.items[0]?.run.toText(), taskRerun.run.id.toText());
+
+        const fRerunsWf = assertOk(
+          await rt.app.ops.listRuns(RunFilter.rerunsOf(toFailWf.run), { pageSize: 20 }),
+        );
+
+        assert.equal(fRerunsWf.items.length, 1);
+
+        // Now unblock quarantined workflow and verify recovery
+        quarantineShouldThrow = false;
+        assertOk(
+          await rt.app.unblock(qRun.run, {
+            quarantine: qState.quarantine.id,
+            reason: "bug_fixed",
+          }),
+        );
+        await runIdle(rt);
+        assert.deepEqual(assertOk(await rt.app.wait(qRun.run, { maxWait: Duration.seconds(5) })), {
+          recovered: true,
+        });
+
+        const health = assertOk(await rt.app.ops.health());
+        assert.ok(health.checks.length > 0);
+
+        const regWf = assertOk(await rt.app.ops.registeredWorkflow("ops_versioned_wf"));
+        assert.equal(regWf.name, "ops_versioned_wf");
+        assert.equal(regWf.versions.length, 2);
+
+        const checkLiveRes = await rt.app.ops.checkLive();
+        assert.ok(
+          checkLiveRes.kind === "OK" || checkLiveRes.kind === "LIVE_CHECK_PROBLEMS",
+          `unexpected checkLive kind: ${checkLiveRes.kind}`,
+        );
+
+        const replayReport = assertOk(await rt.app.ops.replayTest({ maxRuns: 100 }));
+        assert.equal(replayReport.clean, true);
+        assert.ok(replayReport.tested >= 1);
+
+        // Complete the open workflow before WebUi check
+        assertOk(await rt.app.signal(openForReplay.run, ResumeSig, { note: "done" }));
+        await runIdle(rt);
+
+        // --- 5. ops.webUi({ allowCommands: false }) via standalone client handling real HTTP GET ---
+        const standalone = assertOk(Horsies.create(defs, { database: { url: dbUrl } }));
+
+        try {
+          const webUi = standalone.ops.webUi({ allowCommands: false });
+
+          const metaResp = await webUi.handle({
+            method: "GET",
+            path: "/api/meta",
+            headers: new Map<string, string>(),
+            body: new Uint8Array(0),
+          });
+
+          assert.equal(metaResp.status, 200);
+          assert.ok(metaResp.body.byteLength > 0);
+
+          const healthResp = await webUi.handle({
+            method: "GET",
+            path: "/api/health",
+            headers: new Map<string, string>(),
+            body: new Uint8Array(0),
+          });
+
+          assert.equal(healthResp.status, 200);
+
+          const healthJson: unknown = JSON.parse(new TextDecoder().decode(healthResp.body));
+
+          assert.ok(healthJson !== null && healthJson instanceof Object);
+        } finally {
+          await standalone.close();
+        }
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("refuseSendsAndStarts: true blocks send and start while allowing reads", async () => {
+    await withTempDatabase("refuse_sends_and_starts", async (dbUrl) => {
+      const q = Queue("refuse_q", { priority: 50 });
+
+      const pingTask = defineTask({
+        name: "refuse_ping_task",
+        signature: {
+          input: h.object({ n: h.int() }),
+          output: h.object({ n: h.int() }),
+        },
+        execution: Execution.sharedAsync(q, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(10),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const pingWf = defineDurableFunction({
+        name: "refuse_ping_wf",
+        version: 1,
+        signature: {
+          input: h.object({ n: h.int() }),
+          output: h.object({ n: h.int() }),
+        },
+        execution: WorkflowExecution.sharedAsync(q),
+        deadline: Duration.minutes(5),
+        retention: Retention.days(7),
+      });
+
+      const defs = Definitions({
+        tasks: [implement(pingTask, async (_a, i) => ok({ n: i.n }))],
+        workflows: [implement(pingWf, async (_ctx, i) => ok({ n: i.n }))],
+      });
+
+      // Install schema via TestRuntime (keep open so schema remains active), then open a standalone client with refuseSendsAndStarts: true
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+
+      try {
+        const roClient = assertOk(
+          Horsies.create(defs, {
+            database: { url: dbUrl },
+            refuseSendsAndStarts: true,
+          }),
+        );
+
+        try {
+          const sendRes = await roClient.send(pingTask, { n: 1 });
+
+          assert.equal(sendRes.ok, false);
+
+          if (!sendRes.ok) {
+            assert.equal(sendRes.kind, "DEPLOY_ERROR");
+            assert.equal(sendRes.code, "SENDS_AND_STARTS_TURNED_OFF");
+          }
+
+          const startRes = await roClient.start(pingWf, { n: 2 });
+
+          assert.equal(startRes.ok, false);
+
+          if (!startRes.ok) {
+            assert.equal(startRes.kind, "DEPLOY_ERROR");
+            assert.equal(startRes.code, "SENDS_AND_STARTS_TURNED_OFF");
+          }
+
+          const dbNow = assertOk(await roClient.ops.databaseTime());
+
+          assert.ok(dbNow instanceof Date);
+        } finally {
+          await roClient.close();
+        }
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+});

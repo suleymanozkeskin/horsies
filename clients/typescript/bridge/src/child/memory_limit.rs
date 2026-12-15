@@ -21,7 +21,7 @@
 
 use std::io::Write;
 
-use horsies_core::ChildHostExit;
+use horsies_core::host::ChildHostExit;
 use napi_derive::napi;
 
 use crate::child::exit::child_process_exit;
