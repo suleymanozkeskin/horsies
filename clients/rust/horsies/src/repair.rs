@@ -1,16 +1,27 @@
-//! How the answer of a repeat becomes the success value of the lost call.
+//! How the answer of a repeat becomes the success value of the lost call, and how stored lost-call texts parse back.
 //!
 //! A call that may answer `OutcomeUnknown<S>` knows `S`. It gives the refusal map a [`Repair`] for it. `repeat` runs
 //! the lost call again through the core and hands the answer of the first call to the repair.
 
 use std::sync::Arc;
 
-use horsies_core::operations::repeat::{FirstCall, RepeatAnswer, RepeatedAnswer};
-
-use crate::results::CallName;
-use crate::runs::{
-    CommandApplied, EndRequestRecorded, MaxOpenChanged, Repaired, VersionMoveRecorded,
+use horsies_core::operations::repeat::{
+    FirstCall, LostCallUnreadable, Repeat, RepeatAnswer, RepeatedAnswer, RepeatedCall,
 };
+use horsies_core::operations::sends::task_send::SendItemOutcome;
+use horsies_core::operations::sends::workflow_start::StartWorkflowItemOutcome;
+use horsies_core::operations::wire::{WireOut, WriteWire};
+use horsies_core::text_forms::TextFormError;
+
+use crate::definitions::{HorsiesError, Value};
+use crate::results::{
+    CallName, InvalidCall, InvalidCallCode, OutcomeUnknown, RefusalSubject, RunId,
+};
+use crate::runs::{
+    CommandApplied, EncodedValue, EndRequestRecorded, MaxOpenChanged, RefCodec, Repaired, Sent,
+    Started, TaskRunId, TaskRunRef, VersionMoveRecorded, WorkflowRunId, WorkflowRunRef,
+};
+use crate::wire;
 
 /// The conversion of the answer of a repeat to the success value `S`.
 pub(crate) struct Repair<S>(Arc<dyn Fn(RepeatedAnswer) -> S + Send + Sync>);
@@ -40,6 +51,73 @@ fn unexpected(call: CallName, answer: &RepeatedAnswer) -> ! {
         format!("{call:?}"),
         format!("the repeat of the lost call answered another call: {answer:?}"),
     )
+}
+
+/// The send of one task item as the v9 answer.
+pub(crate) fn sent_of<In: Value, T: Value, E: HorsiesError>(
+    task_name: &'static str,
+    outcome: SendItemOutcome,
+) -> Sent<TaskRunRef<In, T, E>> {
+    let (id, replayed) = match outcome {
+        SendItemOutcome::Sent { task_run_id, .. } => (task_run_id, false),
+        SendItemOutcome::Replayed { task_run_id, .. } => (task_run_id, true),
+    };
+    Sent {
+        run: TaskRunRef::of_parts(
+            TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)),
+            task_name.to_owned(),
+            RefCodec::typed(),
+        ),
+        replayed,
+    }
+}
+
+/// How the repeat of a lost task send becomes `Sent<TaskRunRef<..>>`.
+pub(crate) fn sent_repair<In: Value, T: Value, E: HorsiesError>(
+    task_name: &'static str,
+) -> Repair<Sent<TaskRunRef<In, T, E>>> {
+    Repair::new(move |answer| match answer {
+        RepeatedAnswer::TaskSend(answer) => sent_of(task_name, answer.item),
+        other => unexpected(CallName::Send, &other),
+    })
+}
+
+/// The start of one workflow item as the v9 answer.
+pub(crate) fn started_of<In: Value, T: Value, E: HorsiesError>(
+    workflow_name: &'static str,
+    version: u16,
+    outcome: StartWorkflowItemOutcome,
+) -> Started<WorkflowRunRef<In, T, E>> {
+    let (id, replayed) = match outcome {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id, ..
+        } => (workflow_run_id, false),
+        StartWorkflowItemOutcome::Replayed {
+            workflow_run_id, ..
+        } => (workflow_run_id, true),
+    };
+    Started {
+        run: WorkflowRunRef::of_parts(
+            WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
+            workflow_name.to_owned(),
+            version,
+            RefCodec::typed(),
+        ),
+        replayed,
+    }
+}
+
+/// How the repeat of a lost workflow start becomes `Started<WorkflowRunRef<..>>`.
+pub(crate) fn started_repair<In: Value, T: Value, E: HorsiesError>(
+    workflow_name: &'static str,
+    version: u16,
+) -> Repair<Started<WorkflowRunRef<In, T, E>>> {
+    Repair::new(move |answer| match answer {
+        RepeatedAnswer::WorkflowStart(answered) => {
+            started_of(workflow_name, version, answered.answer.item)
+        }
+        other => unexpected(CallName::Start, &other),
+    })
 }
 
 /// A command that answers `CommandApplied`.
@@ -89,4 +167,150 @@ pub(crate) fn max_open_changed(call: CallName) -> Repair<MaxOpenChanged> {
         },
         other => unexpected(call, &other),
     })
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Parsing stored OutcomeUnknown text forms
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn invalid_parse_text(error: LostCallUnreadable) -> InvalidCall {
+    let code = match &error {
+        LostCallUnreadable::TextForm(TextFormError::TooLarge { .. }) => {
+            InvalidCallCode::TextSizeOutOfRange
+        }
+        LostCallUnreadable::TextForm(TextFormError::WrongKind { .. }) => {
+            InvalidCallCode::TextOfAnotherKind
+        }
+        LostCallUnreadable::TextForm(TextFormError::NewerFormat { .. }) => {
+            InvalidCallCode::TextFromNewerFormat
+        }
+        LostCallUnreadable::TextForm(TextFormError::Malformed { .. })
+        | LostCallUnreadable::CommandRecord(_)
+        | LostCallUnreadable::RequestNotBuilt { .. } => InvalidCallCode::TextFormMalformed,
+    };
+    wire::invalid_call(CallName::Parse, code, "text", error.to_string())
+}
+
+fn parse_repeat_text(text: &str) -> Result<Repeat, InvalidCall> {
+    Repeat::of_text(text).map_err(invalid_parse_text)
+}
+
+fn new_runs_of(repeat: &Repeat) -> Vec<RunId> {
+    repeat
+        .new_runs()
+        .into_iter()
+        .map(crate::refusal_map::run_id_of)
+        .collect()
+}
+
+fn parse_subject(call: CallName) -> RefusalSubject {
+    RefusalSubject { call, target: None }
+}
+
+/// Parses any stored lost call text, leaving its repeat answer encoded as JSON.
+pub(crate) fn parse_lost_call_encoded(
+    text: &str,
+) -> Result<OutcomeUnknown<EncodedValue>, InvalidCall> {
+    let repeat = parse_repeat_text(text)?;
+    let new_runs = new_runs_of(&repeat);
+    let repair = Repair::new(|answer| {
+        let mut out = WireOut::new();
+        let meta = answer.write(&mut out);
+        let json = serde_json::to_string(&meta).unwrap_or_default();
+        let size_bytes = json.len() as u64;
+        EncodedValue {
+            text: json,
+            size_bytes,
+        }
+    });
+    Ok(OutcomeUnknown::<()>::of_lost_call(
+        new_runs,
+        parse_subject(CallName::Parse),
+        "parsed lost call".to_owned(),
+        text.to_owned(),
+    )
+    .repairable_by(Some(repair)))
+}
+
+/// Parses a stored lost task send text for `task_name`.
+pub(crate) fn parse_lost_task_send<In: Value, T: Value, E: HorsiesError>(
+    task_name: &'static str,
+    text: &str,
+) -> Result<OutcomeUnknown<Sent<TaskRunRef<In, T, E>>>, InvalidCall> {
+    let repeat = parse_repeat_text(text)?;
+    match repeat.call() {
+        RepeatedCall::TaskSend(send) => {
+            if send.task_name() != task_name {
+                return Err(wire::invalid_call(
+                    CallName::Parse,
+                    InvalidCallCode::TextOfAnotherDefinition,
+                    "text",
+                    format!(
+                        "lost call is for task `{}`, not `{task_name}`",
+                        send.task_name()
+                    ),
+                ));
+            }
+        }
+        _ => {
+            return Err(wire::invalid_call(
+                CallName::Parse,
+                InvalidCallCode::TextOfAnotherKind,
+                "text",
+                "lost call text is not a single task send".to_owned(),
+            ))
+        }
+    }
+    let new_runs = new_runs_of(&repeat);
+    Ok(OutcomeUnknown::<()>::of_lost_call(
+        new_runs,
+        parse_subject(CallName::Send),
+        format!("parsed lost send of task `{task_name}`"),
+        text.to_owned(),
+    )
+    .repairable_by(Some(sent_repair::<In, T, E>(task_name))))
+}
+
+/// Parses a stored lost workflow start text for `(workflow_name, version)`.
+pub(crate) fn parse_lost_workflow_start<In: Value, T: Value, E: HorsiesError>(
+    workflow_name: &'static str,
+    version: u16,
+    text: &str,
+) -> Result<OutcomeUnknown<Started<WorkflowRunRef<In, T, E>>>, InvalidCall> {
+    let repeat = parse_repeat_text(text)?;
+    match repeat.call() {
+        RepeatedCall::WorkflowStart(start) => {
+            let version_matches = start
+                .workflow_version()
+                .is_none_or(|found| u16::try_from(found) == Ok(version));
+            if start.workflow_name() != workflow_name || !version_matches {
+                return Err(wire::invalid_call(
+                    CallName::Parse,
+                    InvalidCallCode::TextOfAnotherDefinition,
+                    "text",
+                    format!(
+                        "lost call is for workflow `{}` version {:?}, not `{workflow_name}` version {version}",
+                        start.workflow_name(),
+                        start.workflow_version()
+                    ),
+                ));
+            }
+        }
+        _ => {
+            return Err(wire::invalid_call(
+                CallName::Parse,
+                InvalidCallCode::TextOfAnotherKind,
+                "text",
+                "lost call text is not a single workflow start".to_owned(),
+            ))
+        }
+    }
+    let new_runs = new_runs_of(&repeat);
+    Ok(OutcomeUnknown::<()>::of_lost_call(
+        new_runs,
+        parse_subject(CallName::Start),
+        format!("parsed lost start of workflow `{workflow_name}` version {version}"),
+        text.to_owned(),
+    )
+    .repairable_by(Some(started_repair::<In, T, E>(workflow_name, version))))
 }

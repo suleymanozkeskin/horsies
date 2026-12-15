@@ -60,6 +60,17 @@ fn definition_request(
             "a schedule target that is neither a task call nor a workflow call".to_owned(),
         )
     };
+    if !target.forbidden_options.is_empty() {
+        return Err(wire::invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
+            "target",
+            format!(
+                "schedule target call sets option(s) refused on schedules: {}",
+                target.forbidden_options.join(", ")
+            ),
+        ));
+    }
     let input = match &target.input {
         Ok(bytes) => bytes.clone(),
         Err(cause) => {
@@ -75,7 +86,11 @@ fn definition_request(
         ScheduleTargetKind::Task => registry
             .task(target.name)
             .map_or(Retention::forever(), |entry| entry.spec.retention),
-        ScheduleTargetKind::Workflow => Retention::forever(),
+        ScheduleTargetKind::Workflow => target
+            .workflow_version
+            .and_then(|v| registry.workflow(target.name, v))
+            .or_else(|| registry.latest_workflow(target.name))
+            .map_or(Retention::forever(), |entry| entry.retention()),
     });
     let target_member = match target.kind {
         ScheduleTargetKind::Task => {
@@ -92,11 +107,17 @@ fn definition_request(
         }
         ScheduleTargetKind::Workflow => {
             if deadline_after.is_some() || priority.is_some() {
-                crate::link::defect(
-                    format!("{call:?}"),
+                return Err(wire::invalid_call(
+                    call,
+                    InvalidCallCode::InputRefused,
+                    if deadline_after.is_some() {
+                        "deadline_after"
+                    } else {
+                        "priority"
+                    },
                     "deadline_after and priority are task target options; the target is a workflow"
                         .to_owned(),
-                )
+                ));
             }
             let version = target.workflow_version.unwrap_or(1);
             json!({"kind": "workflow", "name": target.name, "version": version})

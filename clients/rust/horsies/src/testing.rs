@@ -227,7 +227,7 @@ async fn create_runtime(request: CreateTestRuntime) -> Result<TestRuntime, TestR
         wake_up_crash_limit,
     } = request;
     let cluster = crate::app::Cluster::new();
-    let compiled = crate::compile::compile(definitions.registry(), &cluster);
+    let compiled = crate::compile::compile(definitions.registry(), &cluster, None, None);
     let mut inputs = horsies_core::testing::TestRuntimeInputs::new(
         horsies_core::client::ClientFamily::Rust,
         compiled.definitions,
@@ -235,6 +235,7 @@ async fn create_runtime(request: CreateTestRuntime) -> Result<TestRuntime, TestR
     );
     inputs.host_problems = compiled.problems;
     inputs.task_checks = compiled.task_checks;
+    inputs.blueprints = compiled.blueprints;
     inputs.queues = definitions
         .registry()
         .queues()

@@ -1,14 +1,18 @@
 //! What `Definitions` holds: the declarations of the app as plain data, with the typed adapters (bodies, key
-//! functions) behind erased handles. `compile` turns it into the core's definitions and code.
+//! functions, type checks) behind erased handles. `compile` turns it into the core's definitions and code.
 
 use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies_core::host::RegisteredTask;
+use chrono_tz::Tz;
+use horsies_core::host::{
+    DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
+};
 
 use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::results::{CallName, InvalidCall, InvalidCallCode};
 use crate::runs::BuiltInCode;
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
@@ -58,6 +62,7 @@ pub(crate) enum RetryPolicy {
     Fixed {
         max_attempts: u32,
         delay: Duration,
+        jitter_pct: u32,
     },
     Exponential {
         max_attempts: u32,
@@ -86,13 +91,20 @@ impl RetryData {
     }
 }
 
-/// Where and how a definition runs.
+/// Where and how a task runs.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ExecutionData {
     pub(crate) queue: Queue,
     pub(crate) kind: ExecutionKind,
     pub(crate) cancel_grace: Option<Duration>,
     pub(crate) on_stop_request: OnStopRequest,
+}
+
+/// Where and how a workflow runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WorkflowExecutionData {
+    pub(crate) queue: Queue,
+    pub(crate) kind: ExecutionKind,
 }
 
 /// The spec of a queued task.
@@ -113,6 +125,62 @@ pub(crate) struct DatabaseStepSpecData {
     pub(crate) retry: Option<RetryData>,
 }
 
+/// One declared end hook target.
+#[derive(Debug, Clone)]
+pub(crate) enum EndHookTargetData {
+    Task {
+        name: &'static str,
+        deadline: Option<Duration>,
+    },
+    Workflow {
+        name: &'static str,
+        version: u16,
+    },
+}
+
+/// One declared signal of a workflow version.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SignalSpecData {
+    pub(crate) name: &'static str,
+    pub(crate) buffer_limit: u32,
+}
+
+/// One declared wait target of a workflow version (`waits_on`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum WaitTargetData {
+    Task(&'static str),
+    Workflow(&'static str),
+}
+
+/// The spec of a durable function version.
+#[derive(Debug, Clone)]
+pub(crate) struct DurableFunctionSpecData {
+    pub(crate) execution: WorkflowExecutionData,
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) retention: Retention,
+    pub(crate) signals: Vec<SignalSpecData>,
+    pub(crate) published: Vec<&'static str>,
+    pub(crate) end_hooks: Vec<EndHookTargetData>,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) patches: Vec<&'static str>,
+    pub(crate) max_steps_per_segment: u32,
+    pub(crate) waits_on: Vec<WaitTargetData>,
+}
+
+/// The spec of a graph version.
+#[derive(Debug, Clone)]
+pub(crate) struct GraphSpecData {
+    pub(crate) execution: WorkflowExecutionData,
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) retention: Retention,
+    pub(crate) signals: Vec<SignalSpecData>,
+    pub(crate) published: Vec<&'static str>,
+    pub(crate) end_hooks: Vec<EndHookTargetData>,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) waits_on: Vec<WaitTargetData>,
+    pub(crate) check_inputs: Vec<Result<Vec<u8>, String>>,
+}
+
 /// A queued task of the app.
 pub(crate) struct TaskEntry {
     pub(crate) name: &'static str,
@@ -121,11 +189,121 @@ pub(crate) struct TaskEntry {
     pub(crate) error_codes: &'static [&'static str],
     /// The registered body, made once for each registry that is built from this entry.
     pub(crate) body: Arc<dyn Fn() -> RegisteredTask + Send + Sync>,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+/// A database step task of the app.
+pub(crate) struct DatabaseStepEntry {
+    pub(crate) name: &'static str,
+    pub(crate) blocking: bool,
+    pub(crate) spec: DatabaseStepSpecData,
+    pub(crate) error_codes: &'static [&'static str],
+    pub(crate) body: Arc<dyn DatabaseStepBody>,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+/// The form-specific payload of a workflow version entry.
+pub(crate) enum WorkflowKindEntry {
+    Durable {
+        blocking: bool,
+        spec: DurableFunctionSpecData,
+        error_codes: &'static [&'static str],
+        body: Arc<dyn DurableBody>,
+    },
+    Graph {
+        spec: GraphSpecData,
+        builder: Arc<dyn GraphBuilder>,
+    },
+}
+
+/// A workflow version (durable function or graph) of the app.
+pub(crate) struct WorkflowEntry {
+    pub(crate) name: &'static str,
+    pub(crate) version: u16,
+    pub(crate) kind: WorkflowKindEntry,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+impl WorkflowEntry {
+    pub(crate) fn execution(&self) -> WorkflowExecutionData {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.execution,
+            WorkflowKindEntry::Graph { spec, .. } => spec.execution,
+        }
+    }
+
+    pub(crate) fn retention(&self) -> Retention {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.retention,
+            WorkflowKindEntry::Graph { spec, .. } => spec.retention,
+        }
+    }
+
+    pub(crate) fn run_limit(&self) -> Option<&RunLimitData> {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.run_limit.as_ref(),
+            WorkflowKindEntry::Graph { spec, .. } => spec.run_limit.as_ref(),
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Duration> {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.deadline,
+            WorkflowKindEntry::Graph { spec, .. } => spec.deadline,
+        }
+    }
+
+    pub(crate) fn signals(&self) -> &[SignalSpecData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.signals,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.signals,
+        }
+    }
+
+    pub(crate) fn published(&self) -> &[&'static str] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.published,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.published,
+        }
+    }
+
+    pub(crate) fn end_hooks(&self) -> &[EndHookTargetData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.end_hooks,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.end_hooks,
+        }
+    }
+
+    pub(crate) fn waits_on(&self) -> &[WaitTargetData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.waits_on,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.waits_on,
+        }
+    }
+}
+
+/// A code-owned schedule of the app.
+#[derive(Debug, Clone)]
+pub(crate) struct CodeScheduleEntry {
+    pub(crate) name: &'static str,
+    pub(crate) target: ScheduleTargetData,
+    pub(crate) pattern: PatternData,
+    pub(crate) timezone: Tz,
+    pub(crate) catch_up: u32,
+    pub(crate) retention: Option<Retention>,
+    pub(crate) deadline_after: Option<Duration>,
+    pub(crate) priority: Option<u8>,
 }
 
 /// The definitions of the app, by kind.
 pub(crate) struct Registry {
     pub(crate) tasks: Vec<TaskEntry>,
+    pub(crate) database_steps: Vec<DatabaseStepEntry>,
+    pub(crate) workflows: Vec<WorkflowEntry>,
+    pub(crate) schedules: Vec<CodeScheduleEntry>,
 }
 
 /// The options that a task call sets.
@@ -149,7 +327,12 @@ impl RetentionPeriods {
 
 impl Registry {
     pub(crate) fn new() -> Registry {
-        Registry { tasks: Vec::new() }
+        Registry {
+            tasks: Vec::new(),
+            database_steps: Vec::new(),
+            workflows: Vec::new(),
+            schedules: Vec::new(),
+        }
     }
 
     /// The queues of the definitions, once each, in the order of their first use.
@@ -157,6 +340,12 @@ impl Registry {
         let mut queues: Vec<Queue> = Vec::new();
         for entry in &self.tasks {
             let queue = entry.spec.execution.queue;
+            if !queues.iter().any(|seen| seen.name() == queue.name()) {
+                queues.push(queue);
+            }
+        }
+        for entry in &self.workflows {
+            let queue = entry.execution().queue;
             if !queues.iter().any(|seen| seen.name() == queue.name()) {
                 queues.push(queue);
             }
@@ -169,6 +358,16 @@ impl Registry {
             .tasks
             .iter()
             .filter_map(|entry| entry.spec.retention.period_days())
+            .chain(
+                self.workflows
+                    .iter()
+                    .filter_map(|entry| entry.retention().period_days()),
+            )
+            .chain(
+                self.schedules
+                    .iter()
+                    .filter_map(|entry| entry.retention.and_then(|r| r.period_days())),
+            )
             .collect();
         days.sort_unstable();
         days.dedup();
@@ -177,6 +376,23 @@ impl Registry {
 
     pub(crate) fn task(&self, name: &str) -> Option<&TaskEntry> {
         self.tasks.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn database_step(&self, name: &str) -> Option<&DatabaseStepEntry> {
+        self.database_steps.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowEntry> {
+        self.workflows
+            .iter()
+            .find(|entry| entry.name == name && entry.version == version)
+    }
+
+    pub(crate) fn latest_workflow(&self, name: &str) -> Option<&WorkflowEntry> {
+        self.workflows
+            .iter()
+            .filter(|entry| entry.name == name)
+            .max_by_key(|entry| entry.version)
     }
 }
 
@@ -204,15 +420,17 @@ pub(crate) struct WorkflowCallOptions {
 }
 
 /// What a schedule fires, as a schedule target call gives it.
+#[derive(Debug, Clone)]
 pub struct ScheduleTargetData {
     pub(crate) kind: ScheduleTargetKind,
     pub(crate) name: &'static str,
     pub(crate) workflow_version: Option<u16>,
     /// The input as the JSON the core stores, or the reason it does not encode.
     pub(crate) input: Result<Vec<u8>, String>,
+    pub(crate) forbidden_options: Vec<&'static str>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScheduleTargetKind {
     Task,
     Workflow,
@@ -302,5 +520,34 @@ impl PatternData {
                 },
             )
         }))
+    }
+
+    /// Parses this pattern through the core's schedule pattern parser (handling both canonical JSON and five-field cron).
+    pub(crate) fn parse_core(
+        &self,
+        call: CallName,
+    ) -> Result<horsies_core::definitions::SchedulePattern, InvalidCall> {
+        let text = match self {
+            PatternData::Document(text) => text,
+            PatternData::Invalid(reason) => {
+                return Err(crate::wire::invalid_call(
+                    call,
+                    InvalidCallCode::TextFormMalformed,
+                    "pattern",
+                    reason.clone(),
+                ))
+            }
+        };
+        let args = crate::wire::Args::new()
+            .plain("name", serde_json::json!("p"))
+            .plain("target", serde_json::json!({"kind": "task", "name": "t"}))
+            .user_value("input", b"{}")
+            .plain("pattern", serde_json::Value::String(text.clone()))
+            .plain("timezone", serde_json::json!("UTC"))
+            .plain("catch_up", serde_json::json!(1))
+            .plain("retention", serde_json::json!({"kind": "forever"}))
+            .plain("reason", serde_json::json!("r"))
+            .read::<horsies_core::operations::wire::families::commands::DefinitionArgs>(call)?;
+        Ok(args.pattern.0)
     }
 }

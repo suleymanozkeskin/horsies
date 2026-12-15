@@ -1,4 +1,5 @@
-//! The adapters from a typed body (`Task::run`, `BlockingTask::run`) to the byte-level body that the core calls.
+//! The adapters from typed v9 bodies (`Task`, `BlockingTask`, `DatabaseStepTask`, `DurableFunction`,
+//! `BlockingDurableFunction`, `Graph`), value codecs, child start hooks, and type checks to the core host traits.
 
 use std::future::Future;
 use std::marker::PhantomData;
@@ -6,13 +7,27 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use horsies_core::catalog::BuiltInCode as CoreBuiltInCode;
+use horsies_core::check::CheckText;
 use horsies_core::host::{
-    AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, ResultBlocks, TaskError,
-    TaskMetadata,
+    AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, DatabaseStepBody,
+    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyError, DurableBodyFuture,
+    DurableContextHandle, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuilder,
+    NamedChildStartHook, RawTaskResult, RegisteredTask, ResultBlocks, StoredValueTypeCheck,
+    TaskError, TaskMetadata, TypeMismatch,
 };
+use horsies_core::values::{
+    CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
+    ValueCodec as CoreValueCodec,
+};
+use serde::de::DeserializeOwned;
 
+use crate::app::{ChildProcessStart, CodecContext, CodecRole, CodecRoot, ValueCodec};
 use crate::context::Attempt;
-use crate::definitions::{BlockingTask, HorsiesError, Task};
+use crate::definitions::{
+    BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, DatabaseStepTask,
+    DurableFunction, Graph, HorsiesError, Task,
+};
+use crate::runs::{TaskRunId, WorkflowRunId};
 
 /// The error value of a task as the task error that the core stores: its code, and its value as the error data.
 pub(crate) fn task_error_of<E: HorsiesError>(error: &E) -> TaskError {
@@ -116,5 +131,205 @@ pub(crate) fn blocking_task_body<D: BlockingTask>() -> RegisteredTask {
     RegisteredTask::Blocking {
         task: Arc::new(BlockingBodyOf::<D>(PhantomData)),
         metadata: TaskMetadata::in_module(module_path!()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Database step tasks (awaiting lead decision on DatabaseStepTask::Connection)
+// ---------------------------------------------------------------------------------------------------------------------
+
+struct DatabaseStepBodyOf<D>(PhantomData<fn() -> D>);
+
+impl<D: DatabaseStepTask> DatabaseStepBody for DatabaseStepBodyOf<D> {
+    fn run<'a, 'tx>(
+        &self,
+        _tx: DatabaseStepTx<'a, 'tx>,
+        _plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        Box::pin(async move {
+            todo!("awaiting lead decision [20688] on how Rust DatabaseStepTask::Connection binds to DatabaseStepTx")
+        })
+    }
+}
+
+struct BlockingDatabaseStepBodyOf<D>(PhantomData<fn() -> D>);
+
+impl<D: BlockingDatabaseStepTask> DatabaseStepBody for BlockingDatabaseStepBodyOf<D> {
+    fn run<'a, 'tx>(
+        &self,
+        _tx: DatabaseStepTx<'a, 'tx>,
+        _plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        Box::pin(async move {
+            todo!("awaiting lead decision [20688] on how Rust BlockingDatabaseStepTask::Connection binds to DatabaseStepTx")
+        })
+    }
+}
+
+pub(crate) fn database_step_body<D: DatabaseStepTask>() -> Arc<dyn DatabaseStepBody> {
+    Arc::new(DatabaseStepBodyOf::<D>(PhantomData))
+}
+
+pub(crate) fn blocking_database_step_body<D: BlockingDatabaseStepTask>() -> Arc<dyn DatabaseStepBody>
+{
+    Arc::new(BlockingDatabaseStepBodyOf::<D>(PhantomData))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Durable functions and graphs (bodies wired in Step 2)
+// ---------------------------------------------------------------------------------------------------------------------
+
+struct AsyncDurableBodyOf<D>(PhantomData<fn() -> D>);
+
+impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
+    fn run(&self, _context: DurableContextHandle) -> DurableBodyFuture {
+        Box::pin(async move {
+            Err(DurableBodyError::WorkflowFailed {
+                error_code: "UNIMPLEMENTED_STEP_2".to_owned(),
+                error_message: Some("durable body execution wired in step 2".to_owned()),
+                error_data: None,
+            })
+        })
+    }
+}
+
+struct BlockingDurableBodyOf<D>(PhantomData<fn() -> D>);
+
+impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
+    fn run(&self, _context: DurableContextHandle) -> DurableBodyFuture {
+        Box::pin(async move {
+            Err(DurableBodyError::WorkflowFailed {
+                error_code: "UNIMPLEMENTED_STEP_2".to_owned(),
+                error_message: Some("blocking durable body execution wired in step 2".to_owned()),
+                error_data: None,
+            })
+        })
+    }
+}
+
+struct GraphBuilderOf<D>(PhantomData<fn() -> D>);
+
+impl<D: Graph> GraphBuilder for GraphBuilderOf<D> {
+    fn build<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+        Box::pin(async move {
+            Err(GraphBuildFailure::Raised(
+                horsies_core::host::GraphBuildUserError::new(
+                    "graph builder execution wired in step 2",
+                ),
+            ))
+        })
+    }
+}
+
+pub(crate) fn async_durable_body<D: DurableFunction>() -> Arc<dyn DurableBody> {
+    Arc::new(AsyncDurableBodyOf::<D>(PhantomData))
+}
+
+pub(crate) fn blocking_durable_body<D: BlockingDurableFunction>() -> Arc<dyn DurableBody> {
+    Arc::new(BlockingDurableBodyOf::<D>(PhantomData))
+}
+
+pub(crate) fn graph_builder<D: Graph>() -> Arc<dyn GraphBuilder> {
+    Arc::new(GraphBuilderOf::<D>(PhantomData))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Stored value type checks (for check_live)
+// ---------------------------------------------------------------------------------------------------------------------
+
+struct JsonTypeCheck<V>(PhantomData<fn() -> V>);
+
+impl<V: DeserializeOwned + Send + Sync + 'static> StoredValueTypeCheck for JsonTypeCheck<V> {
+    fn check(&self, stored: &[u8]) -> Result<(), TypeMismatch> {
+        serde_json::from_slice::<V>(stored)
+            .map(|_| ())
+            .map_err(|cause| TypeMismatch {
+                detail: CheckText::new(&cause.to_string()),
+            })
+    }
+}
+
+pub(crate) fn json_type_check<V: DeserializeOwned + Send + Sync + 'static>(
+) -> Arc<dyn StoredValueTypeCheck> {
+    Arc::new(JsonTypeCheck::<V>(PhantomData))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// ValueCodec and ChildProcessStart bridges
+// ---------------------------------------------------------------------------------------------------------------------
+
+struct ValueCodecBridge(Arc<dyn ValueCodec>);
+
+fn codec_role_of_core(role: CoreCodecRole) -> CodecRole {
+    match role {
+        CoreCodecRole::Input => CodecRole::Input,
+        CoreCodecRole::Output => CodecRole::Output,
+        CoreCodecRole::ErrorData => CodecRole::ErrorData,
+        CoreCodecRole::SignalPayload => CodecRole::SignalPayload,
+        CoreCodecRole::Reply => CodecRole::Reply,
+        CoreCodecRole::PublishedValue => CodecRole::PublishedValue,
+        CoreCodecRole::RecordedValue => CodecRole::RecordedValue,
+        CoreCodecRole::OutputChunk => CodecRole::OutputChunk,
+        CoreCodecRole::StoredScheduleInput => CodecRole::StoredScheduleInput,
+        CoreCodecRole::KeyText => CodecRole::KeyText,
+        CoreCodecRole::MatchKeyText => CodecRole::MatchKeyText,
+    }
+}
+
+fn codec_root_of_core(root: CoreCodecRoot) -> CodecRoot {
+    match root {
+        CoreCodecRoot::TaskRun(id) => CodecRoot::TaskRun(TaskRunId::of_core(id)),
+        CoreCodecRoot::WorkflowRun(id) => CodecRoot::WorkflowRun(WorkflowRunId::of_core(id)),
+        CoreCodecRoot::Schedule(id) => CodecRoot::Schedule(id),
+        CoreCodecRoot::HeldCall(id) => CodecRoot::HeldCall(id),
+    }
+}
+
+fn codec_context_of_core(ctx: &CoreCodecContext) -> CodecContext {
+    CodecContext {
+        role: codec_role_of_core(ctx.role),
+        root: codec_root_of_core(ctx.root),
+    }
+}
+
+impl CoreValueCodec for ValueCodecBridge {
+    fn encode(&self, plain: &[u8], context: &CoreCodecContext) -> Vec<u8> {
+        let v9_ctx = codec_context_of_core(context);
+        self.0.encode(plain, &v9_ctx)
+    }
+
+    fn decode(&self, encoded: &[u8], context: &CoreCodecContext) -> Option<Vec<u8>> {
+        let v9_ctx = codec_context_of_core(context);
+        self.0.decode(encoded, &v9_ctx)
+    }
+}
+
+pub(crate) fn app_codec_of(codec: Option<&Arc<dyn ValueCodec>>) -> AppCodec {
+    match codec {
+        None => AppCodec::PlainValues,
+        Some(codec) => AppCodec::Codec(Arc::new(ValueCodecBridge(Arc::clone(codec)))),
+    }
+}
+
+pub(crate) fn child_start_hook_of(start: Option<&ChildProcessStart>) -> ChildStartHook {
+    match start {
+        None => ChildStartHook::NoHook,
+        Some(start) => {
+            let func = Arc::clone(&start.function);
+            ChildStartHook::Run(vec![NamedChildStartHook {
+                name: "child_process_start".to_owned(),
+                start: Box::new(move |_facts| {
+                    Box::pin(async move {
+                        let result = tokio::task::spawn_blocking(move || func()).await;
+                        match result {
+                            Ok(()) => Ok(()),
+                            Err(err) => Err(ChildHookFailure {
+                                cause: err.to_string(),
+                            }),
+                        }
+                    })
+                }),
+            }])
+        }
     }
 }

@@ -378,11 +378,37 @@ impl Attempt {
 // Wait members
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// What a [`WaitMember`] waits for.
+#[derive(Debug, Clone)]
+pub(crate) enum WaitMemberKind {
+    Signal {
+        name: &'static str,
+        match_key: Option<String>,
+    },
+    EndRequest,
+}
+
 /// A member of a wait (`wait_first`, a graph signal wait). `A` is what the wait answers when this member comes first.
 #[derive(Debug)]
 pub struct WaitMember<A> {
-    member: u32,
+    pub(crate) kind: WaitMemberKind,
     answer: PhantomData<fn() -> A>,
+}
+
+impl<A> WaitMember<A> {
+    pub(crate) fn of_signal(name: &'static str, match_key: Option<String>) -> WaitMember<A> {
+        WaitMember {
+            kind: WaitMemberKind::Signal { name, match_key },
+            answer: PhantomData,
+        }
+    }
+
+    pub(crate) fn of_end_request() -> WaitMember<A> {
+        WaitMember {
+            kind: WaitMemberKind::EndRequest,
+            answer: PhantomData,
+        }
+    }
 }
 
 /// A step or a child run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
@@ -395,7 +421,10 @@ pub struct Pending<A> {
 
 impl<A> Clone for Pending<A> {
     fn clone(&self) -> Self {
-        todo!()
+        Pending {
+            step: self.step,
+            answer: PhantomData,
+        }
     }
 }
 
@@ -434,7 +463,9 @@ pub struct EndRequested {
 
 impl EndRequested {
     pub fn end_run_cancelled<T, E>(&self) -> WorkflowResult<T, E> {
-        todo!()
+        WorkflowResult::CancelledByEndRequest(EndRunCancelled {
+            requested_at: self.requested_at,
+        })
     }
 }
 

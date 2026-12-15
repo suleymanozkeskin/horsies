@@ -1087,7 +1087,7 @@ impl OutcomeUnknown<EncodedValue> {
     /// Reads any stored lost reply (a signal, a command), its answer left encoded. `Task`/`BlockingTask::parse_lost_send`
     /// and `DurableFunction`/`BlockingDurableFunction`/`Graph::parse_lost_start` read typed sends or starts.
     pub fn parse(text: &str) -> Result<OutcomeUnknown<EncodedValue>, InvalidCall> {
-        todo!("the core gives no accessor for the runs that a stored lost call may have created (RepeatedCall)")
+        crate::repair::parse_lost_call_encoded(text)
     }
 }
 

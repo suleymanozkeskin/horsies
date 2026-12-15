@@ -2021,7 +2021,7 @@ pub enum LiveCheck {
 
 /// The checks of `horsies check`, from code, with no worker and no database.
 pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
-    todo!()
+    crate::checks::check_definitions_only(definitions.registry())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2835,12 +2835,7 @@ impl Client {
         config: Config,
         form: horsies_core::client::CallForm,
     ) -> Result<Client, InvalidConfig> {
-        let cluster = config
-            .worker
-            .as_ref()
-            .map(|worker| worker.cluster.clone())
-            .unwrap_or_default();
-        crate::child::enter_child_mode(definitions.registry(), &cluster);
+        crate::child::enter_child_mode(definitions.registry(), &config);
         let checked = crate::checks::check_config(definitions.registry(), &config)?;
         let core = std::sync::Arc::new(horsies_core::client::ClientCore::create(checked));
         let link = crate::link::Link::new(core, form);

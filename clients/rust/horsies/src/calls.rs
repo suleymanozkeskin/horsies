@@ -11,7 +11,7 @@ use horsies_core::operations::reads::{
     ReadTaskState, TaskWaitAnswer,
 };
 use horsies_core::operations::repeat::Repeat;
-use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask, SendTaskBatch};
+use horsies_core::operations::sends::task_send::{SendTask, SendTaskBatch};
 use horsies_core::operations::wire::families::repeat::RepeatRequest;
 
 use crate::app::*;
@@ -72,48 +72,6 @@ async fn wait_for_stop_signal(stop: CancellationToken) {
 // send of a task
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The run of a send answer, as the typed ref of `call`.
-fn sent_ref<In: Value, T: Value, E: HorsiesError>(
-    task_name: &'static str,
-    id: uuid::Uuid,
-) -> TaskRunRef<In, T, E> {
-    TaskRunRef::of_parts(
-        TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)),
-        task_name.to_owned(),
-        RefCodec::typed(),
-    )
-}
-
-/// The send of one item as the v9 answer.
-fn sent_of<In: Value, T: Value, E: HorsiesError>(
-    task_name: &'static str,
-    outcome: SendItemOutcome,
-) -> Sent<TaskRunRef<In, T, E>> {
-    let (id, replayed) = match outcome {
-        SendItemOutcome::Sent { task_run_id, .. } => (task_run_id, false),
-        SendItemOutcome::Replayed { task_run_id, .. } => (task_run_id, true),
-    };
-    Sent {
-        run: sent_ref(task_name, id),
-        replayed,
-    }
-}
-
-/// How the repeat of a lost send of `task_name` becomes the v9 answer.
-fn sent_repair<In: Value, T: Value, E: HorsiesError>(
-    task_name: &'static str,
-) -> crate::repair::Repair<Sent<TaskRunRef<In, T, E>>> {
-    crate::repair::Repair::new(move |answer| match answer {
-        horsies_core::operations::repeat::RepeatedAnswer::TaskSend(answer) => {
-            sent_of(task_name, answer.item)
-        }
-        other => crate::link::defect(
-            "send".to_owned(),
-            format!("the repeat of a lost send answered another call: {other:?}"),
-        ),
-    })
-}
-
 /// Sends `call`, with the idempotency key `key` when it has one. `R` is the refusal enum of the call.
 pub(crate) async fn send_task<In: Value, T: Value, E: HorsiesError, R: FromAnyRefusal>(
     client: &Client,
@@ -127,10 +85,10 @@ pub(crate) async fn send_task<In: Value, T: Value, E: HorsiesError, R: FromAnyRe
         Err(invalid) => return Err(any_refusal_of_struct(AnyRefusalKind::InvalidCall(invalid))),
     };
     match client.shared.link.run::<SendTask>(request).await {
-        Ok(answer) => Ok(sent_of(call.task_name(), answer.item)),
+        Ok(answer) => Ok(crate::repair::sent_of(call.task_name(), answer.item)),
         Err(refusal) => Err(crate::refusal_map::refusal_of_repairable(
             refusal,
-            &sent_repair::<In, T, E>(call.task_name()),
+            &crate::repair::sent_repair::<In, T, E>(call.task_name()),
         )),
     }
 }
@@ -159,7 +117,7 @@ pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
             answers: answer
                 .items
                 .into_iter()
-                .map(|outcome| sent_of::<In, T, E>(task_name, outcome))
+                .map(|outcome| crate::repair::sent_of::<In, T, E>(task_name, outcome))
                 .collect(),
         },
         other => crate::link::defect(
@@ -172,7 +130,7 @@ pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
             answers: answer
                 .items
                 .into_iter()
-                .map(|outcome| sent_of::<In, T, E>(task_name, outcome))
+                .map(|outcome| crate::repair::sent_of::<In, T, E>(task_name, outcome))
                 .collect(),
         }),
         Err(refusal) => Err(crate::refusal_map::refusal_of_repairable(refusal, &repair)),

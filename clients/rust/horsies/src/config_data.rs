@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use horsies_core::client::{
     AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat as CoreLogFormat,
-    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, PreloadSettings, ProcessExit,
-    QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
-    RelayPollEveryMs, RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection,
-    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
-    WorkerSettings, WorkflowPolicySettings,
+    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu,
+    PreloadSettings, ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, RelayPollEveryMs, RelayWakeManifest, SchedulerSettings,
+    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -212,12 +212,10 @@ fn worker_settings(worker: &Worker, registry: &Registry, child: &ChildCommand) -
     settings.self_stop_after = worker.self_stop_after;
     settings.liveness_margin = worker.liveness_margin;
     settings.shutdown_wait_limit = worker.shutdown_wait_limit;
-    match worker.parent_cpu {
-        ParentCpu::Shared => {}
-        ParentCpu::OwnCore => {
-            todo!("core does not re-export ParentCpu from horsies_core::client (question for lead)")
-        }
-    }
+    settings.parent_cpu = match worker.parent_cpu {
+        ParentCpu::Shared => CoreParentCpu::Shared,
+        ParentCpu::OwnCore => CoreParentCpu::OwnCore,
+    };
     settings
 }
 

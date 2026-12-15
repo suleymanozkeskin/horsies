@@ -6,20 +6,30 @@
 
 use horsies_core::host::{
     child_mode, run_child_host, AppCode, BodyScope, ChildApp, ChildArgs, ChildHostFacts,
-    ChildLogSetup, ChildMode, ChildStartHook, EndedSpanScope, EventHandlerSet, EventLoopWatch,
-    HandlerChildApp, HostCoreWatch,
+    ChildLogSetup, ChildMode, EndedSpanScope, EventHandlerSet, EventLoopWatch, HandlerChildApp,
+    HostCoreWatch,
 };
 use horsies_core::process_exit::ProcessExit;
 
-use crate::app::Cluster;
+use crate::app::Config;
 use crate::compile::compile;
 use crate::registry::Registry;
 
 /// The exit status of a child process that its arguments or its definitions refuse.
 const CHILD_REFUSED_EXIT_CODE: i32 = 2;
 
-fn child_app(registry: &Registry, cluster: &Cluster) -> ChildApp {
-    let compiled = compile(registry, cluster);
+fn child_app(registry: &Registry, config: &Config) -> ChildApp {
+    let cluster = config
+        .worker
+        .as_ref()
+        .map(|worker| worker.cluster.clone())
+        .unwrap_or_default();
+    let child_start = config
+        .worker
+        .as_ref()
+        .and_then(|worker| worker.child_process_start.as_ref());
+    let compiled = compile(registry, &cluster, config.value_codec.as_ref(), child_start);
+    let start_hook = crate::bodies::child_start_hook_of(child_start);
     ChildApp {
         code: AppCode::new(compiled.parts),
         host: ChildHostFacts {
@@ -28,7 +38,7 @@ fn child_app(registry: &Registry, cluster: &Cluster) -> ChildApp {
             body_scope: BodyScope::NoScope,
             handler_child: HandlerChildApp {
                 handlers: EventHandlerSet::new(),
-                start_hook: ChildStartHook::NoHook,
+                start_hook,
                 ended_spans: EndedSpanScope::NoSpans,
             },
             event_loop: EventLoopWatch::RuntimeOnly,
@@ -40,8 +50,8 @@ fn child_app(registry: &Registry, cluster: &Cluster) -> ChildApp {
 
 /// Runs the child host on a thread of its own (outside any runtime of the caller) and ends the process with its exit
 /// status.
-fn serve_child(registry: &Registry, cluster: &Cluster, args: ChildArgs) -> ! {
-    let app = child_app(registry, cluster);
+fn serve_child(registry: &Registry, config: &Config, args: ChildArgs) -> ! {
+    let app = child_app(registry, config);
     let served = std::thread::Builder::new()
         .name("horsies-child-host".to_owned())
         .spawn(move || run_child_host(app, args).exit_code());
@@ -57,10 +67,10 @@ fn serve_child(registry: &Registry, cluster: &Cluster, args: ChildArgs) -> ! {
 }
 
 /// In a child process: serves it and ends the process. In any other process: returns.
-pub(crate) fn enter_child_mode(registry: &Registry, cluster: &Cluster) {
+pub(crate) fn enter_child_mode(registry: &Registry, config: &Config) {
     match child_mode(std::env::args_os()) {
         ChildMode::Worker => {}
-        ChildMode::Child(args) => serve_child(registry, cluster, args),
+        ChildMode::Child(args) => serve_child(registry, config, args),
         ChildMode::BadArguments(refused) => {
             eprintln!("the child arguments are refused: {refused}");
             std::process::exit(CHILD_REFUSED_EXIT_CODE)
