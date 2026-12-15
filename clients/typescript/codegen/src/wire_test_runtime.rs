@@ -57,15 +57,15 @@ fn clock_and_fault_sections() -> Vec<String> {
 
     vec![
         format!(
-            "export function encodeTestClockAdvance(by: Temporal.Duration): WireCall {{\n\
+            "export function encodeTestClockAdvance(byMicros: number): WireCall {{\n\
              \x20 const enc = new WireEncoder();\n\n\
-             \x20 return enc.finish({{ op: {clock_advance}, args: {{ by: enc.micros(by) }} }});\n\
+             \x20 return enc.finish({{ op: {clock_advance}, args: {{ by: enc.micros(byMicros) }} }});\n\
              }}"
         ),
         "export function decodeTestClockAdvanceAnswer(\n\
          \x20 meta: Uint8Array,\n\
          \x20 values: Uint8Array,\n\
-         ): Temporal.Instant {\n\
+         ): number {\n\
          \x20 return new WireDecoder(values).expectEpochMicros(\n\
          \x20   decodeAnswerEnvelope(meta),\n\
          \x20   \"clock_advance.answer\",\n\
@@ -80,7 +80,7 @@ fn clock_and_fault_sections() -> Vec<String> {
         "export function decodeTestClockNowAnswer(\n\
          \x20 meta: Uint8Array,\n\
          \x20 values: Uint8Array,\n\
-         ): Temporal.Instant {\n\
+         ): number {\n\
          \x20 return new WireDecoder(values).expectEpochMicros(\n\
          \x20   decodeAnswerEnvelope(meta),\n\
          \x20   \"clock_now.answer\",\n\

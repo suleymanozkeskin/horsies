@@ -1,0 +1,1076 @@
+// Section 9: Definitions (`Cap`, `Queue`, `Retention`, `Execution`,
+// `WorkflowExecution`, `defineError`, `Retry`, `Deadline`, `Once`,
+// `definePublishedValue`, `RunLimit`, `defineSignal`, `EndRequest`, `Patch`,
+// `EndHook`, `defineTask`, `defineDatabaseStepTask`, `defineDurableFunction`,
+// `defineGraph`, `implement`, `SchedulePattern`, `Schedule`, `Definitions`).
+
+import { getAddon, unwrapSync } from "./bridge.ts";
+import { makeTaskRunRef, makeWorkflowRunRef, parseLostCallText } from "./ids.ts";
+import { makeInvalidCall, ok, PROCESS_LOSS_CODES } from "./results.ts";
+import { durationToMicros, durationToMs } from "./units.ts";
+import { brand } from "./types.ts";
+import type {
+  AnyErrorDefinition,
+  AnyPublishedValue,
+  AnySignal,
+  Attempt,
+  BuiltInCode,
+  CallerTransaction,
+  Cap as CapType,
+  CapNamespace,
+  DatabaseStepTaskDeclaration,
+  DatabaseStepTaskDefinition,
+  Deadline as DeadlineType,
+  DeadlineNamespace,
+  Definitions as DefinitionsType,
+  DurableFunctionDeclaration,
+  DurableFunctionDefinition,
+  Duration,
+  EndHook as EndHookType,
+  EndHookNamespace,
+  EndRequestNamespace,
+  ErrorDefinition,
+  ErrorOf,
+  Execution as ExecutionType,
+  ExecutionKind,
+  ExecutionNamespace,
+  GraphBody,
+  GraphDeclaration,
+  GraphDefinition,
+  InvalidCall,
+  InvalidCallCode,
+  KeyConflict,
+  KeyedRunLimit,
+  Ok,
+  OnStopRequest,
+  Once as OnceType,
+  OnceNamespace,
+  OutcomeUnknown,
+  Patch as PatchType,
+  PublishedValue,
+  Queue as QueueType,
+  Retention as RetentionType,
+  RetentionNamespace,
+  Retry as RetryType,
+  RetryNamespace,
+  RunEndHookInput,
+  RunLimit as RunLimitType,
+  RunLimitFull,
+  Schedule as ScheduleType,
+  SchedulePattern as SchedulePatternType,
+  SchedulePatternNamespace,
+  Schema,
+  Sent,
+  SignalDefinition,
+  Signature,
+  Started,
+  StepEndHookInput,
+  TaskDeclaration,
+  TaskDefinition,
+  TaskImplementation,
+  TaskResult,
+  TaskRunId,
+  TaskRunRef,
+  Weekday,
+  WhenFull,
+  WorkflowContext,
+  WorkflowDefinition,
+  WorkflowExecution as WorkflowExecutionType,
+  WorkflowExecutionNamespace,
+  WorkflowImplementation,
+  WorkflowResult,
+  WorkflowRunId,
+  WorkflowRunRef,
+} from "./types.ts";
+
+// ---- Internal runtime metadata shapes ----
+
+export interface CapInternal extends CapType {
+  readonly _limit: number | null;
+  readonly _stripes?: number | undefined;
+}
+
+export interface QueueInternal extends QueueType {
+  readonly _priority: number;
+  readonly _cap: CapInternal;
+}
+
+export interface RetentionInternal extends RetentionType {
+  readonly _kind: "FOREVER" | "PERIOD";
+  readonly _days?: number | undefined;
+}
+
+export interface ExecutionInternal extends ExecutionType {
+  readonly _mode: ExecutionKind;
+  readonly _queue: QueueInternal;
+  readonly _onStopRequest?: OnStopRequest | undefined;
+  readonly _grace?: Duration | undefined;
+}
+
+export interface WorkflowExecutionInternal extends WorkflowExecutionType {
+  readonly _mode: ExecutionKind;
+  readonly _queue: QueueInternal;
+}
+
+export interface RetryInternal<X extends AnyErrorDefinition> extends RetryType<X> {
+  readonly _kind: "NONE" | "FIXED" | "EXPONENTIAL";
+  readonly _maxRetries: number;
+  readonly _intervals?: readonly Duration[] | undefined;
+  readonly _base?: Duration | undefined;
+  readonly _maxDelay?: Duration | undefined;
+  readonly _jitterPct: number;
+  readonly _on: readonly (BuiltInCode | AnyErrorDefinition)[];
+}
+
+export interface DeadlineInternal extends DeadlineType {
+  readonly _kind: "AT" | "AFTER";
+  readonly _instant?: Date | undefined;
+  readonly _duration?: Duration | undefined;
+  readonly _scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
+}
+
+export interface OnceInternal extends OnceType {
+  readonly _key: string;
+  readonly _windowKind: "FOREVER" | "PERIOD";
+  readonly _window?: Duration | undefined;
+}
+
+export interface PublishedValueInternal<V> extends PublishedValue<V> {
+  readonly _schema: Schema<V>;
+}
+
+export interface RunLimitInternal extends RunLimitType {
+  readonly _initialMaxOpen: number;
+  readonly _whenFull: WhenFull;
+  readonly _placeReuseAfter?: Duration | undefined;
+  readonly _scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
+  readonly _keyField?: string | undefined;
+  readonly _keyFn?: ((input: unknown) => string | number) | undefined;
+}
+
+export interface SignalDefinitionInternal<N extends string, P, R>
+  extends SignalDefinition<N, P, R> {
+  readonly _payloadSchema: Schema<P>;
+  readonly _replySchema?: Schema<R> | undefined;
+  readonly _bufferLimit: number;
+}
+
+export interface EndHookInternal<H> extends EndHookType<H> {
+  readonly _kind: "TASK" | "WORKFLOW";
+  readonly _taskName?: string | undefined;
+  readonly _deadline?: Duration | undefined;
+  readonly _workflowName?: string | undefined;
+  readonly _workflowVersion?: number | undefined;
+}
+
+export interface TaskDefinitionInternal<I, O, E> extends TaskDefinition<I, O, E> {
+  readonly _signature: Signature<I, O, AnyErrorDefinition>;
+  readonly _execution: ExecutionInternal;
+  readonly _timeout: Duration;
+  readonly _retry: RetryInternal<AnyErrorDefinition>;
+  readonly _retention: RetentionInternal;
+  readonly _published: readonly AnyPublishedValue[];
+  readonly _runLimit?: RunLimitInternal | undefined;
+  readonly _runLimitKeyField?: string | undefined;
+  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
+  readonly _maxAttempts: number;
+}
+
+export interface DatabaseStepTaskDefinitionInternal<I, O, E>
+  extends DatabaseStepTaskDefinition<I, O, E> {
+  readonly _signature: Signature<I, O, AnyErrorDefinition>;
+  readonly _timeout: Duration;
+  readonly _retry?: RetryInternal<AnyErrorDefinition> | undefined;
+}
+
+export interface DurableFunctionDefinitionInternal<I, O, E>
+  extends DurableFunctionDefinition<I, O, E> {
+  readonly _signature: Signature<I, O, AnyErrorDefinition>;
+  readonly _execution: WorkflowExecutionInternal;
+  readonly _deadline: Duration | null;
+  readonly _retention: RetentionInternal;
+  readonly _signals: readonly AnySignal[];
+  readonly _published: readonly AnyPublishedValue[];
+  readonly _endHooks: readonly EndHookInternal<unknown>[];
+  readonly _runLimit?: RunLimitInternal | undefined;
+  readonly _runLimitKeyField?: string | undefined;
+  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
+  readonly _patches: readonly PatchType[];
+  readonly _maxStepsPerSegment: number;
+  readonly _waitsOn: readonly (
+    | TaskDefinition<unknown, unknown, unknown>
+    | DatabaseStepTaskDefinition<unknown, unknown, unknown>
+    | WorkflowDefinition<unknown, unknown, unknown>
+  )[];
+}
+
+export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
+  readonly _signature: Signature<I, O, never>;
+  readonly _execution: WorkflowExecutionInternal;
+  readonly _deadline: Duration | null;
+  readonly _retention: RetentionInternal;
+  readonly _signals: readonly AnySignal[];
+  readonly _published: readonly AnyPublishedValue[];
+  readonly _endHooks: readonly EndHookInternal<unknown>[];
+  readonly _runLimit?: RunLimitInternal | undefined;
+  readonly _runLimitKeyField?: string | undefined;
+  readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
+  readonly _waitsOn: readonly (
+    | TaskDefinition<unknown, unknown, unknown>
+    | WorkflowDefinition<unknown, unknown, unknown>
+  )[];
+}
+
+export interface TaskImplementationInternal extends TaskImplementation {
+  readonly _kind: "TASK" | "DATABASE_STEP";
+  readonly _definition:
+    | TaskDefinitionInternal<unknown, unknown, unknown>
+    | DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
+  readonly _body: (handle: unknown, input: unknown) => Promise<TaskResult<unknown, unknown>>;
+}
+
+export interface WorkflowImplementationInternal extends WorkflowImplementation {
+  readonly _kind: "DURABLE_FUNCTION" | "GRAPH";
+  readonly _definition:
+    | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
+    | GraphDefinitionInternal<unknown, unknown>;
+  readonly _durableBody?:
+    | ((ctx: WorkflowContext, input: unknown) => Promise<WorkflowResult<unknown, unknown>>)
+    | undefined;
+  readonly _graphBody?: GraphBody<unknown, unknown> | undefined;
+}
+
+export interface SchedulePatternInternal extends SchedulePatternType {
+  readonly _patternJson: string;
+  readonly _patternText?: string | undefined;
+}
+
+export interface ScheduleInternal extends ScheduleType {
+  readonly _target:
+    | TaskDefinitionInternal<unknown, unknown, unknown>
+    | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
+    | GraphDefinitionInternal<unknown, unknown>;
+  readonly _input: unknown;
+  readonly _pattern: SchedulePatternInternal;
+  readonly _timeZone: string;
+  readonly _catchUp: number;
+  readonly _retention?: RetentionInternal | undefined;
+  readonly _deadlineAfter?: Duration | undefined;
+  readonly _priority?: number | undefined;
+}
+
+export interface DefinitionsInternal extends DefinitionsType {
+  readonly _tasks: readonly TaskImplementationInternal[];
+  readonly _workflows: readonly WorkflowImplementationInternal[];
+  readonly _schedules: readonly ScheduleInternal[];
+}
+
+// ---- Public value implementations ----
+
+const UNLIMITED_CAP: CapInternal = Object.freeze({ [brand]: "Cap" as const, _limit: null });
+
+export const Cap: CapNamespace = Object.freeze({
+  UNLIMITED: UNLIMITED_CAP,
+  atMost(limit: number): CapType {
+    const cap: CapInternal = { [brand]: "Cap", _limit: limit };
+
+    return Object.freeze(cap);
+  },
+});
+
+export function Queue(
+  name: string,
+  options: { readonly priority: number; readonly cap?: CapType | undefined },
+): QueueType {
+  const cap = (options.cap ?? UNLIMITED_CAP) as unknown as CapInternal;
+  const q: QueueInternal = {
+    [brand]: "Queue",
+    name,
+    _priority: options.priority,
+    _cap: cap,
+  };
+
+  return Object.freeze(q);
+}
+
+export const Retention: RetentionNamespace = Object.freeze({
+  forever(): RetentionType {
+    const ret: RetentionInternal = { [brand]: "Retention", _kind: "FOREVER" };
+
+    return Object.freeze(ret);
+  },
+  days(count: number): RetentionType {
+    const ret: RetentionInternal = { [brand]: "Retention", _kind: "PERIOD", _days: count };
+
+    return Object.freeze(ret);
+  },
+});
+
+export const SUPPORTED_EXECUTION_KINDS: readonly ExecutionKind[] = Object.freeze([
+  "ISOLATED",
+  "SHARED_ASYNC",
+]);
+
+export const Execution: ExecutionNamespace = Object.freeze({
+  sharedAsync(queue: QueueType, options: { readonly cancelGrace: Duration }): ExecutionType {
+    const exec: ExecutionInternal = {
+      [brand]: "Execution",
+      queue,
+      kind: "SHARED_ASYNC",
+      _mode: "SHARED_ASYNC",
+      _queue: queue as unknown as QueueInternal,
+      _grace: options.cancelGrace,
+    };
+
+    return Object.freeze(exec);
+  },
+  sharedThread(queue: QueueType): ExecutionType {
+    const exec: ExecutionInternal = {
+      [brand]: "Execution",
+      queue,
+      kind: "SHARED_THREAD",
+      _mode: "SHARED_THREAD",
+      _queue: queue as unknown as QueueInternal,
+    };
+
+    return Object.freeze(exec);
+  },
+  isolated(
+    queue: QueueType,
+    options: { readonly cancelGrace: Duration; readonly onStopRequest: OnStopRequest },
+  ): ExecutionType {
+    const exec: ExecutionInternal = {
+      [brand]: "Execution",
+      queue,
+      kind: "ISOLATED",
+      _mode: "ISOLATED",
+      _queue: queue as unknown as QueueInternal,
+      _onStopRequest: options.onStopRequest,
+      _grace: options.cancelGrace,
+    };
+
+    return Object.freeze(exec);
+  },
+});
+
+export const WorkflowExecution: WorkflowExecutionNamespace = Object.freeze({
+  sharedAsync(queue: QueueType): WorkflowExecutionType {
+    const exec: WorkflowExecutionInternal = {
+      [brand]: "WorkflowExecution",
+      queue,
+      kind: "SHARED_ASYNC",
+      _mode: "SHARED_ASYNC",
+      _queue: queue as unknown as QueueInternal,
+    };
+
+    return Object.freeze(exec);
+  },
+  sharedThread(queue: QueueType): WorkflowExecutionType {
+    const exec: WorkflowExecutionInternal = {
+      [brand]: "WorkflowExecution",
+      queue,
+      kind: "SHARED_THREAD",
+      _mode: "SHARED_THREAD",
+      _queue: queue as unknown as QueueInternal,
+    };
+
+    return Object.freeze(exec);
+  },
+  isolated(queue: QueueType): WorkflowExecutionType {
+    const exec: WorkflowExecutionInternal = {
+      [brand]: "WorkflowExecution",
+      queue,
+      kind: "ISOLATED",
+      _mode: "ISOLATED",
+      _queue: queue as unknown as QueueInternal,
+    };
+
+    return Object.freeze(exec);
+  },
+});
+
+export function defineError<const C extends string>(code: C): ErrorDefinition<C, void>;
+export function defineError<const C extends string, D>(
+  code: C,
+  data: Schema<D>,
+): ErrorDefinition<C, D>;
+export function defineError(code: string, data?: Schema<unknown>): AnyErrorDefinition {
+  const fn = ((payload?: unknown) => {
+    if (payload !== undefined && payload !== null && typeof payload === "object") {
+      return Object.freeze({ kind: code, ...(payload as Record<string, unknown>) });
+    }
+
+    return Object.freeze({ kind: code });
+  }) as unknown as {
+    readonly [brand]: "ErrorDefinition";
+    readonly code: string;
+    readonly _dataSchema?: Schema<unknown> | undefined;
+    (payload?: unknown): unknown;
+  };
+
+  Object.defineProperty(fn, brand, { value: "ErrorDefinition", enumerable: false });
+  Object.defineProperty(fn, "code", { value: code, enumerable: true });
+  Object.defineProperty(fn, "_dataSchema", { value: data, enumerable: false });
+
+  return fn as unknown as AnyErrorDefinition;
+}
+
+function retryFixed(options: {
+  readonly maxAttempts: number;
+  readonly delay: Duration;
+  readonly on: readonly BuiltInCode[];
+  readonly jitterPct?: number | undefined;
+}): RetryType<never>;
+function retryFixed<X extends AnyErrorDefinition>(options: {
+  readonly maxAttempts: number;
+  readonly delay: Duration;
+  readonly on: readonly (X | BuiltInCode)[];
+  readonly jitterPct?: number | undefined;
+}): RetryType<X>;
+function retryFixed<X extends AnyErrorDefinition = never>(options: {
+  readonly maxAttempts: number;
+  readonly delay: Duration;
+  readonly on: readonly (X | BuiltInCode)[];
+  readonly jitterPct?: number | undefined;
+}): RetryType<X> {
+  const r: RetryInternal<X> = {
+    [brand]: "Retry",
+    _kind: "FIXED",
+    _maxRetries: Math.max(0, options.maxAttempts - 1),
+    _intervals: [options.delay],
+    _jitterPct: options.jitterPct ?? 0,
+    _on: [...options.on],
+  };
+
+  return Object.freeze(r);
+}
+
+function retryExponential(options: {
+  readonly maxAttempts: number;
+  readonly base: Duration;
+  readonly maxDelay: Duration;
+  readonly jitterPct: number;
+  readonly on: readonly BuiltInCode[];
+}): RetryType<never>;
+function retryExponential<X extends AnyErrorDefinition>(options: {
+  readonly maxAttempts: number;
+  readonly base: Duration;
+  readonly maxDelay: Duration;
+  readonly jitterPct: number;
+  readonly on: readonly (X | BuiltInCode)[];
+}): RetryType<X>;
+function retryExponential<X extends AnyErrorDefinition = never>(options: {
+  readonly maxAttempts: number;
+  readonly base: Duration;
+  readonly maxDelay: Duration;
+  readonly jitterPct: number;
+  readonly on: readonly (X | BuiltInCode)[];
+}): RetryType<X> {
+  const r: RetryInternal<X> = {
+    [brand]: "Retry",
+    _kind: "EXPONENTIAL",
+    _maxRetries: Math.max(0, options.maxAttempts - 1),
+    _base: options.base,
+    _maxDelay: options.maxDelay,
+    _jitterPct: options.jitterPct,
+    _on: [...options.on],
+  };
+
+  return Object.freeze(r);
+}
+
+export const Retry: RetryNamespace = Object.freeze({
+  none(): RetryType<never> {
+    const r: RetryInternal<never> = {
+      [brand]: "Retry",
+      _kind: "NONE",
+      _maxRetries: 0,
+      _jitterPct: 0,
+      _on: [],
+    };
+
+    return Object.freeze(r);
+  },
+  fixed: retryFixed,
+  exponential: retryExponential,
+});
+
+function makeDeadline(
+  startBy: Duration | Date,
+  scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT",
+): DeadlineType {
+  const d: DeadlineInternal =
+    startBy instanceof Date
+      ? { [brand]: "Deadline", _kind: "AT", _instant: startBy, _scope: scope }
+      : { [brand]: "Deadline", _kind: "AFTER", _duration: startBy, _scope: scope };
+
+  return Object.freeze(d);
+}
+
+export const Deadline: DeadlineNamespace = Object.freeze({
+  firstAttempt(options: { readonly startBy: Duration | Date }): DeadlineType {
+    return makeDeadline(options.startBy, "BEFORE_FIRST_ATTEMPT");
+  },
+  everyAttempt(options: { readonly startBy: Duration | Date }): DeadlineType {
+    return makeDeadline(options.startBy, "BEFORE_EVERY_ATTEMPT");
+  },
+});
+
+function onceFn(key: string, options: { readonly keep: Duration }): OnceType {
+  const o: OnceInternal = {
+    [brand]: "Once",
+    _key: key,
+    _windowKind: "PERIOD",
+    _window: options.keep,
+  };
+
+  return Object.freeze(o);
+}
+
+export const Once: OnceNamespace = Object.freeze(
+  Object.assign(onceFn, {
+    forever(key: string): OnceType {
+      const o: OnceInternal = { [brand]: "Once", _key: key, _windowKind: "FOREVER" };
+
+      return Object.freeze(o);
+    },
+  }),
+);
+
+export function definePublishedValue<V>(declaration: {
+  readonly name: string;
+  readonly value: Schema<V>;
+}): PublishedValue<V> {
+  const pv: PublishedValueInternal<V> = {
+    name: declaration.name,
+    _schema: declaration.value,
+  };
+
+  return Object.freeze(pv);
+}
+
+function makeRunLimitObject(
+  name: string,
+  initialMaxOpen: number,
+  whenFull: WhenFull,
+  placeReuseAfter: Duration | undefined,
+  scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN",
+  keyField?: string,
+  keyFn?: (input: unknown) => string | number,
+): RunLimitInternal {
+  const base: RunLimitInternal = {
+    [brand]: "RunLimit",
+    name,
+    _initialMaxOpen: initialMaxOpen,
+    _whenFull: whenFull,
+    _placeReuseAfter: placeReuseAfter,
+    _scope: scope,
+    _keyField: keyField,
+    _keyFn: keyFn,
+    perKey<I>(
+      key: (input: I) => string | number,
+      options: { readonly field: string },
+    ): KeyedRunLimit<I> {
+      const keyed = {
+        limit: base,
+        name,
+        _initialMaxOpen: initialMaxOpen,
+        _whenFull: whenFull,
+        _placeReuseAfter: placeReuseAfter,
+        _scope: "INPUT_FIELD" as const,
+        _keyField: options.field,
+        _keyFn: key as (input: unknown) => string | number,
+      };
+
+      return Object.freeze(keyed) as unknown as KeyedRunLimit<I>;
+    },
+    perCreatingRun(): KeyedRunLimit<unknown> {
+      const keyed = {
+        limit: base,
+        name,
+        _initialMaxOpen: initialMaxOpen,
+        _whenFull: whenFull,
+        _placeReuseAfter: placeReuseAfter,
+        _scope: "CREATING_RUN" as const,
+      };
+
+      return Object.freeze(keyed) as unknown as KeyedRunLimit<unknown>;
+    },
+  };
+
+  return Object.freeze(base);
+}
+
+export function RunLimit(
+  name: string,
+  options: {
+    readonly initialMaxOpen: number;
+    readonly whenFull: WhenFull;
+    readonly placeReuseDelay?: Duration | undefined;
+  },
+): RunLimitType {
+  return makeRunLimitObject(
+    name,
+    options.initialMaxOpen,
+    options.whenFull,
+    options.placeReuseDelay,
+    "WHOLE_LIMIT",
+  );
+}
+
+export function defineSignal<const N extends string, P, R = never>(declaration: {
+  readonly name: N;
+  readonly payload: Schema<P>;
+  readonly reply?: Schema<R> | undefined;
+  readonly bufferLimit: number;
+}): SignalDefinition<N, P, R> {
+  const sig: SignalDefinitionInternal<N, P, R> = {
+    name: declaration.name,
+    _payloadSchema: declaration.payload,
+    _replySchema: declaration.reply,
+    _bufferLimit: declaration.bufferLimit,
+    arrival(options?: { readonly matchKey?: string | undefined }) {
+      return Object.freeze({
+        [brand]: "SignalArrival" as const,
+        _waitKind: "SIGNAL" as const,
+        _signal: sig,
+        _matchKey: options?.matchKey,
+      }) as unknown as ReturnType<SignalDefinition<N, P, R>["arrival"]>;
+    },
+  };
+
+  return Object.freeze(sig);
+}
+
+export const EndRequest: EndRequestNamespace = Object.freeze({
+  arrival() {
+    return Object.freeze({
+      [brand]: "SignalArrival" as const,
+      _waitKind: "END_REQUEST" as const,
+    }) as unknown as ReturnType<EndRequestNamespace["arrival"]>;
+  },
+});
+
+export function Patch(name: string): PatchType {
+  return Object.freeze({ [brand]: "Patch" as const, name });
+}
+
+export const EndHook: EndHookNamespace = Object.freeze({
+  task<H>(
+    task: TaskDefinition<H, unknown, unknown>,
+    options?: { readonly deadline?: Duration | null | undefined },
+  ): EndHookType<H> {
+    const hook: EndHookInternal<H> = {
+      [brand]: "EndHook",
+      _kind: "TASK",
+      _taskName: task.name,
+      _deadline: options?.deadline ?? undefined,
+    };
+
+    return Object.freeze(hook);
+  },
+  workflow<H>(workflow: WorkflowDefinition<H, unknown, unknown>): EndHookType<H> {
+    const hook: EndHookInternal<H> = {
+      [brand]: "EndHook",
+      _kind: "WORKFLOW",
+      _workflowName: workflow.name,
+      _workflowVersion: workflow.version,
+    };
+
+    return Object.freeze(hook);
+  },
+});
+
+export function defineTask<I, O, X extends AnyErrorDefinition = never>(
+  declaration: TaskDeclaration<I, O, X>,
+): TaskDefinition<I, O, ErrorOf<X>> {
+  const retry = declaration.retry as unknown as RetryInternal<AnyErrorDefinition>;
+  const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
+
+  const def: TaskDefinitionInternal<I, O, ErrorOf<X>> = {
+    kind: "TASK",
+    name: declaration.name,
+    _signature: declaration.signature as Signature<I, O, AnyErrorDefinition>,
+    _execution: declaration.execution as unknown as ExecutionInternal,
+    _timeout: declaration.timeout,
+    _retry: retry,
+    _retention: declaration.retention as unknown as RetentionInternal,
+    _published: [...(declaration.published ?? [])],
+    _runLimit: limit,
+    _runLimitKeyField: limit?._keyField,
+    _runLimitKeyFn: limit?._keyFn,
+    _maxAttempts: 1 + retry._maxRetries,
+    ref(id: TaskRunId): TaskRunRef<I, O, ErrorOf<X>> {
+      return makeTaskRunRef<I, O, ErrorOf<X>>(id, def);
+    },
+    parseLostSend(
+      text: string,
+    ): Ok<OutcomeUnknown<Sent<TaskRunRef<I, O, ErrorOf<X>>>, KeyConflict | RunLimitFull>> | InvalidCall {
+      return parseLostCallText<Sent<TaskRunRef<I, O, ErrorOf<X>>>, KeyConflict | RunLimitFull>(
+        text,
+        "TASK_SEND",
+      );
+    },
+  };
+
+  return Object.freeze(def);
+}
+
+export function defineDatabaseStepTask<I, O, X extends AnyErrorDefinition = never>(
+  declaration: DatabaseStepTaskDeclaration<I, O, X>,
+): DatabaseStepTaskDefinition<I, O, ErrorOf<X>> {
+  const def: DatabaseStepTaskDefinitionInternal<I, O, ErrorOf<X>> = {
+    kind: "DATABASE_STEP_TASK",
+    name: declaration.name,
+    _signature: declaration.signature as Signature<I, O, AnyErrorDefinition>,
+    _timeout: declaration.timeout,
+    _retry: declaration.retry as unknown as RetryInternal<AnyErrorDefinition> | undefined,
+  };
+
+  return Object.freeze(def);
+}
+
+export function defineDurableFunction<I, O, X extends AnyErrorDefinition = never>(
+  declaration: DurableFunctionDeclaration<I, O, X>,
+): DurableFunctionDefinition<I, O, ErrorOf<X>> {
+  const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
+
+  const def: DurableFunctionDefinitionInternal<I, O, ErrorOf<X>> = {
+    kind: "DURABLE_FUNCTION",
+    name: declaration.name,
+    version: declaration.version,
+    _signature: declaration.signature as Signature<I, O, AnyErrorDefinition>,
+    _execution: declaration.execution as unknown as WorkflowExecutionInternal,
+    _deadline: declaration.deadline,
+    _retention: declaration.retention as unknown as RetentionInternal,
+    _signals: [...(declaration.signals ?? [])],
+    _published: [...(declaration.published ?? [])],
+    _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
+    _runLimit: limit,
+    _runLimitKeyField: limit?._keyField,
+    _runLimitKeyFn: limit?._keyFn,
+    _patches: [...(declaration.patches ?? [])],
+    _maxStepsPerSegment: declaration.maxStepsPerSegment ?? 1_000,
+    _waitsOn: [...(declaration.waitsOn ?? [])],
+    ref(id: WorkflowRunId): WorkflowRunRef<I, O, ErrorOf<X>> {
+      return makeWorkflowRunRef<I, O, ErrorOf<X>>(id, def);
+    },
+    parseLostStart(
+      text: string,
+    ): Ok<OutcomeUnknown<Started<WorkflowRunRef<I, O, ErrorOf<X>>>, KeyConflict | RunLimitFull>> | InvalidCall {
+      return parseLostCallText<
+        Started<WorkflowRunRef<I, O, ErrorOf<X>>>,
+        KeyConflict | RunLimitFull
+      >(text, "WORKFLOW_START");
+    },
+  };
+
+  return Object.freeze(def);
+}
+
+export function defineGraph<I, O>(declaration: GraphDeclaration<I, O>): GraphDefinition<I, O> {
+  const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
+
+  const def: GraphDefinitionInternal<I, O> = {
+    kind: "GRAPH",
+    name: declaration.name,
+    version: declaration.version,
+    _signature: declaration.signature,
+    _execution: declaration.execution as unknown as WorkflowExecutionInternal,
+    _deadline: declaration.deadline,
+    _retention: declaration.retention as unknown as RetentionInternal,
+    _signals: [...(declaration.signals ?? [])],
+    _published: [...(declaration.published ?? [])],
+    _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
+    _runLimit: limit,
+    _runLimitKeyField: limit?._keyField,
+    _runLimitKeyFn: limit?._keyFn,
+    _waitsOn: [...(declaration.waitsOn ?? [])],
+    ref(id: WorkflowRunId): WorkflowRunRef<I, O, never> {
+      return makeWorkflowRunRef<I, O, never>(id, def);
+    },
+    parseLostStart(
+      text: string,
+    ): Ok<OutcomeUnknown<Started<WorkflowRunRef<I, O, never>>, KeyConflict | RunLimitFull>> | InvalidCall {
+      return parseLostCallText<Started<WorkflowRunRef<I, O, never>>, KeyConflict | RunLimitFull>(
+        text,
+        "WORKFLOW_START",
+      );
+    },
+  };
+
+  return Object.freeze(def);
+}
+
+export function implement<I, O, E>(
+  definition: TaskDefinition<I, O, E>,
+  body: (attempt: Attempt, input: I) => Promise<TaskResult<O, E>>,
+): TaskImplementation;
+export function implement<I, O, E>(
+  definition: DatabaseStepTaskDefinition<I, O, E>,
+  body: (tx: CallerTransaction, input: I) => Promise<TaskResult<O, E>>,
+): TaskImplementation;
+export function implement<I, O, E>(
+  definition: DurableFunctionDefinition<I, O, E>,
+  body: (ctx: WorkflowContext, input: I) => Promise<WorkflowResult<O, E>>,
+): WorkflowImplementation;
+export function implement<I, O>(
+  definition: GraphDefinition<I, O>,
+  body: GraphBody<I, O>,
+): WorkflowImplementation;
+export function implement(
+  definition:
+    | TaskDefinition<unknown, unknown, unknown>
+    | DatabaseStepTaskDefinition<unknown, unknown, unknown>
+    | DurableFunctionDefinition<unknown, unknown, unknown>
+    | GraphDefinition<unknown, unknown>,
+  body: unknown,
+): TaskImplementation | WorkflowImplementation {
+  if (definition.kind === "TASK" || definition.kind === "DATABASE_STEP_TASK") {
+    const impl: TaskImplementationInternal = {
+      [brand]: "TaskImplementation",
+      name: definition.name,
+      _kind: definition.kind === "TASK" ? "TASK" : "DATABASE_STEP",
+      _definition: definition as
+        | TaskDefinitionInternal<unknown, unknown, unknown>
+        | DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>,
+      _body: body as (handle: unknown, input: unknown) => Promise<TaskResult<unknown, unknown>>,
+    };
+
+    return Object.freeze(impl);
+  }
+
+  if (definition.kind === "DURABLE_FUNCTION") {
+    const impl: WorkflowImplementationInternal = {
+      [brand]: "WorkflowImplementation",
+      name: definition.name,
+      version: definition.version,
+      _kind: "DURABLE_FUNCTION",
+      _definition: definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>,
+      _durableBody: body as (
+        ctx: WorkflowContext,
+        input: unknown,
+      ) => Promise<WorkflowResult<unknown, unknown>>,
+    };
+
+    return Object.freeze(impl);
+  }
+
+  const impl: WorkflowImplementationInternal = {
+    [brand]: "WorkflowImplementation",
+    name: definition.name,
+    version: definition.version,
+    _kind: "GRAPH",
+    _definition: definition as GraphDefinitionInternal<unknown, unknown>,
+    _graphBody: body as GraphBody<unknown, unknown>,
+  };
+
+  return Object.freeze(impl);
+}
+
+function formatTwoDigits(value: number): string {
+  return String(Math.trunc(value)).padStart(2, "0");
+}
+
+function formatHms(hour: number, minute: number, second: number): string {
+  return `${formatTwoDigits(hour)}:${formatTwoDigits(minute)}:${formatTwoDigits(second)}`;
+}
+
+function formatIso8601Seconds(totalSeconds: number): string {
+  if (!Number.isFinite(totalSeconds) || totalSeconds <= 0) {
+    return "PT0S";
+  }
+
+  const whole = Math.trunc(totalSeconds);
+  const days = Math.trunc(whole / 86_400);
+  let rem = whole % 86_400;
+  const hours = Math.trunc(rem / 3_600);
+  rem %= 3_600;
+  const minutes = Math.trunc(rem / 60);
+  const seconds = rem % 60;
+
+  let out = "P";
+
+  if (days > 0) {
+    out += `${days}D`;
+  }
+
+  if (hours > 0 || minutes > 0 || seconds > 0) {
+    out += "T";
+
+    if (hours > 0) {
+      out += `${hours}H`;
+    }
+
+    if (minutes > 0) {
+      out += `${minutes}M`;
+    }
+
+    if (seconds > 0) {
+      out += `${seconds}S`;
+    }
+  }
+
+  return out;
+}
+
+function makeSchedulePattern(
+  patternDoc: Record<string, unknown> | string,
+): SchedulePatternType {
+  const patternJson = JSON.stringify(patternDoc);
+  const patternText = typeof patternDoc === "string" ? patternDoc : patternJson;
+  const pat: SchedulePatternInternal = {
+    [brand]: "SchedulePattern",
+    _patternJson: patternJson,
+    _patternText: patternText,
+    fireTimes(options: {
+      readonly timezone: string;
+      readonly start: Date;
+      readonly end: Date;
+      readonly limit: number;
+    }): Ok<readonly Date[]> | InvalidCall {
+      const startUs = BigInt(options.start.getTime()) * 1_000n;
+      const endUs = BigInt(options.end.getTime()) * 1_000n;
+      const res = unwrapSync("scheduleFireTimes", () =>
+        getAddon().scheduleFireTimes(
+          patternText,
+          options.timezone,
+          startUs,
+          endUs,
+          options.limit,
+        ),
+      );
+
+      if (!res.ok || res.timesUs === null || res.timesUs === undefined) {
+        return makeInvalidCall(
+          (res.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
+          "PARSE",
+          res.detail ?? "invalid schedule fireTimes arguments",
+          "pattern",
+        );
+      }
+
+      return ok(res.timesUs.map((us) => new Date(Number(us / 1_000n))));
+    },
+  };
+
+  return Object.freeze(pat);
+}
+
+export const SchedulePattern: SchedulePatternNamespace = Object.freeze({
+  interval(every: Duration): SchedulePatternType {
+    const ms = durationToMs(every);
+    const seconds = Math.trunc(ms / 1_000);
+
+    return makeSchedulePattern({ kind: "interval", every: formatIso8601Seconds(seconds) });
+  },
+  hourly(options: { readonly minute: number; readonly second?: number | undefined }): SchedulePatternType {
+    return makeSchedulePattern({
+      kind: "hourly",
+      minute: options.minute,
+      second: options.second ?? 0,
+    });
+  },
+  daily(options: { readonly hour: number; readonly minute: number }): SchedulePatternType {
+    return makeSchedulePattern({
+      kind: "daily",
+      time: formatHms(options.hour, options.minute, 0),
+    });
+  },
+  weekly(options: {
+    readonly days: readonly Weekday[];
+    readonly hour: number;
+    readonly minute: number;
+  }): SchedulePatternType {
+    return makeSchedulePattern({
+      kind: "weekly",
+      weekdays: options.days.map((d) => d.toLowerCase()),
+      time: formatHms(options.hour, options.minute, 0),
+    });
+  },
+  monthly(options: {
+    readonly day: number;
+    readonly hour: number;
+    readonly minute: number;
+  }): SchedulePatternType {
+    return makeSchedulePattern({
+      kind: "monthly",
+      day_of_month: options.day,
+      time: formatHms(options.hour, options.minute, 0),
+    });
+  },
+  cron(expression: string): SchedulePatternType {
+    return makeSchedulePattern(expression);
+  },
+});
+
+type ScheduleTargetInput<T> =
+  T extends TaskDefinition<infer I, unknown, unknown>
+    ? I
+    : T extends WorkflowDefinition<infer I, unknown, unknown>
+      ? I
+      : never;
+
+type ScheduleDeclaration<T extends TaskDefinition<unknown, unknown, unknown> | WorkflowDefinition<unknown, unknown, unknown>> = {
+  readonly name: string;
+  readonly target: T;
+  readonly input: NoInfer<ScheduleTargetInput<T>>;
+  readonly pattern: SchedulePatternType;
+  readonly timezone: string;
+  readonly catchUp: number;
+  readonly retention?: RetentionType | undefined;
+} & (T extends TaskDefinition<unknown, unknown, unknown>
+  ? { readonly deadlineAfter?: Duration | undefined; readonly priority?: number | undefined }
+  : { readonly deadlineAfter?: never; readonly priority?: never });
+
+export function Schedule<
+  T extends TaskDefinition<unknown, unknown, unknown> | WorkflowDefinition<unknown, unknown, unknown>,
+>(declaration: ScheduleDeclaration<T>): ScheduleType {
+  const sched: ScheduleInternal = {
+    [brand]: "Schedule",
+    name: declaration.name,
+    _target: declaration.target as unknown as ScheduleInternal["_target"],
+    _input: declaration.input,
+    _pattern: declaration.pattern as unknown as SchedulePatternInternal,
+    _timeZone: declaration.timezone,
+    _catchUp: declaration.catchUp,
+    _retention: declaration.retention as unknown as RetentionInternal | undefined,
+    _deadlineAfter: declaration.deadlineAfter,
+    _priority: declaration.priority,
+  };
+
+  return Object.freeze(sched);
+}
+
+export function Definitions(bundle: {
+  readonly tasks?: readonly TaskImplementation[] | undefined;
+  readonly workflows?: readonly WorkflowImplementation[] | undefined;
+  readonly schedules?: readonly ScheduleType[] | undefined;
+}): DefinitionsType {
+  const defs: DefinitionsInternal = {
+    [brand]: "Definitions",
+    _tasks: [...((bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
+    _workflows: [...((bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
+    _schedules: [...((bundle.schedules ?? []) as unknown as ScheduleInternal[])],
+  };
+
+  return Object.freeze(defs);
+}
+
+// Keep unused type imports referenced cleanly if needed.
+export type _RefHelpers<I, O, E> = RunEndHookInput<I, O, E> | StepEndHookInput<I, O, E>;
+export type Cap = CapType;
+export type Deadline = DeadlineType;
+export type Definitions = DefinitionsType;
+export type EndHook<H> = EndHookType<H>;
+export type Execution = ExecutionType;
+export type Once = OnceType;
+export type Patch = PatchType;
+export type Queue = QueueType;
+export type Retention = RetentionType;
+export type Retry<X extends AnyErrorDefinition = never> = RetryType<X>;
+export type RunLimit = RunLimitType;
+export type Schedule = ScheduleType;
+export type SchedulePattern = SchedulePatternType;
+export type WorkflowExecution = WorkflowExecutionType;
+export { durationToMicros, PROCESS_LOSS_CODES };

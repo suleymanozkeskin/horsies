@@ -6,16 +6,6 @@ const UTF8_ENCODER: TextEncoder = new TextEncoder();
 const UTF8_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
 const CANONICAL_UUID_PATTERN: RegExp = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/u;
 const DECIMAL_INTEGER_PATTERN: RegExp = /^-?(?:0|[1-9]\d*)$/u;
-const MAX_SAFE_INTEGER_BIGINT: bigint = 9_007_199_254_740_991n;
-const MIN_SAFE_INTEGER_BIGINT: bigint = -9_007_199_254_740_991n;
-const NANOS_PER_MICRO: bigint = 1000n;
-const NANOS_PER_MILLI: bigint = 1_000_000n;
-const NANOS_PER_SECOND: bigint = 1_000_000_000n;
-const NANOS_PER_MINUTE: bigint = 60_000_000_000n;
-const NANOS_PER_HOUR: bigint = 3_600_000_000_000n;
-const NANOS_PER_DAY: bigint = 86_400_000_000_000n;
-const MICROS_PER_SECOND: number = 1_000_000;
-const MICROS_PER_MILLI: number = 1000;
 
 const REFUSAL_RESERVED_KEYS: ReadonlySet<string> = new Set([
   "class",
@@ -126,39 +116,20 @@ export class WireEncoder {
     return { offset, length };
   }
 
-  epochMicros(value: Temporal.Instant): number {
-    const nanos = value.epochNanoseconds;
-    const quotient = nanos / NANOS_PER_MICRO;
-    const remainder = nanos % NANOS_PER_MICRO;
-    const micros = remainder < 0n ? quotient - 1n : quotient;
-
-    if (micros < MIN_SAFE_INTEGER_BIGINT || micros > MAX_SAFE_INTEGER_BIGINT) {
-      throw new RangeError(`epoch microseconds ${micros} outside safe integer range`);
+  epochMicros(value: number): number {
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError(`epoch microseconds ${value} must be a safe integer`);
     }
 
-    return Number(micros);
+    return value;
   }
 
-  micros(value: Temporal.Duration): number {
-    if (value.years !== 0 || value.months !== 0 || value.weeks !== 0) {
-      throw new RangeError("duration on wire must not carry years, months, or weeks");
+  micros(value: number): number {
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError(`duration microseconds ${value} must be a safe integer`);
     }
 
-    const nanos =
-      BigInt(value.days) * NANOS_PER_DAY +
-      BigInt(value.hours) * NANOS_PER_HOUR +
-      BigInt(value.minutes) * NANOS_PER_MINUTE +
-      BigInt(value.seconds) * NANOS_PER_SECOND +
-      BigInt(value.milliseconds) * NANOS_PER_MILLI +
-      BigInt(value.microseconds) * NANOS_PER_MICRO +
-      BigInt(value.nanoseconds);
-    const micros = nanos / NANOS_PER_MICRO;
-
-    if (micros < MIN_SAFE_INTEGER_BIGINT || micros > MAX_SAFE_INTEGER_BIGINT) {
-      throw new RangeError(`duration microseconds ${micros} outside safe integer range`);
-    }
-
-    return Number(micros);
+    return value;
   }
 
   finish(metaObj: WireJson): WireCall {
@@ -272,20 +243,12 @@ export class WireDecoder {
     return text;
   }
 
-  expectEpochMicros(raw: WireJson | undefined, path: string): Temporal.Instant {
-    const micros = this.expectInt(raw, path);
-
-    return Temporal.Instant.fromEpochNanoseconds(BigInt(micros) * NANOS_PER_MICRO);
+  expectEpochMicros(raw: WireJson | undefined, path: string): number {
+    return this.expectInt(raw, path);
   }
 
-  expectMicros(raw: WireJson | undefined, path: string): Temporal.Duration {
-    const micros = this.expectInt(raw, path);
-    const seconds = Math.trunc(micros / MICROS_PER_SECOND);
-    const remMicros = micros % MICROS_PER_SECOND;
-    const milliseconds = Math.trunc(remMicros / MICROS_PER_MILLI);
-    const microseconds = remMicros % MICROS_PER_MILLI;
-
-    return Temporal.Duration.from({ seconds, milliseconds, microseconds });
+  expectMicros(raw: WireJson | undefined, path: string): number {
+    return this.expectInt(raw, path);
   }
 
   expectSlot(raw: WireJson | undefined, path: string): Uint8Array {

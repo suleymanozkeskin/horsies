@@ -5,7 +5,7 @@ import type { WireCall, WireJson } from "./wire_common.ts";
 
 export interface CtxRunStepReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
-  readonly length: Temporal.Duration;
+  readonly length: number;
 }
 
 export interface CtxRunStepReqEndHooksItemTaskDeadlineNoDeadline {
@@ -34,13 +34,13 @@ export type CtxRunStepReqEndHooksItem =
 
 export interface CtxRunStepReqDeadlineAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
   readonly scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 }
 
 export interface CtxRunStepReqDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly duration: Temporal.Duration;
+  readonly duration: number;
   readonly scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 }
 
@@ -87,7 +87,7 @@ export type CtxRunStepAns =
 
 export interface CtxStartStepReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
-  readonly length: Temporal.Duration;
+  readonly length: number;
 }
 
 export interface CtxStartStepReqEndHooksItemTaskDeadlineNoDeadline {
@@ -116,13 +116,13 @@ export type CtxStartStepReqEndHooksItem =
 
 export interface CtxStartStepReqDeadlineAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
   readonly scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 }
 
 export interface CtxStartStepReqDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly duration: Temporal.Duration;
+  readonly duration: number;
   readonly scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 }
 
@@ -200,13 +200,13 @@ export type CtxRunInlineStepReqConfigRetry =
 
 export interface CtxRunInlineStepReqConfig {
   readonly retry: CtxRunInlineStepReqConfigRetry;
-  readonly attemptTimeout?: Temporal.Duration | null | undefined;
+  readonly attemptTimeout?: number | null | undefined;
   readonly storedValueLimit: number;
 }
 
 export interface CtxRunInlineStepReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
-  readonly length: Temporal.Duration;
+  readonly length: number;
 }
 
 export interface CtxRunInlineStepReqEndHooksItemTaskDeadlineNoDeadline {
@@ -281,13 +281,13 @@ export type CtxRunDatabaseStepReqConfigRetry =
 
 export interface CtxRunDatabaseStepReqConfig {
   readonly retry: CtxRunDatabaseStepReqConfigRetry;
-  readonly stepTimeout?: Temporal.Duration | null | undefined;
+  readonly stepTimeout?: number | null | undefined;
   readonly storedValueLimit: number;
 }
 
 export interface CtxRunDatabaseStepReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
-  readonly length: Temporal.Duration;
+  readonly length: number;
 }
 
 export interface CtxRunDatabaseStepReqEndHooksItemTaskDeadlineNoDeadline {
@@ -383,7 +383,7 @@ export interface CtxStepStatementReqStatementParamsItemJson {
 
 export interface CtxStepStatementReqStatementParamsItemTimestamp {
   readonly kind: "timestamp";
-  readonly value: Temporal.Instant;
+  readonly value: number;
 }
 
 export interface CtxStepStatementReqStatementParamsItemUuid {
@@ -448,7 +448,7 @@ export interface CtxStepStatementAnsRowsRowsItemValuesItemJson {
 
 export interface CtxStepStatementAnsRowsRowsItemValuesItemTimestamp {
   readonly kind: "timestamp";
-  readonly value: Temporal.Instant;
+  readonly value: number;
 }
 
 export interface CtxStepStatementAnsRowsRowsItemValuesItemUuid {
@@ -540,7 +540,7 @@ export type CtxStepStatementAns =
 
 export interface CtxRunChildReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
-  readonly length: Temporal.Duration;
+  readonly length: number;
 }
 
 export interface CtxRunChildReqEndHooksItemTaskDeadlineNoDeadline {
@@ -573,12 +573,12 @@ export interface CtxRunChildReqDeadlineOfVersion {
 
 export interface CtxRunChildReqDeadlineAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export interface CtxRunChildReqDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly duration: Temporal.Duration;
+  readonly duration: number;
 }
 
 export type CtxRunChildReqDeadline =
@@ -625,7 +625,7 @@ export type CtxRunChildAns =
 
 export interface CtxStartChildReqEndHooksItemTaskDeadlineAfterEnd {
   readonly kind: "after_end";
-  readonly length: Temporal.Duration;
+  readonly length: number;
 }
 
 export interface CtxStartChildReqEndHooksItemTaskDeadlineNoDeadline {
@@ -658,12 +658,12 @@ export interface CtxStartChildReqDeadlineOfVersion {
 
 export interface CtxStartChildReqDeadlineAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export interface CtxStartChildReqDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly duration: Temporal.Duration;
+  readonly duration: number;
 }
 
 export type CtxStartChildReqDeadline =
@@ -696,7 +696,7 @@ export interface CtxSleepReqTargetAfterDuration {
 
 export interface CtxSleepReqTargetUntil {
   readonly kind: "until";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export type CtxSleepReqTarget =
@@ -858,12 +858,12 @@ export interface CtxSendReqDueImmediate {
 
 export interface CtxSendReqDueAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export interface CtxSendReqDueAfterDelay {
   readonly kind: "after_delay";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type CtxSendReqDue =
@@ -873,13 +873,13 @@ export type CtxSendReqDue =
 
 export interface CtxSendReqDeadlineAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
   readonly scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 }
 
 export interface CtxSendReqDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly duration: Temporal.Duration;
+  readonly duration: number;
   readonly scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
 }
 
@@ -929,7 +929,7 @@ export interface CtxSendReq {
   readonly once?: CtxSendReqOnce | null | undefined;
   readonly declaredRunLimit?: CtxSendReqDeclaredRunLimit | null | undefined;
   readonly trace?: CtxSendReqTrace | null | undefined;
-  readonly sentAt?: Temporal.Instant | null | undefined;
+  readonly sentAt?: number | null | undefined;
 }
 
 export interface CtxSendAnsSentLimitUnlimited {
@@ -950,7 +950,7 @@ export interface CtxSendAnsSentLimitWaitingForPlace {
 export interface CtxSendAnsSentLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAtMicros: Temporal.Instant;
+  readonly arrivesAtMicros: number;
 }
 
 export type CtxSendAnsSentLimit =
@@ -975,7 +975,7 @@ export interface CtxSendAnsKeyReplayedRunEndedKeptForever {
 
 export interface CtxSendAnsKeyReplayedRunEndedKeptUntil {
   readonly kind: "until";
-  readonly atMicros: Temporal.Instant;
+  readonly atMicros: number;
 }
 
 export type CtxSendAnsKeyReplayedRunEndedKept =
@@ -1008,7 +1008,7 @@ export interface CtxSendAnsRefusedRefusalKeyConflictExistingEndedKeptForever {
 
 export interface CtxSendAnsRefusedRefusalKeyConflictExistingEndedKeptUntil {
   readonly kind: "until";
-  readonly atMicros: Temporal.Instant;
+  readonly atMicros: number;
 }
 
 export type CtxSendAnsRefusedRefusalKeyConflictExistingEndedKept =
@@ -1077,12 +1077,12 @@ export interface CtxStartReqDueImmediate {
 
 export interface CtxStartReqDueAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export interface CtxStartReqDueAfterDelay {
   readonly kind: "after_delay";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type CtxStartReqDue =
@@ -1096,12 +1096,12 @@ export interface CtxStartReqDeadlineOfVersion {
 
 export interface CtxStartReqDeadlineAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export interface CtxStartReqDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly duration: Temporal.Duration;
+  readonly duration: number;
 }
 
 export type CtxStartReqDeadline =
@@ -1150,7 +1150,7 @@ export interface CtxStartReq {
   readonly once?: CtxStartReqOnce | null | undefined;
   readonly declaredRunLimit?: CtxStartReqDeclaredRunLimit | null | undefined;
   readonly trace?: CtxStartReqTrace | null | undefined;
-  readonly startedAt?: Temporal.Instant | null | undefined;
+  readonly startedAt?: number | null | undefined;
 }
 
 export interface CtxStartAnsStartedLimitUnlimited {
@@ -1171,7 +1171,7 @@ export interface CtxStartAnsStartedLimitWaitingForPlace {
 export interface CtxStartAnsStartedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAtMicros: Temporal.Instant;
+  readonly arrivesAtMicros: number;
 }
 
 export type CtxStartAnsStartedLimit =
@@ -1196,7 +1196,7 @@ export interface CtxStartAnsKeyReplayedRunEndedKeptForever {
 
 export interface CtxStartAnsKeyReplayedRunEndedKeptUntil {
   readonly kind: "until";
-  readonly atMicros: Temporal.Instant;
+  readonly atMicros: number;
 }
 
 export type CtxStartAnsKeyReplayedRunEndedKept =
@@ -1229,7 +1229,7 @@ export interface CtxStartAnsRefusedRefusalKeyConflictExistingEndedKeptForever {
 
 export interface CtxStartAnsRefusedRefusalKeyConflictExistingEndedKeptUntil {
   readonly kind: "until";
-  readonly atMicros: Temporal.Instant;
+  readonly atMicros: number;
 }
 
 export type CtxStartAnsRefusedRefusalKeyConflictExistingEndedKept =
@@ -1409,7 +1409,7 @@ export interface CtxSignalAnsRefusedRefusalSignalRefusalBufferFull {
 
 export interface CtxSignalAnsRefusedRefusalSignalRefusalDedupKeyConflict {
   readonly kind: "dedup_key_conflict";
-  readonly firstSentAt: Temporal.Instant;
+  readonly firstSentAt: number;
 }
 
 export interface CtxSignalAnsRefusedRefusalSignalRefusalPayloadOverLimit {
@@ -1469,12 +1469,12 @@ export interface CtxSignalOrStartReqStartDueImmediate {
 
 export interface CtxSignalOrStartReqStartDueAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export interface CtxSignalOrStartReqStartDueAfterDelay {
   readonly kind: "after_delay";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type CtxSignalOrStartReqStartDue =
@@ -1488,12 +1488,12 @@ export interface CtxSignalOrStartReqStartDeadlineOfVersion {
 
 export interface CtxSignalOrStartReqStartDeadlineAt {
   readonly kind: "at";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export interface CtxSignalOrStartReqStartDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly duration: Temporal.Duration;
+  readonly duration: number;
 }
 
 export type CtxSignalOrStartReqStartDeadline =
@@ -1542,7 +1542,7 @@ export interface CtxSignalOrStartReqStart {
   readonly once?: CtxSignalOrStartReqStartOnce | null | undefined;
   readonly declaredRunLimit?: CtxSignalOrStartReqStartDeclaredRunLimit | null | undefined;
   readonly trace?: CtxSignalOrStartReqStartTrace | null | undefined;
-  readonly startedAt?: Temporal.Instant | null | undefined;
+  readonly startedAt?: number | null | undefined;
 }
 
 export interface CtxSignalOrStartReqMatchKeyNoKey {
@@ -1597,7 +1597,7 @@ export interface CtxSignalOrStartAnsStartedWithSignalLimitWaitingForPlace {
 export interface CtxSignalOrStartAnsStartedWithSignalLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAtMicros: Temporal.Instant;
+  readonly arrivesAtMicros: number;
 }
 
 export type CtxSignalOrStartAnsStartedWithSignalLimit =
@@ -1701,7 +1701,7 @@ export interface CtxSignalOrStartAnsRefusedRefusalKeyRunEnding {
 export interface CtxSignalOrStartAnsRefusedRefusalKeyRunEndedInsideWindow {
   readonly kind: "key_run_ended_inside_window";
   readonly workflowRunId: string;
-  readonly windowEndsAt: Temporal.Instant | null;
+  readonly windowEndsAt: number | null;
 }
 
 export interface CtxSignalOrStartAnsRefusedRefusalSignalRefusalRunEnding {
@@ -1727,7 +1727,7 @@ export interface CtxSignalOrStartAnsRefusedRefusalSignalRefusalBufferFull {
 
 export interface CtxSignalOrStartAnsRefusedRefusalSignalRefusalDedupKeyConflict {
   readonly kind: "dedup_key_conflict";
-  readonly firstSentAt: Temporal.Instant;
+  readonly firstSentAt: number;
 }
 
 export interface CtxSignalOrStartAnsRefusedRefusalSignalRefusalPayloadOverLimit {
@@ -1760,7 +1760,7 @@ export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistin
 
 export interface CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKeptUntil {
   readonly kind: "until";
-  readonly atMicros: Temporal.Instant;
+  readonly atMicros: number;
 }
 
 export type CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflictExistingEndedKept =
@@ -1825,7 +1825,7 @@ export interface CtxReplyReqReceived {
   readonly signalSeq: bigint;
   readonly payload: Uint8Array;
   readonly matchKey?: string | null | undefined;
-  readonly sentAt: Temporal.Instant;
+  readonly sentAt: number;
   readonly dedupDigest: string;
 }
 
@@ -1840,7 +1840,7 @@ export interface CtxReplyAnsReplied {
 
 export interface CtxReplyAnsAlreadyReplied {
   readonly kind: "already_replied";
-  readonly repliedAtMicros: Temporal.Instant;
+  readonly repliedAtMicros: number;
 }
 
 export type CtxReplyAns =
@@ -1867,23 +1867,23 @@ export interface CtxRequestEndReqTarget {
 
 export interface CtxRequestEndReq {
   readonly target: CtxRequestEndReqTarget;
-  readonly window: Temporal.Duration;
+  readonly window: number;
   readonly reason: string;
 }
 
 export interface CtxRequestEndAnsAnsweredAnswerRecorded {
   readonly kind: "recorded";
-  readonly windowEndsAt: Temporal.Instant;
+  readonly windowEndsAt: number;
 }
 
 export interface CtxRequestEndAnsAnsweredAnswerAlreadyRequested {
   readonly kind: "already_requested";
-  readonly windowEndsAt: Temporal.Instant;
+  readonly windowEndsAt: number;
 }
 
 export interface CtxRequestEndAnsAnsweredAnswerAlreadyApplied {
   readonly kind: "already_applied";
-  readonly windowEndsAt: Temporal.Instant;
+  readonly windowEndsAt: number;
 }
 
 export type CtxRequestEndAnsAnsweredAnswer =
@@ -1908,7 +1908,7 @@ export interface CtxRequestEndAnsRefusedRefusalNotAllowedInState {
 export interface CtxRequestEndAnsRefusedRefusalRunAlreadyEnded {
   readonly kind: "run_already_ended";
   readonly state: "ACTIVE" | "PAUSED" | "QUARANTINED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "QUARANTINED_WHILE_PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface CtxRequestEndAnsRefusedRefusalCommandOnOwnRun {
@@ -1917,7 +1917,7 @@ export interface CtxRequestEndAnsRefusedRefusalCommandOnOwnRun {
 
 export interface CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention {
   readonly kind: "request_record_lost_to_retention";
-  readonly deletedBelow: Temporal.Instant | null;
+  readonly deletedBelow: number | null;
 }
 
 export type CtxRequestEndAnsRefusedRefusal =
@@ -2004,12 +2004,12 @@ export interface CtxCommandWorkflowRunReq {
 
 export interface CtxCommandWorkflowRunAnsAnsweredAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
 }
 
 export interface CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyApplied {
   readonly kind: "already_applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
 }
 
 export interface CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState {
@@ -2020,7 +2020,7 @@ export interface CtxCommandWorkflowRunAnsAnsweredAnswerAlreadyInTargetState {
 export interface CtxCommandWorkflowRunAnsAnsweredAnswerVersionMoveRecorded {
   readonly kind: "version_move_recorded";
   readonly version: number;
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
 }
 
 export type CtxCommandWorkflowRunAnsAnsweredAnswer =
@@ -2042,7 +2042,7 @@ export interface CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState {
 export interface CtxCommandWorkflowRunAnsRefusedRefusalRunAlreadyEnded {
   readonly kind: "run_already_ended";
   readonly state: "ACTIVE" | "PAUSED" | "QUARANTINED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "QUARANTINED_WHILE_PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined {
@@ -2061,7 +2061,7 @@ export interface CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun {
 
 export interface CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention {
   readonly kind: "request_record_lost_to_retention";
-  readonly deletedBelow: Temporal.Instant;
+  readonly deletedBelow: number;
 }
 
 export interface CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun {
@@ -2137,19 +2137,19 @@ export interface CtxCancelTaskRunReq {
 
 export interface CtxCancelTaskRunAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly answer: "APPLIED" | "STOP_REQUESTED";
 }
 
 export interface CtxCancelTaskRunAnsAlreadyCancelling {
   readonly kind: "already_cancelling";
-  readonly stopRequestedAt: Temporal.Instant;
+  readonly stopRequestedAt: number;
 }
 
 export interface CtxCancelTaskRunAnsAlreadyEnded {
   readonly kind: "already_ended";
   readonly outcome: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface CtxCancelTaskRunAnsRefusedTaskRunning {
@@ -2490,7 +2490,7 @@ export interface CtxWaitFirstReqUntilBoundTargetAfterDuration {
 
 export interface CtxWaitFirstReqUntilBoundTargetUntil {
   readonly kind: "until";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export type CtxWaitFirstReqUntilBoundTarget =
@@ -2547,7 +2547,7 @@ export interface CtxWaitFirstAnsSignalReceivedSignal {
   readonly signalSeq: bigint;
   readonly payload: Uint8Array;
   readonly matchKey: string | null;
-  readonly sentAt: Temporal.Instant;
+  readonly sentAt: number;
   readonly dedupDigest: string;
 }
 
@@ -2558,8 +2558,8 @@ export interface CtxWaitFirstAnsSignalReceived {
 }
 
 export interface CtxWaitFirstAnsEndRequestedRequested {
-  readonly requestedAt: Temporal.Instant;
-  readonly windowEndsAt: Temporal.Instant;
+  readonly requestedAt: number;
+  readonly windowEndsAt: number;
   readonly commandId: string;
   readonly reason: string;
 }
@@ -2652,7 +2652,7 @@ export interface CtxWaitFirstAnsChanged {
 
 export interface CtxWaitFirstAnsTimeReached {
   readonly kind: "time_reached";
-  readonly reachedAt: Temporal.Instant;
+  readonly reachedAt: number;
 }
 
 export type CtxWaitFirstAns =
@@ -2896,7 +2896,7 @@ export interface CtxWaitAllReqUntilBoundTargetAfterDuration {
 
 export interface CtxWaitAllReqUntilBoundTargetUntil {
   readonly kind: "until";
-  readonly instant: Temporal.Instant;
+  readonly instant: number;
 }
 
 export type CtxWaitAllReqUntilBoundTarget =
@@ -3041,7 +3041,7 @@ export interface CtxWaitAllAnsEarlySignalSignal {
   readonly signalSeq: bigint;
   readonly payload: Uint8Array;
   readonly matchKey: string | null;
-  readonly sentAt: Temporal.Instant;
+  readonly sentAt: number;
   readonly dedupDigest: string;
 }
 
@@ -3052,8 +3052,8 @@ export interface CtxWaitAllAnsEarlySignal {
 }
 
 export interface CtxWaitAllAnsEarlyEndRequestRequested {
-  readonly requestedAt: Temporal.Instant;
-  readonly windowEndsAt: Temporal.Instant;
+  readonly requestedAt: number;
+  readonly windowEndsAt: number;
   readonly commandId: string;
   readonly reason: string;
 }
@@ -3066,7 +3066,7 @@ export interface CtxWaitAllAnsEarlyEndRequest {
 
 export interface CtxWaitAllAnsTimeReached {
   readonly kind: "time_reached";
-  readonly reachedAt: Temporal.Instant;
+  readonly reachedAt: number;
 }
 
 export type CtxWaitAllAns =
@@ -3130,7 +3130,7 @@ export interface CtxUnansweredReplyFailedErrorSuspend {
   readonly stepSeq: number;
   readonly wakeUpGeneration: bigint;
   readonly reason: "WAITING_ON_STEP" | "WAITING_ON_CHILD" | "WAITING_ON_SLEEP" | "WAITING_ON_STOP_STEPS" | "WAITING_ON_INLINE_RETRY" | "WAITING_ON_DATABASE_STEP_RETRY" | "WAITING_ON_OPEN_WAIT";
-  readonly nextDueAt: Temporal.Instant | null;
+  readonly nextDueAt: number | null;
 }
 
 export interface CtxUnansweredReplyFailedErrorQuarantine {
@@ -11842,7 +11842,7 @@ export function encodeCtxNow(request: CtxNowReq): WireCall {
   return enc.finish(metaObj);
 }
 
-export function decodeCtxNowAnswer(meta: Uint8Array, values: Uint8Array): Temporal.Instant {
+export function decodeCtxNowAnswer(meta: Uint8Array, values: Uint8Array): number {
   const rawAnswer = decodeAnswerEnvelope(meta);
   const dec = new WireDecoder(values);
 

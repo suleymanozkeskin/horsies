@@ -16,16 +16,16 @@ export const TEST_RUNTIME_OPERATIONS = [
 
 export type TestRuntimeOperation = (typeof TEST_RUNTIME_OPERATIONS)[number];
 
-export function encodeTestClockAdvance(by: Temporal.Duration): WireCall {
+export function encodeTestClockAdvance(byMicros: number): WireCall {
   const enc = new WireEncoder();
 
-  return enc.finish({ op: "clock_advance", args: { by: enc.micros(by) } });
+  return enc.finish({ op: "clock_advance", args: { by: enc.micros(byMicros) } });
 }
 
 export function decodeTestClockAdvanceAnswer(
   meta: Uint8Array,
   values: Uint8Array,
-): Temporal.Instant {
+): number {
   return new WireDecoder(values).expectEpochMicros(
     decodeAnswerEnvelope(meta),
     "clock_advance.answer",
@@ -39,7 +39,7 @@ export function encodeTestClockNow(): WireCall {
 export function decodeTestClockNowAnswer(
   meta: Uint8Array,
   values: Uint8Array,
-): Temporal.Instant {
+): number {
   return new WireDecoder(values).expectEpochMicros(
     decodeAnswerEnvelope(meta),
     "clock_now.answer",

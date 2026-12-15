@@ -1,0 +1,141 @@
+// Worker child-process entry point: detects child mode from argv and serves
+// task/workflow/notice host callbacks with a 100 ms event-loop heartbeat.
+
+import { createHostCallbacks } from "./app.ts";
+import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
+import { serializeDefinitions } from "./serialize.ts";
+import { decodeFeedEventJson } from "./subsurfaces.ts";
+import type { Definitions, FeedEvent, ValueCodec } from "./types.ts";
+
+const LOOP_TURNED_INTERVAL_MS = 100;
+const DEFAULT_FLUSH_BOUND_MS = 5_000;
+
+function extractWorkerPidFromArgv(argv: readonly string[], socketFd: number): number | undefined {
+  const fdStr = String(socketFd);
+
+  for (let i = 0; i < argv.length - 1; i += 1) {
+    if (argv[i] === fdStr) {
+      const next = argv[i + 1];
+
+      if (next !== undefined && /^\d+$/u.test(next)) {
+        const parsed = Number.parseInt(next, 10);
+
+        if (Number.isSafeInteger(parsed) && parsed > 0) {
+          return parsed;
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Inspect argv (defaults to `process.argv`) to check whether this process was
+ * launched by a horsies worker parent as a child host. Pure; starts nothing.
+ */
+export function checkChildMode(argv?: readonly string[]): {
+  readonly mode: "WORKER" | "CHILD" | "BAD_ARGUMENTS";
+  readonly socketFd?: number;
+  readonly workerPid?: number;
+  readonly error?: string;
+} {
+  const args = argv !== undefined ? [...argv] : [...process.argv];
+  const raw = unwrapSync("childMode", () => getAddon().childMode(args));
+  const mode: "WORKER" | "CHILD" | "BAD_ARGUMENTS" =
+    raw.mode === "CHILD"
+      ? "CHILD"
+      : raw.mode === "BAD_ARGUMENTS"
+        ? "BAD_ARGUMENTS"
+        : "WORKER";
+
+  const socketFd = raw.socketFd !== null && raw.socketFd !== undefined ? raw.socketFd : undefined;
+  const workerPid =
+    raw.workerPid !== null && raw.workerPid !== undefined
+      ? raw.workerPid
+      : socketFd !== undefined
+        ? extractWorkerPidFromArgv(args, socketFd)
+        : undefined;
+  const error = raw.error !== null && raw.error !== undefined ? raw.error : undefined;
+
+  return {
+    mode,
+    ...(socketFd !== undefined ? { socketFd } : {}),
+    ...(workerPid !== undefined ? { workerPid } : {}),
+    ...(error !== undefined ? { error } : {}),
+  };
+}
+
+/**
+ * Serve this process as a worker child host on `socketFd` for `workerPid`,
+ * ticking `loopTurned` every 100 ms until `serveChild` resolves with the child exit code.
+ */
+export async function serveChildProcess(options: {
+  readonly socketFd: number;
+  readonly workerPid: number;
+  readonly definitions: Definitions;
+  readonly valueCodec?: ValueCodec | undefined;
+  readonly noticeHandlers?: ReadonlyMap<string, (event: FeedEvent) => void> | undefined;
+  readonly flushBoundMs?: number | undefined;
+}): Promise<number> {
+  const addon = getAddon();
+  const serialized = serializeDefinitions(options.definitions, {
+    valueCodec: options.valueCodec,
+  });
+  const callbacks = createHostCallbacks(options.definitions, options.valueCodec);
+
+  const noticeHandlerNames: string[] =
+    options.noticeHandlers !== undefined ? [...options.noticeHandlers.keys()] : [];
+  const noticeHandlerCallback =
+    noticeHandlerNames.length > 0 && options.noticeHandlers !== undefined
+      ? wrapNativeCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) => {
+          const handler = options.noticeHandlers?.get(inv.handlerName);
+
+          if (handler === undefined) {
+            return {
+              ok: false,
+              message: `unknown notice handler ${JSON.stringify(inv.handlerName)}`,
+            };
+          }
+
+          try {
+            const event = decodeFeedEventJson(inv.eventJson);
+
+            handler(event);
+
+            return { ok: true };
+          } catch (err) {
+            return {
+              ok: false,
+              message: err instanceof Error ? err.message : String(err),
+            };
+          }
+        })
+      : null;
+
+  const timer = setInterval(() => {
+    try {
+      addon.loopTurned();
+    } catch {
+      // Never throw from the event-loop watchdog ticker.
+    }
+  }, LOOP_TURNED_INTERVAL_MS);
+
+  try {
+    return await unwrapAsync("serveChild", () =>
+      addon.serveChild(
+        options.socketFd,
+        options.workerPid,
+        serialized.codeManifestJson,
+        callbacks,
+        noticeHandlerNames,
+        noticeHandlerCallback,
+        options.flushBoundMs ?? DEFAULT_FLUSH_BOUND_MS,
+        null,
+      ),
+    );
+  } finally {
+    clearInterval(timer);
+  }
+}

@@ -56,8 +56,8 @@ impl ShapeEmitter {
             WireType::Text { .. } | WireType::Uuid => "string".to_owned(),
             WireType::Integer { .. } => "number".to_owned(),
             WireType::DecimalText { .. } => "bigint".to_owned(),
-            WireType::EpochMicros => "Temporal.Instant".to_owned(),
-            WireType::Micros { .. } => "Temporal.Duration".to_owned(),
+            WireType::EpochMicros => "number".to_owned(),
+            WireType::Micros { .. } => "number".to_owned(),
             WireType::Slot { .. } => "Uint8Array".to_owned(),
             WireType::Document { .. } => "WireJson".to_owned(),
             WireType::List { item, .. } => {

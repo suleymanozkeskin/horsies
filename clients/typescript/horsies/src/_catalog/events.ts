@@ -195,7 +195,7 @@ export interface OriginNoticeSentByCaller {
 export interface OriginNoticeScheduledFire {
   readonly tag: "ScheduledFire";
   readonly schedule: string;
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: bigint;
 }
 
 export interface OriginNoticeSentByRun {
@@ -374,7 +374,7 @@ export interface WorkflowRunNoticeSignalAccepted {
 export interface WorkflowRunNoticeEndRequested {
   readonly tag: "EndRequested";
   readonly run: string;
-  readonly windowEndsAt: Temporal.Instant;
+  readonly windowEndsAt: bigint;
   readonly reason: string;
 }
 
@@ -390,8 +390,8 @@ export interface WorkflowRunNoticeWakeUpEnded {
   readonly tag: "WakeUpEnded";
   readonly run: string;
   readonly generation: bigint;
-  readonly beganAt: Temporal.Instant;
-  readonly endedAt: Temporal.Instant;
+  readonly beganAt: bigint;
+  readonly endedAt: bigint;
   readonly workerId: number;
   readonly stepsRecorded: number;
   readonly endedHow: WakeUpEndCode;
@@ -424,7 +424,7 @@ export interface WorkflowRunNoticeQuarantined {
   readonly run: string;
   readonly quarantineSeq: bigint;
   readonly reason: QuarantineReason;
-  readonly since: Temporal.Instant;
+  readonly since: bigint;
 }
 
 export interface WorkflowRunNoticeCommandApplied {
@@ -520,7 +520,7 @@ export interface FeedEventNoticeWorkflowRun {
 export interface FeedEventNoticeChildProcessIncident {
   readonly tag: "ChildProcessIncident";
   readonly incidentId: bigint;
-  readonly at: Temporal.Instant;
+  readonly at: bigint;
   readonly executionMode: IncidentModeNotice;
   readonly exitKind: ChildProcessExitKind;
   readonly workerId: number;
@@ -532,9 +532,9 @@ export interface FeedEventNoticeChildProcessIncident {
 export interface FeedEventNoticeScheduleFireRefused {
   readonly tag: "ScheduleFireRefused";
   readonly schedule: string;
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: bigint;
   readonly code: FireRefusalNotice;
-  readonly refusedAt: Temporal.Instant;
+  readonly refusedAt: bigint;
   readonly skippedBefore: number;
 }
 
@@ -708,14 +708,8 @@ function readUuid(value: EventWireValue | undefined): FieldResult<string> {
 const TIME_NANOSECONDS_MIN: bigint = -9_223_372_036_854_775_808n;
 const TIME_NANOSECONDS_MAX: bigint = 9_223_372_036_854_775_807n;
 
-function readTime(value: EventWireValue | undefined): FieldResult<Temporal.Instant> {
-  const nanoseconds = readWholeNumber(value, TIME_NANOSECONDS_MIN, TIME_NANOSECONDS_MAX);
-
-  if (!nanoseconds.ok) {
-    return nanoseconds;
-  }
-
-  return accept(Temporal.Instant.fromEpochNanoseconds(nanoseconds.value));
+function readTime(value: EventWireValue | undefined): FieldResult<bigint> {
+  return readWholeNumber(value, TIME_NANOSECONDS_MIN, TIME_NANOSECONDS_MAX);
 }
 
 function readChoice<T extends string>(

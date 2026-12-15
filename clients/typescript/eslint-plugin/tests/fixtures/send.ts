@@ -1,9 +1,28 @@
 // A user's module that sends a task and reads its result. Each line that ends with an `expect` comment gets the
 // report of that rule and message id; no other line gets a report (tests/typescript-7-project.test.ts).
 
-import { defineTask, h, type Horsies, type TaskHandle } from "horsies";
+import {
+  defineTask,
+  Duration,
+  Execution,
+  h,
+  Queue,
+  Retention,
+  Retry,
+  type Horsies,
+  type TaskRunRef,
+} from "horsies";
 
-const report = defineTask({ name: "report", input: { n: h.int() }, output: h.int() });
+const queue = Queue("default", { priority: 50 });
+
+const report = defineTask({
+  name: "report",
+  signature: { input: h.object({ n: h.int() }), output: h.int() },
+  execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+  timeout: Duration.seconds(30),
+  retry: Retry.none(),
+  retention: Retention.days(7),
+});
 
 export async function sendReports(app: Horsies): Promise<number> {
   await app.send(report, { n: 1 }); // expect: horsies/no-dropped-result droppedResult
@@ -18,13 +37,13 @@ export async function sendReports(app: Horsies): Promise<number> {
     return 0;
   }
 
-  return readCount(sent.value);
+  return readCount(app, sent.value.run);
 }
 
-async function readCount(handle: TaskHandle<number, string>): Promise<number> {
-  await handle.get(); // expect: horsies/no-dropped-result droppedResult
+async function readCount(app: Horsies, run: TaskRunRef<{ readonly n: number }, number, never>): Promise<number> {
+  await app.wait(run, { maxWait: Duration.seconds(5) }); // expect: horsies/no-dropped-result droppedResult
 
-  const outcome = await handle.get();
+  const outcome = await app.wait(run, { maxWait: Duration.seconds(5) });
 
   return outcome.ok ? 1 : 0;
 }

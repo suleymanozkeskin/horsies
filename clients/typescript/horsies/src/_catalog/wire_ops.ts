@@ -658,12 +658,12 @@ export interface SendTaskReqItemDueNow {
 
 export interface SendTaskReqItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface SendTaskReqItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type SendTaskReqItemDue =
@@ -673,13 +673,13 @@ export type SendTaskReqItemDue =
 
 export interface SendTaskReqItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
   readonly scope: "first_attempt" | "every_attempt";
 }
 
 export interface SendTaskReqItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
   readonly scope: "first_attempt" | "every_attempt";
 }
 
@@ -689,7 +689,7 @@ export type SendTaskReqItemDeadline =
 
 export interface SendTaskReqItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface SendTaskReqItemKeyKeepForever {
@@ -736,7 +736,7 @@ export interface SendTaskReqItem {
   readonly deadline?: SendTaskReqItemDeadline | null | undefined;
   readonly key?: SendTaskReqItemKey | null | undefined;
   readonly runLimit?: SendTaskReqItemRunLimit | null | undefined;
-  readonly sentAt?: Temporal.Instant | null | undefined;
+  readonly sentAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -753,7 +753,7 @@ export interface SendTaskAnsItemSentLimitUnlimited {
 export interface SendTaskAnsItemSentLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface SendTaskAnsItemSentLimitWaitingForPlace {
@@ -765,7 +765,7 @@ export interface SendTaskAnsItemSentLimitWaitingForPlace {
 export interface SendTaskAnsItemSentLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type SendTaskAnsItemSentLimit =
@@ -777,8 +777,8 @@ export type SendTaskAnsItemSentLimit =
 export interface SendTaskAnsItemSent {
   readonly kind: "sent";
   readonly run: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: SendTaskAnsItemSentLimit;
 }
@@ -787,7 +787,7 @@ export interface SendTaskAnsItemReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type SendTaskAnsItem =
@@ -826,12 +826,12 @@ export interface SendTaskBatchReqItemsItemDueNow {
 
 export interface SendTaskBatchReqItemsItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface SendTaskBatchReqItemsItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type SendTaskBatchReqItemsItemDue =
@@ -841,13 +841,13 @@ export type SendTaskBatchReqItemsItemDue =
 
 export interface SendTaskBatchReqItemsItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
   readonly scope: "first_attempt" | "every_attempt";
 }
 
 export interface SendTaskBatchReqItemsItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
   readonly scope: "first_attempt" | "every_attempt";
 }
 
@@ -857,7 +857,7 @@ export type SendTaskBatchReqItemsItemDeadline =
 
 export interface SendTaskBatchReqItemsItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface SendTaskBatchReqItemsItemKeyKeepForever {
@@ -904,7 +904,7 @@ export interface SendTaskBatchReqItemsItem {
   readonly deadline?: SendTaskBatchReqItemsItemDeadline | null | undefined;
   readonly key?: SendTaskBatchReqItemsItemKey | null | undefined;
   readonly runLimit?: SendTaskBatchReqItemsItemRunLimit | null | undefined;
-  readonly sentAt?: Temporal.Instant | null | undefined;
+  readonly sentAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -921,7 +921,7 @@ export interface SendTaskBatchAnsItemsItemSentLimitUnlimited {
 export interface SendTaskBatchAnsItemsItemSentLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface SendTaskBatchAnsItemsItemSentLimitWaitingForPlace {
@@ -933,7 +933,7 @@ export interface SendTaskBatchAnsItemsItemSentLimitWaitingForPlace {
 export interface SendTaskBatchAnsItemsItemSentLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type SendTaskBatchAnsItemsItemSentLimit =
@@ -945,8 +945,8 @@ export type SendTaskBatchAnsItemsItemSentLimit =
 export interface SendTaskBatchAnsItemsItemSent {
   readonly kind: "sent";
   readonly run: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: SendTaskBatchAnsItemsItemSentLimit;
 }
@@ -955,7 +955,7 @@ export interface SendTaskBatchAnsItemsItemReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type SendTaskBatchAnsItemsItem =
@@ -968,7 +968,7 @@ export interface SendTaskBatchAns {
 
 export interface RerunTaskRunReqKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface RerunTaskRunReqKeyKeepForever {
@@ -1004,7 +1004,7 @@ export interface RerunTaskRunAnsEnqueuedLimitUnlimited {
 export interface RerunTaskRunAnsEnqueuedLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RerunTaskRunAnsEnqueuedLimitWaitingForPlace {
@@ -1016,7 +1016,7 @@ export interface RerunTaskRunAnsEnqueuedLimitWaitingForPlace {
 export interface RerunTaskRunAnsEnqueuedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RerunTaskRunAnsEnqueuedLimit =
@@ -1031,8 +1031,8 @@ export interface RerunTaskRunAnsEnqueued {
   readonly run: string;
   readonly source: string;
   readonly rerunRoot: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: RerunTaskRunAnsEnqueuedLimit;
 }
@@ -1044,7 +1044,7 @@ export interface RerunTaskRunAnsKeyReplayed {
   readonly source: string;
   readonly rerunRoot: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export interface RerunTaskRunAnsAlreadyApplied {
@@ -1090,12 +1090,12 @@ export interface StartWorkflowReqItemDueNow {
 
 export interface StartWorkflowReqItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface StartWorkflowReqItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type StartWorkflowReqItemDue =
@@ -1109,12 +1109,12 @@ export interface StartWorkflowReqItemDeadlineOfVersion {
 
 export interface StartWorkflowReqItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface StartWorkflowReqItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
 }
 
 export type StartWorkflowReqItemDeadline =
@@ -1124,7 +1124,7 @@ export type StartWorkflowReqItemDeadline =
 
 export interface StartWorkflowReqItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface StartWorkflowReqItemKeyKeepForever {
@@ -1170,7 +1170,7 @@ export interface StartWorkflowReqItem {
   readonly deadline: StartWorkflowReqItemDeadline;
   readonly key?: StartWorkflowReqItemKey | null | undefined;
   readonly runLimit?: StartWorkflowReqItemRunLimit | null | undefined;
-  readonly startedAt?: Temporal.Instant | null | undefined;
+  readonly startedAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -1199,7 +1199,7 @@ export interface StartWorkflowAnsAnswerItemStartedLimitUnlimited {
 export interface StartWorkflowAnsAnswerItemStartedLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface StartWorkflowAnsAnswerItemStartedLimitWaitingForPlace {
@@ -1211,7 +1211,7 @@ export interface StartWorkflowAnsAnswerItemStartedLimitWaitingForPlace {
 export interface StartWorkflowAnsAnswerItemStartedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type StartWorkflowAnsAnswerItemStartedLimit =
@@ -1226,8 +1226,8 @@ export interface StartWorkflowAnsAnswerItemStarted {
   readonly workflowVersionId: number;
   readonly version: number;
   readonly form: StartWorkflowAnsAnswerItemStartedForm;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: StartWorkflowAnsAnswerItemStartedLimit;
 }
@@ -1236,7 +1236,7 @@ export interface StartWorkflowAnsAnswerItemReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type StartWorkflowAnsAnswerItem =
@@ -1298,12 +1298,12 @@ export interface StartWorkflowBatchReqItemsItemDueNow {
 
 export interface StartWorkflowBatchReqItemsItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface StartWorkflowBatchReqItemsItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type StartWorkflowBatchReqItemsItemDue =
@@ -1317,12 +1317,12 @@ export interface StartWorkflowBatchReqItemsItemDeadlineOfVersion {
 
 export interface StartWorkflowBatchReqItemsItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface StartWorkflowBatchReqItemsItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
 }
 
 export type StartWorkflowBatchReqItemsItemDeadline =
@@ -1332,7 +1332,7 @@ export type StartWorkflowBatchReqItemsItemDeadline =
 
 export interface StartWorkflowBatchReqItemsItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface StartWorkflowBatchReqItemsItemKeyKeepForever {
@@ -1378,7 +1378,7 @@ export interface StartWorkflowBatchReqItemsItem {
   readonly deadline: StartWorkflowBatchReqItemsItemDeadline;
   readonly key?: StartWorkflowBatchReqItemsItemKey | null | undefined;
   readonly runLimit?: StartWorkflowBatchReqItemsItemRunLimit | null | undefined;
-  readonly startedAt?: Temporal.Instant | null | undefined;
+  readonly startedAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -1407,7 +1407,7 @@ export interface StartWorkflowBatchAnsAnswerItemsItemStartedLimitUnlimited {
 export interface StartWorkflowBatchAnsAnswerItemsItemStartedLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface StartWorkflowBatchAnsAnswerItemsItemStartedLimitWaitingForPlace {
@@ -1419,7 +1419,7 @@ export interface StartWorkflowBatchAnsAnswerItemsItemStartedLimitWaitingForPlace
 export interface StartWorkflowBatchAnsAnswerItemsItemStartedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type StartWorkflowBatchAnsAnswerItemsItemStartedLimit =
@@ -1434,8 +1434,8 @@ export interface StartWorkflowBatchAnsAnswerItemsItemStarted {
   readonly workflowVersionId: number;
   readonly version: number;
   readonly form: StartWorkflowBatchAnsAnswerItemsItemStartedForm;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: StartWorkflowBatchAnsAnswerItemsItemStartedLimit;
 }
@@ -1444,7 +1444,7 @@ export interface StartWorkflowBatchAnsAnswerItemsItemReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type StartWorkflowBatchAnsAnswerItemsItem =
@@ -1479,7 +1479,7 @@ export interface StartWorkflowBatchAns {
 
 export interface RerunWorkflowRunReqKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface RerunWorkflowRunReqKeyKeepForever {
@@ -1515,7 +1515,7 @@ export interface RerunWorkflowRunAnsAnswerStartedLimitUnlimited {
 export interface RerunWorkflowRunAnsAnswerStartedLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RerunWorkflowRunAnsAnswerStartedLimitWaitingForPlace {
@@ -1527,7 +1527,7 @@ export interface RerunWorkflowRunAnsAnswerStartedLimitWaitingForPlace {
 export interface RerunWorkflowRunAnsAnswerStartedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RerunWorkflowRunAnsAnswerStartedLimit =
@@ -1540,7 +1540,7 @@ export interface RerunWorkflowRunAnsAnswerStarted {
   readonly kind: "started";
   readonly run: string;
   readonly rerunRoot: string;
-  readonly dueAt: Temporal.Instant;
+  readonly dueAt: number;
   readonly limit: RerunWorkflowRunAnsAnswerStartedLimit;
 }
 
@@ -1548,7 +1548,7 @@ export interface RerunWorkflowRunAnsAnswerKeyReplayed {
   readonly kind: "key_replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export interface RerunWorkflowRunAnsAnswerAlreadyApplied {
@@ -1708,12 +1708,12 @@ export interface SignalOrStartWorkflowReqItemDueNow {
 
 export interface SignalOrStartWorkflowReqItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface SignalOrStartWorkflowReqItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type SignalOrStartWorkflowReqItemDue =
@@ -1727,12 +1727,12 @@ export interface SignalOrStartWorkflowReqItemDeadlineOfVersion {
 
 export interface SignalOrStartWorkflowReqItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface SignalOrStartWorkflowReqItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
 }
 
 export type SignalOrStartWorkflowReqItemDeadline =
@@ -1742,7 +1742,7 @@ export type SignalOrStartWorkflowReqItemDeadline =
 
 export interface SignalOrStartWorkflowReqItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface SignalOrStartWorkflowReqItemKeyKeepForever {
@@ -1788,7 +1788,7 @@ export interface SignalOrStartWorkflowReqItem {
   readonly deadline: SignalOrStartWorkflowReqItemDeadline;
   readonly key?: SignalOrStartWorkflowReqItemKey | null | undefined;
   readonly runLimit?: SignalOrStartWorkflowReqItemRunLimit | null | undefined;
-  readonly startedAt?: Temporal.Instant | null | undefined;
+  readonly startedAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -1825,7 +1825,7 @@ export interface SignalOrStartWorkflowAnsStartedWithSignalLimitUnlimited {
 export interface SignalOrStartWorkflowAnsStartedWithSignalLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface SignalOrStartWorkflowAnsStartedWithSignalLimitWaitingForPlace {
@@ -1837,7 +1837,7 @@ export interface SignalOrStartWorkflowAnsStartedWithSignalLimitWaitingForPlace {
 export interface SignalOrStartWorkflowAnsStartedWithSignalLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type SignalOrStartWorkflowAnsStartedWithSignalLimit =
@@ -1967,7 +1967,7 @@ export interface TaskRunForKeyAnsFound {
   readonly kind: "found";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export interface TaskRunForKeyAnsNoKeyRow {
@@ -1987,7 +1987,7 @@ export interface WorkflowRunForKeyAnsFound {
   readonly kind: "found";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
   readonly isForever: boolean;
 }
 
@@ -2019,7 +2019,7 @@ export interface CallAnswerAnsAppliedOutcomeTaskKeyReplayed {
   readonly kind: "task_key_replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export interface CallAnswerAnsAppliedOutcomeTaskBatchAppliedItemsItem {
@@ -2044,7 +2044,7 @@ export interface CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed {
   readonly kind: "workflow_key_replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export interface CallAnswerAnsAppliedOutcomeWorkflowRerunApplied {
@@ -2364,12 +2364,12 @@ export interface SendTaskInCallerReqCallItemDueNow {
 
 export interface SendTaskInCallerReqCallItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface SendTaskInCallerReqCallItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type SendTaskInCallerReqCallItemDue =
@@ -2379,13 +2379,13 @@ export type SendTaskInCallerReqCallItemDue =
 
 export interface SendTaskInCallerReqCallItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
   readonly scope: "first_attempt" | "every_attempt";
 }
 
 export interface SendTaskInCallerReqCallItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
   readonly scope: "first_attempt" | "every_attempt";
 }
 
@@ -2395,7 +2395,7 @@ export type SendTaskInCallerReqCallItemDeadline =
 
 export interface SendTaskInCallerReqCallItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface SendTaskInCallerReqCallItemKeyKeepForever {
@@ -2442,7 +2442,7 @@ export interface SendTaskInCallerReqCallItem {
   readonly deadline?: SendTaskInCallerReqCallItemDeadline | null | undefined;
   readonly key?: SendTaskInCallerReqCallItemKey | null | undefined;
   readonly runLimit?: SendTaskInCallerReqCallItemRunLimit | null | undefined;
-  readonly sentAt?: Temporal.Instant | null | undefined;
+  readonly sentAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -2464,7 +2464,7 @@ export interface SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitUnlimit
 export interface SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitWaitingForPlace {
@@ -2476,7 +2476,7 @@ export interface SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitWaiting
 export interface SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimit =
@@ -2488,8 +2488,8 @@ export type SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimit =
 export interface SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSent {
   readonly kind: "sent";
   readonly run: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimit;
 }
@@ -2498,7 +2498,7 @@ export interface SendTaskInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type SendTaskInCallerAnsHorsiesOutcomeWrittenOutcome =
@@ -2826,12 +2826,12 @@ export interface SendTaskBatchInCallerReqCallItemsItemDueNow {
 
 export interface SendTaskBatchInCallerReqCallItemsItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface SendTaskBatchInCallerReqCallItemsItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type SendTaskBatchInCallerReqCallItemsItemDue =
@@ -2841,13 +2841,13 @@ export type SendTaskBatchInCallerReqCallItemsItemDue =
 
 export interface SendTaskBatchInCallerReqCallItemsItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
   readonly scope: "first_attempt" | "every_attempt";
 }
 
 export interface SendTaskBatchInCallerReqCallItemsItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
   readonly scope: "first_attempt" | "every_attempt";
 }
 
@@ -2857,7 +2857,7 @@ export type SendTaskBatchInCallerReqCallItemsItemDeadline =
 
 export interface SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface SendTaskBatchInCallerReqCallItemsItemKeyKeepForever {
@@ -2904,7 +2904,7 @@ export interface SendTaskBatchInCallerReqCallItemsItem {
   readonly deadline?: SendTaskBatchInCallerReqCallItemsItemDeadline | null | undefined;
   readonly key?: SendTaskBatchInCallerReqCallItemsItemKey | null | undefined;
   readonly runLimit?: SendTaskBatchInCallerReqCallItemsItemRunLimit | null | undefined;
-  readonly sentAt?: Temporal.Instant | null | undefined;
+  readonly sentAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -2926,7 +2926,7 @@ export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSen
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSentLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSentLimitWaitingForPlace {
@@ -2938,7 +2938,7 @@ export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSen
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSentLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSentLimit =
@@ -2950,8 +2950,8 @@ export type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSentLimi
 export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSent {
   readonly kind: "sent";
   readonly run: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemSentLimit;
 }
@@ -2960,7 +2960,7 @@ export interface SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItemRep
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type SendTaskBatchInCallerAnsHorsiesOutcomeWrittenAnswerItemsItem =
@@ -3266,7 +3266,7 @@ export type RerunTaskRunInCallerReqDatabase =
 
 export interface RerunTaskRunInCallerReqCallKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface RerunTaskRunInCallerReqCallKeyKeepForever {
@@ -3307,7 +3307,7 @@ export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitUnl
 export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitWaitingForPlace {
@@ -3319,7 +3319,7 @@ export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitWai
 export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimit =
@@ -3331,8 +3331,8 @@ export type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimit =
 export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSent {
   readonly kind: "sent";
   readonly run: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeSentLimit;
 }
@@ -3341,7 +3341,7 @@ export interface RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcomeReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type RerunTaskRunInCallerAnsHorsiesOutcomeWrittenOutcome =
@@ -3688,12 +3688,12 @@ export interface StartWorkflowInCallerReqCallItemDueNow {
 
 export interface StartWorkflowInCallerReqCallItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface StartWorkflowInCallerReqCallItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type StartWorkflowInCallerReqCallItemDue =
@@ -3707,12 +3707,12 @@ export interface StartWorkflowInCallerReqCallItemDeadlineOfVersion {
 
 export interface StartWorkflowInCallerReqCallItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface StartWorkflowInCallerReqCallItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
 }
 
 export type StartWorkflowInCallerReqCallItemDeadline =
@@ -3722,7 +3722,7 @@ export type StartWorkflowInCallerReqCallItemDeadline =
 
 export interface StartWorkflowInCallerReqCallItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface StartWorkflowInCallerReqCallItemKeyKeepForever {
@@ -3768,7 +3768,7 @@ export interface StartWorkflowInCallerReqCallItem {
   readonly deadline: StartWorkflowInCallerReqCallItemDeadline;
   readonly key?: StartWorkflowInCallerReqCallItemKey | null | undefined;
   readonly runLimit?: StartWorkflowInCallerReqCallItemRunLimit | null | undefined;
-  readonly startedAt?: Temporal.Instant | null | undefined;
+  readonly startedAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -4006,12 +4006,12 @@ export interface StartWorkflowBatchInCallerReqCallItemsItemDueNow {
 
 export interface StartWorkflowBatchInCallerReqCallItemsItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface StartWorkflowBatchInCallerReqCallItemsItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type StartWorkflowBatchInCallerReqCallItemsItemDue =
@@ -4025,12 +4025,12 @@ export interface StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion {
 
 export interface StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
 }
 
 export type StartWorkflowBatchInCallerReqCallItemsItemDeadline =
@@ -4040,7 +4040,7 @@ export type StartWorkflowBatchInCallerReqCallItemsItemDeadline =
 
 export interface StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever {
@@ -4086,7 +4086,7 @@ export interface StartWorkflowBatchInCallerReqCallItemsItem {
   readonly deadline: StartWorkflowBatchInCallerReqCallItemsItemDeadline;
   readonly key?: StartWorkflowBatchInCallerReqCallItemsItemKey | null | undefined;
   readonly runLimit?: StartWorkflowBatchInCallerReqCallItemsItemRunLimit | null | undefined;
-  readonly startedAt?: Temporal.Instant | null | undefined;
+  readonly startedAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -4297,7 +4297,7 @@ export type RerunWorkflowRunInCallerReqDatabase =
 
 export interface RerunWorkflowRunInCallerReqCallKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface RerunWorkflowRunInCallerReqCallKeyKeepForever {
@@ -4338,7 +4338,7 @@ export interface RerunWorkflowRunInCallerAnsWrittenLimitUnlimited {
 export interface RerunWorkflowRunInCallerAnsWrittenLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RerunWorkflowRunInCallerAnsWrittenLimitWaitingForPlace {
@@ -4350,7 +4350,7 @@ export interface RerunWorkflowRunInCallerAnsWrittenLimitWaitingForPlace {
 export interface RerunWorkflowRunInCallerAnsWrittenLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RerunWorkflowRunInCallerAnsWrittenLimit =
@@ -4446,7 +4446,7 @@ export interface RerunWorkflowRunInCallerAnsWritten {
   readonly kind: "written";
   readonly run: string;
   readonly rerunRoot: string;
-  readonly dueAt: Temporal.Instant;
+  readonly dueAt: number;
   readonly limit: RerunWorkflowRunInCallerAnsWrittenLimit;
   readonly call: RerunWorkflowRunInCallerAnsWrittenCall;
   readonly noticeRoutes: ReadonlyArray<number>;
@@ -4889,12 +4889,12 @@ export interface SignalOrStartWorkflowInCallerReqCallItemDueNow {
 
 export interface SignalOrStartWorkflowInCallerReqCallItemDueAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface SignalOrStartWorkflowInCallerReqCallItemDueAfter {
   readonly kind: "after";
-  readonly delay: Temporal.Duration;
+  readonly delay: number;
 }
 
 export type SignalOrStartWorkflowInCallerReqCallItemDue =
@@ -4908,12 +4908,12 @@ export interface SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion {
 
 export interface SignalOrStartWorkflowInCallerReqCallItemDeadlineAt {
   readonly kind: "at";
-  readonly at: Temporal.Instant;
+  readonly at: number;
 }
 
 export interface SignalOrStartWorkflowInCallerReqCallItemDeadlineAfterDue {
   readonly kind: "after_due";
-  readonly after: Temporal.Duration;
+  readonly after: number;
 }
 
 export type SignalOrStartWorkflowInCallerReqCallItemDeadline =
@@ -4923,7 +4923,7 @@ export type SignalOrStartWorkflowInCallerReqCallItemDeadline =
 
 export interface SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow {
   readonly kind: "window";
-  readonly keep: Temporal.Duration;
+  readonly keep: number;
 }
 
 export interface SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever {
@@ -4969,7 +4969,7 @@ export interface SignalOrStartWorkflowInCallerReqCallItem {
   readonly deadline: SignalOrStartWorkflowInCallerReqCallItemDeadline;
   readonly key?: SignalOrStartWorkflowInCallerReqCallItemKey | null | undefined;
   readonly runLimit?: SignalOrStartWorkflowInCallerReqCallItemRunLimit | null | undefined;
-  readonly startedAt?: Temporal.Instant | null | undefined;
+  readonly startedAt?: number | null | undefined;
   readonly run?: string | null | undefined;
 }
 
@@ -5243,7 +5243,7 @@ export interface ReadTaskStateAnsRunOriginSentByCaller {
 export interface ReadTaskStateAnsRunOriginScheduledFire {
   readonly kind: "scheduled_fire";
   readonly schedule: string;
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
 }
 
 export interface ReadTaskStateAnsRunOriginSentByRunRun {
@@ -5291,9 +5291,9 @@ export interface ReadTaskStateAnsRun {
   readonly origin: ReadTaskStateAnsRunOrigin;
   readonly invocation: "QUEUED" | "INLINE" | "DATABASE_STEP";
   readonly traceId: string | null;
-  readonly sentAt: Temporal.Instant;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly sentAt: number;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly deadlineScope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT" | null;
 }
 
@@ -5303,16 +5303,16 @@ export interface ReadTaskStateAnsStateLiveFacts {
   readonly attempt: number;
   readonly claims: number;
   readonly suspectCount: number;
-  readonly dueAt: Temporal.Instant;
-  readonly arrivesAt: Temporal.Instant | null;
-  readonly parkedAt: Temporal.Instant | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly begunAt: Temporal.Instant | null;
-  readonly leaseUntil: Temporal.Instant | null;
-  readonly stopRequestedAt: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly arrivesAt: number | null;
+  readonly parkedAt: number | null;
+  readonly claimedAt: number | null;
+  readonly begunAt: number | null;
+  readonly leaseUntil: number | null;
+  readonly stopRequestedAt: number | null;
   readonly stopCause: "TASK_RUN_CANCEL" | "WORKFLOW_RUN_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "TASK_RUN_CANCEL_BY_RUN" | null;
   readonly workerId: number | null;
-  readonly deadline: Temporal.Instant | null;
+  readonly deadline: number | null;
 }
 
 export interface ReadTaskStateAnsStateLive {
@@ -5455,12 +5455,12 @@ export interface ReadTaskStateAnsStateEndedEnd {
   readonly origin: "SEND" | "SCHEDULE_FIRE" | "RERUN" | "WORKFLOW_STEP" | "STEP_HOOK" | "RUN_HOOK" | "SENT_BY_DURABLE_FUNCTION" | "SENT_BY_TASK_RUN";
   readonly outcome: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
   readonly endedBy: "WORKER" | "RECOVERY";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
   readonly finalAttempt: number | null;
   readonly claims: number | null;
   readonly workerId: number | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly beganAt: Temporal.Instant | null;
+  readonly claimedAt: number | null;
+  readonly beganAt: number | null;
   readonly endedHow: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | null;
   readonly exitKind: "OS_SIGNAL" | "CORE_STOPPED" | "EXIT_CODE" | "PROTOCOL_VIOLATION" | "NOT_SEEN" | null;
   readonly exitValue: number | null;
@@ -5498,7 +5498,7 @@ export interface ReadWorkflowStateAnsRunOriginSentByCaller {
 export interface ReadWorkflowStateAnsRunOriginScheduledFire {
   readonly kind: "scheduled_fire";
   readonly schedule: string;
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
 }
 
 export interface ReadWorkflowStateAnsRunOriginSentByRunRun {
@@ -5584,7 +5584,7 @@ export interface ReadWorkflowStateAnsRunQuarantine {
   readonly id: bigint;
   readonly reason: "WORKFLOW_CODE_RAISED" | "JOURNAL_MISMATCH" | "STEP_INPUT_CHANGED" | "WAKE_UP_CRASH_LIMIT_REACHED" | "STEP_NOT_IN_DEFINITIONS" | "SENT_RUN_NOT_IN_DEFINITIONS" | "OBSERVED_RUN_NOT_IN_DEFINITIONS" | "SEGMENT_FULL" | "RECORD_UNREADABLE" | "GRAPH_BUILDER_NOT_ON_WORKER" | "GRAPH_BUILD_REFUSED" | "WAKE_UP_END_NOT_RECORDED" | "END_HOOK_TARGET_NOT_IN_DEFINITIONS" | "NEW_SEGMENT_VERSION_NOT_REGISTERED" | "DURABLE_SUSPEND_SWALLOWED" | "STEP_START_DEPLOYMENT_PROBLEM";
   readonly detail: string;
-  readonly since: Temporal.Instant;
+  readonly since: number;
 }
 
 export interface ReadWorkflowStateAnsRun {
@@ -5610,17 +5610,17 @@ export interface ReadWorkflowStateAnsRun {
   readonly pauseEventSeq: bigint | null;
   readonly quarantine: ReadWorkflowStateAnsRunQuarantine | null;
   readonly pendingVersion: number | null;
-  readonly endRequestedAt: Temporal.Instant | null;
+  readonly endRequestedAt: number | null;
   readonly intendedEnd: "ACTIVE" | "PAUSED" | "QUARANTINED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "QUARANTINED_WHILE_PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED" | null;
   readonly endingTaskPolicy: "WAITING_OR_CLAIMED_ONLY" | "INCLUDE_RUNNING" | null;
   readonly traceId: string | null;
-  readonly startedAt: Temporal.Instant;
-  readonly dueAt: Temporal.Instant;
-  readonly endedAt: Temporal.Instant | null;
-  readonly endingStartedAt: Temporal.Instant | null;
-  readonly deadline: Temporal.Instant | null;
-  readonly endWindowEndsAt: Temporal.Instant | null;
-  readonly wakeUpBeganAt: Temporal.Instant | null;
+  readonly startedAt: number;
+  readonly dueAt: number;
+  readonly endedAt: number | null;
+  readonly endingStartedAt: number | null;
+  readonly deadline: number | null;
+  readonly endWindowEndsAt: number | null;
+  readonly wakeUpBeganAt: number | null;
   readonly wakeUpWorkerId: number | null;
   readonly wakeUpCrashCount: number;
   readonly wakeUpSuspectCount: number;
@@ -5628,11 +5628,11 @@ export interface ReadWorkflowStateAnsRun {
 
 export interface ReadWorkflowStateAnsLiveWakeUp {
   readonly state: "WAITING" | "CLAIMED" | "WAITS_FOR_LIMIT_PLACE" | "ARRIVES_WHEN_DUE";
-  readonly dueAt: Temporal.Instant;
-  readonly arrivesAt: Temporal.Instant | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly parkedAt: Temporal.Instant | null;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly arrivesAt: number | null;
+  readonly claimedAt: number | null;
+  readonly parkedAt: number | null;
+  readonly deadline: number | null;
   readonly workerId: number | null;
   readonly priority: number;
 }
@@ -5685,7 +5685,7 @@ export type ReadWorkflowStateAnsEndCompletedValue =
 export interface ReadWorkflowStateAnsEndCompleted {
   readonly kind: "completed";
   readonly value: ReadWorkflowStateAnsEndCompletedValue | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface ReadWorkflowStateAnsEndFailedDataDecoded {
@@ -5738,7 +5738,7 @@ export interface ReadWorkflowStateAnsEndFailed {
   readonly code: string;
   readonly message: string | null;
   readonly data: ReadWorkflowStateAnsEndFailedData | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface ReadWorkflowStateAnsEndSystemFailureCodeBuiltIn {
@@ -5759,26 +5759,26 @@ export interface ReadWorkflowStateAnsEndSystemFailure {
   readonly kind: "system_failure";
   readonly code: ReadWorkflowStateAnsEndSystemFailureCode;
   readonly message: string | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface ReadWorkflowStateAnsEndCancelled {
   readonly kind: "cancelled";
   readonly cause: "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED" | "REFUSED_BY_RUN_LIMIT";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface ReadWorkflowStateAnsEndDeadlinePassed {
   readonly kind: "deadline_passed";
   readonly cause: "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface ReadWorkflowStateAnsEndEndJoinNotMet {
   readonly kind: "end_join_not_met";
   readonly notCompleted: ReadonlyArray<string>;
   readonly total: number;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface ReadWorkflowStateAnsEndEndJoinNotMetErasedErasedRootTaskRun {
@@ -5815,7 +5815,7 @@ export interface ReadWorkflowStateAnsEndEndJoinNotMetErasedErased {
 export interface ReadWorkflowStateAnsEndEndJoinNotMetErased {
   readonly kind: "end_join_not_met_erased";
   readonly erased: ReadWorkflowStateAnsEndEndJoinNotMetErasedErased;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export type ReadWorkflowStateAnsEnd =
@@ -5997,10 +5997,10 @@ export interface ReadAttemptsAnsAttemptsItem {
   readonly status: ReadAttemptsAnsAttemptsItemStatus;
   readonly claims: number;
   readonly workerId: number | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly beganAt: Temporal.Instant | null;
-  readonly endedAt: Temporal.Instant | null;
-  readonly retryDueAt: Temporal.Instant | null;
+  readonly claimedAt: number | null;
+  readonly beganAt: number | null;
+  readonly endedAt: number | null;
+  readonly retryDueAt: number | null;
   readonly endedBy: "WORKER" | "RECOVERY" | null;
   readonly endedHow: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | null;
   readonly exitKind: "OS_SIGNAL" | "CORE_STOPPED" | "EXIT_CODE" | "PROTOCOL_VIOLATION" | "NOT_SEEN" | null;
@@ -6260,7 +6260,7 @@ export interface ReadStepsAnsItemsItemOutcomeNodeSkipped {
 export interface ReadStepsAnsItemsItemOutcomeChildStepReleased {
   readonly kind: "child_step_released";
   readonly child: string;
-  readonly releasedAt: Temporal.Instant;
+  readonly releasedAt: number;
 }
 
 export type ReadStepsAnsItemsItemOutcome =
@@ -6284,10 +6284,10 @@ export interface ReadStepsAnsItemsItem {
   readonly taskRunId: string | null;
   readonly childWorkflowRunId: string | null;
   readonly targetWorkflowRunId: string | null;
-  readonly dueAt: Temporal.Instant | null;
-  readonly startedAt: Temporal.Instant | null;
-  readonly endedAt: Temporal.Instant | null;
-  readonly recordedAt: Temporal.Instant;
+  readonly dueAt: number | null;
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
+  readonly recordedAt: number;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
   readonly endedRank: number | null;
   readonly remainingDependencies: number | null;
@@ -6560,7 +6560,7 @@ export interface ReadStepAnsOutcomeNodeSkipped {
 export interface ReadStepAnsOutcomeChildStepReleased {
   readonly kind: "child_step_released";
   readonly child: string;
-  readonly releasedAt: Temporal.Instant;
+  readonly releasedAt: number;
 }
 
 export type ReadStepAnsOutcome =
@@ -6584,10 +6584,10 @@ export interface ReadStepAns {
   readonly taskRunId: string | null;
   readonly childWorkflowRunId: string | null;
   readonly targetWorkflowRunId: string | null;
-  readonly dueAt: Temporal.Instant | null;
-  readonly startedAt: Temporal.Instant | null;
-  readonly endedAt: Temporal.Instant | null;
-  readonly recordedAt: Temporal.Instant;
+  readonly dueAt: number | null;
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
+  readonly recordedAt: number;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
   readonly endedRank: number | null;
   readonly remainingDependencies: number | null;
@@ -6669,7 +6669,7 @@ export interface ReadHistoryReq {
 }
 
 export interface ReadHistoryAnsItemsItem {
-  readonly at: Temporal.Instant;
+  readonly at: number;
   readonly notice: WireJson;
 }
 
@@ -6681,7 +6681,7 @@ export interface ReadHistoryAns {
 export interface WaitTaskRunReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitTaskRunAnsEndedEndCauseNoCause {
@@ -6819,12 +6819,12 @@ export interface WaitTaskRunAnsEndedEnd {
   readonly origin: "SEND" | "SCHEDULE_FIRE" | "RERUN" | "WORKFLOW_STEP" | "STEP_HOOK" | "RUN_HOOK" | "SENT_BY_DURABLE_FUNCTION" | "SENT_BY_TASK_RUN";
   readonly outcome: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
   readonly endedBy: "WORKER" | "RECOVERY";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
   readonly finalAttempt: number | null;
   readonly claims: number | null;
   readonly workerId: number | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly beganAt: Temporal.Instant | null;
+  readonly claimedAt: number | null;
+  readonly beganAt: number | null;
   readonly endedHow: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | null;
   readonly exitKind: "OS_SIGNAL" | "CORE_STOPPED" | "EXIT_CODE" | "PROTOCOL_VIOLATION" | "NOT_SEEN" | null;
   readonly exitValue: number | null;
@@ -6852,7 +6852,7 @@ export type WaitTaskRunAns =
 export interface WaitWorkflowRunReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller {
@@ -6862,7 +6862,7 @@ export interface WaitWorkflowRunAnsEndedDetailRunOriginSentByCaller {
 export interface WaitWorkflowRunAnsEndedDetailRunOriginScheduledFire {
   readonly kind: "scheduled_fire";
   readonly schedule: string;
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailRunOriginSentByRunRun {
@@ -6948,7 +6948,7 @@ export interface WaitWorkflowRunAnsEndedDetailRunQuarantine {
   readonly id: bigint;
   readonly reason: "WORKFLOW_CODE_RAISED" | "JOURNAL_MISMATCH" | "STEP_INPUT_CHANGED" | "WAKE_UP_CRASH_LIMIT_REACHED" | "STEP_NOT_IN_DEFINITIONS" | "SENT_RUN_NOT_IN_DEFINITIONS" | "OBSERVED_RUN_NOT_IN_DEFINITIONS" | "SEGMENT_FULL" | "RECORD_UNREADABLE" | "GRAPH_BUILDER_NOT_ON_WORKER" | "GRAPH_BUILD_REFUSED" | "WAKE_UP_END_NOT_RECORDED" | "END_HOOK_TARGET_NOT_IN_DEFINITIONS" | "NEW_SEGMENT_VERSION_NOT_REGISTERED" | "DURABLE_SUSPEND_SWALLOWED" | "STEP_START_DEPLOYMENT_PROBLEM";
   readonly detail: string;
-  readonly since: Temporal.Instant;
+  readonly since: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailRun {
@@ -6974,17 +6974,17 @@ export interface WaitWorkflowRunAnsEndedDetailRun {
   readonly pauseEventSeq: bigint | null;
   readonly quarantine: WaitWorkflowRunAnsEndedDetailRunQuarantine | null;
   readonly pendingVersion: number | null;
-  readonly endRequestedAt: Temporal.Instant | null;
+  readonly endRequestedAt: number | null;
   readonly intendedEnd: "ACTIVE" | "PAUSED" | "QUARANTINED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "QUARANTINED_WHILE_PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED" | null;
   readonly endingTaskPolicy: "WAITING_OR_CLAIMED_ONLY" | "INCLUDE_RUNNING" | null;
   readonly traceId: string | null;
-  readonly startedAt: Temporal.Instant;
-  readonly dueAt: Temporal.Instant;
-  readonly endedAt: Temporal.Instant | null;
-  readonly endingStartedAt: Temporal.Instant | null;
-  readonly deadline: Temporal.Instant | null;
-  readonly endWindowEndsAt: Temporal.Instant | null;
-  readonly wakeUpBeganAt: Temporal.Instant | null;
+  readonly startedAt: number;
+  readonly dueAt: number;
+  readonly endedAt: number | null;
+  readonly endingStartedAt: number | null;
+  readonly deadline: number | null;
+  readonly endWindowEndsAt: number | null;
+  readonly wakeUpBeganAt: number | null;
   readonly wakeUpWorkerId: number | null;
   readonly wakeUpCrashCount: number;
   readonly wakeUpSuspectCount: number;
@@ -6992,11 +6992,11 @@ export interface WaitWorkflowRunAnsEndedDetailRun {
 
 export interface WaitWorkflowRunAnsEndedDetailLiveWakeUp {
   readonly state: "WAITING" | "CLAIMED" | "WAITS_FOR_LIMIT_PLACE" | "ARRIVES_WHEN_DUE";
-  readonly dueAt: Temporal.Instant;
-  readonly arrivesAt: Temporal.Instant | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly parkedAt: Temporal.Instant | null;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly arrivesAt: number | null;
+  readonly claimedAt: number | null;
+  readonly parkedAt: number | null;
+  readonly deadline: number | null;
   readonly workerId: number | null;
   readonly priority: number;
 }
@@ -7049,7 +7049,7 @@ export type WaitWorkflowRunAnsEndedDetailEndCompletedValue =
 export interface WaitWorkflowRunAnsEndedDetailEndCompleted {
   readonly kind: "completed";
   readonly value: WaitWorkflowRunAnsEndedDetailEndCompletedValue | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailEndFailedDataDecoded {
@@ -7102,7 +7102,7 @@ export interface WaitWorkflowRunAnsEndedDetailEndFailed {
   readonly code: string;
   readonly message: string | null;
   readonly data: WaitWorkflowRunAnsEndedDetailEndFailedData | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailEndSystemFailureCodeBuiltIn {
@@ -7123,26 +7123,26 @@ export interface WaitWorkflowRunAnsEndedDetailEndSystemFailure {
   readonly kind: "system_failure";
   readonly code: WaitWorkflowRunAnsEndedDetailEndSystemFailureCode;
   readonly message: string | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailEndCancelled {
   readonly kind: "cancelled";
   readonly cause: "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED" | "REFUSED_BY_RUN_LIMIT";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailEndDeadlinePassed {
   readonly kind: "deadline_passed";
   readonly cause: "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailEndEndJoinNotMet {
   readonly kind: "end_join_not_met";
   readonly notCompleted: ReadonlyArray<string>;
   readonly total: number;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErasedRootTaskRun {
@@ -7179,7 +7179,7 @@ export interface WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased {
 export interface WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErased {
   readonly kind: "end_join_not_met_erased";
   readonly erased: WaitWorkflowRunAnsEndedDetailEndEndJoinNotMetErasedErased;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export type WaitWorkflowRunAnsEndedDetailEnd =
@@ -7214,7 +7214,7 @@ export type WaitWorkflowRunAns =
 export interface WaitChangeReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitChangeAnsChangedValueRunOriginSentByCaller {
@@ -7224,7 +7224,7 @@ export interface WaitChangeAnsChangedValueRunOriginSentByCaller {
 export interface WaitChangeAnsChangedValueRunOriginScheduledFire {
   readonly kind: "scheduled_fire";
   readonly schedule: string;
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
 }
 
 export interface WaitChangeAnsChangedValueRunOriginSentByRunRun {
@@ -7310,7 +7310,7 @@ export interface WaitChangeAnsChangedValueRunQuarantine {
   readonly id: bigint;
   readonly reason: "WORKFLOW_CODE_RAISED" | "JOURNAL_MISMATCH" | "STEP_INPUT_CHANGED" | "WAKE_UP_CRASH_LIMIT_REACHED" | "STEP_NOT_IN_DEFINITIONS" | "SENT_RUN_NOT_IN_DEFINITIONS" | "OBSERVED_RUN_NOT_IN_DEFINITIONS" | "SEGMENT_FULL" | "RECORD_UNREADABLE" | "GRAPH_BUILDER_NOT_ON_WORKER" | "GRAPH_BUILD_REFUSED" | "WAKE_UP_END_NOT_RECORDED" | "END_HOOK_TARGET_NOT_IN_DEFINITIONS" | "NEW_SEGMENT_VERSION_NOT_REGISTERED" | "DURABLE_SUSPEND_SWALLOWED" | "STEP_START_DEPLOYMENT_PROBLEM";
   readonly detail: string;
-  readonly since: Temporal.Instant;
+  readonly since: number;
 }
 
 export interface WaitChangeAnsChangedValueRun {
@@ -7336,17 +7336,17 @@ export interface WaitChangeAnsChangedValueRun {
   readonly pauseEventSeq: bigint | null;
   readonly quarantine: WaitChangeAnsChangedValueRunQuarantine | null;
   readonly pendingVersion: number | null;
-  readonly endRequestedAt: Temporal.Instant | null;
+  readonly endRequestedAt: number | null;
   readonly intendedEnd: "ACTIVE" | "PAUSED" | "QUARANTINED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "QUARANTINED_WHILE_PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED" | null;
   readonly endingTaskPolicy: "WAITING_OR_CLAIMED_ONLY" | "INCLUDE_RUNNING" | null;
   readonly traceId: string | null;
-  readonly startedAt: Temporal.Instant;
-  readonly dueAt: Temporal.Instant;
-  readonly endedAt: Temporal.Instant | null;
-  readonly endingStartedAt: Temporal.Instant | null;
-  readonly deadline: Temporal.Instant | null;
-  readonly endWindowEndsAt: Temporal.Instant | null;
-  readonly wakeUpBeganAt: Temporal.Instant | null;
+  readonly startedAt: number;
+  readonly dueAt: number;
+  readonly endedAt: number | null;
+  readonly endingStartedAt: number | null;
+  readonly deadline: number | null;
+  readonly endWindowEndsAt: number | null;
+  readonly wakeUpBeganAt: number | null;
   readonly wakeUpWorkerId: number | null;
   readonly wakeUpCrashCount: number;
   readonly wakeUpSuspectCount: number;
@@ -7354,11 +7354,11 @@ export interface WaitChangeAnsChangedValueRun {
 
 export interface WaitChangeAnsChangedValueLiveWakeUp {
   readonly state: "WAITING" | "CLAIMED" | "WAITS_FOR_LIMIT_PLACE" | "ARRIVES_WHEN_DUE";
-  readonly dueAt: Temporal.Instant;
-  readonly arrivesAt: Temporal.Instant | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly parkedAt: Temporal.Instant | null;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly arrivesAt: number | null;
+  readonly claimedAt: number | null;
+  readonly parkedAt: number | null;
+  readonly deadline: number | null;
   readonly workerId: number | null;
   readonly priority: number;
 }
@@ -7411,7 +7411,7 @@ export type WaitChangeAnsChangedValueEndCompletedValue =
 export interface WaitChangeAnsChangedValueEndCompleted {
   readonly kind: "completed";
   readonly value: WaitChangeAnsChangedValueEndCompletedValue | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAnsChangedValueEndFailedDataDecoded {
@@ -7464,7 +7464,7 @@ export interface WaitChangeAnsChangedValueEndFailed {
   readonly code: string;
   readonly message: string | null;
   readonly data: WaitChangeAnsChangedValueEndFailedData | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAnsChangedValueEndSystemFailureCodeBuiltIn {
@@ -7485,26 +7485,26 @@ export interface WaitChangeAnsChangedValueEndSystemFailure {
   readonly kind: "system_failure";
   readonly code: WaitChangeAnsChangedValueEndSystemFailureCode;
   readonly message: string | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAnsChangedValueEndCancelled {
   readonly kind: "cancelled";
   readonly cause: "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED" | "REFUSED_BY_RUN_LIMIT";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAnsChangedValueEndDeadlinePassed {
   readonly kind: "deadline_passed";
   readonly cause: "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAnsChangedValueEndEndJoinNotMet {
   readonly kind: "end_join_not_met";
   readonly notCompleted: ReadonlyArray<string>;
   readonly total: number;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun {
@@ -7541,7 +7541,7 @@ export interface WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased {
 export interface WaitChangeAnsChangedValueEndEndJoinNotMetErased {
   readonly kind: "end_join_not_met_erased";
   readonly erased: WaitChangeAnsChangedValueEndEndJoinNotMetErasedErased;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export type WaitChangeAnsChangedValueEnd =
@@ -7579,7 +7579,7 @@ export interface WaitChangeAfterReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
   readonly after: string;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueRunOriginSentByCaller {
@@ -7589,7 +7589,7 @@ export interface WaitChangeAfterAnsChangedValueRunOriginSentByCaller {
 export interface WaitChangeAfterAnsChangedValueRunOriginScheduledFire {
   readonly kind: "scheduled_fire";
   readonly schedule: string;
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueRunOriginSentByRunRun {
@@ -7675,7 +7675,7 @@ export interface WaitChangeAfterAnsChangedValueRunQuarantine {
   readonly id: bigint;
   readonly reason: "WORKFLOW_CODE_RAISED" | "JOURNAL_MISMATCH" | "STEP_INPUT_CHANGED" | "WAKE_UP_CRASH_LIMIT_REACHED" | "STEP_NOT_IN_DEFINITIONS" | "SENT_RUN_NOT_IN_DEFINITIONS" | "OBSERVED_RUN_NOT_IN_DEFINITIONS" | "SEGMENT_FULL" | "RECORD_UNREADABLE" | "GRAPH_BUILDER_NOT_ON_WORKER" | "GRAPH_BUILD_REFUSED" | "WAKE_UP_END_NOT_RECORDED" | "END_HOOK_TARGET_NOT_IN_DEFINITIONS" | "NEW_SEGMENT_VERSION_NOT_REGISTERED" | "DURABLE_SUSPEND_SWALLOWED" | "STEP_START_DEPLOYMENT_PROBLEM";
   readonly detail: string;
-  readonly since: Temporal.Instant;
+  readonly since: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueRun {
@@ -7701,17 +7701,17 @@ export interface WaitChangeAfterAnsChangedValueRun {
   readonly pauseEventSeq: bigint | null;
   readonly quarantine: WaitChangeAfterAnsChangedValueRunQuarantine | null;
   readonly pendingVersion: number | null;
-  readonly endRequestedAt: Temporal.Instant | null;
+  readonly endRequestedAt: number | null;
   readonly intendedEnd: "ACTIVE" | "PAUSED" | "QUARANTINED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "QUARANTINED_WHILE_PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED" | null;
   readonly endingTaskPolicy: "WAITING_OR_CLAIMED_ONLY" | "INCLUDE_RUNNING" | null;
   readonly traceId: string | null;
-  readonly startedAt: Temporal.Instant;
-  readonly dueAt: Temporal.Instant;
-  readonly endedAt: Temporal.Instant | null;
-  readonly endingStartedAt: Temporal.Instant | null;
-  readonly deadline: Temporal.Instant | null;
-  readonly endWindowEndsAt: Temporal.Instant | null;
-  readonly wakeUpBeganAt: Temporal.Instant | null;
+  readonly startedAt: number;
+  readonly dueAt: number;
+  readonly endedAt: number | null;
+  readonly endingStartedAt: number | null;
+  readonly deadline: number | null;
+  readonly endWindowEndsAt: number | null;
+  readonly wakeUpBeganAt: number | null;
   readonly wakeUpWorkerId: number | null;
   readonly wakeUpCrashCount: number;
   readonly wakeUpSuspectCount: number;
@@ -7719,11 +7719,11 @@ export interface WaitChangeAfterAnsChangedValueRun {
 
 export interface WaitChangeAfterAnsChangedValueLiveWakeUp {
   readonly state: "WAITING" | "CLAIMED" | "WAITS_FOR_LIMIT_PLACE" | "ARRIVES_WHEN_DUE";
-  readonly dueAt: Temporal.Instant;
-  readonly arrivesAt: Temporal.Instant | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly parkedAt: Temporal.Instant | null;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly arrivesAt: number | null;
+  readonly claimedAt: number | null;
+  readonly parkedAt: number | null;
+  readonly deadline: number | null;
   readonly workerId: number | null;
   readonly priority: number;
 }
@@ -7776,7 +7776,7 @@ export type WaitChangeAfterAnsChangedValueEndCompletedValue =
 export interface WaitChangeAfterAnsChangedValueEndCompleted {
   readonly kind: "completed";
   readonly value: WaitChangeAfterAnsChangedValueEndCompletedValue | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueEndFailedDataDecoded {
@@ -7829,7 +7829,7 @@ export interface WaitChangeAfterAnsChangedValueEndFailed {
   readonly code: string;
   readonly message: string | null;
   readonly data: WaitChangeAfterAnsChangedValueEndFailedData | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueEndSystemFailureCodeBuiltIn {
@@ -7850,26 +7850,26 @@ export interface WaitChangeAfterAnsChangedValueEndSystemFailure {
   readonly kind: "system_failure";
   readonly code: WaitChangeAfterAnsChangedValueEndSystemFailureCode;
   readonly message: string | null;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueEndCancelled {
   readonly kind: "cancelled";
   readonly cause: "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED" | "REFUSED_BY_RUN_LIMIT";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueEndDeadlinePassed {
   readonly kind: "deadline_passed";
   readonly cause: "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueEndEndJoinNotMet {
   readonly kind: "end_join_not_met";
   readonly notCompleted: ReadonlyArray<string>;
   readonly total: number;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export interface WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErasedRootTaskRun {
@@ -7906,7 +7906,7 @@ export interface WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased {
 export interface WaitChangeAfterAnsChangedValueEndEndJoinNotMetErased {
   readonly kind: "end_join_not_met_erased";
   readonly erased: WaitChangeAfterAnsChangedValueEndEndJoinNotMetErasedErased;
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export type WaitChangeAfterAnsChangedValueEnd =
@@ -7944,7 +7944,7 @@ export interface WaitTaskPublishedReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
   readonly value: string;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitTaskPublishedAnsPublished {
@@ -7968,7 +7968,7 @@ export interface WaitTaskPublishedAfterReq {
   readonly expected?: string | null | undefined;
   readonly value: string;
   readonly after: string;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitTaskPublishedAfterAnsPublished {
@@ -7991,7 +7991,7 @@ export interface WaitWorkflowPublishedReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
   readonly value: string;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitWorkflowPublishedAnsPublished {
@@ -8015,7 +8015,7 @@ export interface WaitWorkflowPublishedAfterReq {
   readonly expected?: string | null | undefined;
   readonly value: string;
   readonly after: string;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitWorkflowPublishedAfterAnsPublished {
@@ -8046,7 +8046,7 @@ export interface WaitReplyReqSent {
 
 export interface WaitReplyReq {
   readonly sent: WaitReplyReqSent;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitReplyAnsReplied {
@@ -8079,7 +8079,7 @@ export interface WaitOutputReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
   readonly after?: WaitOutputReqAfter | null | undefined;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface WaitOutputAnsChunksChunksItemDataDecoded {
@@ -8134,7 +8134,7 @@ export type WaitOutputAnsChunksChunksItemData =
 
 export interface WaitOutputAnsChunksChunksItem {
   readonly seq: number;
-  readonly writtenAt: Temporal.Instant;
+  readonly writtenAt: number;
   readonly bytesThrough: bigint;
   readonly kind: "CHUNK" | "END_MARKER";
   readonly data: WaitOutputAnsChunksChunksItemData;
@@ -8284,12 +8284,12 @@ export interface WaitOutputAnsDoneEnd {
   readonly origin: "SEND" | "SCHEDULE_FIRE" | "RERUN" | "WORKFLOW_STEP" | "STEP_HOOK" | "RUN_HOOK" | "SENT_BY_DURABLE_FUNCTION" | "SENT_BY_TASK_RUN";
   readonly outcome: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
   readonly endedBy: "WORKER" | "RECOVERY";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
   readonly finalAttempt: number | null;
   readonly claims: number | null;
   readonly workerId: number | null;
-  readonly claimedAt: Temporal.Instant | null;
-  readonly beganAt: Temporal.Instant | null;
+  readonly claimedAt: number | null;
+  readonly beganAt: number | null;
   readonly endedHow: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | null;
   readonly exitKind: "OS_SIGNAL" | "CORE_STOPPED" | "EXIT_CODE" | "PROTOCOL_VIOLATION" | "NOT_SEEN" | null;
   readonly exitValue: number | null;
@@ -8324,7 +8324,7 @@ export interface CancelTaskRunReq {
 
 export interface CancelTaskRunAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8345,7 +8345,7 @@ export interface CancelWorkflowRunReq {
 
 export interface CancelWorkflowRunAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8365,7 +8365,7 @@ export interface PauseWorkflowRunReq {
 
 export interface PauseWorkflowRunAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8385,7 +8385,7 @@ export interface ResumeWorkflowRunReq {
 
 export interface ResumeWorkflowRunAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8406,7 +8406,7 @@ export interface UnblockWorkflowRunReq {
 
 export interface UnblockWorkflowRunAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8427,7 +8427,7 @@ export interface FailWorkflowRunReq {
 
 export interface FailWorkflowRunAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8442,12 +8442,12 @@ export type FailWorkflowRunAns =
 export interface RequestWorkflowEndReq {
   readonly run: string;
   readonly expected?: string | null | undefined;
-  readonly window: Temporal.Duration;
+  readonly window: number;
   readonly reason: string;
 }
 
 export interface RequestWorkflowEndAns {
-  readonly windowEndsAt: Temporal.Instant;
+  readonly windowEndsAt: number;
   readonly earlierRequestKept: boolean;
   readonly effect: "APPLIED" | "ALREADY_APPLIED" | "ALREADY_IN_TARGET_STATE";
 }
@@ -8468,7 +8468,7 @@ export interface CreateScheduleReqTargetTask {
   readonly kind: "task";
   readonly name: string;
   readonly priority?: number | null | undefined;
-  readonly deadlineAfter?: Temporal.Duration | null | undefined;
+  readonly deadlineAfter?: number | null | undefined;
 }
 
 export interface CreateScheduleReqTargetWorkflow {
@@ -8506,7 +8506,7 @@ export interface CreateScheduleReq {
 }
 
 export interface CreateScheduleAns {
-  readonly firstFireAt: Temporal.Instant;
+  readonly firstFireAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED" | "ALREADY_IN_TARGET_STATE";
 }
 
@@ -8514,7 +8514,7 @@ export interface ChangeScheduleReqTargetTask {
   readonly kind: "task";
   readonly name: string;
   readonly priority?: number | null | undefined;
-  readonly deadlineAfter?: Temporal.Duration | null | undefined;
+  readonly deadlineAfter?: number | null | undefined;
 }
 
 export interface ChangeScheduleReqTargetWorkflow {
@@ -8553,7 +8553,7 @@ export interface ChangeScheduleReq {
 
 export interface ChangeScheduleAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8572,7 +8572,7 @@ export interface RemoveScheduleReq {
 
 export interface RemoveScheduleAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8591,7 +8591,7 @@ export interface PauseScheduleReq {
 
 export interface PauseScheduleAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8610,7 +8610,7 @@ export interface ResumeScheduleReq {
 
 export interface ResumeScheduleAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8624,7 +8624,7 @@ export type ResumeScheduleAns =
 
 export interface FireScheduleReq {
   readonly name: string;
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
   readonly reason: string;
 }
 
@@ -8634,7 +8634,7 @@ export interface FireScheduleAnsRun {
 }
 
 export interface FireScheduleAns {
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
   readonly run: FireScheduleAnsRun;
   readonly skippedBefore: number;
   readonly alreadyFired: boolean;
@@ -8649,15 +8649,15 @@ export interface ReadScheduleStateAns {
   readonly state: "FIRING" | "PAUSED";
   readonly owner: "CODE" | "DATA";
   readonly target: string;
-  readonly nextFireAt: Temporal.Instant | null;
+  readonly nextFireAt: number | null;
 }
 
 export interface ListScheduleFiresReq {
   readonly name: string;
   readonly pageSize: number;
   readonly after?: string | null | undefined;
-  readonly fromAt?: Temporal.Instant | null | undefined;
-  readonly toAt?: Temporal.Instant | null | undefined;
+  readonly fromAt?: number | null | undefined;
+  readonly toAt?: number | null | undefined;
 }
 
 export interface ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredByScheduler {
@@ -8681,7 +8681,7 @@ export interface ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateOpen {
 export interface ListScheduleFiresAnsEntriesItemKindFiredTaskRunStateEnded {
   readonly kind: "ended";
   readonly endKind: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export type ListScheduleFiresAnsEntriesItemKindFiredTaskRunState =
@@ -8696,7 +8696,7 @@ export interface ListScheduleFiresAnsEntriesItemKindFiredTaskRun {
   readonly taskName: string;
   readonly firedBy: ListScheduleFiresAnsEntriesItemKindFiredTaskRunFiredBy;
   readonly skippedBefore: number;
-  readonly sentAt: Temporal.Instant;
+  readonly sentAt: number;
   readonly state: ListScheduleFiresAnsEntriesItemKindFiredTaskRunState;
 }
 
@@ -8721,7 +8721,7 @@ export interface ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateOpen {
 export interface ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunStateEnded {
   readonly kind: "ended";
   readonly endKind: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
-  readonly endedAt: Temporal.Instant;
+  readonly endedAt: number;
 }
 
 export type ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunState =
@@ -8737,14 +8737,14 @@ export interface ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun {
   readonly version: number;
   readonly firedBy: ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunFiredBy;
   readonly skippedBefore: number;
-  readonly startedAt: Temporal.Instant;
+  readonly startedAt: number;
   readonly state: ListScheduleFiresAnsEntriesItemKindFiredWorkflowRunState;
 }
 
 export interface ListScheduleFiresAnsEntriesItemKindRefused {
   readonly kind: "refused";
   readonly cause: "ID_RANGE_CLOSED" | "RUN_LIMIT_FULL" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "VALUE_OVER_REGISTERED_LIMIT" | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN";
-  readonly refusedAt: Temporal.Instant;
+  readonly refusedAt: number;
   readonly skippedBefore: number;
 }
 
@@ -8754,7 +8754,7 @@ export type ListScheduleFiresAnsEntriesItemKind =
   | ListScheduleFiresAnsEntriesItemKindRefused;
 
 export interface ListScheduleFiresAnsEntriesItem {
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
   readonly kind: ListScheduleFiresAnsEntriesItemKind;
 }
 
@@ -8775,7 +8775,7 @@ export interface ReadQueueStateAnsStateCLAIMING {
 
 export interface ReadQueueStateAnsStatePAUSED {
   readonly code: "PAUSED";
-  readonly pausedAt: Temporal.Instant;
+  readonly pausedAt: number;
 }
 
 export type ReadQueueStateAnsState =
@@ -8795,7 +8795,7 @@ export interface PauseQueueReq {
 
 export interface PauseQueueAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8814,7 +8814,7 @@ export interface ResumeQueueReq {
 
 export interface ResumeQueueAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -8908,7 +8908,7 @@ export interface ListLimitRunsAnsRunsItemSummaryQuarantine {
   readonly id: bigint;
   readonly reason: "WORKFLOW_CODE_RAISED" | "JOURNAL_MISMATCH" | "STEP_INPUT_CHANGED" | "WAKE_UP_CRASH_LIMIT_REACHED" | "STEP_NOT_IN_DEFINITIONS" | "SENT_RUN_NOT_IN_DEFINITIONS" | "OBSERVED_RUN_NOT_IN_DEFINITIONS" | "SEGMENT_FULL" | "RECORD_UNREADABLE" | "GRAPH_BUILDER_NOT_ON_WORKER" | "GRAPH_BUILD_REFUSED" | "WAKE_UP_END_NOT_RECORDED" | "END_HOOK_TARGET_NOT_IN_DEFINITIONS" | "NEW_SEGMENT_VERSION_NOT_REGISTERED" | "DURABLE_SUSPEND_SWALLOWED" | "STEP_START_DEPLOYMENT_PROBLEM";
   readonly detail: string;
-  readonly since: Temporal.Instant;
+  readonly since: number;
 }
 
 export interface ListLimitRunsAnsRunsItemSummary {
@@ -8917,7 +8917,7 @@ export interface ListLimitRunsAnsRunsItemSummary {
   readonly name: string;
   readonly workflowVersion: number | null;
   readonly state: ListLimitRunsAnsRunsItemSummaryState;
-  readonly sentAt: Temporal.Instant;
+  readonly sentAt: number;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
   readonly quarantine: ListLimitRunsAnsRunsItemSummaryQuarantine | null;
 }
@@ -8969,7 +8969,7 @@ export type RegisterFeedReaderReqStart =
 export interface RegisterFeedReaderReq {
   readonly name: string;
   readonly start: RegisterFeedReaderReqStart;
-  readonly maxLag: Temporal.Duration;
+  readonly maxLag: number;
 }
 
 export interface RegisterFeedReaderAns {
@@ -8988,12 +8988,12 @@ export interface UnregisterFeedReaderAns {
 export interface ReadFeedReq {
   readonly name: string;
   readonly after: string;
-  readonly maxWait: Temporal.Duration;
+  readonly maxWait: number;
 }
 
 export interface ReadFeedAnsWindowEventsItem {
   readonly position: string;
-  readonly at: Temporal.Instant;
+  readonly at: number;
   readonly notice: WireJson;
 }
 
@@ -9050,7 +9050,7 @@ export interface ListRunsReqFilterTaskRuns {
   readonly kind: "task_runs";
   readonly target: ListRunsReqFilterTaskRunsTarget;
   readonly scope: ListRunsReqFilterTaskRunsScope;
-  readonly before?: Temporal.Instant | null | undefined;
+  readonly before?: number | null | undefined;
 }
 
 export interface ListRunsReqFilterWorkflowRunsTargetEveryWorkflow {
@@ -9096,7 +9096,7 @@ export interface ListRunsReqFilterWorkflowRuns {
   readonly kind: "workflow_runs";
   readonly target: ListRunsReqFilterWorkflowRunsTarget;
   readonly scope: ListRunsReqFilterWorkflowRunsScope;
-  readonly before?: Temporal.Instant | null | undefined;
+  readonly before?: number | null | undefined;
 }
 
 export interface ListRunsReqFilterQuarantinedTargetEveryWorkflow {
@@ -9123,7 +9123,7 @@ export interface ListRunsReqFilterQuarantined {
   readonly kind: "quarantined";
   readonly target: ListRunsReqFilterQuarantinedTarget;
   readonly reasons: ReadonlyArray<"WORKFLOW_CODE_RAISED" | "JOURNAL_MISMATCH" | "STEP_INPUT_CHANGED" | "WAKE_UP_CRASH_LIMIT_REACHED" | "STEP_NOT_IN_DEFINITIONS" | "SENT_RUN_NOT_IN_DEFINITIONS" | "OBSERVED_RUN_NOT_IN_DEFINITIONS" | "SEGMENT_FULL" | "RECORD_UNREADABLE" | "GRAPH_BUILDER_NOT_ON_WORKER" | "GRAPH_BUILD_REFUSED" | "WAKE_UP_END_NOT_RECORDED" | "END_HOOK_TARGET_NOT_IN_DEFINITIONS" | "NEW_SEGMENT_VERSION_NOT_REGISTERED" | "DURABLE_SUSPEND_SWALLOWED" | "STEP_START_DEPLOYMENT_PROBLEM">;
-  readonly before?: Temporal.Instant | null | undefined;
+  readonly before?: number | null | undefined;
 }
 
 export interface ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow {
@@ -9150,7 +9150,7 @@ export interface ListRunsReqFilterNotCompletedWorkflowRuns {
   readonly kind: "not_completed_workflow_runs";
   readonly target: ListRunsReqFilterNotCompletedWorkflowRunsTarget;
   readonly end?: "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null | undefined;
-  readonly before?: Temporal.Instant | null | undefined;
+  readonly before?: number | null | undefined;
 }
 
 export interface ListRunsReqFilterLiveTaskRunsTargetEveryTask {
@@ -9169,7 +9169,7 @@ export type ListRunsReqFilterLiveTaskRunsTarget =
 export interface ListRunsReqFilterLiveTaskRuns {
   readonly kind: "live_task_runs";
   readonly target: ListRunsReqFilterLiveTaskRunsTarget;
-  readonly before?: Temporal.Instant | null | undefined;
+  readonly before?: number | null | undefined;
 }
 
 export interface ListRunsReqFilterChildrenOf {
@@ -9231,7 +9231,7 @@ export interface ListRunsAnsItemsItemQuarantine {
   readonly id: bigint;
   readonly reason: "WORKFLOW_CODE_RAISED" | "JOURNAL_MISMATCH" | "STEP_INPUT_CHANGED" | "WAKE_UP_CRASH_LIMIT_REACHED" | "STEP_NOT_IN_DEFINITIONS" | "SENT_RUN_NOT_IN_DEFINITIONS" | "OBSERVED_RUN_NOT_IN_DEFINITIONS" | "SEGMENT_FULL" | "RECORD_UNREADABLE" | "GRAPH_BUILDER_NOT_ON_WORKER" | "GRAPH_BUILD_REFUSED" | "WAKE_UP_END_NOT_RECORDED" | "END_HOOK_TARGET_NOT_IN_DEFINITIONS" | "NEW_SEGMENT_VERSION_NOT_REGISTERED" | "DURABLE_SUSPEND_SWALLOWED" | "STEP_START_DEPLOYMENT_PROBLEM";
   readonly detail: string;
-  readonly since: Temporal.Instant;
+  readonly since: number;
 }
 
 export interface ListRunsAnsItemsItem {
@@ -9240,7 +9240,7 @@ export interface ListRunsAnsItemsItem {
   readonly name: string;
   readonly workflowVersion: number | null;
   readonly state: ListRunsAnsItemsItemState;
-  readonly sentAt: Temporal.Instant;
+  readonly sentAt: number;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
   readonly quarantine: ListRunsAnsItemsItemQuarantine | null;
 }
@@ -9260,12 +9260,12 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerStateLive {
 
 export interface ReadHealthAnsWorkersWorkersItemReportedWorkerStateDrainRequested {
   readonly kind: "drain_requested";
-  readonly requestedAt: Temporal.Instant;
+  readonly requestedAt: number;
 }
 
 export interface ReadHealthAnsWorkersWorkersItemReportedWorkerStateDeclaredDead {
   readonly kind: "declared_dead";
-  readonly deadAt: Temporal.Instant;
+  readonly deadAt: number;
 }
 
 export type ReadHealthAnsWorkersWorkersItemReportedWorkerState =
@@ -9289,7 +9289,7 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshotChildProce
 }
 
 export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot {
-  readonly snapshotAt: Temporal.Instant;
+  readonly snapshotAt: number;
   readonly hostname: string;
   readonly pid: number;
   readonly profile: string | null;
@@ -9313,8 +9313,8 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot {
 export interface ReadHealthAnsWorkersWorkersItemReportedWorker {
   readonly id: string;
   readonly state: ReadHealthAnsWorkersWorkersItemReportedWorkerState;
-  readonly startedAt: Temporal.Instant;
-  readonly lastBeatAt: Temporal.Instant;
+  readonly startedAt: number;
+  readonly lastBeatAt: number;
   readonly snapshot: ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot;
 }
 
@@ -9329,12 +9329,12 @@ export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateLive {
 
 export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDrainRequested {
   readonly kind: "drain_requested";
-  readonly requestedAt: Temporal.Instant;
+  readonly requestedAt: number;
 }
 
 export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerStateDeclaredDead {
   readonly kind: "declared_dead";
-  readonly deadAt: Temporal.Instant;
+  readonly deadAt: number;
 }
 
 export type ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState =
@@ -9345,8 +9345,8 @@ export type ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState =
 export interface ReadHealthAnsWorkersWorkersItemNotYetReportedWorker {
   readonly id: string;
   readonly state: ReadHealthAnsWorkersWorkersItemNotYetReportedWorkerState;
-  readonly startedAt: Temporal.Instant;
-  readonly lastBeatAt: Temporal.Instant;
+  readonly startedAt: number;
+  readonly lastBeatAt: number;
 }
 
 export interface ReadHealthAnsWorkersWorkersItemNotYetReported {
@@ -9371,7 +9371,7 @@ export interface ReadHealthAnsChildExitsItem {
   readonly worker: string;
   readonly latestExit: ReadHealthAnsChildExitsItemLatestExit;
   readonly incidents: bigint;
-  readonly latestAt: Temporal.Instant;
+  readonly latestAt: number;
 }
 
 export interface ReadHealthAnsChecksItem {
@@ -9393,7 +9393,7 @@ export interface DrainWorkerReq {
 
 export interface DrainWorkerAnsApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -9414,7 +9414,7 @@ export interface ReadRegisteredWorkflowAnsVersionsItem {
   readonly version: number;
   readonly queue: string;
   readonly execution: "ISOLATED" | "SHARED_ASYNC" | "SHARED_THREAD";
-  readonly registeredAt: Temporal.Instant;
+  readonly registeredAt: number;
 }
 
 export interface ReadRegisteredWorkflowAns {
@@ -9550,7 +9550,7 @@ export interface RepeatAnsRepairedSendTaskAnswerItemSentLimitUnlimited {
 export interface RepeatAnsRepairedSendTaskAnswerItemSentLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RepeatAnsRepairedSendTaskAnswerItemSentLimitWaitingForPlace {
@@ -9562,7 +9562,7 @@ export interface RepeatAnsRepairedSendTaskAnswerItemSentLimitWaitingForPlace {
 export interface RepeatAnsRepairedSendTaskAnswerItemSentLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RepeatAnsRepairedSendTaskAnswerItemSentLimit =
@@ -9574,8 +9574,8 @@ export type RepeatAnsRepairedSendTaskAnswerItemSentLimit =
 export interface RepeatAnsRepairedSendTaskAnswerItemSent {
   readonly kind: "sent";
   readonly run: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: RepeatAnsRepairedSendTaskAnswerItemSentLimit;
 }
@@ -9584,7 +9584,7 @@ export interface RepeatAnsRepairedSendTaskAnswerItemReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type RepeatAnsRepairedSendTaskAnswerItem =
@@ -9607,7 +9607,7 @@ export interface RepeatAnsRepairedSendTaskBatchAnswerItemsItemSentLimitUnlimited
 export interface RepeatAnsRepairedSendTaskBatchAnswerItemsItemSentLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RepeatAnsRepairedSendTaskBatchAnswerItemsItemSentLimitWaitingForPlace {
@@ -9619,7 +9619,7 @@ export interface RepeatAnsRepairedSendTaskBatchAnswerItemsItemSentLimitWaitingFo
 export interface RepeatAnsRepairedSendTaskBatchAnswerItemsItemSentLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RepeatAnsRepairedSendTaskBatchAnswerItemsItemSentLimit =
@@ -9631,8 +9631,8 @@ export type RepeatAnsRepairedSendTaskBatchAnswerItemsItemSentLimit =
 export interface RepeatAnsRepairedSendTaskBatchAnswerItemsItemSent {
   readonly kind: "sent";
   readonly run: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: RepeatAnsRepairedSendTaskBatchAnswerItemsItemSentLimit;
 }
@@ -9641,7 +9641,7 @@ export interface RepeatAnsRepairedSendTaskBatchAnswerItemsItemReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type RepeatAnsRepairedSendTaskBatchAnswerItemsItem =
@@ -9676,7 +9676,7 @@ export interface RepeatAnsRepairedStartWorkflowAnswerAnswerItemStartedLimitUnlim
 export interface RepeatAnsRepairedStartWorkflowAnswerAnswerItemStartedLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RepeatAnsRepairedStartWorkflowAnswerAnswerItemStartedLimitWaitingForPlace {
@@ -9688,7 +9688,7 @@ export interface RepeatAnsRepairedStartWorkflowAnswerAnswerItemStartedLimitWaiti
 export interface RepeatAnsRepairedStartWorkflowAnswerAnswerItemStartedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RepeatAnsRepairedStartWorkflowAnswerAnswerItemStartedLimit =
@@ -9703,8 +9703,8 @@ export interface RepeatAnsRepairedStartWorkflowAnswerAnswerItemStarted {
   readonly workflowVersionId: number;
   readonly version: number;
   readonly form: RepeatAnsRepairedStartWorkflowAnswerAnswerItemStartedForm;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: RepeatAnsRepairedStartWorkflowAnswerAnswerItemStartedLimit;
 }
@@ -9713,7 +9713,7 @@ export interface RepeatAnsRepairedStartWorkflowAnswerAnswerItemReplayed {
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type RepeatAnsRepairedStartWorkflowAnswerAnswerItem =
@@ -9770,7 +9770,7 @@ export interface RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStarted
 export interface RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStartedLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStartedLimitWaitingForPlace {
@@ -9782,7 +9782,7 @@ export interface RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStarted
 export interface RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStartedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStartedLimit =
@@ -9797,8 +9797,8 @@ export interface RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStarted
   readonly workflowVersionId: number;
   readonly version: number;
   readonly form: RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStartedForm;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemStartedLimit;
 }
@@ -9807,7 +9807,7 @@ export interface RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemReplaye
   readonly kind: "replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export type RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItem =
@@ -9950,7 +9950,7 @@ export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalLi
 export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalLimitWaitingForPlace {
@@ -9962,7 +9962,7 @@ export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalLi
 export interface RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RepeatAnsRepairedSignalOrStartWorkflowAnswerStartedWithSignalLimit =
@@ -10095,7 +10095,7 @@ export interface RepeatAnsRepairedRerunTaskRunAnswerEnqueuedLimitUnlimited {
 export interface RepeatAnsRepairedRerunTaskRunAnswerEnqueuedLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RepeatAnsRepairedRerunTaskRunAnswerEnqueuedLimitWaitingForPlace {
@@ -10107,7 +10107,7 @@ export interface RepeatAnsRepairedRerunTaskRunAnswerEnqueuedLimitWaitingForPlace
 export interface RepeatAnsRepairedRerunTaskRunAnswerEnqueuedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RepeatAnsRepairedRerunTaskRunAnswerEnqueuedLimit =
@@ -10122,8 +10122,8 @@ export interface RepeatAnsRepairedRerunTaskRunAnswerEnqueued {
   readonly run: string;
   readonly source: string;
   readonly rerunRoot: string;
-  readonly dueAt: Temporal.Instant;
-  readonly deadline: Temporal.Instant | null;
+  readonly dueAt: number;
+  readonly deadline: number | null;
   readonly routeId: number;
   readonly limit: RepeatAnsRepairedRerunTaskRunAnswerEnqueuedLimit;
 }
@@ -10135,7 +10135,7 @@ export interface RepeatAnsRepairedRerunTaskRunAnswerKeyReplayed {
   readonly source: string;
   readonly rerunRoot: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export interface RepeatAnsRepairedRerunTaskRunAnswerAlreadyApplied {
@@ -10164,7 +10164,7 @@ export interface RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStartedLimitUnlimi
 export interface RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStartedLimitHoldsPlace {
   readonly kind: "holds_place";
   readonly runLimitId: number;
-  readonly mayRunFrom: Temporal.Instant;
+  readonly mayRunFrom: number;
 }
 
 export interface RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStartedLimitWaitingForPlace {
@@ -10176,7 +10176,7 @@ export interface RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStartedLimitWaitin
 export interface RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStartedLimitArrivesWhenDue {
   readonly kind: "arrives_when_due";
   readonly runLimitId: number;
-  readonly arrivesAt: Temporal.Instant;
+  readonly arrivesAt: number;
 }
 
 export type RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStartedLimit =
@@ -10189,7 +10189,7 @@ export interface RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStarted {
   readonly kind: "started";
   readonly run: string;
   readonly rerunRoot: string;
-  readonly dueAt: Temporal.Instant;
+  readonly dueAt: number;
   readonly limit: RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStartedLimit;
 }
 
@@ -10197,7 +10197,7 @@ export interface RepeatAnsRepairedRerunWorkflowRunAnswerAnswerKeyReplayed {
   readonly kind: "key_replayed";
   readonly run: string;
   readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" | null;
-  readonly keptUntil: Temporal.Instant | null;
+  readonly keptUntil: number | null;
 }
 
 export interface RepeatAnsRepairedRerunWorkflowRunAnswerAnswerAlreadyApplied {
@@ -10240,7 +10240,7 @@ export interface RepeatAnsRepairedRerunWorkflowRun {
 
 export interface RepeatAnsRepairedCancelTaskRunAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10259,7 +10259,7 @@ export interface RepeatAnsRepairedCancelTaskRun {
 
 export interface RepeatAnsRepairedCancelWorkflowRunAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10278,7 +10278,7 @@ export interface RepeatAnsRepairedCancelWorkflowRun {
 
 export interface RepeatAnsRepairedPauseWorkflowRunAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10297,7 +10297,7 @@ export interface RepeatAnsRepairedPauseWorkflowRun {
 
 export interface RepeatAnsRepairedResumeWorkflowRunAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10316,7 +10316,7 @@ export interface RepeatAnsRepairedResumeWorkflowRun {
 
 export interface RepeatAnsRepairedUnblockWorkflowRunAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10335,7 +10335,7 @@ export interface RepeatAnsRepairedUnblockWorkflowRun {
 
 export interface RepeatAnsRepairedFailWorkflowRunAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10353,7 +10353,7 @@ export interface RepeatAnsRepairedFailWorkflowRun {
 }
 
 export interface RepeatAnsRepairedRequestWorkflowEndAnswer {
-  readonly windowEndsAt: Temporal.Instant;
+  readonly windowEndsAt: number;
   readonly earlierRequestKept: boolean;
   readonly effect: "APPLIED" | "ALREADY_APPLIED" | "ALREADY_IN_TARGET_STATE";
 }
@@ -10374,7 +10374,7 @@ export interface RepeatAnsRepairedMoveWorkflowToVersion {
 }
 
 export interface RepeatAnsRepairedCreateScheduleAnswer {
-  readonly firstFireAt: Temporal.Instant;
+  readonly firstFireAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED" | "ALREADY_IN_TARGET_STATE";
 }
 
@@ -10385,7 +10385,7 @@ export interface RepeatAnsRepairedCreateSchedule {
 
 export interface RepeatAnsRepairedChangeScheduleAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10404,7 +10404,7 @@ export interface RepeatAnsRepairedChangeSchedule {
 
 export interface RepeatAnsRepairedRemoveScheduleAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10423,7 +10423,7 @@ export interface RepeatAnsRepairedRemoveSchedule {
 
 export interface RepeatAnsRepairedPauseScheduleAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10442,7 +10442,7 @@ export interface RepeatAnsRepairedPauseSchedule {
 
 export interface RepeatAnsRepairedResumeScheduleAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10465,7 +10465,7 @@ export interface RepeatAnsRepairedFireScheduleAnswerRun {
 }
 
 export interface RepeatAnsRepairedFireScheduleAnswer {
-  readonly fireTime: Temporal.Instant;
+  readonly fireTime: number;
   readonly run: RepeatAnsRepairedFireScheduleAnswerRun;
   readonly skippedBefore: number;
   readonly alreadyFired: boolean;
@@ -10479,7 +10479,7 @@ export interface RepeatAnsRepairedFireSchedule {
 
 export interface RepeatAnsRepairedPauseQueueAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10498,7 +10498,7 @@ export interface RepeatAnsRepairedPauseQueue {
 
 export interface RepeatAnsRepairedResumeQueueAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -10528,7 +10528,7 @@ export interface RepeatAnsRepairedSetMaxOpen {
 
 export interface RepeatAnsRepairedDrainWorkerAnswerApplied {
   readonly kind: "applied";
-  readonly appliedAt: Temporal.Instant;
+  readonly appliedAt: number;
   readonly effect: "APPLIED" | "ALREADY_APPLIED";
 }
 
@@ -42004,7 +42004,7 @@ export function encodeReadDatabaseTime(request: ReadDatabaseTimeReq): WireCall {
   return enc.finish({ op: "read_database_time", args });
 }
 
-export function decodeReadDatabaseTimeAnswer(meta: Uint8Array, values: Uint8Array): Temporal.Instant {
+export function decodeReadDatabaseTimeAnswer(meta: Uint8Array, values: Uint8Array): number {
   const rawAnswer = decodeAnswerEnvelope(meta);
   const dec = new WireDecoder(values);
 

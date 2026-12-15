@@ -158,8 +158,8 @@ fn ts_type(form: ValueForm) -> String {
             WholeNumberType::Number => "number".to_owned(),
             WholeNumberType::BigInt => "bigint".to_owned(),
         },
-        ValueForm::Duration => "Temporal.Duration".to_owned(),
-        ValueForm::Time => "Temporal.Instant".to_owned(),
+        ValueForm::Duration => "bigint".to_owned(),
+        ValueForm::Time => "bigint".to_owned(),
         ValueForm::Codes(union) => union.alias_name.to_owned(),
         ValueForm::Named(name) => name.to_owned(),
         ValueForm::List { item, .. } => format!("ReadonlyArray<{}>", ts_type(*item)),
@@ -489,28 +489,8 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
             bigint_literal(i128::from(u64::MAX))
         ));
         sections.push(
-            "const NANOSECONDS_PER_SECOND: bigint = 1_000_000_000n;\n\
-             const NANOSECONDS_PER_MILLISECOND: bigint = 1_000_000n;\n\
-             const NANOSECONDS_PER_MICROSECOND: bigint = 1000n;"
-                .to_owned(),
-        );
-        sections.push(
-            r#"function readDuration(value: EventWireValue | undefined): FieldResult<Temporal.Duration> {
-  const nanoseconds = readWholeNumber(value, 0n, DURATION_NANOSECONDS_MAX);
-
-  if (!nanoseconds.ok) {
-    return nanoseconds;
-  }
-
-  const subsecond = nanoseconds.value % NANOSECONDS_PER_SECOND;
-  const duration = Temporal.Duration.from({
-    seconds: Number(nanoseconds.value / NANOSECONDS_PER_SECOND),
-    milliseconds: Number(subsecond / NANOSECONDS_PER_MILLISECOND),
-    microseconds: Number((subsecond % NANOSECONDS_PER_MILLISECOND) / NANOSECONDS_PER_MICROSECOND),
-    nanoseconds: Number(subsecond % NANOSECONDS_PER_MICROSECOND),
-  });
-
-  return accept(duration);
+            r#"function readDuration(value: EventWireValue | undefined): FieldResult<bigint> {
+  return readWholeNumber(value, 0n, DURATION_NANOSECONDS_MAX);
 }"#
             .to_owned(),
         );
@@ -524,14 +504,8 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
             bigint_literal(i128::from(i64::MAX)),
         ));
         sections.push(
-            r#"function readTime(value: EventWireValue | undefined): FieldResult<Temporal.Instant> {
-  const nanoseconds = readWholeNumber(value, TIME_NANOSECONDS_MIN, TIME_NANOSECONDS_MAX);
-
-  if (!nanoseconds.ok) {
-    return nanoseconds;
-  }
-
-  return accept(Temporal.Instant.fromEpochNanoseconds(nanoseconds.value));
+            r#"function readTime(value: EventWireValue | undefined): FieldResult<bigint> {
+  return readWholeNumber(value, TIME_NANOSECONDS_MIN, TIME_NANOSECONDS_MAX);
 }"#
             .to_owned(),
         );
