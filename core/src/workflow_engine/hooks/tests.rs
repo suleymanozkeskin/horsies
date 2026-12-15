@@ -1379,6 +1379,7 @@ async fn a_database_step_end_starts_its_step_hooks_in_its_own_transaction() {
     let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main_db").expect("name"),
+        ids: crate::client::IdClock::Wall,
     };
     let _report = run_durable_wake_up(
         Arc::clone(&h.pool),

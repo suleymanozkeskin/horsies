@@ -258,6 +258,7 @@ async fn a_steps_operation_key_is_the_same_on_every_replay_and_retry() {
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
@@ -760,6 +761,7 @@ async fn a_database_step_that_failed_with_a_declared_error_replays_the_same_fail
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
@@ -899,6 +901,7 @@ async fn a_database_step_past_its_declared_timeout_ends_task_timeout_and_retries
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let tries = Arc::new(AtomicUsize::new(0));
@@ -1014,6 +1017,7 @@ async fn a_step_retry_with_an_exponential_delay_waits_each_doubled_delay_within_
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
     };
     let options = br#"{"retry_policy":{"max_retries":3,"intervals_micros":[10000000],"backoff_strategy":"exponential","jitter_percent":25,"max_delay_micros":null,"retry_for":["FLAKY"]}}"#;
     let _run = fx.start_parent(b"{}").await;

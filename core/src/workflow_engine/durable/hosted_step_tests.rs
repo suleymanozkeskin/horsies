@@ -154,6 +154,7 @@ async fn run_with(
         HostedCode {
             code: Arc::clone(code),
             database_app: super::database_step_app_database(),
+            ids: crate::client::IdClock::Wall,
         },
         body,
     );

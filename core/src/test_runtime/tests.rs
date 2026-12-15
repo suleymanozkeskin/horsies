@@ -1098,6 +1098,70 @@ impl DatabaseStepBody for StepStandInProbe {
     }
 }
 
+/// A database step stand-in that sends the task `ECHO` in the step's
+/// transaction through the caller wire, and keeps the reply.
+#[derive(Default)]
+struct CallerSendStepStandIn {
+    reply: Arc<std::sync::Mutex<Option<WireReply>>>,
+}
+
+impl DatabaseStepBody for CallerSendStepStandIn {
+    fn run<'a, 'tx>(
+        &self,
+        mut tx: crate::workflow_engine::durable::database_step::DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> crate::host::DatabaseStepFuture<'a> {
+        let args = json!({"database": {"kind": "horsies"}, "call": send_args(ECHO, b"2", None)});
+        let call = WireCall {
+            meta: serde_json::to_vec(&json!({"op": "send_task_in_caller", "args": args}))
+                .expect("the meta of the call"),
+            values: b"2".to_vec(),
+        };
+        let slot = Arc::clone(&self.reply);
+        Box::pin(async move {
+            let reply = tx.run_caller_wire(call, ClientFamily::Rust).await;
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(reply);
+            Ok(plain_input)
+        })
+    }
+}
+
+/// A send in the caller transaction of a database step mints its run id at
+/// the clock of the runtime: after the clock runs more than the clock skew
+/// bound (300 s) ahead of the wall clock, the send still answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_in_a_database_step_uses_the_clock_of_the_test_runtime() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let stand_in = Arc::new(CallerSendStepStandIn::default());
+    runtime
+        .with_database_step_body(WRITE_STEP, Arc::clone(&stand_in) as _)
+        .expect("the database step is declared");
+    runtime
+        .clock()
+        .advance(Duration::from_secs(3_600))
+        .await
+        .expect("the clock advances");
+    let run = start_flow(&runtime, WRITE_FLOW).await;
+    idle(&runtime).await;
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed
+    );
+    let reply = stand_in
+        .reply
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .expect("the step body ran its send");
+    let (answer, _) = answered(reply);
+    assert!(
+        answer.is_object(),
+        "the send answers its outcome, not a clock skew refusal: {answer}"
+    );
+    runtime.close().await.expect("close");
+}
+
 /// A graph and a durable function with a task step run through the workers' engines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_graph_and_a_durable_function_with_a_task_step_complete() {

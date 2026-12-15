@@ -166,6 +166,7 @@ async fn an_inline_or_database_step_outside_step_definitions_quarantines_the_run
     let target = DatabaseStepTarget {
         pool: Arc::clone(&h.pool),
         app_database: AppDatabaseName::parse("main").expect("name"),
+        ids: crate::client::IdClock::Wall,
     };
     let report = turn(&h, move |ctx| {
         Box::pin(async move {

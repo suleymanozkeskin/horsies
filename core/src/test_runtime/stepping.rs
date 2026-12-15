@@ -298,6 +298,7 @@ impl Stepper<'_> {
         let hosted = HostedCode {
             code: Arc::clone(self.code),
             database_app: database_step_app_database(),
+            ids: crate::client::IdClock::DatabaseClock,
         };
         let report = run_hosted_wake_up(
             Arc::clone(&self.worker.pool),

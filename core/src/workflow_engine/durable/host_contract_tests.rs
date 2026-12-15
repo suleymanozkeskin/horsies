@@ -81,6 +81,7 @@ fn hosted_without_steps() -> HostedCode {
     HostedCode {
         code: Arc::new(AppCode::of_tasks(crate::core::TaskRegistry::new())),
         database_app: super::database_step_app_database(),
+        ids: crate::client::IdClock::Wall,
     }
 }
 

@@ -216,6 +216,7 @@ fn database_target(fx: &DurableFixture) -> DatabaseStepTarget {
     DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
+        ids: crate::client::IdClock::Wall,
     }
 }
 
@@ -783,6 +784,7 @@ async fn a_database_step_whose_connection_is_cut_in_its_body_commits_nothing_and
     let through_proxy = DatabaseStepTarget {
         pool: Arc::clone(&proxied),
         app_database: AppDatabaseName::parse("main_db").expect("the app database name"),
+        ids: crate::client::IdClock::Wall,
     };
 
     let cut = database_step_with_a_cut(

@@ -1411,6 +1411,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     let same_target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: app_db_name.clone(),
+        ids: crate::client::IdClock::Wall,
     };
 
     // Prepare an unkeyed caller-tx task send (pre-insert route priority in autocommit first).
@@ -1772,6 +1773,7 @@ async fn a_database_step_with_no_time_left_never_begins_its_body_and_the_wake_up
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
@@ -1886,6 +1888,7 @@ async fn a_database_step_that_raises_ends_failed_and_the_function_goes_on() {
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
     };
     let run = fx.start_parent(b"{}").await;
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
@@ -2009,6 +2012,7 @@ async fn each_attempt_of_a_database_step_has_its_own_transaction_and_attempt_row
     let target = DatabaseStepTarget {
         pool: Arc::clone(&fx.pool),
         app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
     };
     let flaky = |retries: u32, delay_seconds: u32| DatabaseStepConfig {
         retry: StepRetry::from_stored_options(&flaky_retry_options(retries, delay_seconds)),
