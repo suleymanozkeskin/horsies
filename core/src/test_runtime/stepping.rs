@@ -33,7 +33,7 @@ use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::{CodeEnum, SeatEndCode};
 use crate::client::connect_stage::value_codec_of;
 use crate::client::connected::ConnectedScope;
-use crate::client::{AttemptHandle, Connected, FaultSeam};
+use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::{RawTaskResult, RegisteredTask};
 use crate::core::OperationalCode;
@@ -155,6 +155,7 @@ pub(crate) struct Stepper<'a> {
     /// The code of the app that the runtime runs now.
     pub(crate) code: &'a Arc<AppCode>,
     pub(crate) shared: &'a Arc<RuntimeShared>,
+    pub(crate) attempt_app: AttemptApp,
 }
 
 impl Stepper<'_> {
@@ -428,7 +429,8 @@ impl Stepper<'_> {
             }),
             connected,
             faults,
-        ))
+        )
+        .serving_app(self.attempt_app.clone()))
     }
 
     /// Runs the body that the app registers for the task of `view`, with
