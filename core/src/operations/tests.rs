@@ -122,6 +122,7 @@ impl CoreOperation for ScriptedOp {
                 Script::Refuses(kind) => Err(Failure::Refused {
                     kind,
                     detail: RefusalDetail::new("scripted"),
+                    target: None,
                 }),
                 Script::MeetsDefect(cause) => Err(Failure::Defect(HorsiesDefect {
                     subject: DefectSubject::Component(CoreComponent::Dispatch),
@@ -415,6 +416,7 @@ impl CallerOperation for ScriptedCallerOp {
                 Script::Refuses(kind) => Err(Failure::Refused {
                     kind,
                     detail: RefusalDetail::new("scripted"),
+                    target: None,
                 }),
                 Script::MeetsDefect(cause) => Err(Failure::Defect(HorsiesDefect {
                     subject: DefectSubject::Component(CoreComponent::Dispatch),

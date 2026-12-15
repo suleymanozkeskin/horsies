@@ -424,6 +424,11 @@ pub const LOCK_NS_APP_OUTBOX_RELAY: i32 = 1_213_354_832;
 /// allows one pending detach for each parent.
 pub const LOCK_NS_PARTITION_DDL: i32 = 1_213_354_833;
 
+/// Advisory lock namespace serializing worker registration (shared) against
+/// later schema migrations (exclusive over the live-worker check and commit)
+/// (`0x48525352`); second key is `0`. Worker beats never take this lock.
+pub const LOCK_NS_SCHEMA_REGISTRATION: i32 = 1_213_354_834;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,9 +481,10 @@ mod tests {
             LOCK_NS_FEED_SEQUENCER,
             LOCK_NS_APP_OUTBOX_RELAY,
             LOCK_NS_PARTITION_DDL,
+            LOCK_NS_SCHEMA_REGISTRATION,
         ];
         assert_eq!(namespaces[0], 0x4852_5347);
-        assert_eq!(namespaces[namespaces.len() - 1], 0x4852_5351);
+        assert_eq!(namespaces[namespaces.len() - 1], 0x4852_5352);
         for pair in namespaces.windows(2) {
             assert_eq!(pair[1], pair[0] + 1);
         }

@@ -301,6 +301,7 @@ impl CoreOperation for ScriptedCall {
                 Script::Refuses(kind) => Failure::Refused {
                     kind,
                     detail: RefusalDetail::new("scripted"),
+                    target: None,
                 },
                 Script::MeetsDefect(cause) => Failure::Defect(HorsiesDefect {
                     subject: DefectSubject::Component(CoreComponent::Dispatch),

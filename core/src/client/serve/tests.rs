@@ -306,12 +306,12 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
 
     assert_eq!(ended.code(), RefusalCode::DatabaseSchemaNewerThanClient);
     assert_eq!(
-        ended.detail.schema_versions(),
-        crate::refusal::SchemaVersionFacts::Newer {
+        ended.subject.target,
+        crate::refusal::SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
             found: 2,
-            client: 1,
-            minimum_compatible: 2,
-        }
+            build: 1,
+            oldest_served: Some(2),
+        })
     );
     assert!(
         !stop.is_cancelled(),

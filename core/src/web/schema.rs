@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::broker::migrations::expected_schema_version;
 use crate::catalog::DeployCode;
-use crate::refusal::{Refusal, RefusalKind, SchemaVersionFacts};
+use crate::refusal::{Refusal, RefusalKind, SubjectTarget};
 
 /// What the ledger of the database says. One variant per cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -81,10 +81,11 @@ impl SchemaStatus {
         let RefusalKind::Deploy(code) = &refusal.kind else {
             return None;
         };
-        let (version, expected_version) = match refusal.detail.schema_versions() {
-            SchemaVersionFacts::NotStated => (None, expected_schema_version()),
-            SchemaVersionFacts::Older { found, client }
-            | SchemaVersionFacts::Newer { found, client, .. } => (Some(found), client),
+        let (version, expected_version) = match &refusal.subject.target {
+            SubjectTarget::SchemaVersions(versions) => (Some(versions.found), versions.build),
+            SubjectTarget::NoTarget | SubjectTarget::Run(_) | SubjectTarget::Named(_) => {
+                (None, expected_schema_version())
+            }
         };
         SCHEMA_STATE_OF_CODE
             .iter()

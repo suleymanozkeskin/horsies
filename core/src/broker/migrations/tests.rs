@@ -1851,6 +1851,8 @@ fn each_refusal_names_what_the_database_holds() {
         ),
         (
             SchemaRefusal::LiveWorkersBelowMinimum {
+                stored: 1,
+                build: 2,
                 version: 2,
                 minimum: 2,
                 workers: LiveWorkersBelow {

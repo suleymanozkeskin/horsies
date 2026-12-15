@@ -33,8 +33,19 @@ pub(crate) fn refusal_at_prepare(
 ) -> Refusal {
     match failure {
         Failure::Defect(defect) => defect.raise(),
-        Failure::Refused { kind, detail } => match allowed.contains(&kind.code()) {
-            true => Refusal::new(kind, RefusalSubject { call, target }, detail),
+        Failure::Refused {
+            kind,
+            detail,
+            target: target_override,
+        } => match allowed.contains(&kind.code()) {
+            true => Refusal::new(
+                kind,
+                RefusalSubject {
+                    call,
+                    target: target_override.unwrap_or(target),
+                },
+                detail,
+            ),
             false => HorsiesDefect {
                 subject: DefectSubject::Component(CoreComponent::Dispatch),
                 cause: DefectCause::RefusalOutsideCallContract { code: kind.code() },

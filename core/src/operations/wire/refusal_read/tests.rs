@@ -89,6 +89,22 @@ fn a_subject_with_no_target_and_a_subject_with_a_named_target_read_back() {
             target: SubjectTarget::NoTarget,
         },
         named,
+        RefusalSubject {
+            call: CallName::Serve,
+            target: SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
+                found: 7,
+                build: 3,
+                oldest_served: Some(5),
+            }),
+        },
+        RefusalSubject {
+            call: CallName::State,
+            target: SubjectTarget::SchemaVersions(crate::refusal::SchemaVersions {
+                found: 1,
+                build: 4,
+                oldest_served: None,
+            }),
+        },
     ] {
         let refusal = Refusal::new(
             RefusalKind::RunNotFound,

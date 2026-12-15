@@ -728,15 +728,15 @@ fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> Reape
         RecoveryStep::DeclareDead => report.declared_dead = StepOutcome::Failed(broker_err()),
         RecoveryStep::ReapDeadWorkers => report.reaped = StepOutcome::Failed(broker_err()),
         RecoveryStep::LeaseExpiry => {
-            report.lease_expired_returned = StepOutcome::Failed(broker_err())
+            report.lease_expired_returned = StepOutcome::Failed(broker_err());
         }
         RecoveryStep::TaskDeadlines => report.deadline_pass = StepOutcome::Failed(broker_err()),
         RecoveryStep::WakeUpDeadlines => {
-            report.wake_up_deadline_pass = StepOutcome::Failed(broker_err())
+            report.wake_up_deadline_pass = StepOutcome::Failed(broker_err());
         }
         RecoveryStep::TaskArrivals => report.arrival_pass = StepOutcome::Failed(broker_err()),
         RecoveryStep::WorkflowArrivals => {
-            report.workflow_arrival_pass = StepOutcome::Failed(broker_err())
+            report.workflow_arrival_pass = StepOutcome::Failed(broker_err());
         }
         RecoveryStep::LimitGrow => report.grow_pass = StepOutcome::Failed(broker_err()),
         RecoveryStep::IdleLimitKeys => report.idle_keys_swept = StepOutcome::Failed(broker_err()),
@@ -744,32 +744,32 @@ fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> Reape
             report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
                 coverage: SubStepOutcome::Failed(history_err()),
                 ..MaintenancePassReport::default()
-            })
+            });
         }
         RecoveryStep::PartitionClose => {
             report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
                 close: SubStepOutcome::Failed(history_err()),
                 ..MaintenancePassReport::default()
-            })
+            });
         }
         RecoveryStep::PartitionDrop => {
             report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
                 drop: SubStepOutcome::Failed(history_err()),
                 ..MaintenancePassReport::default()
-            })
+            });
         }
         RecoveryStep::PartitionAnalyze => {
             report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
                 analyze: SubStepOutcome::Failed(history_err()),
                 ..MaintenancePassReport::default()
-            })
+            });
         }
         RecoveryStep::OperationalSweeps => {
-            report.operational_sweep = StepOutcome::Failed(broker_err())
+            report.operational_sweep = StepOutcome::Failed(broker_err());
         }
         RecoveryStep::Relay => report.relay = StepOutcome::Failed(RelayError::Broker(broker_err())),
         RecoveryStep::ChangeWaiters => {
-            report.change_waiter_pass = StepOutcome::Failed(broker_err())
+            report.change_waiter_pass = StepOutcome::Failed(broker_err());
         }
         RecoveryStep::Purge => report.purge = StepOutcome::Failed(history_err()),
     }

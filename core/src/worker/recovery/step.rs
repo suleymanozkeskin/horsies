@@ -154,7 +154,9 @@ impl<T, E> StepOutcome<T, E> {
     {
         match self {
             Self::Done(value) => value,
-            other => panic!("expected StepOutcome::Done, got {other:?}"),
+            other @ (Self::Off | Self::NotDue | Self::NotReached | Self::Failed(_)) => {
+                panic!("expected StepOutcome::Done, got {other:?}")
+            }
         }
     }
 }
