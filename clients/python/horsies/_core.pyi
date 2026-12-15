@@ -152,6 +152,12 @@ class CoreStepTx:
     def execute_statement_blocking(
         self, sql: str, params: list[tuple[str, object]]
     ) -> dict[str, object]: ...
+    def run_caller_wire_async(
+        self, meta: bytes, values: bytes
+    ) -> asyncio.Future[tuple[bool, bytes, bytes]]: ...
+    def run_caller_wire_blocking(
+        self, meta: bytes, values: bytes
+    ) -> tuple[bool, bytes, bytes]: ...
 
 
 @final

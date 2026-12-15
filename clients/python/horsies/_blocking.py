@@ -295,29 +295,37 @@ class DbConnection(Protocol):
 class CallerTransaction[C: DbConnection = DbConnection]:
     """Blocking form of `AsyncCallerTransaction`."""
 
-    __slots__ = ('_core', '_conn', '_runner', '_database')
+    __slots__ = ('_core', '_conn', '_runner', '_database', '_step_tx')
     _core: _core.CoreClient | None
     _conn: C
     _runner: Callable[[dict[str, object]], dict[str, object]]
     _database: str | None
+    _step_tx: _core.CoreStepTx | None
 
-    def __init__(self, core_client: _core.CoreClient | None, connection: C, *, database: str | None = None) -> None:
+    def __init__(
+        self,
+        core_client: _core.CoreClient | None,
+        connection: C,
+        *,
+        database: str | None = None,
+        step_tx: _core.CoreStepTx | None = None,
+    ) -> None:
         self._core = core_client
         self._conn = connection
         self._runner = make_blocking_driver_runner(connection)
         self._database = database
+        self._step_tx = step_tx
 
     @staticmethod
-    def _for_database_step(conn: BlockingStepConnection) -> CallerTransaction[Any]:
-        return CallerTransaction(None, conn, database=None)
+    def _for_database_step(conn: BlockingStepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
+        return CallerTransaction(None, conn, database=None, step_tx=step_tx)
 
-    def _require_core(self) -> _core.CoreClient:
+    def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
+        if self._step_tx is not None:
+            return self._step_tx.run_caller_wire_blocking(meta, values)
         if self._core is None:
-            raise HorsiesDefect(
-                'DatabaseStepTask.tx',
-                'caller transaction horsies writes inside a DatabaseStepTask require core step wire support',
-            )
-        return self._core
+            raise HorsiesDefect('CallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
+        return self._core.run_caller_wire_blocking(meta, values, self._runner, _has_running_loop())
 
     @property
     def connection(self) -> C:
@@ -382,9 +390,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         )
         if isinstance(built, InvalidCall):
             return built
-        answered, meta, values = self._require_core().run_caller_wire_blocking(
-            built[0], built[1], self._runner, _has_running_loop()
-        )
+        answered, meta, values = self._run_caller_wire(built[0], built[1])
         return decode_send_in_caller_reply(answered, meta, values, task)
 
     @overload
@@ -434,9 +440,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         )
         if isinstance(built, InvalidCall):
             return built
-        answered, meta, values = self._require_core().run_caller_wire_blocking(
-            built[0], built[1], self._runner, _has_running_loop()
-        )
+        answered, meta, values = self._run_caller_wire(built[0], built[1])
         return decode_start_in_caller_reply(answered, meta, values, workflow)
 
     @overload
@@ -470,9 +474,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         )
         if isinstance(built, InvalidCall):
             return built
-        answered, meta, values = self._require_core().run_caller_wire_blocking(
-            built[0], built[1], self._runner, _has_running_loop()
-        )
+        answered, meta, values = self._run_caller_wire(built[0], built[1])
         return decode_signal_in_caller_reply(answered, meta, values, run, payload)
 
     @overload
@@ -512,9 +514,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         )
         if isinstance(built, InvalidCall):
             return built
-        answered, meta, values = self._require_core().run_caller_wire_blocking(
-            built[0], built[1], self._runner, _has_running_loop()
-        )
+        answered, meta, values = self._run_caller_wire(built[0], built[1])
         return decode_signal_or_start_in_caller_reply(answered, meta, values, workflow, payload)
 
     @overload
@@ -527,9 +527,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     ) -> Ok[Started[WorkflowRunRef[In, T, E]]] | RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | RerunSourceIsChild | RecordedRefusal | _CallerTransactionRefusal: ...
     def rerun(self, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, reason: str) -> Any:
         meta, values = build_rerun_in_caller_call(self._database, source, reason=reason, key=None)
-        answered, ans_meta, ans_values = self._require_core().run_caller_wire_blocking(
-            meta, values, self._runner, _has_running_loop()
-        )
+        answered, ans_meta, ans_values = self._run_caller_wire(meta, values)
         return decode_rerun_in_caller_reply(answered, ans_meta, ans_values, source)
 
     @overload
@@ -544,9 +542,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         self, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, reason: str, key: Once
     ) -> Any:
         meta, values = build_rerun_in_caller_call(self._database, source, reason=reason, key=key)
-        answered, ans_meta, ans_values = self._require_core().run_caller_wire_blocking(
-            meta, values, self._runner, _has_running_loop()
-        )
+        answered, ans_meta, ans_values = self._run_caller_wire(meta, values)
         return decode_rerun_in_caller_reply(answered, ans_meta, ans_values, source)
 
     def send_batch[In, T, E](
@@ -555,9 +551,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         built = build_send_batch_in_caller_call(self._database, task, items)
         if isinstance(built, InvalidCall):
             return built
-        answered, meta, values = self._require_core().run_caller_wire_blocking(
-            built[0], built[1], self._runner, _has_running_loop()
-        )
+        answered, meta, values = self._run_caller_wire(built[0], built[1])
         return decode_send_batch_in_caller_reply(answered, meta, values, task)
 
     def start_batch[In, T, E](
@@ -566,9 +560,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         built = build_start_batch_in_caller_call(self._database, workflow, items)
         if isinstance(built, InvalidCall):
             return built
-        answered, meta, values = self._require_core().run_caller_wire_blocking(
-            built[0], built[1], self._runner, _has_running_loop()
-        )
+        answered, meta, values = self._run_caller_wire(built[0], built[1])
         return decode_start_batch_in_caller_reply(answered, meta, values, workflow)
 
 

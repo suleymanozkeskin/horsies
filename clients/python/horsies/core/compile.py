@@ -450,7 +450,7 @@ def wrap_database_step_body(
         async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
-                tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx))
+                tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx), core_tx)
                 res = await fn(tx, decoded_in)
                 return _encode_task_result(res)
             except Exception as exc:
@@ -461,7 +461,7 @@ def wrap_database_step_body(
     def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
-            tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx))
+            tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx), core_tx)
             res = fn(tx, decoded_in)
             return _encode_task_result(res)
         except Exception as exc:
@@ -548,7 +548,9 @@ def compile_app_code(
                     'version': wf.version,
                     'max_steps_per_segment': df_impl._max_steps_per_segment,
                     'is_blocking': not df_impl._is_async,
-                    'body': wrap_async_durable_body(df_impl) if df_impl._is_async else wrap_blocking_durable_body(df_impl),
+                    'body': wrap_async_durable_body(df_impl, value_codec=value_codec)
+                    if df_impl._is_async
+                    else wrap_blocking_durable_body(df_impl, value_codec=value_codec),
                 }
             )
         elif isinstance(wf, Graph):

@@ -15,7 +15,7 @@ use horsies_core::host::{
     DurableContextHandle, HookSubject, StepParam, StepRow, StepStatement, StepStatementFailure,
     StepStatementOutcome, StepStatementRefusal, StepValue, WorkflowRunOrigin,
 };
-use horsies_core::operations::wire::WireCall;
+use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::refusal::{CoreComponent, RunId};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -27,7 +27,7 @@ use crate::attempt::PyWireReply;
 use crate::bridge::blocking::{call_blocking_within, BlockingBound};
 use crate::bridge::completion_queue::call_async;
 use crate::bridge::CallKind;
-use crate::defect::catch_defect;
+use crate::defect::{catch_defect, custom_defect_py_err};
 use crate::errors::refusal_error;
 use crate::process_core::core_for_call;
 
@@ -171,20 +171,27 @@ fn workflow_origin_to_py<'py>(
 }
 
 /// Request sent from a Python database step body to its open `DatabaseStepTx`.
-pub struct StepStmtMsg {
-    pub statement: StepStatement,
-    pub reply: oneshot::Sender<StepStatementOutcome>,
+pub enum StepTxMsg {
+    Statement {
+        statement: StepStatement,
+        reply: oneshot::Sender<StepStatementOutcome>,
+    },
+    CallerWire {
+        call: WireCall,
+        reply: oneshot::Sender<WireReply>,
+    },
 }
 
-/// Handle passed to a Python database step body to execute SQL statements
-/// inside the step's active transaction (`DatabaseStepTx`).
+/// Handle passed to a Python database step body to execute SQL statements and
+/// caller-transaction operations inside the step's active transaction
+/// (`DatabaseStepTx`).
 #[pyclass(module = "horsies._core", frozen)]
 pub struct CoreStepTx {
-    sender: mpsc::Sender<StepStmtMsg>,
+    sender: mpsc::Sender<StepTxMsg>,
 }
 
 impl CoreStepTx {
-    pub fn pair() -> (Self, mpsc::Receiver<StepStmtMsg>) {
+    pub fn pair() -> (Self, mpsc::Receiver<StepTxMsg>) {
         let (sender, receiver) = mpsc::channel(1);
         (Self { sender }, receiver)
     }
@@ -199,6 +206,25 @@ impl<'py> IntoPyObject<'py> for PyStepOutcome {
 
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         step_outcome_to_py(py, self.0)
+    }
+}
+
+struct PyStepCallerReply(Option<WireReply>);
+
+impl<'py> IntoPyObject<'py> for PyStepCallerReply {
+    type Target = PyTuple;
+    type Output = Bound<'py, PyTuple>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        match self.0 {
+            Some(reply) => PyWireReply(reply).into_pyobject(py),
+            None => Err(custom_defect_py_err(
+                py,
+                "DatabaseStepTask.tx",
+                "no open database step transaction",
+            )),
+        }
     }
 }
 
@@ -246,19 +272,81 @@ impl CoreStepTx {
             async move { PyStepOutcome(send_step_stmt(&sender, statement).await) },
         )
     }
+
+    fn run_caller_wire_async<'py>(
+        &self,
+        py: Python<'py>,
+        meta: &[u8],
+        values: &[u8],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let call = WireCall {
+            meta: meta.to_vec(),
+            values: values.to_vec(),
+        };
+        let sender = self.sender.clone();
+        call_async(
+            py,
+            core,
+            "CoreStepTx.run_caller_wire_async",
+            CallKind::Write,
+            async move { PyStepCallerReply(send_step_caller_wire(&sender, call).await) },
+        )
+    }
+
+    fn run_caller_wire_blocking(
+        &self,
+        py: Python<'_>,
+        meta: &[u8],
+        values: &[u8],
+    ) -> PyResult<Py<PyAny>> {
+        let core = core_for_call(py).map_err(refusal_error)?;
+        let call = WireCall {
+            meta: meta.to_vec(),
+            values: values.to_vec(),
+        };
+        let sender = self.sender.clone();
+        call_blocking_within(
+            py,
+            core,
+            "CoreStepTx.run_caller_wire_blocking",
+            CallKind::Write,
+            BlockingBound::UntilTheOperationEnds,
+            async move { PyStepCallerReply(send_step_caller_wire(&sender, call).await) },
+        )
+    }
 }
 
 async fn send_step_stmt(
-    sender: &mpsc::Sender<StepStmtMsg>,
+    sender: &mpsc::Sender<StepTxMsg>,
     statement: StepStatement,
 ) -> StepStatementOutcome {
     let (reply, rx) = oneshot::channel();
-    if sender.send(StepStmtMsg { statement, reply }).await.is_err() {
+    if sender
+        .send(StepTxMsg::Statement { statement, reply })
+        .await
+        .is_err()
+    {
         return StepStatementOutcome::Refused(StepStatementRefusal::NoOpenStep);
     }
     rx.await.unwrap_or(StepStatementOutcome::Refused(
         StepStatementRefusal::NoOpenStep,
     ))
+}
+
+async fn send_step_caller_wire(
+    sender: &mpsc::Sender<StepTxMsg>,
+    call: WireCall,
+) -> Option<WireReply> {
+    let (reply, rx) = oneshot::channel();
+    if sender
+        .send(StepTxMsg::CallerWire { call, reply })
+        .await
+        .is_err()
+    {
+        return None;
+    }
+    rx.await.ok()
 }
 
 fn parse_step_params(list: &Bound<'_, PyList>) -> PyResult<Vec<StepParam>> {

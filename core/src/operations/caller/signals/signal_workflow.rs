@@ -75,6 +75,32 @@ fn prepared_for(
 }
 
 impl SignalWorkflowInCaller {
+    pub(crate) async fn apply_with_codec<T: CallerTransaction>(
+        self,
+        codec: &dyn crate::core::value_codec::ValueCodec,
+        caller: &mut T,
+    ) -> Result<SignalInCallerAnswer, crate::refusal::Failure> {
+        let site = CallSite {
+            call: CallName::Signal,
+            access: StatementAccess::CallerTransaction,
+            lost_reply: LostReplyRepair::ReadOnly,
+        };
+        let mut run = CallerRun::new(caller);
+        match &self.storage {
+            Storage::Horsies { app_database } => {
+                hold_signal_on_horsies(&mut run, Some(codec), &self.prepared, app_database.clone())
+                    .await
+                    .map(SignalInCallerAnswer::Held)
+            }
+            Storage::Outbox(outbox) => {
+                hold_signal_in_outbox(&mut run, Some(codec), &self.prepared, outbox)
+                    .await
+                    .map(|call| SignalInCallerAnswer::Outboxed { call })
+            }
+        }
+        .map_err(|error| error.failure(&site))
+    }
+
     /// The signal of `request`, held on the horsies database of the caller's
     /// connection. Pure.
     ///
@@ -134,27 +160,6 @@ impl CallerOperation for SignalWorkflowInCaller {
         on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, SignalInCallerAnswer> {
-        Box::pin(async move {
-            let site = CallSite {
-                call: CallName::Signal,
-                access: StatementAccess::CallerTransaction,
-                lost_reply: LostReplyRepair::ReadOnly,
-            };
-            let codec = Some(on.codec().as_ref());
-            let mut run = CallerRun::new(caller);
-            match &self.storage {
-                Storage::Horsies { app_database } => {
-                    hold_signal_on_horsies(&mut run, codec, &self.prepared, app_database.clone())
-                        .await
-                        .map(SignalInCallerAnswer::Held)
-                }
-                Storage::Outbox(outbox) => {
-                    hold_signal_in_outbox(&mut run, codec, &self.prepared, outbox)
-                        .await
-                        .map(|call| SignalInCallerAnswer::Outboxed { call })
-                }
-            }
-            .map_err(|error| error.failure(&site))
-        })
+        Box::pin(self.apply_with_codec(on.codec().as_ref(), caller))
     }
 }

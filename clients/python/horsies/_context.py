@@ -116,9 +116,11 @@ from horsies.core.codec import CodecError, NodeBindingPlaceholder, decode_bytes,
 from horsies.core.durable import (
     DurableContextEngine,
     decode_step_outcome_fields,
+    encode_ctx_retention,
     encode_wait_all_early,
     encode_wait_all_member,
     encode_wait_first_member,
+    retention_of_ref,
 )
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.graph import GraphBuildState
@@ -319,6 +321,7 @@ class _ChangeMember[A](_WaitAllMember[A]):
         '_after',
         '_sent',
         '_published_name',
+        '_retention',
     )
     _kind: Literal['END', 'STATE', 'PUBLISHED', 'REPLY']
     _is_workflow: bool
@@ -331,6 +334,7 @@ class _ChangeMember[A](_WaitAllMember[A]):
     _after: ChangeToken | None
     _sent: SignalAwaitingReply[Any] | None
     _published_name: str | None
+    _retention: Retention | None
 
     def __init__(
         self,
@@ -346,6 +350,7 @@ class _ChangeMember[A](_WaitAllMember[A]):
         after: ChangeToken | None = None,
         sent: SignalAwaitingReply[Any] | None = None,
         published_name: str | None = None,
+        retention: Retention | None = None,
     ) -> None:
         self._kind = kind
         self._is_workflow = is_workflow
@@ -358,6 +363,7 @@ class _ChangeMember[A](_WaitAllMember[A]):
         self._after = after
         self._sent = sent
         self._published_name = published_name
+        self._retention = retention
 
 
 @final
@@ -530,6 +536,7 @@ class ChangeOf:
                 value_type=ok_tp,
                 error_map=err_map,
                 return_encoded=defn is None,
+                retention=retention_of_ref(run),
             )
         return _ChangeMember(
             kind='END',
@@ -539,6 +546,7 @@ class ChangeOf:
             value_type=ok_tp,
             error_map=err_map,
             return_encoded=defn is None,
+            retention=retention_of_ref(run),
         )
 
     @staticmethod
@@ -553,6 +561,7 @@ class ChangeOf:
             def_name=run.workflow_name,
             def_version=run.workflow_version,
             after=after,
+            retention=retention_of_ref(run),
         )
 
     @staticmethod
@@ -572,6 +581,7 @@ class ChangeOf:
             value_type=published._value_type,
             after=after,
             published_name=published.name,
+            retention=retention_of_ref(run),
         )
 
     @staticmethod
@@ -1597,7 +1607,14 @@ def _encode_read_other_state(run: TaskRunRef[object, object, object] | WorkflowR
         return wc.encode_ctx_read_other_run(
             wc.CtxReadOtherRunReq(
                 target=wc.CtxReadOtherRunReqTargetWorkflowRun(
-                    run=wc.CtxReadOtherRunReqTargetWorkflowRunRun(workflow_run_id=run.id._uuid, retention_class_id=1),
+                    run=wc.CtxReadOtherRunReqTargetWorkflowRunRun(
+                        workflow_run_id=run.id._uuid,
+                        retention=encode_ctx_retention(
+                            retention_of_ref(run),
+                            wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays,
+                            wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever,
+                        ),
+                    ),
                     workflow_name=run.workflow_name,
                 ),
                 what=wc.CtxReadOtherRunReqWhatState(),
@@ -1606,7 +1623,14 @@ def _encode_read_other_state(run: TaskRunRef[object, object, object] | WorkflowR
     return wc.encode_ctx_read_other_run(
         wc.CtxReadOtherRunReq(
             target=wc.CtxReadOtherRunReqTargetTaskRun(
-                run=wc.CtxReadOtherRunReqTargetTaskRunRun(task_run_id=run.id._uuid, retention_class_id=1),
+                run=wc.CtxReadOtherRunReqTargetTaskRunRun(
+                    task_run_id=run.id._uuid,
+                    retention=encode_ctx_retention(
+                        retention_of_ref(run),
+                        wc.CtxReadOtherRunReqTargetTaskRunRunRetentionDays,
+                        wc.CtxReadOtherRunReqTargetTaskRunRunRetentionForever,
+                    ),
+                ),
                 task_name=run.task_name,
             ),
             what=wc.CtxReadOtherRunReqWhatState(),
@@ -1618,24 +1642,37 @@ def _encode_read_other_published(
     run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
     published: PublishedValue[Any],
 ) -> tuple[bytes, bytes]:
-    _ = published
     if isinstance(run, WorkflowRunRef):
         return wc.encode_ctx_read_other_run(
             wc.CtxReadOtherRunReq(
                 target=wc.CtxReadOtherRunReqTargetWorkflowRun(
-                    run=wc.CtxReadOtherRunReqTargetWorkflowRunRun(workflow_run_id=run.id._uuid, retention_class_id=1),
+                    run=wc.CtxReadOtherRunReqTargetWorkflowRunRun(
+                        workflow_run_id=run.id._uuid,
+                        retention=encode_ctx_retention(
+                            retention_of_ref(run),
+                            wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays,
+                            wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever,
+                        ),
+                    ),
                     workflow_name=run.workflow_name,
                 ),
-                what=wc.CtxReadOtherRunReqWhatPublishedValue(value_name_id=0),
+                what=wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name),
             )
         )
     return wc.encode_ctx_read_other_run(
         wc.CtxReadOtherRunReq(
             target=wc.CtxReadOtherRunReqTargetTaskRun(
-                run=wc.CtxReadOtherRunReqTargetTaskRunRun(task_run_id=run.id._uuid, retention_class_id=1),
+                run=wc.CtxReadOtherRunReqTargetTaskRunRun(
+                    task_run_id=run.id._uuid,
+                    retention=encode_ctx_retention(
+                        retention_of_ref(run),
+                        wc.CtxReadOtherRunReqTargetTaskRunRunRetentionDays,
+                        wc.CtxReadOtherRunReqTargetTaskRunRunRetentionForever,
+                    ),
+                ),
                 task_name=run.task_name,
             ),
-            what=wc.CtxReadOtherRunReqWhatPublishedValue(value_name_id=0),
+            what=wc.CtxReadOtherRunReqWhatPublishedValue(value_name=published.name),
         )
     )
 
@@ -1647,7 +1684,14 @@ def _encode_cmd_wf(
 ) -> tuple[bytes, bytes]:
     return wc.encode_ctx_command_workflow_run(
         wc.CtxCommandWorkflowRunReq(
-            target=wc.CtxCommandWorkflowRunReqTarget(workflow_run_id=run.id._uuid, retention_class_id=1),
+            target=wc.CtxCommandWorkflowRunReqTarget(
+                workflow_run_id=run.id._uuid,
+                retention=encode_ctx_retention(
+                    retention_of_ref(run),
+                    wc.CtxCommandWorkflowRunReqTargetRetentionDays,
+                    wc.CtxCommandWorkflowRunReqTargetRetentionForever,
+                ),
+            ),
             action=action,
             reason=reason,
         )
@@ -1845,7 +1889,7 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task),
+            lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task, retention=retention),
             call=CallName.SEND,
             allow_invalid_call=True,
         )
@@ -1892,7 +1936,7 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow),
+            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
             call=CallName.START,
             allow_invalid_call=True,
         )
@@ -2004,7 +2048,7 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(
             meta,
             values,
-            lambda m, v: self._eng.decode_read_published_answer(wc.decode_ctx_read_other_run_answer(m, v), published),
+            lambda m, v: self._eng.decode_read_published_answer(wc.decode_ctx_read_other_run_answer(m, v), published, run),
             call=CallName.PUBLISHED,
             allow_invalid_call=True,
         )
@@ -2398,7 +2442,14 @@ class AsyncWorkflowContext:
             )
             meta, values = wc.encode_ctx_cancel_task_run(
                 wc.CtxCancelTaskRunReq(
-                    target=wc.CtxCancelTaskRunReqTarget(task_run_id=run.id._uuid, retention_class_id=1),
+                    target=wc.CtxCancelTaskRunReqTarget(
+                        task_run_id=run.id._uuid,
+                        retention=encode_ctx_retention(
+                            retention_of_ref(run),
+                            wc.CtxCancelTaskRunReqTargetRetentionDays,
+                            wc.CtxCancelTaskRunReqTargetRetentionForever,
+                        ),
+                    ),
                     scope=sc,
                     reason=reason,
                 )
@@ -2488,7 +2539,14 @@ class AsyncWorkflowContext:
     ) -> RecordedCommandResult[EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest]:
         meta, values = wc.encode_ctx_request_end(
             wc.CtxRequestEndReq(
-                target=wc.CtxRequestEndReqTarget(workflow_run_id=run.id._uuid, retention_class_id=1),
+                target=wc.CtxRequestEndReqTarget(
+                    workflow_run_id=run.id._uuid,
+                    retention=encode_ctx_retention(
+                        retention_of_ref(run),
+                        wc.CtxRequestEndReqTargetRetentionDays,
+                        wc.CtxRequestEndReqTargetRetentionForever,
+                    ),
+                ),
                 window=window,
                 reason=reason,
             )
@@ -2682,7 +2740,7 @@ class WorkflowContext:
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task),
+            lambda m, v: self._eng.decode_send_answer(wc.decode_ctx_send_answer(m, v), task, retention=retention),
             call=CallName.SEND,
             allow_invalid_call=True,
         )
@@ -2729,7 +2787,7 @@ class WorkflowContext:
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow),
+            lambda m, v: self._eng.decode_start_answer(wc.decode_ctx_start_answer(m, v), workflow, retention=retention),
             call=CallName.START,
             allow_invalid_call=True,
         )
@@ -2841,7 +2899,7 @@ class WorkflowContext:
         return self._eng._call_blocking(
             meta,
             values,
-            lambda m, v: self._eng.decode_read_published_answer(wc.decode_ctx_read_other_run_answer(m, v), published),
+            lambda m, v: self._eng.decode_read_published_answer(wc.decode_ctx_read_other_run_answer(m, v), published, run),
             call=CallName.PUBLISHED,
             allow_invalid_call=True,
         )
@@ -3235,7 +3293,14 @@ class WorkflowContext:
             )
             meta, values = wc.encode_ctx_cancel_task_run(
                 wc.CtxCancelTaskRunReq(
-                    target=wc.CtxCancelTaskRunReqTarget(task_run_id=run.id._uuid, retention_class_id=1),
+                    target=wc.CtxCancelTaskRunReqTarget(
+                        task_run_id=run.id._uuid,
+                        retention=encode_ctx_retention(
+                            retention_of_ref(run),
+                            wc.CtxCancelTaskRunReqTargetRetentionDays,
+                            wc.CtxCancelTaskRunReqTargetRetentionForever,
+                        ),
+                    ),
                     scope=sc,
                     reason=reason,
                 )
@@ -3325,7 +3390,14 @@ class WorkflowContext:
     ) -> RecordedCommandResult[EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest]:
         meta, values = wc.encode_ctx_request_end(
             wc.CtxRequestEndReq(
-                target=wc.CtxRequestEndReqTarget(workflow_run_id=run.id._uuid, retention_class_id=1),
+                target=wc.CtxRequestEndReqTarget(
+                    workflow_run_id=run.id._uuid,
+                    retention=encode_ctx_retention(
+                        retention_of_ref(run),
+                        wc.CtxRequestEndReqTargetRetentionDays,
+                        wc.CtxRequestEndReqTargetRetentionForever,
+                    ),
+                ),
                 window=window,
                 reason=reason,
             )

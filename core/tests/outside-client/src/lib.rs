@@ -27,32 +27,54 @@ use horsies_core::client::{
     SendsAndStarts, TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{
-    AppDefinitions, ClusterSettingsDeclaration, DeclaredMilliseconds, DeclaredOptionRefusal,
-    DeclaredRetry, DeclaredTaskOptions, ExecutionMode, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RetryCodeScope, SegmentStepLimit, SegmentStepLimitOutOfRange, TaskDeclaration,
-    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    AppDefinitions, ClusterSettingsDeclaration, DeclaredDatabaseStepOptions, DeclaredMilliseconds,
+    DeclaredOptionRefusal, DeclaredRetry, DeclaredTaskOptions, ExecutionMode,
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope, SegmentStepLimit,
+    SegmentStepLimitOutOfRange, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration,
 };
 use horsies_core::host::{
     AppCode, AppCodeParts, AppCodec, AsyncTaskFn, BodyScope, ChildApp, ChildCommand,
-    ChildHostFacts, ChildLogSetup, ChildStartHook, CodeRegistrationRefused, DurableBody,
-    DurableBodyFuture, DurableBodyResult, DurableContextHandle, DurableStepOutcome,
-    DurableTaskRequest, EndedSpanScope, EventHandlerSet, EventLoopWatch, GraphBlueprint,
-    GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    ChildHostFacts, ChildLogSetup, ChildStartHook, CodeRegistrationRefused, DatabaseStepBody,
+    DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig, DatabaseStepFuture,
+    DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult, DurableContextHandle,
+    DurableStepOutcome, DurableTaskRequest, EndedSpanScope, EventHandlerSet, EventLoopWatch,
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
     GraphTaskNodeSpec, HandlerChildApp, HostCoreWatch, RawTaskResult, RegisteredTask, ResultBlocks,
     TaskMetadata, TaskRegistrationRefused, TaskRegistry, WorkflowCode, WorkflowCodeKey,
     WorkflowDefinitionError, WorkflowVersionNumber,
 };
 use horsies_core::manifest::core_database_url;
+use horsies_core::operations::caller::task_send::{CallerSendAnswer, SendTaskInCaller};
+use horsies_core::operations::caller::CallerSendOutcome;
+use horsies_core::operations::sends::task_send::SendItemOutcome;
+use horsies_core::operations::wire::families::caller::database::CallerDatabaseWire;
+use horsies_core::operations::wire::families::caller::InCaller;
+use horsies_core::operations::wire::families::sends::requests::{
+    SendTaskRequest, TaskItem, TaskTarget,
+};
+use horsies_core::operations::wire::families::sends::values::{
+    DueWire, RetentionWire, TaskSendDue,
+};
+use horsies_core::operations::wire::scalars::{Int, SmallInt, UserJson};
 use horsies_core::process_exit::ProcessExit;
 use horsies_core::refusal::{RegisteredName, RegisteredNameRefused};
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 /// The task of the app: it returns its input.
 pub const ECHO_TASK: &str = "outside.tasks.echo";
+/// The database step task of the app: it sends [`ECHO_TASK`] inside its
+/// transaction and either commits or rolls back according to its input.
+pub const DB_SEND_STEP: &str = "outside.steps.db_send";
 /// The durable function of the app: it runs [`ECHO_TASK`] as a step with
 /// its own input and completes with the step's output.
 pub const ECHO_FLOW: &str = "outside.flows.echo_step";
+/// The durable function that runs [`DB_SEND_STEP`] and returns the sent task
+/// run id and whether the step committed.
+pub const DB_SEND_FLOW: &str = "outside.flows.db_send";
+/// The payload that [`DB_SEND_STEP`] sends to [`ECHO_TASK`].
+pub const DB_SEND_PAYLOAD: &str = r#"{"from":"database_step"}"#;
 /// The graph of the app: one [`ECHO_TASK`] node, whose output is the
 /// output of the run.
 pub const ECHO_GRAPH: &str = "outside.graphs.one_echo";
@@ -123,6 +145,124 @@ fn echo_flow() -> Arc<dyn DurableBody> {
     })
 }
 
+/// The database step body: sends [`ECHO_TASK`] inside `tx` via
+/// `DatabaseStepTx::run_caller`, then either commits (returning the sent task
+/// run id as JSON) or fails with [`STEP_FAILED`] (rolling back the send while
+/// carrying the minted task run id in the error message).
+struct DbSendStep;
+
+impl DatabaseStepBody for DbSendStep {
+    fn run<'a, 'tx>(
+        &self,
+        mut tx: DatabaseStepTx<'a, 'tx>,
+        input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        Box::pin(async move {
+            let commit = serde_json::from_slice::<serde_json::Value>(&input)
+                .ok()
+                .and_then(|v| v.get("commit").and_then(serde_json::Value::as_bool))
+                .unwrap_or(false);
+            let request = InCaller {
+                database: CallerDatabaseWire::Horsies,
+                call: SendTaskRequest {
+                    task: TaskTarget {
+                        name: RegisteredName::new(ECHO_TASK.to_owned())
+                            .map_err(|e| DatabaseStepBodyError::Unhandled(e.to_string()))?,
+                    },
+                    trace: None,
+                    item: TaskItem {
+                        input: UserJson::new(DB_SEND_PAYLOAD.to_owned())
+                            .map_err(|e| DatabaseStepBodyError::Unhandled(e.to_string()))?,
+                        priority: Some(
+                            Int::new(50)
+                                .map_err(|e| DatabaseStepBodyError::Unhandled(e.to_string()))?,
+                        ),
+                        queue: None,
+                        retention: RetentionWire::Days(
+                            SmallInt::new(RETENTION_DAYS)
+                                .map_err(|e| DatabaseStepBodyError::Unhandled(e.to_string()))?,
+                        ),
+                        due: DueWire(TaskSendDue::Immediate),
+                        deadline: None,
+                        key: None,
+                        run_limit: None,
+                        sent_at: None,
+                        run: None,
+                    },
+                },
+            };
+            let answer = tx
+                .run_caller::<SendTaskInCaller>(request)
+                .await
+                .map_err(|r| DatabaseStepBodyError::Unhandled(format!("{r:?}")))?;
+            let CallerSendAnswer::Horsies(CallerSendOutcome::Written {
+                outcome: SendItemOutcome::Sent { task_run_id, .. },
+                ..
+            }) = answer
+            else {
+                return Err(DatabaseStepBodyError::Unhandled(format!(
+                    "unexpected caller send answer: {answer:?}"
+                )));
+            };
+            let id_text = task_run_id.to_string();
+            match commit {
+                true => Ok(format!("\"{id_text}\"").into_bytes()),
+                false => Err(DatabaseStepBodyError::Declared {
+                    error_code: STEP_FAILED.to_owned(),
+                    error_message: Some(id_text),
+                    error_data: None,
+                }),
+            }
+        })
+    }
+}
+
+fn db_send_step() -> Arc<dyn DatabaseStepBody> {
+    Arc::new(DbSendStep)
+}
+
+/// Durable function running [`DB_SEND_STEP`] and completing with
+/// `{"committed": bool, "task_run_id": "..."}` so the caller can check whether
+/// the sent task committed or rolled back.
+fn db_send_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let input = ctx.facts().input.clone();
+            let outcome = ctx
+                .run_database_step(DatabaseStepCall {
+                    task_name: DB_SEND_STEP.to_owned(),
+                    plain_input: input,
+                    config: DatabaseStepConfig::default(),
+                    end_hooks: Vec::new(),
+                })
+                .await?;
+            match outcome {
+                DurableStepOutcome::Succeeded(output) => {
+                    let id: String = serde_json::from_slice(&output).unwrap_or_default();
+                    let body = serde_json::json!({ "committed": true, "task_run_id": id });
+                    Ok(DurableBodyResult::Completed(
+                        serde_json::to_vec(&body).unwrap_or_default(),
+                    ))
+                }
+                DurableStepOutcome::Failed { error_message, .. } => {
+                    let id = error_message.unwrap_or_default();
+                    let body = serde_json::json!({ "committed": false, "task_run_id": id });
+                    Ok(DurableBodyResult::Completed(
+                        serde_json::to_vec(&body).unwrap_or_default(),
+                    ))
+                }
+                DurableStepOutcome::Cancelled | DurableStepOutcome::Released => {
+                    Ok(DurableBodyResult::Failed {
+                        error_code: STEP_FAILED.to_owned(),
+                        error_message: Some(format!("the db send step ended as {outcome:?}")),
+                        error_data: None,
+                    })
+                }
+            }
+        })
+    })
+}
+
 /// The graph: one echo node; the run completes with its output.
 fn one_echo_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
     Ok(GraphBlueprint {
@@ -163,10 +303,20 @@ pub fn app_code_parts() -> Result<AppCodeParts, OutsideAppRefused> {
         SegmentStepLimit::new(SEGMENT_STEPS)?,
         echo_flow(),
     )?;
+    workflows.register_durable(
+        version_one(DB_SEND_FLOW)?,
+        SegmentStepLimit::new(SEGMENT_STEPS)?,
+        db_send_flow(),
+    )?;
     workflows.register_graph(&version_one(ECHO_GRAPH)?, Arc::new(one_echo_graph))?;
+    let mut database_steps = BTreeMap::new();
+    database_steps.insert(
+        RegisteredName::new(DB_SEND_STEP.to_owned())?,
+        db_send_step(),
+    );
     Ok(AppCodeParts {
         tasks,
-        database_steps: BTreeMap::new(),
+        database_steps,
         workflows,
         value_types: BTreeMap::new(),
         child_start: ChildStartHook::NoHook,
@@ -188,9 +338,23 @@ fn echo_options() -> Result<TaskOptionsSpec, OutsideAppRefused> {
     .map_err(OutsideAppRefused::TaskOptions)
 }
 
-/// Version 1 of the workflow `name` with `body`; its steps run the echo
-/// task.
-fn version_declaration(name: &str, body: WorkflowVersionBody) -> WorkflowVersionDeclaration {
+/// The stored options of the database step task: 10s timeout, no retry.
+fn db_send_step_options() -> Result<TaskOptionsSpec, OutsideAppRefused> {
+    TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
+        task_name: DB_SEND_STEP.to_owned(),
+        timeout_ms: 10_000,
+        retry: DeclaredRetry::NoRetry,
+        retry_codes: RetryCodeScope::AnyCustomCode,
+    })
+    .map_err(OutsideAppRefused::TaskOptions)
+}
+
+/// Version 1 of the workflow `name` with `body`; its steps run `step_task`.
+fn version_declaration(
+    name: &str,
+    step_task: &str,
+    body: WorkflowVersionBody,
+) -> WorkflowVersionDeclaration {
     WorkflowVersionDeclaration {
         workflow_name: name.to_owned(),
         version: 1,
@@ -201,7 +365,7 @@ fn version_declaration(name: &str, body: WorkflowVersionBody) -> WorkflowVersion
         run_deadline: WorkflowRunDeadline::NoDeadline,
         body,
         run_hooks: Vec::new(),
-        step_definitions: vec![WaitTarget::Task(ECHO_TASK.to_owned())],
+        step_definitions: vec![WaitTarget::Task(step_task.to_owned())],
         signals: Vec::new(),
     }
 }
@@ -233,30 +397,49 @@ pub fn definitions() -> Result<AppDefinitions, OutsideAppRefused> {
         ],
         error_codes: vec![STEP_FAILED.to_owned()],
         run_limits: Vec::new(),
-        tasks: vec![TaskDeclaration {
-            name: ECHO_TASK.to_owned(),
-            placement: TaskPlacement::Queued {
-                queue_name: QUEUE.to_owned(),
-                execution_mode: ExecutionMode::Isolated,
-                run_limit: None,
+        tasks: vec![
+            TaskDeclaration {
+                name: ECHO_TASK.to_owned(),
+                placement: TaskPlacement::Queued {
+                    queue_name: QUEUE.to_owned(),
+                    execution_mode: ExecutionMode::Isolated,
+                    run_limit: None,
+                },
+                options: echo_options()?,
+                published_value_names: Vec::new(),
             },
-            options: echo_options()?,
-            published_value_names: Vec::new(),
-        }],
+            TaskDeclaration {
+                name: DB_SEND_STEP.to_owned(),
+                placement: TaskPlacement::DatabaseStep,
+                options: db_send_step_options()?,
+                published_value_names: Vec::new(),
+            },
+        ],
         workflows: vec![
             workflow_declaration(ECHO_FLOW, WorkflowForm::DurableFunction),
+            workflow_declaration(DB_SEND_FLOW, WorkflowForm::DurableFunction),
             workflow_declaration(ECHO_GRAPH, WorkflowForm::Graph),
         ],
         workflow_versions: vec![
             version_declaration(
                 ECHO_FLOW,
+                ECHO_TASK,
                 WorkflowVersionBody::DurableFunction {
                     segment_limit: SegmentStepLimit::new(SEGMENT_STEPS)?,
                     observed_definitions: Vec::new(),
                     sent_definitions: Vec::new(),
                 },
             ),
-            version_declaration(ECHO_GRAPH, WorkflowVersionBody::Graph),
+            version_declaration(
+                DB_SEND_FLOW,
+                DB_SEND_STEP,
+                WorkflowVersionBody::DurableFunction {
+                    segment_limit: SegmentStepLimit::new(SEGMENT_STEPS)?,
+                    observed_definitions: Vec::new(),
+                    sent_definitions: Vec::new(),
+                },
+            ),
+            version_declaration(ECHO_GRAPH, ECHO_TASK, WorkflowVersionBody::Graph),
         ],
         code_schedules: Vec::new(),
         cluster_settings: ClusterSettingsDeclaration {
@@ -322,6 +505,7 @@ pub fn client_config(
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
+        process_exit: ProcessExit::Standard,
     })
 }
 

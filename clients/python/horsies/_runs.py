@@ -29,6 +29,7 @@ from horsies._catalog.catalog import (
 )
 
 if TYPE_CHECKING:
+    from horsies._definitions import Retention
     from horsies._results import InvalidCall, Ok, ValueErased
 
 
@@ -132,15 +133,23 @@ class WorkflowRunId:
 class TaskRunRef[In, T, E]:
     """Typed reference to a task run (`In`, `T`, `E`). Made by `task.ref(id)` or returned by a send."""
 
-    __slots__ = ('_id', '_task_name', '_definition')
+    __slots__ = ('_id', '_task_name', '_definition', '_retention')
     _id: TaskRunId
     _task_name: str
     _definition: object | None
+    _retention: Retention | None
 
-    def __init__(self, run_id: TaskRunId, task_name: str, definition: object | None = None) -> None:
+    def __init__(
+        self,
+        run_id: TaskRunId,
+        task_name: str,
+        definition: object | None = None,
+        retention: Retention | None = None,
+    ) -> None:
         self._id = run_id
         self._task_name = task_name
         self._definition = definition
+        self._retention = retention
 
     @property
     def id(self) -> TaskRunId:
@@ -174,11 +183,12 @@ class TaskRunRef[In, T, E]:
 class WorkflowRunRef[In, T, E]:
     """Typed reference to a workflow run (graph or durable function; a graph has `E = Never`)."""
 
-    __slots__ = ('_id', '_workflow_name', '_workflow_version', '_definition')
+    __slots__ = ('_id', '_workflow_name', '_workflow_version', '_definition', '_retention')
     _id: WorkflowRunId
     _workflow_name: str
     _workflow_version: int
     _definition: object | None
+    _retention: Retention | None
 
     def __init__(
         self,
@@ -186,11 +196,13 @@ class WorkflowRunRef[In, T, E]:
         workflow_name: str,
         workflow_version: int,
         definition: object | None = None,
+        retention: Retention | None = None,
     ) -> None:
         self._id = run_id
         self._workflow_name = workflow_name
         self._workflow_version = workflow_version
         self._definition = definition
+        self._retention = retention
 
     @property
     def id(self) -> WorkflowRunId:
@@ -529,13 +541,14 @@ class SignalDelivery(Enum):
 class SignalSent:
     """A signal committed. `buffered` is the buffered count for this signal name when `delivery == BUFFERED`, else `None`."""
 
-    __slots__ = ('_run', '_delivery', '_buffered', '_signal_seq', '_retention_class_id', '_dedup_digest')
+    __slots__ = ('_run', '_delivery', '_buffered', '_signal_seq', '_retention_class_id', '_dedup_digest', '_retention')
     _run: WorkflowRunId
     _delivery: SignalDelivery
     _buffered: int | None
     _signal_seq: int | None
     _retention_class_id: int
     _dedup_digest: uuid.UUID | None
+    _retention: Retention | None
 
     def __init__(
         self,
@@ -545,6 +558,7 @@ class SignalSent:
         signal_seq: int | None = None,
         retention_class_id: int = 1,
         dedup_digest: uuid.UUID | None = None,
+        retention: Retention | None = None,
     ) -> None:
         self._run = run
         self._delivery = delivery
@@ -552,6 +566,7 @@ class SignalSent:
         self._signal_seq = signal_seq
         self._retention_class_id = retention_class_id
         self._dedup_digest = dedup_digest
+        self._retention = retention
 
     @property
     def run(self) -> WorkflowRunId:
@@ -585,8 +600,9 @@ class SignalAwaitingReply[R](SignalSent):
         reply_type_hint: object = object,
         retention_class_id: int = 1,
         dedup_digest: uuid.UUID | None = None,
+        retention: Retention | None = None,
     ) -> None:
-        super().__init__(run, delivery, buffered, signal_seq, retention_class_id, dedup_digest)
+        super().__init__(run, delivery, buffered, signal_seq, retention_class_id, dedup_digest, retention)
         self._reply_type_hint = reply_type_hint
 
     def _reply_type(self, reply: R) -> R:

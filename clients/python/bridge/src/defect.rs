@@ -58,20 +58,24 @@ pub fn set_defect_class(py: Python<'_>, cls: &Bound<'_, PyAny>) -> PyResult<()> 
 /// Convert a core `HorsiesDefect` into a Python `PyErr` (`HorsiesDefect` if
 /// registered, otherwise `CoreDefect` with `subject` and `cause` attributes).
 pub fn defect_py_err(py: Python<'_>, defect: &HorsiesDefect) -> PyErr {
-    let subject = defect.subject.text();
-    let cause = defect.cause.text();
+    custom_defect_py_err(py, &defect.subject.text(), &defect.cause.text())
+}
+
+/// Build a Python `HorsiesDefect` (or `CoreDefect`) `PyErr` from subject and
+/// cause text.
+pub fn custom_defect_py_err(py: Python<'_>, subject: &str, cause: &str) -> PyErr {
     let registered = DEFECT_CLASS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .map(|cls| cls.clone_ref(py));
     if let Some(cls) = registered {
-        match cls.bind(py).call1((subject.as_str(), cause.as_str())) {
+        match cls.bind(py).call1((subject, cause)) {
             Ok(instance) => return PyErr::from_value(instance),
             Err(err) => return err,
         }
     }
-    let err = CoreDefect::new_err((subject.clone(), cause.clone()));
+    let err = CoreDefect::new_err((subject.to_owned(), cause.to_owned()));
     let value = err.value(py);
     let _set_subject = value.setattr("subject", subject);
     let _set_cause = value.setattr("cause", cause);

@@ -233,6 +233,94 @@ def _fanout_graph(b: horsies.GraphBuilder, data: _SumIn) -> horsies.GraphEnd[int
     return b.end(output=agg, completes_when=horsies.AllOf(agg))
 
 
+@dataclass(frozen=True)
+class _DbTxCallIn:
+    commit: bool
+    signal_target_id: str | None
+
+
+@dataclass(frozen=True)
+class _DbTxCallOut:
+    sent_task_id: str
+    start_call_text: str
+    signal_call_text: str | None
+
+
+_ROLLED_BACK_DB_STEP_IDS: list[tuple[str, str]] = []
+
+
+@horsies.database_step_task(
+    'db_step_caller_ops',
+    timeout=timedelta(seconds=10),
+    retry=horsies.Retry.none(),
+)
+async def _db_step_caller_ops(
+    tx: horsies.AsyncCallerTransaction, data: _DbTxCallIn
+) -> horsies.TaskResult[_DbTxCallOut, _PermErr]:
+    rows = await tx.connection.execute('SELECT 1')
+    assert isinstance(rows, list) and len(rows) == 1
+    sent = await tx.send(_double_task, 17)
+    assert isinstance(sent, horsies.Ok), f'tx.send failed: {sent}'
+    sent_id = sent.value.run.id.to_text()
+
+    started = await tx.start(_child_flow, 5)
+    assert isinstance(started, horsies.Ok), f'tx.start failed: {started}'
+    start_text = started.value.to_text()
+
+    sig_text: str | None = None
+    if data.signal_target_id is not None:
+        parsed_id = horsies.WorkflowRunId.parse(data.signal_target_id)
+        assert isinstance(parsed_id, horsies.Ok)
+        sig = await tx.signal(_parent_flow.ref(parsed_id.value), _ApproveSignal(reviewer='dbstep'), match_key='k-42')
+        assert isinstance(sig, horsies.Ok), f'tx.signal failed: {sig}'
+        sig_text = sig.value.to_text()
+
+    if not data.commit:
+        _ROLLED_BACK_DB_STEP_IDS.append((sent_id, start_text))
+        return horsies.Err(_PermErr(code=503))
+    return horsies.Ok(
+        _DbTxCallOut(sent_task_id=sent_id, start_call_text=start_text, signal_call_text=sig_text)
+    )
+
+
+@horsies.durable_function(
+    'db_step_tx_flow',
+    version=1,
+    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+)
+async def _db_step_tx_flow(
+    ctx: horsies.AsyncWorkflowContext, data: _DbTxCallIn
+) -> horsies.WorkflowResult[_DbTxCallOut | None]:
+    res = await ctx.run_database_step(_db_step_caller_ops, data)
+    if isinstance(res, horsies.Ok):
+        return horsies.Ok(res.value)
+    assert isinstance(res, _PermErr), f'unexpected db step failure: {res!r}'
+    return horsies.Ok(None)
+
+
+@horsies.durable_function(
+    'observer_flow',
+    version=1,
+    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+    waits_on=(_echo_task,),
+)
+async def _observer_flow(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies.WorkflowResult[str]:
+    sent = await ctx.send(_echo_task, tag, retention=horsies.Retention.days(7))
+    assert isinstance(sent, horsies.Ok), f'ctx.send failed: {sent}'
+    run_ref = sent.value.run
+    ended = await ctx.wait_first(horsies.ChangeOf.end(run_ref), until=timedelta(minutes=5))
+    assert isinstance(ended, horsies.Ok), f'ChangeOf.end failed: {ended}'
+    st = await ctx.state(run_ref)
+    assert isinstance(st, horsies.Ok) and st.value.state is horsies.TaskRunStateCode.ENDED
+    pub = await ctx.published(run_ref, PROGRESS)
+    assert isinstance(pub, horsies.Ok) and pub.value == 100
+    return horsies.Ok(f'obs={ended.value}:pub={pub.value}')
+
+
 _ALL_DEFS = horsies.Definitions(
     tasks=(
         _echo_task,
@@ -243,8 +331,9 @@ _ALL_DEFS = horsies.Definitions(
         _sum_task,
         _sum_outcomes_task,
         _db_step_add,
+        _db_step_caller_ops,
     ),
-    workflows=(_child_flow, _parent_flow, _fanout_graph),
+    workflows=(_child_flow, _parent_flow, _fanout_graph, _db_step_tx_flow, _observer_flow),
 )
 
 
@@ -605,3 +694,84 @@ async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
         else:
             ans2 = await rt.app.call_answer(rolled_back_ref)
             assert isinstance(ans2, (horsies.CallNotCommitted, horsies.CallNotCommittedYet))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_database_step_caller_tx_and_context_named_wire(db_url: str) -> None:
+    """`DatabaseStepTask` `tx.send`/`tx.start`/`tx.signal` commit or roll back atomically, and context wire resolves named retention/published values."""
+    _ROLLED_BACK_DB_STEP_IDS.clear()
+    async with await _open_rt(db_url) as rt:
+        # 1. Start parent_flow waiting for signal k-42.
+        parent_started = await rt.app.start(_parent_flow, 42)
+        assert isinstance(parent_started, horsies.Ok)
+        parent_ref = parent_started.value.run
+        await _idle(rt)
+
+        # 2. Run database step that commits SQL + tx.send + tx.start + tx.signal.
+        flow_ok = await rt.app.start(
+            _db_step_tx_flow,
+            _DbTxCallIn(commit=True, signal_target_id=parent_ref.id.to_text()),
+        )
+        assert isinstance(flow_ok, horsies.Ok)
+        await _idle(rt)
+
+        out = await rt.app.wait(flow_ok.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(out, horsies.Ok) and out.value is not None
+        step_out = out.value
+
+        # Verify tx.send committed and completed (17 * 2 = 34).
+        sent_id = horsies.TaskRunId.parse(step_out.sent_task_id)
+        assert isinstance(sent_id, horsies.Ok)
+        sent_end = await rt.app.wait(_double_task.ref(sent_id.value), max_wait=timedelta(seconds=5))
+        assert isinstance(sent_end, horsies.Ok) and sent_end.value == 34
+
+        # Verify tx.start deferred call applied and child_flow completed (5 * 2 + 1 = 11).
+        parsed_start = horsies.DeferredCall.parse(step_out.start_call_text)
+        assert isinstance(parsed_start, horsies.Ok)
+        start_ans = await rt.app.call_answer(parsed_start.value)
+        assert isinstance(start_ans, horsies.Ok)
+
+        # Verify tx.signal delivered to parent_flow.
+        assert step_out.signal_call_text is not None
+        parsed_sig = horsies.DeferredCall.parse(step_out.signal_call_text)
+        assert isinstance(parsed_sig, horsies.Ok)
+        sig_ans = await rt.app.call_answer(parsed_sig.value)
+        assert isinstance(sig_ans, horsies.Ok)
+
+        # 3. Run database step that returns Err -> savepoint rolls back tx.send and tx.start.
+        flow_err = await rt.app.start(
+            _db_step_tx_flow,
+            _DbTxCallIn(commit=False, signal_target_id=None),
+        )
+        assert isinstance(flow_err, horsies.Ok)
+        await _idle(rt)
+        st_err = await rt.app.state(flow_err.value.run)
+        assert isinstance(st_err, horsies.Ok) and st_err.value.quarantine is None, f'quarantined: {st_err}'
+        err_out = await rt.app.wait(flow_err.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(err_out, horsies.Ok) and err_out.value is None
+        assert len(_ROLLED_BACK_DB_STEP_IDS) == 1
+        rb_task_text, rb_start_text = _ROLLED_BACK_DB_STEP_IDS[0]
+        rb_task_id = horsies.TaskRunId.parse(rb_task_text)
+        assert isinstance(rb_task_id, horsies.Ok)
+        rb_state = await rt.app.state(_double_task.ref(rb_task_id.value))
+        assert isinstance(rb_state, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit))
+        rb_start = horsies.DeferredCall.parse(rb_start_text)
+        assert isinstance(rb_start, horsies.Ok)
+        rb_start_ans = await rt.app.call_answer(rb_start.value)
+        assert isinstance(rb_start_ans, (horsies.CallNotCommitted, horsies.CallNotCommittedYet))
+
+        # 4. Context wire named retention and published value name resolution (ctx.send + ChangeOf.end + ctx.state + ctx.published).
+        obs = await rt.app.start(_observer_flow, 'named-wire')
+        assert isinstance(obs, horsies.Ok)
+        await _idle(rt)
+        obs_st = await rt.app.state(obs.value.run)
+        assert isinstance(obs_st, horsies.Ok) and obs_st.value.quarantine is None, f'obs quarantined: {obs_st}'
+        obs_end = await rt.app.wait(obs.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(obs_end, horsies.Ok) and obs_end.value.endswith(':pub=100')
+
+        # Let parent_flow finish its sleep after receiving the database-step signal.
+        assert isinstance(await rt.clock.advance(timedelta(minutes=10)), horsies.Ok)
+        await _idle(rt)
+        parent_end = await rt.app.wait(parent_ref, max_wait=timedelta(seconds=5))
+        assert isinstance(parent_end, horsies.Ok) and 'rev=dbstep' in parent_end.value

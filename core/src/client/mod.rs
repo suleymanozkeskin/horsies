@@ -58,6 +58,8 @@ pub use crate::core::config::app_databases::{
 };
 // What the close of the pools of a client found.
 pub use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
+// The process-exit choice of a self-stopping worker on `ClientConfigData`.
+pub use crate::process_exit::{ExitDrain, ProcessExit};
 // The stop signal of `serve`.
 pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
 pub use connect_stage::ConnectWait;

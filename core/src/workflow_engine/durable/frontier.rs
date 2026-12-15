@@ -84,6 +84,7 @@ use crate::workflow_engine::durable::linger::{read_linger, LingerReading, Linger
 use crate::workflow_engine::durable::origin::{
     load_root_origin_on, OriginFacts, RunLineage, WorkflowRunOrigin, LINEAGE_COLUMNS,
 };
+use crate::workflow_engine::durable::registry_cache::DurableRegistryCache;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
@@ -712,6 +713,9 @@ pub struct DurableRunOptions {
     pub(crate) notice_pump: Arc<OpenPools>,
     /// The worker's hook target ids for this database, shared by its wake-ups.
     pub hook_targets: Arc<HookTargetCache>,
+    /// Shared cache of retention class ids and published value name ids for
+    /// durable context wire calls.
+    pub(crate) registry_cache: Arc<DurableRegistryCache>,
     /// Whether a suspend at awaited steps in flight keeps the claim
     /// ([`LingerWindow::Open`]) or commits ([`LingerWindow::Closed`]).
     pub linger: LingerWindow,
@@ -734,6 +738,7 @@ impl DurableRunOptions {
             cancel: CancellationToken::new(),
             notice_pump: crate::broker::pools::open_pools_with_held_pump_for_test_url(url),
             hook_targets: Arc::new(HookTargetCache::new()),
+            registry_cache: Arc::new(DurableRegistryCache::new()),
             linger: LingerWindow::Closed,
             steps_recorded_before: 0,
         }
@@ -1093,6 +1098,7 @@ pub struct DurableContext {
     pub(super) notice_pump: Arc<OpenPools>,
     pub(super) emitted_notices: bool,
     pub(super) hook_targets: Arc<HookTargetCache>,
+    pub(super) registry_cache: Arc<DurableRegistryCache>,
     /// The version move that this wake-up replays, if any.
     pub(super) version_move: MoveReplay,
     /// A replay test: the body runs over the recorded journal only. The
@@ -1127,6 +1133,16 @@ impl DurableContext {
     /// The pools of the wake-up child, as the notice pump holds them.
     pub(crate) fn open_pools(&self) -> Arc<OpenPools> {
         Arc::clone(&self.notice_pump)
+    }
+
+    /// The shared registry cache of retention classes and published value names.
+    pub(crate) fn registry_cache(&self) -> &Arc<DurableRegistryCache> {
+        &self.registry_cache
+    }
+
+    /// The step sequence number that the next newly written step will take.
+    pub(crate) fn next_step_seq(&self) -> i32 {
+        self.cursor.last_recorded_seq().saturating_add(1)
     }
 }
 
@@ -4991,6 +5007,7 @@ where
         notice_pump: Arc::clone(&options.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::clone(&options.hook_targets),
+        registry_cache: Arc::clone(&options.registry_cache),
         version_move: MoveReplay::of_begun(begun),
         dry_replay: false,
         pending_record: None,

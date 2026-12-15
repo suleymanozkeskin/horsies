@@ -45,6 +45,7 @@ from horsies._results import (
     SignalRefusedWorkflowRunEnded,
     SignalRefusedWorkflowRunEnding,
     TaskRunIsStepOfWorkflowRun,
+    ValueErased,
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
     VersionMoveOfGraphRun,
@@ -95,6 +96,7 @@ from horsies.core.codec import (
 from horsies.core.events_conv import decode_origin_dict
 
 if TYPE_CHECKING:
+    from horsies._app import CodecRole, CodecRoot, ValueCodec
     from horsies._context import (
         ChildAtParentEnd,
         NewSegment,
@@ -118,7 +120,35 @@ if TYPE_CHECKING:
     )
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
-_DEFAULT_RETENTION_CLASS_ID: Final[int] = 1
+
+
+def encode_ctx_retention[D, F](ret: Retention | None, days_cls: type[D], forever_cls: type[F]) -> D | F:
+    """Encode a `Retention` into a generated context-wire retention union."""
+    if ret is None:
+        return cast('D', cast('Any', days_cls)(days=30))
+    if ret._days is None:
+        return forever_cls()
+    return cast('D', cast('Any', days_cls)(days=ret._days))
+
+
+def decode_ctx_retention(wire: Any) -> Retention:
+    """Decode a generated context-wire retention union into `Retention`."""
+    from horsies._definitions import Retention
+
+    days = getattr(wire, 'days', None)
+    if days is None:
+        return Retention.forever()
+    return Retention.days(int(days))
+
+
+def retention_of_ref(ref: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]) -> Retention | None:
+    """Return the declared or explicit `Retention` for a typed run ref, or `None` for `of_id` refs."""
+    if ref._retention is not None:
+        return ref._retention
+    defn = ref._definition
+    if defn is not None:
+        return cast('Retention | None', getattr(defn, '_retention', None))
+    return None
 
 
 class _HorsiesSuspend(BaseException):
@@ -352,10 +382,40 @@ def _decode_absent_reason(reason: str, call: CallName) -> RunNotFound | RunDropp
     return RunNotFound(subject=subj, detail=reason)
 
 
+def _unwrap_stored_bytes(
+    raw: bytes,
+    *,
+    role: CodecRole,
+    root: CodecRoot,
+    value_codec: ValueCodec | None,
+    call: CallName,
+) -> bytes | ValueErased:
+    """Strip the 1-byte stored-value codec header (`0x00` plain, `0x01` custom codec)."""
+    from horsies._app import CodecContext
+
+    if not raw:
+        return raw
+    header = raw[0]
+    body = raw[1:]
+    if header == 0x00:
+        return body
+    if header == 0x01:
+        if value_codec is None:
+            raise HorsiesDefect('ValueCodec', f'custom-encoded stored value ({role.value}) received with no ValueCodec')
+        decoded = value_codec.decode(body, CodecContext(role=role, root=root))
+        if decoded is None:
+            return ValueErased(subject=_subject(call), detail=f'stored value ({role.value}) erased by value codec')
+        return decoded
+    return raw
+
+
 def _decode_change_answer(
     answer: wc.CtxWaitFirstAnsChangedAnswer | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswer,
     member: WaitMember[Any],
+    *,
+    value_codec: ValueCodec | None = None,
 ) -> Any:
+    from horsies._app import CodecRole
     from horsies._context import _ChangeMember
 
     cm = cast('_ChangeMember[Any]', member)
@@ -371,47 +431,122 @@ def _decode_change_answer(
             receiver_end=_end_kind_from_wf_state(answer.receiver_end),
         )
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplied, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied)):
-        return Ok(decode_bytes(answer.stored_value, cm._value_type))
+        plain = _unwrap_stored_bytes(
+            answer.stored_value,
+            role=CodecRole.REPLY,
+            root=WorkflowRunId._from_uuid(answer.codec_root),
+            value_codec=value_codec,
+            call=CallName.WAIT_REPLY,
+        )
+        if isinstance(plain, ValueErased):
+            return plain
+        return Ok(decode_bytes(plain, cm._value_type))
     fact = answer.fact
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState)):
         st = _stub_wf_state(cm._def_name, cm._def_version, _workflow_state_enum(fact.state))
         tok = ChangeToken._from_raw(str(fact.state_change_seq))
         return Ok(Seen(st, tok, 0))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished)):
-        val = decode_bytes(fact.stored_value, cm._value_type)
+        plain = _unwrap_stored_bytes(
+            fact.stored_value,
+            role=CodecRole.PUBLISHED_VALUE,
+            root=WorkflowRunId._from_uuid(fact.codec_root),
+            value_codec=value_codec,
+            call=CallName.WAIT,
+        )
+        if isinstance(plain, ValueErased):
+            return plain
+        val = decode_bytes(plain, cm._value_type)
         tok = ChangeToken._from_raw(str(fact.publish_count))
         return Ok(Seen(val, tok, 0))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished)):
-        val = decode_bytes(fact.stored_value, cm._value_type)
+        plain = _unwrap_stored_bytes(
+            fact.stored_value,
+            role=CodecRole.PUBLISHED_VALUE,
+            root=TaskRunId._from_uuid(cm._run_uuid),
+            value_codec=value_codec,
+            call=CallName.WAIT,
+        )
+        if isinstance(plain, ValueErased):
+            return plain
+        val = decode_bytes(plain, cm._value_type)
         tok = ChangeToken._from_raw(str(fact.publish_count))
         return Ok(Seen(val, tok, 0))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded)):
         if fact.state == 'COMPLETED':
-            raw = fact.stored_result if fact.stored_result is not None else b'null'
-            return Ok(decode_bytes(raw, cm._value_type, error_map=cm._error_map))
+            if fact.stored_result is None:
+                plain = b'null'
+            else:
+                unwrapped = _unwrap_stored_bytes(
+                    fact.stored_result,
+                    role=CodecRole.OUTPUT,
+                    root=WorkflowRunId._from_uuid(fact.codec_root),
+                    value_codec=value_codec,
+                    call=CallName.WAIT,
+                )
+                if isinstance(unwrapped, ValueErased):
+                    return unwrapped
+                plain = unwrapped
+            return Ok(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
         if fact.state == 'CANCELLED':
             return Cancelled(cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=_EPOCH)
         if fact.state == 'EXPIRED':
             return DeadlinePassed(cause=DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED, ended_at=_EPOCH)
+        err_plain: bytes | None = None
+        if fact.stored_result is not None:
+            unwrapped = _unwrap_stored_bytes(
+                fact.stored_result,
+                role=CodecRole.ERROR_DATA,
+                root=WorkflowRunId._from_uuid(fact.codec_root),
+                value_codec=value_codec,
+                call=CallName.WAIT,
+            )
+            if isinstance(unwrapped, ValueErased):
+                return unwrapped
+            err_plain = unwrapped
         return decode_error_outcome(
             BuiltInCode.UNHANDLED_EXCEPTION.value,
             None,
-            fact.stored_result,
+            err_plain,
             cm._error_map,
             return_encoded=cm._return_encoded,
         )
     # TaskEnded
     if fact.outcome == 'COMPLETED':
-        raw = fact.stored_result if fact.stored_result is not None else b'null'
-        return Ok(decode_bytes(raw, cm._value_type, error_map=cm._error_map))
+        if fact.stored_result is None:
+            plain = b'null'
+        else:
+            unwrapped = _unwrap_stored_bytes(
+                fact.stored_result,
+                role=CodecRole.OUTPUT,
+                root=TaskRunId._from_uuid(cm._run_uuid),
+                value_codec=value_codec,
+                call=CallName.WAIT,
+            )
+            if isinstance(unwrapped, ValueErased):
+                return unwrapped
+            plain = unwrapped
+        return Ok(decode_bytes(plain, cm._value_type, error_map=cm._error_map))
     if fact.outcome == 'CANCELLED':
         return Cancelled(cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=_EPOCH)
     if fact.outcome == 'EXPIRED':
         return DeadlinePassed(cause=DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, ended_at=_EPOCH)
+    t_err_plain: bytes | None = None
+    if fact.stored_result is not None:
+        unwrapped = _unwrap_stored_bytes(
+            fact.stored_result,
+            role=CodecRole.ERROR_DATA,
+            root=TaskRunId._from_uuid(cm._run_uuid),
+            value_codec=value_codec,
+            call=CallName.WAIT,
+        )
+        if isinstance(unwrapped, ValueErased):
+            return unwrapped
+        t_err_plain = unwrapped
     return decode_error_outcome(
         fact.error_code or BuiltInCode.UNHANDLED_EXCEPTION.value,
         None,
-        fact.stored_result,
+        t_err_plain,
         cm._error_map,
         return_encoded=cm._return_encoded,
     )
@@ -453,7 +588,11 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
             sent=wc.CtxWaitFirstReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiver(
                     workflow_run_id=sent.run._uuid,
-                    retention_class_id=sent._retention_class_id,
+                    retention=encode_ctx_retention(
+                        sent._retention,
+                        wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionDays,
+                        wc.CtxWaitFirstReqMembersItemChangeMemberReplySentReceiverRetentionForever,
+                    ),
                 ),
                 dedup_digest=sent._dedup_digest if sent._dedup_digest is not None else uuid.UUID(int=sent._signal_seq or 0),
             )
@@ -477,12 +616,19 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
         elif cm._kind == 'STATE':
             fact = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState()
         else:
-            fact = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(value_name_id=0)
+            fact = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(
+                workflow_name=cm._def_name,
+                value_name=cm._published_name or '',
+            )
         watched: wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatched = (
             wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun(
                 run=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(
                     workflow_run_id=cm._run_uuid,
-                    retention_class_id=_DEFAULT_RETENTION_CLASS_ID,
+                    retention=encode_ctx_retention(
+                        cm._retention,
+                        wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays,
+                        wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever,
+                    ),
                 ),
                 fact=fact,
             )
@@ -491,12 +637,19 @@ def _encode_change_member_first(cm: Any) -> wc.CtxWaitFirstReqMembersItemChangeM
         tfact: wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact = (
             wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd()
             if cm._kind == 'END'
-            else wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(value_name_id=0)
+            else wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(
+                task_name=cm._def_name,
+                value_name=cm._published_name or '',
+            )
         )
         watched = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun(
             run=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun(
                 task_run_id=cm._run_uuid,
-                retention_class_id=_DEFAULT_RETENTION_CLASS_ID,
+                retention=encode_ctx_retention(
+                    cm._retention,
+                    wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays,
+                    wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever,
+                ),
             ),
             fact=tfact,
         )
@@ -527,7 +680,11 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
             sent=wc.CtxWaitAllReqMembersItemChangeMemberReplySent(
                 receiver=wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiver(
                     workflow_run_id=sent.run._uuid,
-                    retention_class_id=sent._retention_class_id,
+                    retention=encode_ctx_retention(
+                        sent._retention,
+                        wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionDays,
+                        wc.CtxWaitAllReqMembersItemChangeMemberReplySentReceiverRetentionForever,
+                    ),
                 ),
                 dedup_digest=sent._dedup_digest if sent._dedup_digest is not None else uuid.UUID(int=sent._signal_seq or 0),
             )
@@ -551,12 +708,19 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
         elif cm._kind == 'STATE':
             fact = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState()
         else:
-            fact = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(value_name_id=0)
+            fact = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(
+                workflow_name=cm._def_name,
+                value_name=cm._published_name or '',
+            )
         watched: wc.CtxWaitAllReqMembersItemChangeMemberObserveWatched = (
             wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun(
                 run=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(
                     workflow_run_id=cm._run_uuid,
-                    retention_class_id=_DEFAULT_RETENTION_CLASS_ID,
+                    retention=encode_ctx_retention(
+                        cm._retention,
+                        wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionDays,
+                        wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionForever,
+                    ),
                 ),
                 fact=fact,
             )
@@ -565,12 +729,19 @@ def _encode_change_member_all(cm: Any) -> wc.CtxWaitAllReqMembersItemChangeMembe
         tfact: wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact = (
             wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd()
             if cm._kind == 'END'
-            else wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(value_name_id=0)
+            else wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(
+                task_name=cm._def_name,
+                value_name=cm._published_name or '',
+            )
         )
         watched = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun(
             run=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun(
                 task_run_id=cm._run_uuid,
-                retention_class_id=_DEFAULT_RETENTION_CLASS_ID,
+                retention=encode_ctx_retention(
+                    cm._retention,
+                    wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionDays,
+                    wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionForever,
+                ),
             ),
             fact=tfact,
         )
@@ -592,17 +763,21 @@ def encode_wait_all_early(arr: _SignalArrival[Any]) -> wc.CtxWaitAllReqEarlyItem
 class DurableContextEngine:
     """Shared request-encoding and answer-decoding logic for `AsyncWorkflowContext` and `WorkflowContext`."""
 
-    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin')
+    __slots__ = ('_core', '_wf_name', '_origin', '_root_origin', '_value_codec')
     _core: _core.CoreDurableContext
     _wf_name: str
     _origin: Origin
     _root_origin: Origin
+    _value_codec: ValueCodec | None
 
-    def __init__(self, core_ctx: _core.CoreDurableContext, wf_name: str) -> None:
+    def __init__(
+        self, core_ctx: _core.CoreDurableContext, wf_name: str, *, value_codec: ValueCodec | None = None
+    ) -> None:
         self._core = core_ctx
         self._wf_name = wf_name
         self._origin = decode_origin_dict(core_ctx.origin)
         self._root_origin = decode_origin_dict(core_ctx.root_origin)
+        self._value_codec = value_codec
 
     async def _call_async(
         self,
@@ -804,7 +979,7 @@ class DurableContextEngine:
         retention: Retention | None,
         queue: Queue | None,
     ) -> tuple[bytes, bytes]:
-        _ = retention
+        ret = retention if retention is not None else task._retention
         due: wc.CtxSendReqDue
         if delay is None:
             due = wc.CtxSendReqDueImmediate()
@@ -839,7 +1014,7 @@ class DurableContextEngine:
             queue_override=queue.name if queue is not None else None,
             priority=priority if priority is not None else task._execution.queue._priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
-            retention_class_id=_DEFAULT_RETENTION_CLASS_ID,
+            retention=encode_ctx_retention(ret, wc.CtxSendReqRetentionDays, wc.CtxSendReqRetentionForever),
             plain_input=encode_value(input_val),
             due=due,
             deadline=dl,
@@ -850,12 +1025,18 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_send(req)
 
-    def decode_send_answer(self, ans: wc.CtxSendAns, task: Task[Any, Any, Any]) -> Any:
+    def decode_send_answer(
+        self, ans: wc.CtxSendAns, task: Task[Any, Any, Any], *, retention: Retention | None = None
+    ) -> Any:
         match ans:
             case wc.CtxSendAnsSent(task_run_id=uid):
-                return Ok(Sent(task.ref(TaskRunId._from_uuid(uid)), False))
+                run_ref: TaskRunRef[Any, Any, Any] = TaskRunRef(
+                    TaskRunId._from_uuid(uid), task.name, task, retention=retention
+                )
+                return Ok(Sent(run_ref, False))
             case wc.CtxSendAnsKeyReplayed(task_run_id=uid):
-                return Ok(Sent(task.ref(TaskRunId._from_uuid(uid)), True))
+                run_ref = TaskRunRef(TaskRunId._from_uuid(uid), task.name, task, retention=retention)
+                return Ok(Sent(run_ref, True))
             case wc.CtxSendAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxSendAnsRefusedRefusalKeyConflict(existing_run_id=eid):
@@ -883,7 +1064,7 @@ class DurableContextEngine:
         priority: int | None,
         retention: Retention | None,
     ) -> tuple[bytes, bytes]:
-        _ = retention
+        ret = retention if retention is not None else workflow._retention
         due: wc.CtxStartReqDue
         if delay is None:
             due = wc.CtxStartReqDueImmediate()
@@ -912,7 +1093,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             priority_override=priority,
-            retention_class_id=_DEFAULT_RETENTION_CLASS_ID,
+            retention=encode_ctx_retention(ret, wc.CtxStartReqRetentionDays, wc.CtxStartReqRetentionForever),
             plain_input=encode_value(input_val),
             due=due,
             deadline=dl,
@@ -923,12 +1104,20 @@ class DurableContextEngine:
         )
         return wc.encode_ctx_start(req)
 
-    def decode_start_answer(self, ans: wc.CtxStartAns, workflow: Workflow[Any, Any, Any]) -> Any:
+    def decode_start_answer(
+        self, ans: wc.CtxStartAns, workflow: Workflow[Any, Any, Any], *, retention: Retention | None = None
+    ) -> Any:
         match ans:
             case wc.CtxStartAnsStarted(workflow_run_id=uid):
-                return Ok(Started(workflow.ref(WorkflowRunId._from_uuid(uid)), False))
+                wf_ref: WorkflowRunRef[Any, Any, Any] = WorkflowRunRef(
+                    WorkflowRunId._from_uuid(uid), workflow.name, workflow.version, workflow, retention=retention
+                )
+                return Ok(Started(wf_ref, False))
             case wc.CtxStartAnsKeyReplayed(workflow_run_id=uid):
-                return Ok(Started(workflow.ref(WorkflowRunId._from_uuid(uid)), True))
+                wf_ref = WorkflowRunRef(
+                    WorkflowRunId._from_uuid(uid), workflow.name, workflow.version, workflow, retention=retention
+                )
+                return Ok(Started(wf_ref, True))
             case wc.CtxStartAnsRefused(refusal=ref):
                 match ref:
                     case wc.CtxStartAnsRefusedRefusalKeyConflict(existing_run_id=eid):
@@ -961,7 +1150,14 @@ class DurableContextEngine:
             wc.CtxSignalReqDedupByRequestId() if dedup_key is None else wc.CtxSignalReqDedupByKey(key=dedup_key)
         )
         req = wc.CtxSignalReq(
-            target=wc.CtxSignalReqTarget(workflow_run_id=run.id._uuid, retention_class_id=_DEFAULT_RETENTION_CLASS_ID),
+            target=wc.CtxSignalReqTarget(
+                workflow_run_id=run.id._uuid,
+                retention=encode_ctx_retention(
+                    retention_of_ref(run),
+                    wc.CtxSignalReqTargetRetentionDays,
+                    wc.CtxSignalReqTargetRetentionForever,
+                ),
+            ),
             expected_workflow_name=run.workflow_name,
             signal_name=str(sig_name),
             payload=encode_value(payload),
@@ -993,14 +1189,14 @@ class DurableContextEngine:
                     delivery = SignalDelivery.DUPLICATE
                     buffered = None
                     sig_seq = inner.signal_seq
-                rc_id = sent_meta.receiver.retention_class_id
+                ret = decode_ctx_retention(sent_meta.receiver.retention)
                 dd = sent_meta.dedup_digest
                 if has_reply:
                     awaiting: SignalAwaitingReply[Any] = SignalAwaitingReply(
-                        run.id, delivery, buffered, sig_seq, reply_tp, rc_id, dd
+                        run.id, delivery, buffered, sig_seq, reply_tp, 1, dd, retention=ret
                     )
                     return Ok(awaiting)
-                return Ok(SignalSent(run.id, delivery, buffered, sig_seq, rc_id, dd))
+                return Ok(SignalSent(run.id, delivery, buffered, sig_seq, 1, dd, retention=ret))
             case wc.CtxSignalAnsRefused(refusal=ref):
                 return _decode_ctx_signal_refusal(ref, CallName.SIGNAL)
             case _:
@@ -1040,7 +1236,11 @@ class DurableContextEngine:
                 workflow_name=workflow.name,
                 version=workflow.version,
                 priority_override=None,
-                retention_class_id=_DEFAULT_RETENTION_CLASS_ID,
+                retention=encode_ctx_retention(
+                    workflow._retention,
+                    wc.CtxSignalOrStartReqStartRetentionDays,
+                    wc.CtxSignalOrStartReqStartRetentionForever,
+                ),
                 plain_input=encode_value(input_val),
                 due=wc.CtxSignalOrStartReqStartDueImmediate(),
                 deadline=wc.CtxSignalOrStartReqStartDeadlineOfVersion(),
@@ -1071,13 +1271,15 @@ class DurableContextEngine:
                 workflow_run_id=uid, signal_seq=seq, delivery=deliv, buffered=buf, sent=sent_meta
             ):
                 wf_id = WorkflowRunId._from_uuid(uid)
-                rc_id = sent_meta.receiver.retention_class_id
+                ret = decode_ctx_retention(sent_meta.receiver.retention)
                 dd = sent_meta.dedup_digest
                 sig_obj: SignalSent | SignalAwaitingReply[Any]
                 if has_reply:
-                    sig_obj = SignalAwaitingReply[Any](wf_id, SignalDelivery(deliv), buf, seq, reply_tp, rc_id, dd)
+                    sig_obj = SignalAwaitingReply[Any](
+                        wf_id, SignalDelivery(deliv), buf, seq, reply_tp, 1, dd, retention=ret
+                    )
                 else:
-                    sig_obj = SignalSent(wf_id, SignalDelivery(deliv), buf, seq, rc_id, dd)
+                    sig_obj = SignalSent(wf_id, SignalDelivery(deliv), buf, seq, 1, dd, retention=ret)
                 return Ok(SignaledOrStarted(workflow.ref(wf_id), True, sig_obj))
             case wc.CtxSignalOrStartAnsSignaledOpenRun(workflow_run_id=uid, answer=inner, sent=sent_meta):
                 wf_id = WorkflowRunId._from_uuid(uid)
@@ -1093,12 +1295,12 @@ class DurableContextEngine:
                     deliv_enum = SignalDelivery.DUPLICATE
                     buf_val = None
                     seq_val = inner.signal_seq
-                rc_id = sent_meta.receiver.retention_class_id
+                ret = decode_ctx_retention(sent_meta.receiver.retention)
                 dd = sent_meta.dedup_digest
                 sig_obj = (
-                    SignalAwaitingReply[Any](wf_id, deliv_enum, buf_val, seq_val, reply_tp, rc_id, dd)
+                    SignalAwaitingReply[Any](wf_id, deliv_enum, buf_val, seq_val, reply_tp, 1, dd, retention=ret)
                     if has_reply
-                    else SignalSent(wf_id, deliv_enum, buf_val, seq_val, rc_id, dd)
+                    else SignalSent(wf_id, deliv_enum, buf_val, seq_val, 1, dd, retention=ret)
                 )
                 return Ok(SignaledOrStarted(workflow.ref(wf_id), False, sig_obj))
             case wc.CtxSignalOrStartAnsRefused(refusal=ref):
@@ -1122,10 +1324,37 @@ class DurableContextEngine:
             case _:
                 raise HorsiesDefect('ctx.state', f'unexpected state read answer {type(ans).__name__}')
 
-    def decode_read_published_answer(self, ans: wc.CtxReadOtherRunAns, published: PublishedValue[Any]) -> Any:
+    def decode_read_published_answer(
+        self,
+        ans: wc.CtxReadOtherRunAns,
+        published: PublishedValue[Any],
+        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+    ) -> Any:
+        from horsies._app import CodecRole
+
         match ans:
-            case wc.CtxReadOtherRunAnsWorkflowPublished(stored_value=raw) | wc.CtxReadOtherRunAnsTaskPublished(stored_value=raw):
-                return Ok(decode_bytes(raw, published._value_type))
+            case wc.CtxReadOtherRunAnsWorkflowPublished(stored_value=raw, codec_root=root_uid):
+                plain = _unwrap_stored_bytes(
+                    raw,
+                    role=CodecRole.PUBLISHED_VALUE,
+                    root=WorkflowRunId._from_uuid(root_uid),
+                    value_codec=self._value_codec,
+                    call=CallName.PUBLISHED,
+                )
+                if isinstance(plain, ValueErased):
+                    return plain
+                return Ok(decode_bytes(plain, published._value_type))
+            case wc.CtxReadOtherRunAnsTaskPublished(stored_value=raw):
+                plain = _unwrap_stored_bytes(
+                    raw,
+                    role=CodecRole.PUBLISHED_VALUE,
+                    root=TaskRunId._from_uuid(run.id._uuid),
+                    value_codec=self._value_codec,
+                    call=CallName.PUBLISHED,
+                )
+                if isinstance(plain, ValueErased):
+                    return plain
+                return Ok(decode_bytes(plain, published._value_type))
             case wc.CtxReadOtherRunAnsNotPublished():
                 return NotPublishedYet()
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
@@ -1161,7 +1390,7 @@ class DurableContextEngine:
                     command_id=req.command_id,
                 )
             case wc.CtxWaitFirstAnsChanged(member=idx, answer=ch_ans):
-                return _decode_change_answer(ch_ans, members[idx])
+                return _decode_change_answer(ch_ans, members[idx], value_codec=self._value_codec)
             case _:
                 assert_never(ans)
 
@@ -1205,7 +1434,7 @@ class DurableContextEngine:
                             )
                         )
                     else:
-                        results.append(_decode_change_answer(item.answer, m))
+                        results.append(_decode_change_answer(item.answer, m, value_codec=self._value_codec))
                 return tuple(results)
             case _:
                 assert_never(ans)
@@ -1453,12 +1682,14 @@ def encode_durable_return_dict(result: object) -> dict[str, object]:
     raise TypeError(f'durable body must return Ok, Err, EndRunCancelled, or NewSegment; got {type(result).__name__}')
 
 
-def wrap_async_durable_body(wf: DurableFunction[Any, Any, Any]) -> Callable[[_core.CoreDurableContext], Any]:
+def wrap_async_durable_body(
+    wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
+) -> Callable[[_core.CoreDurableContext], Any]:
     """Wrap an `async def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._context import AsyncWorkflowContext
 
     async def _runner(core_ctx: _core.CoreDurableContext) -> dict[str, object]:
-        ctx = AsyncWorkflowContext(DurableContextEngine(core_ctx, wf.name))
+        ctx = AsyncWorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
         try:
             decoded_in = decode_bytes(core_ctx.input_bytes, wf._input_type)
             res = await wf._body(ctx, decoded_in)
@@ -1471,12 +1702,14 @@ def wrap_async_durable_body(wf: DurableFunction[Any, Any, Any]) -> Callable[[_co
     return _runner
 
 
-def wrap_blocking_durable_body(wf: DurableFunction[Any, Any, Any]) -> Callable[[_core.CoreDurableContext], dict[str, object]]:
+def wrap_blocking_durable_body(
+    wf: DurableFunction[Any, Any, Any], *, value_codec: ValueCodec | None = None
+) -> Callable[[_core.CoreDurableContext], dict[str, object]]:
     """Wrap a blocking `def` durable function body for `bridge/src/app_code.rs`."""
     from horsies._context import WorkflowContext
 
     def _runner(core_ctx: _core.CoreDurableContext) -> dict[str, object]:
-        ctx = WorkflowContext(DurableContextEngine(core_ctx, wf.name))
+        ctx = WorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
         try:
             decoded_in = decode_bytes(core_ctx.input_bytes, wf._input_type)
             res = wf._body(ctx, decoded_in)

@@ -895,3 +895,336 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
     assert_eq!(carry_of(result), b"{\"n\":2}".to_vec());
     assert_eq!(result["target_version"], Value::Null);
 }
+
+fn send_echo_wire_call(days: u16) -> WireCall {
+    let mut bytes = CallBytes::new();
+    let input = bytes.slot(b"{\"k\":1}");
+    bytes.call(&json!({
+        "call": "send",
+        "task_run_id": null,
+        "task_name": ECHO_TASK,
+        "queue_override": null,
+        "priority": 50,
+        "max_attempts": 1,
+        "retention": {"kind": "days", "days": days},
+        "plain_input": input,
+        "due": {"kind": "immediate"},
+        "deadline": null,
+        "once": null,
+        "declared_run_limit": null,
+        "trace": null,
+        "sent_at": null,
+    }))
+}
+
+async fn run_with_options(
+    fx: &DurableFixture,
+    code: &Arc<AppCode>,
+    options: &DurableRunOptions,
+    body: &dyn DurableBody,
+) -> DurableWakeUpReport {
+    let begun: BegunWakeUp = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let run = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        options,
+        HostedCode {
+            code: Arc::clone(code),
+            database_app: super::database_step_app_database(),
+        },
+        body,
+    );
+    tokio::time::timeout(WAKE_UP_WAIT, run)
+        .await
+        .expect("the wake-up ends within the wait of the test")
+        .expect("the wake-up runs")
+}
+
+fn assert_unknown_retention_refused(reply: &Heard) {
+    let refused = unanswered(reply);
+    assert_eq!(refused["reply"], "failed", "{refused}");
+    assert_eq!(refused["error"]["class"], "quarantine", "{refused}");
+    assert_eq!(
+        refused["error"]["reason"],
+        QuarantineReason::StepStartDeploymentProblem.as_str(),
+        "{refused}"
+    );
+    let detail = refused["error"]["detail"].as_str().expect("detail");
+    assert!(
+        detail.contains("RETENTION_CLASS_NOT_REGISTERED"),
+        "expected RETENTION_CLASS_NOT_REGISTERED in {detail}"
+    );
+}
+
+/// A durable body calling `send` with a named retention class resolves it once
+/// through the registry cache, commits the task run with the registered class
+/// id, reuses the cached id on repeat calls, and refuses an unregistered
+/// retention class with `STEP_START_DEPLOYMENT_PROBLEM` without writing a
+/// journal step.
+#[tokio::test]
+async fn wire_send_resolves_named_retention_class_from_cache_and_refuses_unknown() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let cache = Arc::clone(&options.registry_cache);
+    let replies: Arc<Mutex<Vec<(Heard, usize)>>> = Arc::default();
+    let body = {
+        let replies = Arc::clone(&replies);
+        let cache = Arc::clone(&cache);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let replies = Arc::clone(&replies);
+            let cache = Arc::clone(&cache);
+            Box::pin(async move {
+                for days in [14_u16, 14, 365] {
+                    let reply = heard(ctx.dispatch_wire_bytes(send_echo_wire_call(days)).await);
+                    replies
+                        .lock()
+                        .expect("lock")
+                        .push((reply, cache.db_lookups()));
+                }
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let report = run_with_options(&fx, &code, &options, &body).await;
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::StepStartDeploymentProblem,
+                steps_recorded: 2,
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+
+    let seen = replies.lock().expect("lock").clone();
+    assert_eq!(seen.len(), 3);
+    let Heard::Answer(first_ans) = &seen[0].0 else {
+        panic!("first send should answer, got {:?}", seen[0].0);
+    };
+    assert_eq!(first_ans["kind"], "sent", "{first_ans}");
+    assert_eq!(seen[0].1, 1, "first lookup hits the database once");
+
+    let task_run_id: Uuid =
+        serde_json::from_value(first_ans["task_run_id"].clone()).expect("task_run_id");
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1",
+            &[&task_run_id],
+        )
+        .await
+        .expect("task run exists");
+    assert_eq!(row.get::<_, i16>("retention_class_id"), fx.task_rc_id);
+
+    let Heard::Answer(second_ans) = &seen[1].0 else {
+        panic!("second send should answer, got {:?}", seen[1].0);
+    };
+    assert_eq!(second_ans["kind"], "sent", "{second_ans}");
+    assert_eq!(seen[1].1, 1, "second send hits the registry cache");
+
+    assert_unknown_retention_refused(&seen[2].0);
+    assert_eq!(seen[2].1, 2, "unregistered retention class misses once");
+    assert_eq!(journal(&fx, run).await.len(), 2);
+}
+
+fn read_published_wire_call(target_run: Uuid, value_name: &str) -> WireCall {
+    plain_call(&json!({
+        "call": "read_other_run",
+        "target": {
+            "kind": "workflow_run",
+            "run": {
+                "workflow_run_id": target_run,
+                "retention": {"kind": "days", "days": 14},
+            },
+            "workflow_name": "dur.parent",
+        },
+        "what": {
+            "kind": "published_value",
+            "value_name": value_name,
+        },
+    }))
+}
+
+async fn seed_published_parent_run(fx: &DurableFixture, code: &Arc<AppCode>) -> Uuid {
+    fx.db
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_workflow_version_waits \
+                (workflow_version_id, edge_kind, target_kind, target_id) \
+             SELECT $1, 2::smallint, 2::smallint, workflow_id \
+             FROM horsies.horsies_workflows WHERE name = 'dur.parent'",
+            &[&fx.parent_vid],
+        )
+        .await
+        .expect("register observed_definitions edge");
+    let target_run = fx.start_parent(b"{}").await;
+    let publisher = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _ = ctx
+                .publish("status".to_owned(), b"\"ready\"".to_vec())
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    };
+    let pub_report = run_with(fx, code, &publisher).await;
+    assert!(matches!(
+        pub_report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    target_run
+}
+
+/// A durable body calling `read_other_run` with a named published value and
+/// named retention class resolves both from the registry cache, reads the
+/// published value, reuses the cache on repeat reads, and refuses an
+/// undeclared published value name with `PUBLISHED_VALUE_NOT_DECLARED` without
+/// writing a journal step.
+#[tokio::test]
+async fn wire_read_other_run_resolves_published_value_name_and_refuses_unknown() {
+    let fx = DurableFixture::new().await;
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let target_run = seed_published_parent_run(&fx, &code).await;
+    let reader_run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let cache = Arc::clone(&options.registry_cache);
+    let replies: Arc<Mutex<Vec<(Heard, usize)>>> = Arc::default();
+    let reader_body = {
+        let replies = Arc::clone(&replies);
+        let cache = Arc::clone(&cache);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let replies = Arc::clone(&replies);
+            let cache = Arc::clone(&cache);
+            Box::pin(async move {
+                for name in ["status", "status", "no_such_value"] {
+                    let call = read_published_wire_call(target_run, name);
+                    let reply = heard(ctx.dispatch_wire_bytes(call).await);
+                    replies
+                        .lock()
+                        .expect("lock")
+                        .push((reply, cache.db_lookups()));
+                }
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let report = run_with_options(&fx, &code, &options, &reader_body).await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+
+    let seen = replies.lock().expect("lock").clone();
+    assert_eq!(seen.len(), 3);
+    let Heard::Answer(first_ans) = &seen[0].0 else {
+        panic!("first read should answer, got {:?}", seen[0].0);
+    };
+    assert_eq!(first_ans["kind"], "workflow_published", "{first_ans}");
+    assert_eq!(
+        seen[0].1, 2,
+        "first read resolves retention and value name once"
+    );
+
+    let Heard::Answer(second_ans) = &seen[1].0 else {
+        panic!("second read should answer, got {:?}", seen[1].0);
+    };
+    assert_eq!(second_ans["kind"], "workflow_published", "{second_ans}");
+    assert_eq!(seen[1].1, 2, "repeat read hits cache for both lookups");
+
+    let refused = unanswered(&seen[2].0);
+    assert_eq!(refused["reply"], "failed", "{refused}");
+    assert_eq!(refused["error"]["class"], "invalid_call", "{refused}");
+    assert_eq!(
+        refused["error"]["code"],
+        InvalidCallCode::PublishedValueNotDeclared.as_str(),
+        "{refused}"
+    );
+    assert_eq!(refused["error"]["field"], "published", "{refused}");
+    assert_eq!(
+        journal(&fx, reader_run).await.len(),
+        2,
+        "unknown published value writes no journal step"
+    );
+}
+
+/// A durable body signalling another run passes `RunLocationWire` with a named
+/// retention class and receives `SentSignalWire` carrying that named retention
+/// class (no internal `retention_class_id`).
+#[tokio::test]
+async fn wire_signal_uses_named_retention_in_request_and_sent_answer() {
+    let fx = DurableFixture::new().await;
+    let target_run = fx.start_parent(b"{}").await;
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let sleeper = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                .await?;
+            Ok(DurableBodyResult::Completed(b"\"woke\"".to_vec()))
+        })
+    };
+    let target_report = run_with(&fx, &code, &sleeper).await;
+    assert!(matches!(
+        target_report.outcome,
+        DurableTurnOutcome::Suspend { .. }
+    ));
+
+    let _sender_run = fx.start_parent(b"{}").await;
+    let heard_reply: Arc<Mutex<Option<Heard>>> = Arc::default();
+    let sender_body = {
+        let heard_reply = Arc::clone(&heard_reply);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let heard_reply = Arc::clone(&heard_reply);
+            Box::pin(async move {
+                let mut bytes = CallBytes::new();
+                let payload = bytes.slot(b"{\"ok\":true}");
+                let call = bytes.call(&json!({
+                    "call": "signal",
+                    "target": {
+                        "workflow_run_id": target_run,
+                        "retention": {"kind": "days", "days": 14},
+                    },
+                    "expected_workflow_name": "dur.parent",
+                    "signal_name": "approval",
+                    "payload": payload,
+                    "match_key": {"kind": "no_key"},
+                    "dedup": {"kind": "by_request_id"},
+                    "request_id": crate::core::history::identity::uuid7::mint_task_id()
+                        .expect("mint request id"),
+                }));
+                let reply = heard(ctx.dispatch_wire_bytes(call).await);
+                *heard_reply.lock().expect("lock") = Some(reply);
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let report = run_with(&fx, &code, &sender_body).await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+
+    let reply = heard_reply
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("signal replied");
+    let Heard::Answer(ans) = reply else {
+        panic!("signal should answer, got {reply:?}");
+    };
+    assert_eq!(ans["kind"], "accepted", "{ans}");
+    assert_eq!(
+        ans["sent"]["receiver"],
+        json!({
+            "workflow_run_id": target_run,
+            "retention": {"kind": "days", "days": 14},
+        }),
+        "{ans}"
+    );
+}

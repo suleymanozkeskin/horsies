@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::DateTime;
 use horsies_core::check::CheckText;
-use horsies_core::client::AttemptHandle;
+use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::definitions::SegmentStepLimit;
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
@@ -53,7 +53,7 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::attempt::{CoreAttempt, StopSlot};
-use crate::durable_context::{CoreDurableContext, CoreStepTx};
+use crate::durable_context::{CoreDurableContext, CoreStepTx, StepTxMsg};
 use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str, req_u32};
 use crate::value_codec::PyValueCodec;
 
@@ -575,9 +575,14 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                     biased;
                     done = &mut host_fut => break done,
                     msg = stmt_rx.recv() => match msg {
-                        Some(req) => {
-                            let outcome = run_step_statement(&mut tx, &req.statement).await;
-                            let _ignored = req.reply.send(outcome);
+                        Some(StepTxMsg::Statement { statement, reply }) => {
+                            let outcome = Box::pin(run_step_statement(&mut tx, &statement)).await;
+                            let _ignored = reply.send(outcome);
+                        }
+                        Some(StepTxMsg::CallerWire { call, reply }) => {
+                            let wire_reply =
+                                Box::pin(tx.run_caller_wire(call, ClientFamily::Python)).await;
+                            let _ignored = reply.send(wire_reply);
                         }
                         None => break host_fut.await,
                     }

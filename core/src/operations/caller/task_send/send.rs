@@ -16,7 +16,10 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::enqueue_task::{ensure_route_priorities_for_items, SendMode};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{
+    ensure_route_priorities_for_items, ensure_route_priorities_in_tx, SendMode,
+};
 use crate::broker::outbox::task_caller::{
     outbox_send, outbox_send_batch, send_batch_in_caller, send_in_caller,
 };
@@ -24,6 +27,7 @@ use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome, DeferredCallR
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::CallerTransaction;
+use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::task_send::refusals::{
@@ -94,6 +98,30 @@ impl SendTaskInCaller {
             database,
             app_database,
         }
+    }
+
+    /// Runs this send on an open database-step transaction with no extra pool
+    /// checkout.
+    pub(crate) async fn apply_in_tx(
+        self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<CallerSendAnswer, crate::refusal::Failure> {
+        let prelude = prelude_site(CallName::Send);
+        let site = caller_site(CallName::Send);
+        let item = self.send.prepared();
+        if item.once.is_none() {
+            let _ = ensure_route_priorities_in_tx(tx, log, std::slice::from_ref(item), deadline)
+                .await
+                .map_err(|error| error.failure(&prelude))?;
+        }
+        let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, deadline);
+        let mut run = CallerRun::new(&mut own);
+        send_in_caller(&mut run, self.app_database, item, SendMode::Fresh)
+            .await
+            .map(CallerSendAnswer::Horsies)
+            .map_err(|error| error.failure(&site))
     }
 }
 
@@ -167,6 +195,30 @@ impl SendTaskBatchInCaller {
             database,
             app_database,
         }
+    }
+
+    /// Runs this send batch on an open database-step transaction with no extra
+    /// pool checkout.
+    pub(crate) async fn apply_in_tx(
+        self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<CallerBatchAnswer, crate::refusal::Failure> {
+        let prelude = prelude_site(CallName::SendBatch);
+        let site = caller_site(CallName::SendBatch);
+        let batch = self.batch.prepared();
+        if batch.items.iter().all(|item| item.once.is_none()) {
+            let _ = ensure_route_priorities_in_tx(tx, log, &batch.items, deadline)
+                .await
+                .map_err(|error| error.failure(&prelude))?;
+        }
+        let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, deadline);
+        let mut run = CallerRun::new(&mut own);
+        send_batch_in_caller(&mut run, self.app_database, batch, None, SendMode::Fresh)
+            .await
+            .map(CallerBatchAnswer::Horsies)
+            .map_err(|error| error.failure(&site))
     }
 }
 

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{mpsc, oneshot};
 
+use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::HookTargetSpec;
 use crate::client::connected::ConnectedScope;
 use crate::client::{AttemptHandle, Connected, FaultSeam};
@@ -32,6 +33,7 @@ use crate::host::code::AppCode;
 use crate::host::step_statements::{
     run_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
 };
+use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::CallOrigin;
 use crate::operations::InlineStepFence;
 use crate::refusal::ids::{TaskRunId, WorkflowRunId};
@@ -299,10 +301,26 @@ impl StepTxToken {
     }
 }
 
-/// One statement on its way to the transaction of the step.
-struct StatementRequest {
-    statement: StepStatement,
-    reply: oneshot::Sender<StepStatementOutcome>,
+/// What a caller-transaction wire call on the open database step answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepCallerOutcome {
+    /// The call ran on the database step's open transaction.
+    Reply(WireReply),
+    /// No database step is open, or the token names an earlier one.
+    NoOpenStep,
+}
+
+/// One request on its way to the transaction of the open database step.
+enum StepRequest {
+    Statement {
+        statement: StepStatement,
+        reply: oneshot::Sender<StepStatementOutcome>,
+    },
+    CallerWire {
+        call: WireCall,
+        family: ClientFamily,
+        reply: oneshot::Sender<StepCallerOutcome>,
+    },
 }
 
 /// The database step that is open in a wake-up: at most one, because one
@@ -310,11 +328,11 @@ struct StatementRequest {
 #[derive(Default)]
 pub(crate) struct OpenStepSlot {
     next_token: AtomicU64,
-    open: Mutex<Option<(StepTxToken, mpsc::Sender<StatementRequest>)>>,
+    open: Mutex<Option<(StepTxToken, mpsc::Sender<StepRequest>)>>,
 }
 
 impl OpenStepSlot {
-    fn open(&self, requests: mpsc::Sender<StatementRequest>) -> StepTxToken {
+    fn open(&self, requests: mpsc::Sender<StepRequest>) -> StepTxToken {
         let token = StepTxToken(self.next_token.fetch_add(1, Ordering::AcqRel) + 1);
         *self.open.lock().unwrap_or_else(PoisonError::into_inner) = Some((token, requests));
         token
@@ -327,7 +345,7 @@ impl OpenStepSlot {
         }
     }
 
-    fn requests_of(&self, token: StepTxToken) -> Option<mpsc::Sender<StatementRequest>> {
+    fn requests_of(&self, token: StepTxToken) -> Option<mpsc::Sender<StepRequest>> {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         match &*open {
             Some((current, requests)) if *current == token => Some(requests.clone()),
@@ -347,13 +365,39 @@ impl OpenStepSlot {
         };
         let (reply, answer) = oneshot::channel();
         if requests
-            .send(StatementRequest { statement, reply })
+            .send(StepRequest::Statement { statement, reply })
             .await
             .is_err()
         {
             return refused();
         }
         answer.await.unwrap_or_else(|_| refused())
+    }
+
+    /// Sends a caller-transaction wire call to the open step `token` and waits
+    /// for its reply.
+    pub(crate) async fn run_caller_wire(
+        &self,
+        token: StepTxToken,
+        call: WireCall,
+        family: ClientFamily,
+    ) -> StepCallerOutcome {
+        let Some(requests) = self.requests_of(token) else {
+            return StepCallerOutcome::NoOpenStep;
+        };
+        let (reply, answer) = oneshot::channel();
+        if requests
+            .send(StepRequest::CallerWire {
+                call,
+                family,
+                reply,
+            })
+            .await
+            .is_err()
+        {
+            return StepCallerOutcome::NoOpenStep;
+        }
+        answer.await.unwrap_or(StepCallerOutcome::NoOpenStep)
     }
 }
 
@@ -369,10 +413,12 @@ impl Drop for OpenStepGuard {
     }
 }
 
-/// The statements that the body of one attempt of a database step receives.
+/// The statements and caller-wire calls that the body of one attempt of a
+/// database step receives.
 struct StepSession {
+    slot: Arc<OpenStepSlot>,
     token: StepTxToken,
-    requests: Mutex<Option<mpsc::Receiver<StatementRequest>>>,
+    requests: Mutex<Option<mpsc::Receiver<StepRequest>>>,
 }
 
 tokio::task_local! {
@@ -383,20 +429,52 @@ tokio::task_local! {
 async fn with_step_session<F: Future>(slot: Arc<OpenStepSlot>, attempt: F) -> F::Output {
     let (sender, receiver) = mpsc::channel(1);
     let token = slot.open(sender);
-    let _guard = OpenStepGuard { slot, token };
+    let _guard = OpenStepGuard {
+        slot: Arc::clone(&slot),
+        token,
+    };
     let session = StepSession {
+        slot,
         token,
         requests: Mutex::new(Some(receiver)),
     };
     STEP_SESSION.scope(session, attempt).await
 }
 
-/// The transaction of the open step, joined to the statements that the host
-/// sends for it.
+/// A clonable handle to the open database step's transaction for host bridges:
+/// runs SQL statements and caller-wire calls on the transaction while
+/// [`StepConnection::serve_while`] drives it.
+#[derive(Clone)]
+pub struct StepTxHandle {
+    slot: Arc<OpenStepSlot>,
+    token: StepTxToken,
+}
+
+impl StepTxHandle {
+    /// The token that names this transaction.
+    pub const fn token(&self) -> StepTxToken {
+        self.token
+    }
+
+    /// Runs one SQL statement on the open database step's transaction.
+    pub async fn run_statement(&self, statement: StepStatement) -> StepStatementOutcome {
+        self.slot.run_statement(self.token, statement).await
+    }
+
+    /// Runs one caller-transaction wire call on the open database step's
+    /// transaction.
+    pub async fn run_caller_wire(&self, call: WireCall, family: ClientFamily) -> StepCallerOutcome {
+        self.slot.run_caller_wire(self.token, call, family).await
+    }
+}
+
+/// The transaction of the open step, joined to the statements and caller-wire
+/// calls that the host sends for it.
 pub struct StepConnection<'a, 'tx> {
     tx: DatabaseStepTx<'a, 'tx>,
+    slot: Arc<OpenStepSlot>,
     token: StepTxToken,
-    requests: mpsc::Receiver<StatementRequest>,
+    requests: mpsc::Receiver<StepRequest>,
 }
 
 /// What [`StepConnection::open`] found.
@@ -419,13 +497,14 @@ impl<'a, 'tx> StepConnection<'a, 'tx> {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .take()
-                    .map(|requests| (session.token, requests))
+                    .map(|requests| (Arc::clone(&session.slot), session.token, requests))
             })
             .ok()
             .flatten();
         match taken {
-            Some((token, requests)) => StepConnectionOpened::Connected(StepConnection {
+            Some((slot, token, requests)) => StepConnectionOpened::Connected(StepConnection {
                 tx,
+                slot,
                 token,
                 requests,
             }),
@@ -433,14 +512,24 @@ impl<'a, 'tx> StepConnection<'a, 'tx> {
         }
     }
 
-    /// The token that names this transaction in `StepStatement` calls.
+    /// The token that names this transaction in `StepStatement` and caller-wire
+    /// calls.
     pub fn token(&self) -> StepTxToken {
         self.token
     }
 
-    /// Runs the statements that arrive for the token while `host_body` runs,
-    /// each on the transaction, one at a time. Gives the output of
-    /// `host_body` when it ends.
+    /// A clonable handle that sends SQL statements and caller-wire calls to
+    /// this transaction while [`Self::serve_while`] runs.
+    pub fn handle(&self) -> StepTxHandle {
+        StepTxHandle {
+            slot: Arc::clone(&self.slot),
+            token: self.token,
+        }
+    }
+
+    /// Runs the statements and caller-wire calls that arrive for the token
+    /// while `host_body` runs, each on the transaction, one at a time. Gives
+    /// the output of `host_body` when it ends.
     pub async fn serve_while<F: Future>(mut self, host_body: F) -> F::Output {
         let mut host_body = std::pin::pin!(host_body);
         loop {
@@ -448,9 +537,13 @@ impl<'a, 'tx> StepConnection<'a, 'tx> {
                 biased;
                 output = &mut host_body => return output,
                 request = self.requests.recv() => match request {
-                    Some(request) => {
-                        let outcome = run_step_statement(&mut self.tx, &request.statement).await;
-                        drop(request.reply.send(outcome));
+                    Some(StepRequest::Statement { statement, reply }) => {
+                        let outcome = run_step_statement(&mut self.tx, &statement).await;
+                        drop(reply.send(outcome));
+                    }
+                    Some(StepRequest::CallerWire { call, family, reply }) => {
+                        let wire_reply = self.tx.run_caller_wire(call, family).await;
+                        drop(reply.send(StepCallerOutcome::Reply(wire_reply)));
                     }
                     None => return host_body.await,
                 },

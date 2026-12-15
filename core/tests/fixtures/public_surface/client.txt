@@ -48,6 +48,7 @@ use DatabaseDefaults
 use DatabaseDurationField
 use DatabaseSettings
 use DurationSettingRefused
+use ExitDrain
 use FaultSeam
 use GuardFacts
 use HeldFence
@@ -69,6 +70,7 @@ use PoolsCloseOutcome
 use PostgresConfigError
 use PreloadImports
 use PreloadSettings
+use ProcessExit
 use ProcessRole
 use QueueCapSettings
 use QueueSettings
