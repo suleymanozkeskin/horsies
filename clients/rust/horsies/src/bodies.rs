@@ -196,6 +196,7 @@ pub(crate) fn blocking_database_step_body<D: BlockingDatabaseStepTask>() -> Arc<
 
 fn workflow_result_to_body_result<T: serde::Serialize, E: HorsiesError>(
     result: crate::context::WorkflowResult<T, E>,
+    end_run_cancelled_slot: &std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>,
 ) -> Result<horsies_core::host::DurableBodyResult, DurableBodyError> {
     use crate::context::WorkflowResult;
     use horsies_core::host::{CodePlace, DurableBodyResult, QuarantineDetail};
@@ -225,8 +226,18 @@ fn workflow_result_to_body_result<T: serde::Serialize, E: HorsiesError>(
                 error_data,
             })
         }
-        WorkflowResult::CancelledByEndRequest(cancelled) => {
-            Ok(DurableBodyResult::CancelledByEndRequest(cancelled.core))
+        WorkflowResult::CancelledByEndRequest(_) => {
+            let core_cancelled = end_run_cancelled_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            match core_cancelled {
+                Some(token) => Ok(DurableBodyResult::CancelledByEndRequest(token)),
+                None => Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+                    CodePlace::DurableFunctionBody,
+                    "returned CancelledByEndRequest without a received EndRequested on this run",
+                ))),
+            }
         }
         WorkflowResult::NewSegment(segment) => Ok(DurableBodyResult::NewSegment {
             carry_bytes: segment.carry_bytes,
@@ -264,8 +275,9 @@ impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
                 D::NAME,
                 crate::calls_durable::SuspendMode::AsyncPending,
             );
+            let end_run_slot = ctx.end_run_cancelled_slot();
             let result = D::run(ctx, input).await;
-            workflow_result_to_body_result(result)
+            workflow_result_to_body_result(result, &end_run_slot)
         })
     }
 }
@@ -293,9 +305,10 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
                 }
             };
             let ctx = crate::blocking::WorkflowContext::new(context, specs, codec, D::NAME);
+            let end_run_slot = ctx.end_run_cancelled_slot();
             let joined = tokio::task::spawn_blocking(move || D::run(ctx, input)).await;
             match joined {
-                Ok(result) => workflow_result_to_body_result(result),
+                Ok(result) => workflow_result_to_body_result(result, &end_run_slot),
                 Err(failed) => match failed.try_into_panic() {
                     Ok(payload) => std::panic::resume_unwind(payload),
                     Err(cancelled) => Err(DurableBodyError::Quarantine(

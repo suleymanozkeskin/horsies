@@ -111,6 +111,8 @@ pub struct DurableInner {
     pub(crate) root_origin: Origin,
     pub(crate) workflow_name: &'static str,
     pub(crate) suspend_mode: SuspendMode,
+    pub(crate) end_run_cancelled:
+        Arc<std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>>,
 }
 
 impl std::fmt::Debug for DurableInner {
@@ -141,7 +143,16 @@ impl DurableInner {
             root_origin,
             workflow_name,
             suspend_mode,
+            end_run_cancelled: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    pub(crate) fn record_end_run_cancelled(&self, token: horsies_core::host::EndRunCancelled) {
+        let mut slot = self
+            .end_run_cancelled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(token);
     }
 
     /// Suspends the body according to its execution mode. Never returns.
@@ -2976,7 +2987,12 @@ pub(crate) async fn run_wait_first(
         Err(invalid) => defect_on_invalid(call, invalid),
     };
     match answer {
-        ContextAnswer::WaitFirst(ans) => ans,
+        ContextAnswer::WaitFirst(ans) => {
+            if let WaitFirstAnswer::EndRequested { ref requested, .. } = ans {
+                inner.record_end_run_cancelled(requested.end_run_cancelled());
+            }
+            ans
+        }
         other => unexpected_answer(call, &other),
     }
 }
@@ -3010,7 +3026,12 @@ pub(crate) async fn run_wait_all(
         Err(invalid) => defect_on_invalid(call, invalid),
     };
     match answer {
-        ContextAnswer::WaitAll(ans) => ans,
+        ContextAnswer::WaitAll(ans) => {
+            if let WaitAllAnswer::EarlyEndRequest { ref requested, .. } = ans {
+                inner.record_end_run_cancelled(requested.end_run_cancelled());
+            }
+            ans
+        }
         other => unexpected_answer(call, &other),
     }
 }

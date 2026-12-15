@@ -966,23 +966,20 @@ pub struct EndRequested {
     pub requested_at: DateTime<Utc>,
     pub window_ends_at: DateTime<Utc>,
     pub reason: String,
-    core_cancelled: horsies_core::host::EndRunCancelled,
 }
 
 impl EndRequested {
     pub(crate) fn of_core(core: horsies_core::host::EndRequested) -> EndRequested {
-        let core_cancelled = core.end_run_cancelled();
         EndRequested {
             requested_at: core.requested_at,
             window_ends_at: core.window_ends_at,
             reason: core.reason,
-            core_cancelled,
         }
     }
 
     pub fn end_run_cancelled<T, E>(&self) -> WorkflowResult<T, E> {
         WorkflowResult::CancelledByEndRequest(EndRunCancelled {
-            core: self.core_cancelled,
+            requested_at: self.requested_at,
         })
     }
 }
@@ -997,7 +994,7 @@ pub struct TimeReached {
 /// The cancelled end that an end request asked for. `EndRequested::end_run_cancelled` wraps it in `WorkflowResult::CancelledByEndRequest`.
 #[derive(Debug, Clone)]
 pub struct EndRunCancelled {
-    pub(crate) core: horsies_core::host::EndRunCancelled,
+    requested_at: DateTime<Utc>,
 }
 
 /// The roll-over of a long-lived run into a fresh record with the same run id. Only `new_segment` makes it.
@@ -1457,6 +1454,12 @@ impl WorkflowContext {
                 suspend_mode,
             ),
         }
+    }
+
+    pub(crate) fn end_run_cancelled_slot(
+        &self,
+    ) -> std::sync::Arc<std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>> {
+        std::sync::Arc::clone(&self.inner.end_run_cancelled)
     }
 
     /// Runs a task as a queued step (its call carries the deadline and priority) and waits for its end.

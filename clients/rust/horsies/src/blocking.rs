@@ -1231,6 +1231,12 @@ impl WorkflowContext {
         }
     }
 
+    pub(crate) fn end_run_cancelled_slot(
+        &self,
+    ) -> std::sync::Arc<std::sync::Mutex<Option<horsies_core::host::EndRunCancelled>>> {
+        self.inner.end_run_cancelled_slot()
+    }
+
     pub fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,

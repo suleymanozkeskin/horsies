@@ -139,25 +139,35 @@ impl RefCodec<EncodedValue, EncodedValue, EncodedError> {
 /// The id of a task run. Opaque.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TaskRunId {
-    id: horsies_core::refusal::TaskRunId,
+    text: String,
 }
 
 impl TaskRunId {
     pub(crate) fn of_core(id: horsies_core::refusal::TaskRunId) -> TaskRunId {
-        TaskRunId { id }
+        TaskRunId {
+            text: crate::link::text_of(
+                horsies_core::text_forms::TaskRunIdText(id.uuid()).to_text(),
+            ),
+        }
     }
     pub(crate) fn to_core(&self) -> horsies_core::refusal::TaskRunId {
-        self.id
+        match horsies_core::text_forms::TaskRunIdText::parse(&self.text) {
+            Ok(parsed) => horsies_core::refusal::TaskRunId::new(parsed.0),
+            Err(error) => crate::link::defect(
+                "TaskRunId".to_owned(),
+                format!("valid TaskRunId did not parse back: {error}"),
+            ),
+        }
     }
     pub fn to_text(&self) -> String {
-        crate::link::text_of(horsies_core::text_forms::TaskRunIdText(self.id.uuid()).to_text())
+        self.text.clone()
     }
     /// Refuses `TextFormMalformed`, `TextOfAnotherKind` or `TextFromNewerFormat`.
     pub fn parse(text: &str) -> Result<TaskRunId, InvalidCall> {
         match horsies_core::text_forms::TaskRunIdText::parse(text) {
-            Ok(parsed) => Ok(TaskRunId {
-                id: horsies_core::refusal::TaskRunId::new(parsed.0),
-            }),
+            Ok(parsed) => Ok(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
+                parsed.0,
+            ))),
             Err(error) => Err(crate::link::invalid_text(&error)),
         }
     }
