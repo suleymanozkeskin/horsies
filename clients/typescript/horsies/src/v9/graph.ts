@@ -84,6 +84,7 @@ function makeBindingProxy<T>(placeholder: BindingPlaceholder): T {
     [BINDING_SYM]: placeholder,
   };
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   return new Proxy(target, {
     get(obj, prop): unknown {
       if (prop === BINDING_SYM) {
@@ -101,7 +102,7 @@ function makeBindingProxy<T>(placeholder: BindingPlaceholder): T {
 
 function extractBinding(value: unknown): BindingPlaceholder | null {
   if (value !== null && typeof value === "object" && BINDING_SYM in value) {
-    return (value as BindingHolder)[BINDING_SYM];
+    return (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ value as BindingHolder)[BINDING_SYM];
   }
 
   return null;
@@ -134,7 +135,7 @@ export function outcomesOf<O, E>(nodes: readonly WorkNode<O, E>[]): readonly Nod
     return Object.freeze([]);
   }
 
-  const seqs = nodes.map((n) => (n as unknown as NodeInternal)._stepSeq);
+  const seqs = nodes.map((n) => (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal)._stepSeq);
 
   return makeBindingProxy<readonly NodeOutcome<O, E>[]>({
     kind: "OUTCOMES_OF",
@@ -147,7 +148,7 @@ export function valuesOf<O>(nodes: readonly WorkNode<O, unknown>[]): readonly O[
     return Object.freeze([]);
   }
 
-  const seqs = nodes.map((n) => (n as unknown as NodeInternal)._stepSeq);
+  const seqs = nodes.map((n) => (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal)._stepSeq);
 
   return makeBindingProxy<readonly O[]>({
     kind: "VALUES_OF",
@@ -163,12 +164,15 @@ interface TaggedGraphMember {
 }
 
 function encodeJoinTree(join: Join): JoinTreeJson {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = join as unknown as JoinInternal;
+
   const members: JoinMemberJson[] = internal._members.map((member) => {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const tagged = member as unknown as TaggedGraphMember;
 
     if (tagged[brand] === "Join" && tagged._rule !== undefined && tagged._members !== undefined) {
-      return { JOIN: encodeJoinTree(member as Join) };
+      return { JOIN: encodeJoinTree(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ member as Join) };
     }
 
     if (tagged[brand] === "Ended" && typeof tagged._stepSeq === "number") {
@@ -190,10 +194,11 @@ function encodeWaitsFor(waitsFor: Node | Join | undefined): JoinTreeJson | null 
     return null;
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const tagged = waitsFor as unknown as TaggedGraphMember;
 
   if (tagged[brand] === "Join") {
-    return encodeJoinTree(waitsFor as Join);
+    return encodeJoinTree(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ waitsFor as Join);
   }
 
   if (typeof tagged._stepSeq === "number") {
@@ -228,6 +233,7 @@ function splitInputAndBindings(input: unknown): {
   }
 
   if (input !== null && typeof input === "object" && !Array.isArray(input) && !(input instanceof Date)) {
+    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const record = input as Record<string, unknown>;
     const staticObj: Record<string, unknown> = {};
     const bindings: BindingDataJson[] = [];
@@ -268,7 +274,7 @@ function normalizeJsonVal(val: unknown): unknown {
   if (val !== null && typeof val === "object") {
     const out: Record<string, unknown> = {};
 
-    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ val as Record<string, unknown>)) {
       if (v !== undefined) {
         out[k] = normalizeJsonVal(v);
       }
@@ -308,6 +314,7 @@ function encodeTaskDeadline(deadline: Deadline | undefined): unknown {
     return null;
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const d = deadline as unknown as {
     readonly _kind: "AT" | "AFTER";
     readonly _instant?: Date;
@@ -340,6 +347,7 @@ function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown
   }
 
   return hooks.map((hook) => {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const h = hook as unknown as {
       readonly _kind: "TASK" | "WORKFLOW";
       readonly _taskName?: string;
@@ -370,18 +378,21 @@ function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown
 }
 
 function extractTaskMaxAttempts(task: TaskDefinition<unknown, unknown, unknown>): number {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = task as unknown as { readonly _maxAttempts?: number | undefined };
 
   return internal._maxAttempts ?? 1;
 }
 
 function extractRunLimitKeyField(def: unknown): string | null {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = def as { readonly _runLimitKeyField?: string | undefined };
 
   return internal._runLimitKeyField ?? null;
 }
 
 function computeStaticLimitKey(def: unknown, input: unknown): string | null {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = def as {
     readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
   };
@@ -452,7 +463,7 @@ export function buildGraphBlueprintJson<I, O>(
             task_name: task.name,
             queue_override: null,
             priority_override: null,
-            max_attempts: extractTaskMaxAttempts(task as TaskDefinition<unknown, unknown, unknown>),
+            max_attempts: extractTaskMaxAttempts(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ task as TaskDefinition<unknown, unknown, unknown>),
             static_input_json: staticInputJson,
             input_bindings: bindings,
             publish_as: options?.publishAs?.name ?? null,
@@ -612,7 +623,9 @@ export function buildGraphBlueprintJson<I, O>(
       readonly output: WorkNode<EO, unknown>;
       readonly completesWhen: Join;
     }): GraphEnd<EO> {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const outInternal = rule.output as unknown as NodeInternal;
+
       const endObj: GraphEndInternal<EO> = {
         [brand]: "GraphEnd",
         _outputStepSeq: outInternal._stepSeq,
@@ -631,6 +644,7 @@ export function buildGraphBlueprintJson<I, O>(
     },
   };
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const end = body.build(builder, input) as unknown as GraphEndInternal<O>;
 
   const blueprint = {

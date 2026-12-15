@@ -225,10 +225,7 @@ fn render_catalog_object(spec: &CatalogSpec) -> String {
             true => string_literal(&member.name),
             false => property_key(&member.name),
         };
-        text.push_str(&format!(
-            "  {key}: {},\n",
-            string_literal(&member.value),
-        ));
+        text.push_str(&format!("  {key}: {},\n", string_literal(&member.value),));
     }
     text.push_str("} as const;");
     text

@@ -7,8 +7,8 @@ use horsies_core::check::{check_definitions, DefinitionInputs};
 use horsies_core::client::{ClientFamily, ConnectInputs, PoolProfile};
 use horsies_core::definitions::{fire_times_between, parse_schedule_pattern};
 use horsies_core::host::{
-    parse_graph_blueprint_data as core_parse_graph_blueprint_data, AppCode, AppCodeParts,
-    AppCodec, TaskRegistry, WorkflowCode,
+    parse_graph_blueprint_data as core_parse_graph_blueprint_data, AppCode, AppCodeParts, AppCodec,
+    TaskRegistry, WorkflowCode,
 };
 use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
@@ -182,7 +182,10 @@ pub fn format_quarantine_id(
 ) -> Envelope<NativeTextOutcome> {
     sync_call("format_quarantine_id", || {
         let Ok(seq) = i64_of_bigint("event_seq", &event_seq) else {
-            return text_err("TEXT_FORM_MALFORMED", "event_seq out of i64 range".to_owned());
+            return text_err(
+                "TEXT_FORM_MALFORMED",
+                "event_seq out of i64 range".to_owned(),
+            );
         };
         let wf_uuid = match workflow_run_id {
             Some(s) => match Uuid::parse_str(&s) {
@@ -260,7 +263,11 @@ pub fn parse_feed_position(text: String) -> Envelope<NativeFeedPosition> {
 }
 
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
-pub fn format_feed_position(kind: String, group: BigInt, index: u32) -> Envelope<NativeTextOutcome> {
+pub fn format_feed_position(
+    kind: String,
+    group: BigInt,
+    index: u32,
+) -> Envelope<NativeTextOutcome> {
     sync_call("format_feed_position", || {
         let Ok(group_i64) = i64_of_bigint("group", &group) else {
             return text_err("TEXT_FORM_MALFORMED", "group out of i64 range".to_owned());
@@ -269,7 +276,10 @@ pub fn format_feed_position(kind: String, group: BigInt, index: u32) -> Envelope
             "EVENT" => match u16::try_from(index) {
                 Ok(idx) => FeedPositionWithin::Event { index: idx },
                 Err(_) => {
-                    return text_err("TEXT_FORM_MALFORMED", "feed position index out of u16 range".to_owned());
+                    return text_err(
+                        "TEXT_FORM_MALFORMED",
+                        "feed position index out of u16 range".to_owned(),
+                    );
                 }
             },
             "END_OF_GROUP" => {
@@ -426,12 +436,13 @@ pub fn schedule_fire_times(
 
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
 pub fn parse_graph_blueprint_data(text: String) -> Envelope<NativeTextOutcome> {
-    sync_call("parse_graph_blueprint_data", || {
-        match core_parse_graph_blueprint_data(&text) {
+    sync_call(
+        "parse_graph_blueprint_data",
+        || match core_parse_graph_blueprint_data(&text) {
             Ok(_) => text_ok(String::new()),
             Err(err) => text_err("GRAPH_BLUEPRINT_INVALID", err.to_string()),
-        }
-    })
+        },
+    )
 }
 
 #[napi(ts_return_type = "NativeEnvelope<Array<string>>")]
@@ -645,8 +656,11 @@ pub fn reset_installation_async<'env>(
     database_config_json: String,
     current_id: String,
 ) -> napi::Result<Object<'env>> {
-    spawn_operation(env, "reset_installation_async", CallKind::Write, move |_core| {
-        async move {
+    spawn_operation(
+        env,
+        "reset_installation_async",
+        CallKind::Write,
+        move |_core| async move {
             let settings = match parse_database_settings_json(&database_config_json) {
                 Ok(s) => s,
                 Err(message) => {
@@ -723,6 +737,6 @@ pub fn reset_installation_async<'env>(
                     }
                 }
             }
-        }
-    })
+        },
+    )
 }

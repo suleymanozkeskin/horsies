@@ -194,20 +194,23 @@ impl CoreTestRuntime {
     pub fn with_body(
         &self,
         task_name: String,
-        #[napi(ts_arg_type = "(callId: bigint, arg: NativeTaskInvocation) => void")]
-        body: Function<'_, FnArgs<(BigInt, NativeTaskInvocation)>, ()>,
+        #[napi(ts_arg_type = "(callId: bigint, arg: NativeTaskInvocation) => void")] body: Function<
+            '_,
+            FnArgs<(BigInt, NativeTaskInvocation)>,
+            (),
+        >,
     ) -> Envelope<()> {
         sync_call("CoreTestRuntime.with_body", || {
-            let cb = match JsCallback::<NativeTaskInvocation, NativeTaskAnswer, 256>::register(&body)
-            {
-                Ok(cb) => Arc::new(cb),
-                Err(err) => {
-                    return Envelope::Thrown(NativeThrown::ClientDefect {
-                        subject: "CoreTestRuntime.with_body".to_owned(),
-                        rule: format!("failed to register stand-in callback: {err}"),
-                    });
-                }
-            };
+            let cb =
+                match JsCallback::<NativeTaskInvocation, NativeTaskAnswer, 256>::register(&body) {
+                    Ok(cb) => Arc::new(cb),
+                    Err(err) => {
+                        return Envelope::Thrown(NativeThrown::ClientDefect {
+                            subject: "CoreTestRuntime.with_body".to_owned(),
+                            rule: format!("failed to register stand-in callback: {err}"),
+                        });
+                    }
+                };
             let guard = self
                 .slot
                 .try_read()
@@ -234,16 +237,17 @@ impl CoreTestRuntime {
         body: Function<'_, FnArgs<(BigInt, NativeDbStepInvocation)>, ()>,
     ) -> Envelope<()> {
         sync_call("CoreTestRuntime.with_database_step_body", || {
-            let cb =
-                match JsCallback::<NativeDbStepInvocation, NativeTaskAnswer, 128>::register(&body) {
-                    Ok(cb) => Arc::new(cb),
-                    Err(err) => {
-                        return Envelope::Thrown(NativeThrown::ClientDefect {
-                            subject: "CoreTestRuntime.with_database_step_body".to_owned(),
-                            rule: format!("failed to register database-step stand-in: {err}"),
-                        });
-                    }
-                };
+            let cb = match JsCallback::<NativeDbStepInvocation, NativeTaskAnswer, 128>::register(
+                &body,
+            ) {
+                Ok(cb) => Arc::new(cb),
+                Err(err) => {
+                    return Envelope::Thrown(NativeThrown::ClientDefect {
+                        subject: "CoreTestRuntime.with_database_step_body".to_owned(),
+                        rule: format!("failed to register database-step stand-in: {err}"),
+                    });
+                }
+            };
             let guard = self
                 .slot
                 .try_read()
@@ -283,7 +287,9 @@ impl CoreTestRuntime {
     pub fn deploy(
         &self,
         deploy_manifest_json: String,
-        #[napi(ts_arg_type = "((callId: bigint, arg: NativeDurableInvocation) => void) | null | undefined")]
+        #[napi(
+            ts_arg_type = "((callId: bigint, arg: NativeDurableInvocation) => void) | null | undefined"
+        )]
         durable_body: Option<Function<'_, FnArgs<(BigInt, NativeDurableInvocation)>, ()>>,
         graph_builder: Option<Function<'_, FnArgs<(BigInt, NativeGraphInvocation)>, ()>>,
     ) -> Envelope<()> {
@@ -460,13 +466,7 @@ fn convert_replay_outcome(result: Result<ReplayReport, Refusal>) -> NativeReplay
             ok: true,
             tested: Some(report.tested),
             not_tested: Some(report.not_tested),
-            groups: Some(
-                report
-                    .groups
-                    .iter()
-                    .map(convert_quarantine_group)
-                    .collect(),
-            ),
+            groups: Some(report.groups.iter().map(convert_quarantine_group).collect()),
             could_not_test: Some(
                 report
                     .could_not_test

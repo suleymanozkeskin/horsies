@@ -217,12 +217,15 @@ impl CoreClient {
     ) -> napi::Result<Object<'env>> {
         let target = self.target.clone();
         let call = wire_call_of(&meta, &values);
-        spawn_operation(env, "CoreClient.run_wire", CallKind::Write, move |_core| {
-            async move {
+        spawn_operation(
+            env,
+            "CoreClient.run_wire",
+            CallKind::Write,
+            move |_core| async move {
                 let reply = dispatch_wire_on_target(target, call, CallForm::Async).await;
                 NativeWireReply::from(reply)
-            }
-        })
+            },
+        )
     }
 
     #[napi(ts_return_type = "Promise<NativeEnvelope<NativeWireReply>>")]
@@ -285,18 +288,17 @@ impl CoreClient {
                 }
                 .raise()
             };
-            let cb =
-                match JsCallback::<NativeNoticeInvocation, NativeNoticeAnswer, 256>::register(
-                    &handler,
-                ) {
-                    Ok(cb) => Arc::new(cb),
-                    Err(err) => {
-                        return Envelope::Thrown(NativeThrown::ClientDefect {
-                            subject: "CoreClient.register_notice_handler".to_owned(),
-                            rule: format!("failed to register notice handler callback: {err}"),
-                        });
-                    }
-                };
+            let cb = match JsCallback::<NativeNoticeInvocation, NativeNoticeAnswer, 256>::register(
+                &handler,
+            ) {
+                Ok(cb) => Arc::new(cb),
+                Err(err) => {
+                    return Envelope::Thrown(NativeThrown::ClientDefect {
+                        subject: "CoreClient.register_notice_handler".to_owned(),
+                        rule: format!("failed to register notice handler callback: {err}"),
+                    });
+                }
+            };
             match client.register_notice_handler(|set| add_js_notice_handler(set, name, cb)) {
                 Ok(()) => Envelope::Value(()),
                 Err(err) => Envelope::Thrown(NativeThrown::ClientDefect {
@@ -323,9 +325,12 @@ impl CoreClient {
     #[napi(ts_return_type = "Promise<NativeEnvelope<string>>")]
     pub fn close<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         let target = self.target.clone();
-        spawn_operation(env, "CoreClient.close", CallKind::Write, move |_core| {
-            async move { close_on_target(target).await.to_owned() }
-        })
+        spawn_operation(
+            env,
+            "CoreClient.close",
+            CallKind::Write,
+            move |_core| async move { close_on_target(target).await.to_owned() },
+        )
     }
 }
 

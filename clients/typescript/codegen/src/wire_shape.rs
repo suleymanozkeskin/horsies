@@ -212,9 +212,8 @@ impl ShapeEmitter {
             true => "enc: WireEncoder",
             false => "_enc: WireEncoder",
         };
-        let mut out = format!(
-            "function enc{name}({val_param}, {enc_param}): Record<string, WireJson> {{\n"
-        );
+        let mut out =
+            format!("function enc{name}({val_param}, {enc_param}): Record<string, WireJson> {{\n");
         match fields.is_empty() {
             true => out.push_str("  return {};\n}"),
             false => {
@@ -232,7 +231,8 @@ impl ShapeEmitter {
         tag_member: Option<(&str, &str)>,
         fields: &[WireField],
     ) {
-        let mut out = format!("function dec{name}(raw: WireJson | undefined, dec: WireDecoder): {name} {{\n");
+        let mut out =
+            format!("function dec{name}(raw: WireJson | undefined, dec: WireDecoder): {name} {{\n");
         if fields.is_empty() {
             out.push_str(&format!(
                 "  dec.expectObject(raw, {});\n",
@@ -324,7 +324,12 @@ impl ShapeEmitter {
         self.helper_sections.push(out);
     }
 
-    fn emit_tagged_decoder(&mut self, name: &str, wire_tag: &str, variant_names: &[(&str, String)]) {
+    fn emit_tagged_decoder(
+        &mut self,
+        name: &str,
+        wire_tag: &str,
+        variant_names: &[(&str, String)],
+    ) {
         self.uses_decode_error = true;
         let tag_lit = string_literal(wire_tag);
         let mut out = format!(
@@ -384,13 +389,7 @@ pub fn encode_expr(var: &str, prefix: &str, ty: &WireType, depth: usize) -> Stri
 }
 
 /// Build a decoder expression for any `WireType`.
-pub fn decode_expr(
-    var: &str,
-    prefix: &str,
-    ty: &WireType,
-    path_lit: &str,
-    depth: usize,
-) -> String {
+pub fn decode_expr(var: &str, prefix: &str, ty: &WireType, path_lit: &str, depth: usize) -> String {
     match ty {
         WireType::Bool => format!("dec.expectBool({var}, {path_lit})"),
         WireType::Text { .. } => format!("dec.expectStr({var}, {path_lit})"),

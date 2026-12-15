@@ -245,7 +245,11 @@ impl CoreAttempt {
                     requested_at_us: bigint_of_i64(ts),
                 }));
             }
-            if self.cancel_signal.as_ref().is_some_and(|s| s.is_cancelled()) {
+            if self
+                .cancel_signal
+                .as_ref()
+                .is_some_and(|s| s.is_cancelled())
+            {
                 return Envelope::Value(Some(NativeStopRequested {
                     cause: "CANCELLED".to_owned(),
                     requested_at_us: bigint_of_i64(chrono::Utc::now().timestamp_micros()),
@@ -264,12 +268,15 @@ impl CoreAttempt {
     ) -> napi::Result<Object<'env>> {
         let handle = self.handle.clone();
         let call = wire_call_of(&meta, &values);
-        spawn_operation(env, "CoreAttempt.run_wire", CallKind::Write, move |_core| {
-            async move {
+        spawn_operation(
+            env,
+            "CoreAttempt.run_wire",
+            CallKind::Write,
+            move |_core| async move {
                 let reply = Box::pin(handle.run_wire(call, ClientFamily::TypeScript)).await;
                 NativeWireReply::from(reply)
-            }
-        })
+            },
+        )
     }
 }
 

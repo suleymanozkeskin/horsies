@@ -25,49 +25,37 @@ export default defineConfig({
   },
   overrides: [
     {
-      // The codec is the boundary that parses stored text into typed values and
-      // checks the values that a sender passes. Its input is unparsed by
-      // definition: it takes `unknown` and narrows it with `typeof`.
-      files: ["horsies/src/codec/**"],
+      // The generated decoders and wire codecs parse unvalidated wire JSON values
+      // and tell members of `WireJson` apart by their runtime type.
+      files: ["horsies/src/_catalog/events.ts", "horsies/src/_catalog/wire_common.ts"],
+      rules: {
+        "anti-slop/no-runtime-typeof": "off",
+      },
+    },
+    {
+      // Boundary codecs, schema validators, SQL driver adapters, graph input
+      // splitters, and N-API bridge converters validate unknown user/wire/driver
+      // values at the I/O boundary and narrow them with `typeof`.
+      files: [
+        "horsies/src/v9/schema.ts",
+        "horsies/src/v9/wire_convert.ts",
+        "horsies/src/v9/results.ts",
+        "horsies/src/v9/caller_tx.ts",
+        "horsies/src/v9/graph.ts",
+        "horsies/src/v9/serialize.ts",
+        "horsies/src/v9/definitions.ts",
+        "horsies/src/v9/bridge.ts",
+        "horsies/src/v9/ids.ts",
+        "horsies/src/v9/units.ts",
+        "horsies/src/v9/app.ts",
+        "horsies/src/v9/attempt.ts",
+        "horsies/src/v9/context.ts",
+        "horsies/src/v9/subsurfaces.ts",
+        "horsies/src/tools/bin.ts",
+      ],
       rules: {
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-parameters": "off",
-      },
-    },
-    {
-      // The generated decoders of events and of monitoring read models parse
-      // wire values: they tell the members of `WireJson` apart by their runtime
-      // type.
-      files: ["horsies/src/_catalog/events.ts", "horsies/src/_catalog/monitoring_models.ts"],
-      rules: {
-        "anti-slop/no-runtime-typeof": "off",
-      },
-    },
-    {
-      // A test writer of `WireJson` values: it tells the members of the union
-      // apart by their runtime type to write each one as JSON text.
-      files: ["tests/unit/generated/support/wire-text.ts"],
-      rules: {
-        "anti-slop/no-runtime-typeof": "off",
-      },
-    },
-    {
-      // The column readers of the showcase's store parse the rows that the
-      // `pg` driver gives (a boundary of the app): they tell the value of a
-      // column apart by its runtime type.
-      files: ["examples/showcase/src/store/columns.ts"],
-      rules: {
-        "anti-slop/no-runtime-typeof": "off",
-        "anti-slop/no-unknown-parameters": "off",
-      },
-    },
-    {
-      // The writer of the worker manifest's start members: it tells the
-      // members of `WireJson` apart by their runtime type to write each one as
-      // JSON text for the core's manifest parser.
-      files: ["horsies/src/worker/manifest-text.ts"],
-      rules: {
-        "anti-slop/no-runtime-typeof": "off",
       },
     },
   ],

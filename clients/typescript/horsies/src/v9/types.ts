@@ -37,6 +37,7 @@ export interface Duration {
   readonly [brand]: "Duration";
   readonly milliseconds: number;
 }
+
 export interface DurationNamespace {
   milliseconds(count: number): Duration;
   seconds(count: number): Duration;
@@ -55,6 +56,7 @@ export interface Ok<T> {
   readonly kind: "OK";
   readonly value: T;
 }
+
 /** A task body or a durable function body ends with a declared error. Used only as a return value from a task or
  * durable function body. Callers (`wait`, `runStep`, `runChild`) receive declared errors directly in the result union,
  * not wrapped in `Err`. */
@@ -333,7 +335,7 @@ export interface RefusalSubject {
   readonly target?: TaskRunId | WorkflowRunId | NamedTarget | undefined;
 }
 
-interface RefusalShape<K extends string, C extends string, R extends RetryCondition> {
+interface RefusalBase<K extends string, C extends string, R extends RetryCondition> {
   readonly ok: false;
   readonly kind: K;
   readonly code: C;
@@ -342,7 +344,8 @@ interface RefusalShape<K extends string, C extends string, R extends RetryCondit
   /** Text for a log line. */
   readonly detail: string;
 }
-type FlatRefusal<C extends string, R extends RetryCondition> = RefusalShape<C, C, R>;
+
+type FlatRefusal<C extends string, R extends RetryCondition> = RefusalBase<C, C, R>;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The three infrastructure kinds
@@ -350,11 +353,13 @@ type FlatRefusal<C extends string, R extends RetryCondition> = RefusalShape<C, C
 
 /** The database could not serve the call. Nothing was written. The same call later can succeed.
  * (`DATABASE_STATEMENT_COMPLETION_UNKNOWN` occurs only on read-only calls.) */
-export interface TransientError extends RefusalShape<"TRANSIENT_ERROR", TransientCode, "LATER"> {}
+export interface TransientError extends RefusalBase<"TRANSIENT_ERROR", TransientCode, "LATER"> {}
+
 /** The call is valid, but the deployment is not ready for it. Nothing was written. */
-export interface DeployError extends RefusalShape<"DEPLOY_ERROR", DeployCode, "AFTER_DEPLOYMENT_CHANGE"> {}
+export interface DeployError extends RefusalBase<"DEPLOY_ERROR", DeployCode, "AFTER_DEPLOYMENT_CHANGE"> {}
+
 /** A value of the call is refused at the boundary. Nothing was written. `field` names the argument. */
-export interface InvalidCall extends RefusalShape<"INVALID_CALL", InvalidCallCode, "AFTER_CALL_CHANGE"> {
+export interface InvalidCall extends RefusalBase<"INVALID_CALL", InvalidCallCode, "AFTER_CALL_CHANGE"> {
   readonly field: string;
 }
 
@@ -366,58 +371,76 @@ export interface InvalidCall extends RefusalShape<"INVALID_CALL", InvalidCallCod
 export interface KeyConflict extends FlatRefusal<"KEY_CONFLICT", "AFTER_CALL_CHANGE"> {
   readonly existing: TaskRunId | WorkflowRunId;
 }
+
 /** A typed ref names a run of another definition. */
 export interface RunOfAnotherDefinition extends FlatRefusal<"RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"> {
   readonly found: NamedTarget;
 }
+
 /** (`cancel` of a task run) The task run is a step of a workflow run; command the workflow run. */
 export interface TaskRunIsStepOfWorkflowRun extends FlatRefusal<"TASK_RUN_IS_STEP_OF_WORKFLOW_RUN", "AFTER_CALL_CHANGE"> {
   readonly workflowRun: WorkflowRunId;
 }
+
 /** (`requestEnd`) The run is a graph run. A graph takes no end request. Stop it gracefully with
  * `cancel(run, { runningSteps: "LET_RUNNING_STEPS_FINISH", ... })`; an end hook sees the end. */
 export interface GraphRunRefusesEndRequest extends FlatRefusal<"GRAPH_RUN_REFUSES_END_REQUEST", "AFTER_CALL_CHANGE"> {}
+
 /** The run holds a signal with this dedup key and another payload. */
 export interface SignalDedupKeyConflict extends FlatRefusal<"SIGNAL_DEDUP_KEY_CONFLICT", "AFTER_CALL_CHANGE"> {
   readonly firstSentAt: Date;
 }
+
 /** A schedule of this name exists (owned by code or by data). Choose another name. */
 export interface ScheduleNameTaken extends FlatRefusal<"SCHEDULE_NAME_TAKEN", "AFTER_CALL_CHANGE"> {}
+
 /** (test runtime) `runUntilIdle` ran `maxSteps` steps and work is still due. Steps already run remain committed in the
  * test database. */
 export interface StepLimitReached extends FlatRefusal<"STEP_LIMIT_REACHED", "AFTER_CALL_CHANGE"> {
   readonly steps: number;
 }
+
 /** (`rerun`) The source is a child run; rerun its root. */
 export interface RerunSourceIsChild extends FlatRefusal<"RERUN_SOURCE_IS_CHILD", "AFTER_CALL_CHANGE"> {
   readonly root: WorkflowRunId;
 }
+
 /** The `ChangeToken` belongs to a different run than the target run. */
 export interface TokenOfAnotherRun extends FlatRefusal<"TOKEN_OF_ANOTHER_RUN", "AFTER_CALL_CHANGE"> {}
+
 /** (`ChangeOf`) The target is an inline or database step task run; it runs inside a wake-up. */
 export interface WaitTargetRunsInsideWakeUp extends FlatRefusal<"WAIT_TARGET_RUNS_INSIDE_WAKE_UP", "AFTER_CALL_CHANGE"> {}
+
 /** A run's own code commands its own run; return or end it from its code. */
 export interface CommandOnOwnRun extends FlatRefusal<"COMMAND_ON_OWN_RUN", "AFTER_CALL_CHANGE"> {}
+
 /** (`newSegment`) Steps are open; wait for them or stop them first. */
 export interface NewSegmentWithOpenSteps extends FlatRefusal<"NEW_SEGMENT_WITH_OPEN_STEPS", "AFTER_CALL_CHANGE"> {
   readonly openSteps: number;
 }
+
 /** (`moveToVersion`) A graph run cannot move to another version. */
 export interface VersionMoveOfGraphRun extends FlatRefusal<"VERSION_MOVE_OF_GRAPH_RUN", "AFTER_CALL_CHANGE"> {}
+
 /** (`moveToVersion`) The target version names another run limit. */
 export interface VersionMoveChangesRunLimit extends FlatRefusal<"VERSION_MOVE_CHANGES_RUN_LIMIT", "AFTER_CALL_CHANGE"> {}
+
 /** (`moveToVersion`) The run buffers a signal that the target version does not declare. */
 export interface VersionMoveDropsBufferedSignal extends FlatRefusal<"VERSION_MOVE_DROPS_BUFFERED_SIGNAL", "AFTER_CALL_CHANGE"> {
   readonly signal: string;
 }
+
 /** (`schedules.fire`) Another run took this fire time. */
 export interface FireTimeTakenByAnotherRun extends FlatRefusal<"FIRE_TIME_TAKEN_BY_ANOTHER_RUN", "AFTER_CALL_CHANGE"> {
   readonly run: TaskRunId | WorkflowRunId;
 }
+
 /** (`feed.read`) `after` is above every position that the reader was given. */
 export interface FeedPositionAheadOfReader extends FlatRefusal<"FEED_POSITION_AHEAD_OF_READER", "AFTER_CALL_CHANGE"> {}
+
 /** (`schedules.change`, `remove`) The schedule is owned by code; change the code. */
 export interface ScheduleOwnedByCode extends FlatRefusal<"SCHEDULE_OWNED_BY_CODE", "AFTER_CALL_CHANGE"> {}
+
 /** One item of a batch was refused, so the batch wrote nothing. `item` is the 0-based item index; `cause` is the
  * item's refusal. */
 export interface BatchItemRefused extends FlatRefusal<"BATCH_ITEM_REFUSED", "AFTER_CALL_CHANGE"> {
@@ -431,57 +454,76 @@ export interface BatchItemRefused extends FlatRefusal<"BATCH_ITEM_REFUSED", "AFT
 
 /** No run has this id, and its time-bounded id range is closed for new writes. */
 export interface RunNotFound extends FlatRefusal<"RUN_NOT_FOUND", "NEVER"> {}
+
 /** The id belongs to a time-bounded id range already dropped by retention: if the run existed, its record is gone. */
 export interface RunDroppedByRetention extends FlatRefusal<"RUN_DROPPED_BY_RETENTION", "NEVER"> {}
+
 /** (a command) The run has already ended. Commands are refused even if the run ended in the requested state (for
  * example, cancelling an already-cancelled run). */
 export interface RunAlreadyEnded extends FlatRefusal<"RUN_ALREADY_ENDED", "NEVER"> {
   readonly end: RunEndKind;
   readonly endedAt: Date;
 }
+
 /** The run is ending; it will never read this signal. */
 export interface SignalRefusedWorkflowRunEnding extends FlatRefusal<"SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"> {}
+
 /** The run has ended. `runKey` is its idempotency key (absent: it had none; `ValueErased`: its codec key was destroyed). */
 export interface SignalRefusedWorkflowRunEnded extends FlatRefusal<"SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", "NEVER"> {
   readonly runKey?: string | ValueErased | undefined;
 }
+
 /** This attempt no longer holds its task run; its write is refused. Stop the body. */
 export interface AttemptLostClaim extends FlatRefusal<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
+
 /** The attempt's live output reached its bound; nothing more is kept. */
 export interface OutputAfterLimit extends FlatRefusal<"OUTPUT_AFTER_LIMIT", "NEVER"> {}
+
 /** The task body runs as an inline step of a workflow wake-up, which has no live output; the write is refused. */
 export interface InlineStepHasNoOutput extends FlatRefusal<"INLINE_STEP_HAS_NO_OUTPUT", "NEVER"> {}
+
 /** (`ctx.reply`) The signal has a reply; the first reply stays. Recorded. */
 export interface SignalAlreadyReplied extends FlatRefusal<"SIGNAL_ALREADY_REPLIED", "NEVER"> {
   readonly repliedAt: Date;
 }
+
 /** The schedule of this name was removed; it never fires again. A create of the name makes a new schedule. */
 export interface ScheduleWasRemoved extends FlatRefusal<"SCHEDULE_WAS_REMOVED", "NEVER"> {}
+
 /** `app.repeat` found no record of the first call, and its id can no longer be written. Make a new call. */
 export interface RepeatRefusedFirstCallNotCommitted extends FlatRefusal<"REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED", "NEVER"> {}
+
 /** (`unblock`) The run is in no quarantine now. */
 export interface NotQuarantined extends FlatRefusal<"NOT_QUARANTINED", "NEVER"> {}
+
 /** (`unblock`) The quarantine id is not the run's current one; an id never becomes current again. `current`: absent
  * when the run is in no quarantine. */
 export interface QuarantineNotCurrent extends FlatRefusal<"QUARANTINE_NOT_CURRENT", "NEVER"> {
   readonly current?: QuarantineId | undefined;
 }
+
 /** (`rerun`) The source completed. */
 export interface RerunRefusedSourceCompleted extends FlatRefusal<"RERUN_REFUSED_SOURCE_COMPLETED", "NEVER"> {}
+
 /** The built graph of the run has no node with this id. */
 export interface StepNotInGraph extends FlatRefusal<"STEP_NOT_IN_GRAPH", "NEVER"> {}
+
 /** (`feed.read`) Retention dropped the events below `lowestPosition`; go on from it. */
 export interface FeedGap extends FlatRefusal<"FEED_GAP", "NEVER"> {
   readonly lowestPosition: FeedPosition;
 }
+
 /** The time-bounded id range for this fire time or call is closed for new writes; no run can be created in it. */
 export interface IdRangeClosed extends FlatRefusal<"ID_RANGE_CLOSED", "NEVER"> {}
+
 /** No worker has this id. */
 export interface WorkerNotFound extends FlatRefusal<"WORKER_NOT_FOUND", "NEVER"> {}
+
 /** The worker was declared dead; the reaper takes over its work. */
 export interface WorkerAlreadyDeclaredDead extends FlatRefusal<"WORKER_ALREADY_DECLARED_DEAD", "NEVER"> {
   readonly deadAt: Date;
 }
+
 /** The value was erased (its codec key was destroyed). A read of the state still shows every id, state and time. */
 export interface ValueErased extends FlatRefusal<"VALUE_ERASED", "NEVER"> {}
 
@@ -494,43 +536,55 @@ export interface RunLimitFull extends FlatRefusal<"RUN_LIMIT_FULL", "AFTER_TARGE
   readonly limit: string;
   readonly maxOpen: number;
 }
+
 /** One item of a batch met a full `REFUSE` run limit, so the batch wrote nothing. `item` is the 0-based item index. */
 export interface BatchItemRunLimitFull extends FlatRefusal<"BATCH_ITEM_RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"> {
   readonly item: number;
   readonly limit: string;
 }
+
 /** No run has this id yet, and its time-bounded id range is still open for writes (an in-flight transaction may commit
  * it). */
 export interface RunNotFoundMayStillCommit extends FlatRefusal<"RUN_NOT_FOUND_MAY_STILL_COMMIT", "AFTER_TARGET_STATE_CHANGE"> {}
+
 /** The run's state does not allow the command. `state` is the state now. */
 export interface CommandNotAllowedInState extends FlatRefusal<"COMMAND_NOT_ALLOWED_IN_STATE", "AFTER_TARGET_STATE_CHANGE"> {
   readonly state: TaskRunStateCode | WorkflowRunStateCode;
 }
+
 /** The body runs and the scope is `"ONLY_IF_NOT_RUNNING"`; nothing changed. */
 export interface CancelRefusedTaskRunning extends FlatRefusal<"CANCEL_REFUSED_TASK_RUNNING", "AFTER_TARGET_STATE_CHANGE"> {}
+
 /** The run's buffer for this signal name holds `bufferLimit` signals. */
 export interface SignalBufferFull extends FlatRefusal<"SIGNAL_BUFFER_FULL", "AFTER_TARGET_STATE_CHANGE"> {
   readonly bufferLimit: number;
 }
+
 /** (`rerun`) The source has not ended. */
 export interface RerunRefusedSourceNotEnded extends FlatRefusal<"RERUN_REFUSED_SOURCE_NOT_ENDED", "AFTER_TARGET_STATE_CHANGE"> {}
+
 /** (`signalOrStart`) The key's run is ending; the key names it until it ends. */
 export interface KeyRunEnding extends FlatRefusal<"KEY_RUN_ENDING", "AFTER_TARGET_STATE_CHANGE"> {
   readonly run: WorkflowRunId;
 }
+
 /** (`signalOrStart`) The key names a run that ended; a new run can start after `windowEndsAt`. */
 export interface KeyRunEndedInsideWindow extends FlatRefusal<"KEY_RUN_ENDED_INSIDE_WINDOW", "AFTER_TARGET_STATE_CHANGE"> {
   readonly endedRun: WorkflowRunId;
   readonly windowEndsAt: Date;
 }
+
 /** (`signalOrStart`) `Once.forever(key)` keeps the key forever, and the key names a run that ended. Only another key can start a run. */
 export interface KeyRunEndedKeyKeptForever extends FlatRefusal<"KEY_RUN_ENDED_KEY_KEPT_FOREVER", "AFTER_CALL_CHANGE"> {
   readonly endedRun: WorkflowRunId;
 }
+
 /** The durable function has not recorded a step with this number yet. */
 export interface StepNotRecordedYet extends FlatRefusal<"STEP_NOT_RECORDED_YET", "AFTER_TARGET_STATE_CHANGE"> {}
+
 /** The graph waits for its first wake-up to build it. */
 export interface GraphNotBuiltYet extends FlatRefusal<"GRAPH_NOT_BUILT_YET", "AFTER_TARGET_STATE_CHANGE"> {}
+
 /** No feed reader has this name. */
 export interface FeedReaderNotRegistered extends FlatRefusal<"FEED_READER_NOT_REGISTERED", "AFTER_TARGET_STATE_CHANGE"> {}
 
@@ -543,6 +597,7 @@ export interface FeedReaderNotRegistered extends FlatRefusal<"FEED_READER_NOT_RE
 export interface ApplyRefused extends FlatRefusal<"APPLY_REFUSED", "AFTER_DEPLOYMENT_CHANGE"> {
   readonly cause: DeployError | InvalidCall;
 }
+
 /** The reply was lost after the commit may have happened. Repair it with `app.repeat(it)`, never with a new call.
  * `S` is the success value and `R` the refusals of the repeat. `newRuns` holds pre-assigned ids of runs the lost call
  * may have created (empty for signals and commands). `toText()` stores it; the text holds the request's input, so store
@@ -552,20 +607,24 @@ export interface OutcomeUnknown<S, R> extends FlatRefusal<"OUTCOME_UNKNOWN", "ON
   toText(): string;
   readonly [phantom]?: readonly [S, R];
 }
+
 export interface OutcomeUnknownNamespace {
   /** Reads any stored lost reply (a signal, a command); `task.parseLostSend` and `workflow.parseLostStart` read a send
    * or a start with its types. Repeating a generically parsed `OutcomeUnknown` returns `EncodedValue` on success. */
   parse(text: string): Ok<OutcomeUnknown<EncodedValue, Refusal>> | InvalidCall;
 }
+
 /** The reply was lost, and the call sets a value (a publish, a write of live output, a feed reader call): the same
  * call again repairs it. */
 export interface OutcomeUnknownCallAgain extends FlatRefusal<"OUTCOME_UNKNOWN_CALL_AGAIN", "SAME_CALL_AGAIN"> {}
+
 /** Retention removed the record that `repeat` or `callAnswer` reads. Reconcile using the pre-assigned `runIds` that the
  * call may have created. `runIds` is empty for a lost command that names no run (a queue, limit, schedule or worker
  * command); then reconcile by reading the command's `subject`. */
 export interface OutcomeUnknowable extends FlatRefusal<"OUTCOME_UNKNOWABLE", "RECONCILE_BY_IDS"> {
   readonly runIds: readonly (TaskRunId | WorkflowRunId)[];
 }
+
 /** A statement failed on the caller's connection, so the caller's transaction is aborted. Roll it back. */
 export interface CallerTransactionFailed extends FlatRefusal<"CALLER_TRANSACTION_FAILED", "AFTER_CALLER_TRANSACTION_RESTART"> {
   readonly cause: TransientCode | DeployCode;
@@ -642,6 +701,7 @@ interface TextId<B extends string> {
   readonly [brand]: B;
   toText(): string;
 }
+
 interface TextIdParser<I> {
   /** Refuses `TEXT_FORM_MALFORMED`, `TEXT_OF_ANOTHER_KIND` or `TEXT_FROM_NEWER_FORMAT`. */
   parse(text: string): Ok<I> | InvalidCall;
@@ -651,26 +711,39 @@ interface TextIdParser<I> {
 export interface TaskRunId extends TextId<"TaskRunId"> {
   readonly kind: "TASK_RUN_ID";
 }
+
 export type TaskRunIdValueType = TextIdParser<TaskRunId>;
+
 /** The id of a workflow run (a graph run or a durable function run). Opaque. Discriminated from `TaskRunId` by `kind`. */
 export interface WorkflowRunId extends TextId<"WorkflowRunId"> {
   readonly kind: "WORKFLOW_RUN_ID";
 }
+
 export type WorkflowRunIdValueType = TextIdParser<WorkflowRunId>;
+
 /** The id of one quarantine of a run. A quarantine id never becomes current again. */
 export interface QuarantineId extends TextId<"QuarantineId"> {}
+
 export type QuarantineIdValueType = TextIdParser<QuarantineId>;
+
 export interface WorkerId extends TextId<"WorkerId"> {}
+
 export type WorkerIdValueType = TextIdParser<WorkerId>;
+
 /** The position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves
  * and passes back. Positions order the events of the feed, one position per event. */
 export interface FeedPosition extends TextId<"FeedPosition"> {}
+
 export type FeedPositionValueType = TextIdParser<FeedPosition>;
+
 /** What a reader has seen of a run's state or published value; the next change wait starts after it. */
 export interface ChangeToken extends TextId<"ChangeToken"> {}
+
 export type ChangeTokenValueType = TextIdParser<ChangeToken>;
+
 /** Where the next page of a list starts. A cursor of another list refuses `CURSOR_OF_ANOTHER_LIST`. */
 export interface PageCursor extends TextId<"PageCursor"> {}
+
 export type PageCursorValueType = TextIdParser<PageCursor>;
 
 /** A task run of one task, with the types of its input, value and declared errors. Made by `task.ref(id)` or given
@@ -680,6 +753,7 @@ export interface TaskRunRef<I, O, E> {
   readonly taskName: string;
   readonly [phantom]?: readonly [I, O, E];
 }
+
 /** A run of one workflow name + version (a graph or a durable function). One ref type for both forms. */
 export interface WorkflowRunRef<I, O, E> {
   readonly id: WorkflowRunId;
@@ -687,15 +761,19 @@ export interface WorkflowRunRef<I, O, E> {
   readonly workflowVersion: number;
   readonly [phantom]?: readonly [I, O, E];
 }
+
 export interface TaskRunRefNamespace {
   /** A ref from the id alone: no definition check, values left encoded. The same calls take it. */
   ofId(id: TaskRunId): TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 }
+
 export interface WorkflowRunRefNamespace {
   /** A ref from the id alone: no definition check, values left encoded. The same calls take it. */
   ofId(id: WorkflowRunId): WorkflowRunRef<EncodedValue, EncodedValue, EncodedError>;
 }
+
 type AnyTaskRunRef = TaskRunRef<unknown, unknown, unknown>;
+
 type AnyWorkflowRunRef = WorkflowRunRef<unknown, unknown, unknown>;
 
 /** A change wait saw `value`. `skipped`: changes between the reader's token and this one. */
@@ -704,17 +782,20 @@ export interface Seen<V> {
   readonly token: ChangeToken;
   readonly skipped: number;
 }
+
 /** One page of a list (1 to 1,000 items). `nextPage`: absent when the list has no more items. */
 export interface Page<T> {
   readonly items: readonly T[];
   readonly nextPage?: PageCursor | undefined;
 }
+
 /** A stored value left encoded (from a read by id via `ofId`, or from parsing a stored `OutcomeUnknown` or
  * `DeferredCall`): its text form and byte size. */
 export interface EncodedValue {
   readonly text: string;
   readonly sizeBytes: number;
 }
+
 /** A declared error left encoded (a read by id): its code and its data. */
 export interface EncodedError {
   readonly kind: "ENCODED_ERROR";
@@ -728,6 +809,7 @@ export interface EncodedError {
 
 /** How a run ended (a task run or a workflow run). */
 export type RunEndKind = "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
+
 /** How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_RELEASED` (the parent run
  * ended and released the step's child run, which keeps running). */
 export type StepEndKind = RunEndKind | "CHILD_RELEASED";
@@ -804,6 +886,7 @@ export interface SystemFailure {
   readonly detail: string;
   readonly endedAt: Date;
 }
+
 /** The run ended cancelled. Work done before the stop stays done; horsies undoes nothing. */
 export interface Cancelled {
   readonly ok: false;
@@ -811,6 +894,7 @@ export interface Cancelled {
   readonly cause: CancelCause;
   readonly endedAt: Date;
 }
+
 /** The run's deadline passed before it ended. */
 export interface DeadlinePassed {
   readonly ok: false;
@@ -818,6 +902,7 @@ export interface DeadlinePassed {
   readonly cause: DeadlineCause;
   readonly endedAt: Date;
 }
+
 /** (graph run) Every node ended and the end join did not hold. `notCompleted`: at most 100 node ids, in end order. */
 export interface EndJoinNotMet {
   readonly ok: false;
@@ -826,6 +911,7 @@ export interface EndJoinNotMet {
   readonly total: number;
   readonly endedAt: Date;
 }
+
 /** (graph node) The node never ran: its `waitsFor` join can no longer hold. */
 export interface NodeSkipped {
   readonly ok: false;
@@ -841,16 +927,19 @@ export interface DeclaredErrorCode {
   readonly kind: "DECLARED_ERROR_CODE";
   readonly code: string;
 }
+
 /** A task run that an operator cancel stopped while it was running (its attempt ended at the stop request). */
 export interface StoppedAtStopRequest {
   readonly kind: "STOPPED_AT_STOP_REQUEST";
 }
+
 /** The end of a task run in an event, keyed by its end kind. */
 type TaskEndFacts =
   | { readonly end: "COMPLETED" }
   | { readonly end: "FAILED"; readonly cause: BuiltInCode | DeclaredErrorCode }
   | { readonly end: "CANCELLED"; readonly cause: CancelCause | StoppedAtStopRequest }
   | { readonly end: "DEADLINE_PASSED"; readonly cause: DeadlineCause };
+
 /** The end of a workflow run in an event, keyed by its end kind. A `FAILED` end carries a `BuiltInCode` when horsies fails
  * a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `SystemFailure.code` reports
  * for that run. */
@@ -867,6 +956,7 @@ type WorkflowEndFacts =
 /** Lifecycle state of a task run. `WAITS_FOR_WORKFLOW_RUN`: a step task waiting until its enclosing workflow run
  * releases it (for example while paused or pending commit). */
 export type TaskRunStateCode = "WAITING" | "WAITS_FOR_WORKFLOW_RUN" | "CLAIMED" | "RUNNING" | "CANCELLING" | "ENDED";
+
 /** Lifecycle state of a workflow run. `ENDING`: an end or cancellation is in progress while running steps finish or
  * cancel before the run reaches `ENDED`. */
 export type WorkflowRunStateCode =
@@ -877,12 +967,15 @@ export type WorkflowRunStateCode =
   | "ENDING"
   | "QUARANTINED_WHILE_ENDING"
   | "ENDED";
+
 export type WorkflowCommand = "PAUSE" | "RESUME" | "UNBLOCK" | "FAIL" | "CANCEL" | "REQUEST_END" | "MOVE_TO_VERSION";
+
 /** The `key` of `limits.listRuns` for a `perCreatingRun` limit: the runs created outside any run (top-level,
  * scheduled, and rerun runs). */
 export interface CreatedByNoRun {
   readonly kind: "CREATED_BY_NO_RUN";
 }
+
 /** A run's place under its run limit. `ARRIVES_WHEN_DUE`: the run has a future due time (`delay`) and will request a
  * limit place when due. `PLACE_RELEASED`: a limited run that ended and gave its place back (a run with no run limit
  * stays `NO_RUN_LIMIT`). */
@@ -892,12 +985,14 @@ export type LimitPlace = "NO_RUN_LIMIT" | "HOLDS_PLACE" | "WAITS_FOR_PLACE" | "A
 export interface SentByCaller {
   readonly kind: "SENT_BY_CALLER";
 }
+
 /** A schedule fired the run. */
 export interface ScheduledFire {
   readonly kind: "SCHEDULED_FIRE";
   readonly schedule: string;
   readonly fireTime: Date;
 }
+
 /** A run made it: a step, a child, or a recorded send or start of a workflow run `run` (`step`: 1-based step number;
  * absent for a no-wait send), or a task run `run` whose attempt sent or started it through `attempt.app` (`step`
  * absent). */
@@ -906,16 +1001,19 @@ export interface SentByRun {
   readonly run: WorkflowRunId | TaskRunId;
   readonly step?: number | undefined;
 }
+
 export interface RerunOf {
   readonly kind: "RERUN_OF";
   readonly source: TaskRunId | WorkflowRunId;
 }
+
 /** An end hook started it when `run` (or its 1-based step `step`) ended. */
 export interface EndHookOf {
   readonly kind: "END_HOOK_OF";
   readonly run: WorkflowRunId;
   readonly step?: number | undefined;
 }
+
 /** Where a run came from. */
 export type Origin = SentByCaller | ScheduledFire | SentByRun | RerunOf | EndHookOf;
 
@@ -1017,6 +1115,7 @@ export interface WaitTimedOut<S extends TaskRunStateCode | WorkflowRunStateCode 
 
 /** What a cancel of a task run does when its body runs. */
 export type CancelScope = "STOP_IF_RUNNING" | "ONLY_IF_NOT_RUNNING";
+
 /** What an end of a workflow run does to steps whose body runs. Waiting and claimed steps are always cancelled. A stop
  * is not instant: an isolated body gets its cancel grace, then a kill; a shared child process stops it at its next
  * cancel point, or drains up to the declared maximum drain time. */
@@ -1027,14 +1126,17 @@ export interface Sent<R> {
   readonly run: R;
   readonly replayed: boolean;
 }
+
 /** A start committed. `replayed`: as for `Sent`. */
 export interface Started<R> {
   readonly run: R;
   readonly replayed: boolean;
 }
+
 /** `DELIVERED`: a waiting step took it. `BUFFERED`: the run keeps it until a wait takes it. `DUPLICATE`: the run holds
  * a signal with this dedup key and payload from an earlier request; this call wrote nothing. */
 export type SignalDelivery = "DELIVERED" | "BUFFERED" | "DUPLICATE";
+
 /** A signal committed: `run` took it as `delivery` says. The answer of a signal with no reply type. `buffered`: when
  * `delivery` is `"BUFFERED"`, the number of signals of this name buffered on the run. */
 export interface SignalSent {
@@ -1042,58 +1144,71 @@ export interface SignalSent {
   readonly delivery: SignalDelivery;
   readonly buffered?: number | undefined;
 }
+
 /** A signal with the reply type `R` committed. Wait for the reply with `app.waitReply(it, ...)`. */
 export interface SignalAwaitingReply<R> extends SignalSent {
   readonly [brand]: "SignalAwaitingReply";
   readonly [phantom]?: (reply: R) => R;
 }
+
 type SentAnswer<R> = [R] extends [never] ? SignalSent : SignalAwaitingReply<R>;
+
 /** `app.repeat` repaired a lost reply. `firstCallCommitted`: the repeat found the first call's record; else it applied
  * the request now. */
 export interface Repaired<S> {
   readonly answer: S;
   readonly firstCallCommitted: boolean;
 }
+
 /** (`CommandApplied`) The command changed state and committed at `appliedAt`. */
 export interface CommandCommitted {
   readonly kind: "COMMAND_COMMITTED";
   readonly appliedAt: Date;
 }
+
 /** (`CommandApplied`) The target was already in the state that the command asks for; nothing was written, so there is
  * no commit time. */
 export interface CommandAlreadyInTargetState {
   readonly kind: "COMMAND_ALREADY_IN_TARGET_STATE";
 }
+
 export type CommandApplied = CommandCommitted | CommandAlreadyInTargetState;
+
 /** `requestEnd` delivered the built-in end request once. If the run has not ended at `windowEndsAt`, it ends cancelled
  * (`END_WINDOW_PASSED`). `earlierRequestKept`: an earlier request exists; its window stays. */
 export interface EndRequestRecorded {
   readonly windowEndsAt: Date;
   readonly earlierRequestKept: boolean;
 }
+
 /** (a published value read) The run has not published a value under this name. An answer, not a refusal. */
 export interface NotPublishedYet {
   readonly ok: false;
   readonly kind: "NOT_PUBLISHED_YET";
 }
+
 /** (`callAnswer`) No record of the call yet, and it can still commit: the caller's transaction may still be open. */
 export interface CallNotCommittedYet {
   readonly ok: false;
   readonly kind: "CALL_NOT_COMMITTED_YET";
 }
+
 /** (`callAnswer`) The caller's transaction committed; horsies has not applied the deferred call yet. */
 export interface CallNotYetApplied {
   readonly ok: false;
   readonly kind: "CALL_NOT_YET_APPLIED";
 }
+
 /** (`callAnswer`) The caller's transaction rolled back. The deferred call never applies. */
 export interface CallNotCommitted {
   readonly ok: false;
   readonly kind: "CALL_NOT_COMMITTED";
 }
+
 /** `SIGNAL_NOT_CONSUMED`: the run ended before a wait took the signal. `CONSUMED_WITH_NO_REPLY`: a wait took it, and
  * the run ended with no reply. */
 export type ReplyNotComingCause = "SIGNAL_NOT_CONSUMED" | "CONSUMED_WITH_NO_REPLY";
+
 /** (`waitReply`) No reply can come. An answer, not a refusal. */
 export interface ReplyNotComing {
   readonly ok: false;
@@ -1104,17 +1219,21 @@ export interface ReplyNotComing {
 
 /** How a worker child process exited when observed by the worker. */
 export type ChildProcessExitKind = "OS_SIGNAL" | "CORE_STOPPED" | "EXIT_CODE" | "PROTOCOL_VIOLATION" | "NOT_SEEN";
+
 export type EndedBy = "WORKER" | "RECOVERY";
+
 export interface AttemptCompleted {
   readonly kind: "ATTEMPT_COMPLETED";
   readonly endedAt: Date;
 }
+
 /** The body returned a declared error. */
 export interface AttemptFailed {
   readonly kind: "ATTEMPT_FAILED";
   readonly error: EncodedError;
   readonly endedAt: Date;
 }
+
 /** horsies ended the attempt with a built-in code, written by its worker or by a recovery. */
 export interface AttemptEndedByHorsies {
   readonly kind: "ATTEMPT_ENDED_BY_HORSIES";
@@ -1122,6 +1241,7 @@ export interface AttemptEndedByHorsies {
   readonly endedBy: EndedBy;
   readonly endedAt: Date;
 }
+
 /** A running attempt ended because a stop request cancelled it. */
 export interface AttemptCancelled {
   readonly kind: "ATTEMPT_CANCELLED";
@@ -1131,6 +1251,7 @@ export interface AttemptCancelled {
   readonly exitKind?: ChildProcessExitKind | undefined;
   readonly exitValue?: number | undefined;
 }
+
 /** One attempt (1-based `number`): who ran it, claim count, timing, exit facts, and how it ended (`end`: absent while
  * it runs). */
 export interface AttemptFacts {
@@ -1147,6 +1268,7 @@ export interface AttemptFacts {
 
 /** Closed lifecycle state of one workflow step (durable function step or graph node). */
 export type StepStateCode = "PENDING" | "READY" | "STARTED" | "SUCCEEDED" | "FAILED" | "SKIPPED" | "CANCELLED" | "RELEASED";
+
 /** The parent workflow run ended while this child step kept running (`whenParentEnds: "KEEP_RUNNING"`). */
 export interface ChildStepReleased {
   readonly ok: false;
@@ -1188,19 +1310,23 @@ export interface StepFacts {
   readonly recordedAt: Date;
   readonly end?: RunEndKind | undefined;
 }
+
 /** One step read with its definition: its facts and its typed outcome (absent: not ended). */
 export interface StepState<O, E, Extra = never> {
   readonly facts: StepFacts;
   readonly outcome?: Ok<O> | Declared<E> | SystemFailure | Cancelled | DeadlinePassed | NodeSkipped | Extra | undefined;
 }
+
 export interface EndHooksStarted {
   readonly runs: readonly (TaskRunId | WorkflowRunId)[];
 }
+
 /** The run or step has not ended, so its end hooks have not started. An answer. */
 export interface SubjectNotEnded {
   readonly ok: false;
   readonly kind: "SUBJECT_NOT_ENDED";
 }
+
 /** One row of a run list. `workflowVersion`: present for workflow runs, absent for task runs. */
 export interface RunSummary {
   readonly run: TaskRunId | WorkflowRunId;
@@ -1211,6 +1337,7 @@ export interface RunSummary {
   readonly end?: RunEndKind | undefined;
   readonly quarantine?: Quarantine | undefined;
 }
+
 /** A page of a run list (at most 1,000 items). `position`: the feed position of the page's snapshot (one per page, not
  * per row); read the feed from it after the list and no event is missed (some may be read twice). On bounded-scan lists
  * (`RunFilter.liveTaskRuns`, scanning at most 10,000 entries per page), `scanLimitReached` is `true` when the scan limit
@@ -1221,25 +1348,30 @@ export interface RunPage {
   readonly position: FeedPosition;
   readonly scanLimitReached: boolean;
 }
+
 /** The run that an idempotency key names, and its end so far (absent: open). */
 export interface KeyedRun<R> {
   readonly run: R;
   readonly end?: RunEndKind | undefined;
 }
+
 /** No key row names this key: it was never used, or its row passed its window. An answer. */
 export interface NoKeyRow {
   readonly ok: false;
   readonly kind: "NO_KEY_ROW";
 }
+
 /** Every item of a batch committed in one transaction; one answer per item, in input order. */
 export interface BatchSent<S> {
   readonly kind: "BATCH_SENT";
   readonly answers: readonly S[];
 }
+
 /** The move is recorded; the run's next wake-up replays it on `version` (a refused replay leaves it as it was). */
 export interface VersionMoveRecorded {
   readonly version: number;
 }
+
 /** (`ChangeOf.end`) The run ended with a value over the recorded value maximum; read the outcome outside the run with
  * `app.wait`. */
 export interface RunEndedValueTooLarge {
@@ -1247,17 +1379,20 @@ export interface RunEndedValueTooLarge {
   readonly kind: "RUN_ENDED_VALUE_TOO_LARGE";
   readonly end: RunEndKind;
 }
+
 /** One chunk of live attempt output (`number` is 1-based within the attempt). */
 export interface OutputChunk {
   readonly number: number;
   readonly data: Uint8Array;
 }
+
 /** A read cursor in live output: chunk `number` (0: before the first chunk) of attempt `attempt` (1-based). Chunk
  * numbers restart at 1 in every attempt. */
 export interface OutputPosition {
   readonly attempt: number;
   readonly number: number;
 }
+
 /** Chunks of live output of attempt `attempt` after the requested position (up to 1,000 chunks or 4 MiB per read).
  * `endMarker`: the attempt's output stopped at its storage bound at this chunk number. */
 export interface OutputRead {
@@ -1265,12 +1400,14 @@ export interface OutputRead {
   readonly chunks: readonly OutputChunk[];
   readonly endMarker?: number | undefined;
 }
+
 /** The run ended and every chunk after the position was read. An answer. */
 export interface OutputDone {
   readonly ok: false;
   readonly kind: "OUTPUT_DONE";
   readonly end: RunEndKind;
 }
+
 /** Why a stop request was delivered to a running task attempt (8 causes). `CLAIM_LOST`: the attempt no longer holds its claim. */
 export type StopCause =
   | "TASK_RUN_CANCEL"
@@ -1281,19 +1418,24 @@ export type StopCause =
   | "WAKE_UP_TIME_LIMIT"
   | "WORKER_DRAINING"
   | "CLAIM_LOST";
+
 /** (`attempt.stopRequest()`) A stop request reached this attempt. */
 export interface StopRequested {
   readonly cause: StopCause;
   readonly requestedAt: Date;
 }
+
 export type ScheduleStateCode = "FIRING" | "PAUSED";
+
 export type ScheduleOwner = "CODE" | "DATA";
+
 export interface ScheduleState {
   readonly state: ScheduleStateCode;
   readonly owner: ScheduleOwner;
   readonly target: string;
   readonly nextFireAt?: Date | undefined;
 }
+
 /** A fire time made a run. `skippedBefore`: fire times skipped before it (beyond the catch-up). `alreadyFired`: true
  * when `schedules.fire` found an existing run already fired for this fire time. */
 export interface FiredRun {
@@ -1303,6 +1445,7 @@ export interface FiredRun {
   readonly skippedBefore: number;
   readonly alreadyFired: boolean;
 }
+
 /** A fire time made no run, and why: one of five causes. The same type is the feed event payload and the schedule fire
  * history entry. */
 export interface FireRefused {
@@ -1316,13 +1459,17 @@ export interface FireRefused {
     | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN";
   readonly skippedBefore: number;
 }
+
 export type Fire = FiredRun | FireRefused;
+
 export type QueueStateCode = "CLAIMING" | "PAUSED";
+
 export interface QueueState {
   readonly state: QueueStateCode;
   readonly waiting: number;
   readonly claimed: number;
 }
+
 /** The live bound of a run limit; it differs from `initialMaxOpen` after `limits.setMaxOpen`. `initialMaxOpen` is the
  * seed that the database stored when the limit was first registered; every reader sees the same value. */
 export interface RunLimitState {
@@ -1330,20 +1477,26 @@ export interface RunLimitState {
   readonly initialMaxOpen: number;
   readonly whenFull: WhenFull;
 }
+
 /** `holdersAbove`: runs that hold places above the new bound; they keep them until they end. */
 export interface MaxOpenChanged {
   readonly maxOpen: number;
   readonly holdersAbove: number;
 }
+
 export interface FeedReaderRegistered {
   readonly position: FeedPosition;
   readonly alreadyRegistered: boolean;
 }
+
 export interface FeedReaderRemoved {
   readonly alreadyAbsent: boolean;
 }
+
 export type FeedStart = "NOW" | "OLDEST";
+
 export type WorkerStateCode = "LIVE" | "DRAIN_REQUESTED" | "DECLARED_DEAD";
+
 /** Runtime snapshot of one worker child process. */
 export interface ChildProcessFacts {
   readonly pid: number;
@@ -1353,6 +1506,7 @@ export interface ChildProcessFacts {
   /** The number of occupants that are stuck. */
   readonly stuck: number;
 }
+
 /** Latest typed worker snapshot. `tasksWithoutBody` and `childProcesses` hold up to 64 items each alongside their full
  * counts (`tasksWithoutBodyCount`, `childProcessCount`). */
 export interface WorkerFacts {
@@ -1386,6 +1540,7 @@ export interface WorkerFacts {
   readonly childProcesses: readonly ChildProcessFacts[];
   readonly childProcessCount: number;
 }
+
 /** A worker that has registered but has not written a snapshot yet (it holds no snapshot fields). */
 export interface WorkerWithoutSnapshot {
   readonly kind: "WORKER_WITHOUT_SNAPSHOT";
@@ -1394,6 +1549,7 @@ export interface WorkerWithoutSnapshot {
   readonly startedAt: Date;
   readonly lastBeatAt: Date;
 }
+
 /** Cluster health checks returned by `ops.health()`. */
 export type HealthCheckName =
   /** Verifies the horsies schema version and required database objects. */
@@ -1410,26 +1566,32 @@ export type HealthCheckName =
   | "TASK_BODY_MISSING"
   /** Reports workflow runs remaining in `ENDING` beyond expected drain bounds. */
   | "ENDING_RUNS";
+
 export type HealthCheckStatus = "PASSING" | "FAILING";
+
 export interface HealthCheck {
   readonly name: HealthCheckName;
   readonly status: HealthCheckStatus;
   readonly detail: string;
 }
+
 export interface HealthReport {
   readonly workers: readonly (WorkerFacts | WorkerWithoutSnapshot)[];
   readonly checks: readonly HealthCheck[];
 }
+
 export interface RegisteredVersion {
   readonly version: number;
   readonly queue: string;
   readonly execution: ExecutionKind;
   readonly registeredAt: Date;
 }
+
 export interface RegisteredWorkflow {
   readonly name: string;
   readonly versions: readonly RegisteredVersion[];
 }
+
 /** Process exit status of the `horsies worker` CLI:
  * - `0` `STOPPED`: exited cleanly on stop signal or drain request.
  * - `1` `CONFIG_INVALID`: configuration or static check failed.
@@ -1455,12 +1617,14 @@ export interface TaskRunSentEvent {
   readonly taskName: string;
   readonly origin: Origin;
 }
+
 /** Emitted once when a task run reaches a terminal outcome. */
 export interface TaskRunEndedEvent {
   readonly kind: "TASK_RUN_ENDED_EVENT";
   readonly run: TaskRunId;
   readonly ended: TaskEndFacts;
 }
+
 /** Emitted when a task attempt fails with a retryable code and is superseded by a retry attempt (`attempt` is 1-based). */
 export interface AttemptSupersededEvent {
   readonly kind: "ATTEMPT_SUPERSEDED_EVENT";
@@ -1468,6 +1632,7 @@ export interface AttemptSupersededEvent {
   readonly attempt: number;
   readonly code: BuiltInCode | DeclaredErrorCode;
 }
+
 export interface WorkflowRunStartedEvent {
   readonly kind: "WORKFLOW_RUN_STARTED_EVENT";
   readonly run: WorkflowRunId;
@@ -1475,29 +1640,34 @@ export interface WorkflowRunStartedEvent {
   readonly workflowVersion: number;
   readonly origin: Origin;
 }
+
 /** Emitted once when a workflow run reaches a terminal outcome. */
 export interface WorkflowRunEndedEvent {
   readonly kind: "WORKFLOW_RUN_ENDED_EVENT";
   readonly run: WorkflowRunId;
   readonly ended: WorkflowEndFacts;
 }
+
 export interface SignalAcceptedEvent {
   readonly kind: "SIGNAL_ACCEPTED_EVENT";
   readonly run: WorkflowRunId;
   readonly signal: string;
   readonly delivery: SignalDelivery;
 }
+
 export interface SignalConsumedEvent {
   readonly kind: "SIGNAL_CONSUMED_EVENT";
   readonly run: WorkflowRunId;
   readonly signal: string;
   readonly step: number;
 }
+
 export interface SignalNotConsumedAtEndEvent {
   readonly kind: "SIGNAL_NOT_CONSUMED_AT_END_EVENT";
   readonly run: WorkflowRunId;
   readonly signal: string;
 }
+
 /** How a workflow wake-up ended (21 codes). */
 export type WakeUpEndCode =
   /** The body waited; the run suspends until its next wake-up. */
@@ -1542,6 +1712,7 @@ export type WakeUpEndCode =
   | "SEAT_OCCUPANT_LEASE_EXPIRED"
   /** The seat failed with a defect. */
   | "SEAT_DEFECT";
+
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
@@ -1554,6 +1725,7 @@ export interface WakeUpEndedEvent {
   readonly exitKind?: ChildProcessExitKind | undefined;
   readonly exitValue?: number | undefined;
 }
+
 export type StateChangeCause =
   | "PAUSED_BY_OPERATOR"
   | "PAUSED_BY_RUN"
@@ -1583,12 +1755,14 @@ export type StateChangeCause =
   | "QUARANTINE_LIFTED_BY_OPERATOR_CANCEL"
   /** A run's cancel lifted the quarantine of a run that was quarantined while ending. The run keeps its intended end. */
   | "QUARANTINE_LIFTED_BY_RUN_CANCEL";
+
 export interface WorkflowRunStateChangedEvent {
   readonly kind: "WORKFLOW_RUN_STATE_CHANGED_EVENT";
   readonly run: WorkflowRunId;
   readonly state: WorkflowRunStateCode;
   readonly cause: StateChangeCause;
 }
+
 /** A workflow run was quarantined. The event has no `detail` (it can hold user exception text); read the run's
  * `Quarantine` for it. */
 export interface WorkflowRunQuarantinedEvent {
@@ -1598,6 +1772,7 @@ export interface WorkflowRunQuarantinedEvent {
   readonly reason: QuarantineReason;
   readonly since: Date;
 }
+
 /** A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an
  * ending run, or a `moveToVersion`). A command that changes state is a `WorkflowRunStateChangedEvent` or a
  * `TaskRunEndedEvent`. `issuedBy`: the run whose code issued it (absent: an operator). */
@@ -1608,12 +1783,14 @@ export interface CommandAppliedEvent {
   readonly reason: string;
   readonly issuedBy?: WorkflowRunId | TaskRunId | undefined;
 }
+
 export interface EndRequestedEvent {
   readonly kind: "END_REQUESTED_EVENT";
   readonly run: WorkflowRunId;
   readonly windowEndsAt: Date;
   readonly reason: string;
 }
+
 /** An end hook did not start: the depth limit (> 32), a full `REFUSE` run limit, or a target task that a later deploy
  * made a database step task. `step`: 1-based step number for a step end hook (absent for a run end hook). `hook`:
  * 1-based position in `endHooks`. */
@@ -1624,6 +1801,7 @@ export interface EndHookNotStartedEvent {
   readonly hook: number;
   readonly code: "DEPTH_LIMIT_REACHED" | "RUN_LIMIT_FULL" | "TARGET_IS_NOT_A_QUEUED_TASK";
 }
+
 export interface StepRecordedEvent {
   readonly kind: "STEP_RECORDED_EVENT";
   readonly run: WorkflowRunId;
@@ -1632,6 +1810,7 @@ export interface StepRecordedEvent {
   /** The state the step was recorded in (a step has several records: for example `STARTED` then `SUCCEEDED`). */
   readonly state: StepStateCode;
 }
+
 /** A parent workflow run ended and released a child step configured with `whenParentEnds: "KEEP_RUNNING"`. */
 export interface ChildStepReleasedEvent {
   readonly kind: "CHILD_STEP_RELEASED_EVENT";
@@ -1639,6 +1818,7 @@ export interface ChildStepReleasedEvent {
   readonly step: number;
   readonly child: WorkflowRunId;
 }
+
 /** A duplicate workflow wake-up inbox delivery (step end, signal, child end, command, change watch, or reply) was
  * dropped when applied to the run. */
 export interface DuplicateInboxItemDroppedEvent {
@@ -1646,6 +1826,7 @@ export interface DuplicateInboxItemDroppedEvent {
   readonly run: WorkflowRunId;
   readonly itemKind: "STEP_ENDED" | "SIGNAL_ARRIVED" | "CHILD_ENDED" | "COMMAND" | "OTHER_RUN_CHANGED" | "REPLY_ARRIVED";
 }
+
 /** Suspects from a child process crash incident, grouped by task name or workflow name and version. */
 export interface SuspectGroup {
   readonly name: string;
@@ -1654,10 +1835,12 @@ export interface SuspectGroup {
   readonly alreadySuspects: number;
   readonly runs: readonly (TaskRunId | WorkflowRunId)[];
 }
+
 /** Retention dropped this fact after it was recorded. */
 export interface DroppedByRetention {
   readonly kind: "DROPPED_BY_RETENTION";
 }
+
 /** A shared child process died without a known culprit; each suspect runs alone in an isolated child process to
  * identify the culprit. `suspects` is `DroppedByRetention` after the incident record window. */
 export interface ChildProcessIncidentEvent {
@@ -1670,23 +1853,28 @@ export interface ChildProcessIncidentEvent {
   readonly suspectCount: number;
   readonly suspects: readonly SuspectGroup[] | DroppedByRetention;
 }
+
 export interface ScheduleFireRefusedEvent {
   readonly kind: "SCHEDULE_FIRE_REFUSED_EVENT";
   readonly schedule: string;
   readonly fire: FireRefused;
 }
+
 export interface VersionMovedEvent {
   readonly kind: "VERSION_MOVED_EVENT";
   readonly run: WorkflowRunId;
   readonly version: number;
 }
+
 export interface VersionMoveRefusedEvent {
   readonly kind: "VERSION_MOVE_REFUSED_EVENT";
   readonly run: WorkflowRunId;
   readonly version: number;
   readonly detail: string;
 }
+
 export type TaskRunEvent = TaskRunSentEvent | TaskRunEndedEvent | AttemptSupersededEvent;
+
 export type WorkflowRunEvent =
   | WorkflowRunStartedEvent
   | WorkflowRunEndedEvent
@@ -1704,19 +1892,23 @@ export type WorkflowRunEvent =
   | DuplicateInboxItemDroppedEvent
   | VersionMovedEvent
   | VersionMoveRefusedEvent;
+
 export type FeedEvent = TaskRunEvent | WorkflowRunEvent | ChildProcessIncidentEvent | ScheduleFireRefusedEvent;
+
 /** An event with its own `position`: pass it as `after` to resume at the next event. */
 export interface EventAtPosition<E> {
   readonly event: E;
   readonly position: FeedPosition;
   readonly at: Date;
 }
+
 /** Events after the reader's position, in feed order (1 to 1,000 events per read). `lastPosition` is the position of the
  * last event. */
 export interface FeedWindow {
   readonly events: readonly EventAtPosition<FeedEvent>[];
   readonly lastPosition: FeedPosition;
 }
+
 /** No event came within the wait. An answer. */
 export interface FeedEmpty {
   readonly ok: false;
@@ -1733,6 +1925,7 @@ export interface Schema<T> {
   readonly [brand]: "Schema";
   readonly [phantom]?: T;
 }
+
 type SchemaValue<S> = S extends Schema<infer T> ? T : never;
 
 export interface hNamespace {
@@ -1788,6 +1981,7 @@ export interface hNamespace {
 export interface Cap {
   readonly [brand]: "Cap";
 }
+
 export interface CapNamespace {
   readonly UNLIMITED: Cap;
   /** At most `limit` (>= 1) attempts claimed or running at once. */
@@ -1805,14 +1999,17 @@ export interface Queue {
 export interface Retention {
   readonly [brand]: "Retention";
 }
+
 export interface RetentionNamespace {
   days(count: number): Retention;
   forever(): Retention;
 }
 
 export type ExecutionKind = "ISOLATED" | "SHARED_ASYNC" | "SHARED_THREAD";
+
 /** Execution modes supported by the TypeScript client. */
 export type SUPPORTED_EXECUTION_KINDSValueType = readonly ExecutionKind[];
+
 /** What an isolated task does at a stop request: the body is killed after `cancelGrace`, or the body decides. */
 export type OnStopRequest = "KILL_AFTER_GRACE" | "LEAVE_TO_BODY";
 
@@ -1824,6 +2021,7 @@ export interface Execution {
   readonly queue: Queue;
   readonly kind: ExecutionKind;
 }
+
 export interface ExecutionNamespace {
   /** Runs on an async seat of a shared child process. `cancelGrace` (> 0, no maximum): after a stop request, how long the body has to
    * reach a cancel point before its child process drains. */
@@ -1844,6 +2042,7 @@ export interface WorkflowExecution {
   readonly queue: Queue;
   readonly kind: ExecutionKind;
 }
+
 export interface WorkflowExecutionNamespace {
   sharedAsync(queue: Queue): WorkflowExecution;
   sharedThread(queue: Queue): WorkflowExecution;
@@ -1854,13 +2053,16 @@ export interface WorkflowExecutionNamespace {
 export interface AnyErrorDefinition {
   readonly code: string;
 }
+
 /** A declared task or workflow error: its code and its data are one fact. Call it to construct an error value. */
 export interface ErrorDefinition<C extends string, D = void> extends AnyErrorDefinition {
   (...args: [D] extends [void] ? [] : [data: D]): DeclaredError<C, [D] extends [void] ? Record<never, never> : D>;
   readonly code: C;
 }
+
 /** A declared error value: its code is its `kind`. */
 export type DeclaredError<C extends string, D = Record<never, never>> = { readonly kind: C } & Readonly<D>;
+
 /** The error value type of an error definition (a union for a union). */
 export type ErrorOf<X> = X extends ErrorDefinition<infer C, infer D>
   ? DeclaredError<C, [D] extends [void] ? Record<never, never> : D>
@@ -1883,6 +2085,7 @@ export interface Retry<X extends AnyErrorDefinition> {
   readonly [brand]: "Retry";
   readonly [phantom]?: X;
 }
+
 /** `maxAttempts` (2 to 32,767; `smallint` storage ceiling) counts every attempt including the initial one; the delay before attempt `n` is
  * `base * 2^(n - 2)`, capped at `maxDelay`, then uniformly jittered by ±`jitterPct`% (`0` to `100`, floored at 1 s). */
 interface ExponentialRetry<On> {
@@ -1892,6 +2095,7 @@ interface ExponentialRetry<On> {
   readonly jitterPct: number;
   readonly on: On;
 }
+
 /** `maxAttempts` (2 to 32,767; `smallint` storage ceiling) counts every attempt including the initial one; waits `delay` (>= 1 s floor) before each retry, optionally
  * uniformly jittered by ±`jitterPct`% (`0` to `100`, default `0`, floored at 1 s). */
 interface FixedRetry<On> {
@@ -1900,6 +2104,7 @@ interface FixedRetry<On> {
   readonly on: On;
   readonly jitterPct?: number | undefined;
 }
+
 /** Each factory has two overloads: `on` with built-in codes only, and `on` with declared errors too. */
 export interface RetryNamespace {
   exponential(options: ExponentialRetry<readonly BuiltInCode[]>): Retry<never>;
@@ -1916,6 +2121,7 @@ export interface RetryNamespace {
 export interface Deadline {
   readonly [brand]: "Deadline";
 }
+
 export interface DeadlineNamespace {
   /** Only the first attempt must begin by then. */
   firstAttempt(options: { readonly startBy: Duration | Date }): Deadline;
@@ -1929,6 +2135,7 @@ export interface DeadlineNamespace {
 export interface Once {
   readonly [brand]: "Once";
 }
+
 export interface OnceNamespace {
   (key: string, options: { readonly keep: Duration }): Once;
   /** Keeps the idempotency key indefinitely after the run ends (no expiration). */
@@ -1939,6 +2146,7 @@ export interface OnceNamespace {
 export interface AnyPublishedValue {
   readonly name: string;
 }
+
 /** A named value that a run publishes for readers outside the run; readers see the latest one. */
 export interface PublishedValue<V> extends AnyPublishedValue {
   readonly [phantom]?: (value: V) => V;
@@ -1965,6 +2173,7 @@ export interface RunLimit {
    * created by an external caller or schedule share a single no-creating-run key. */
   perCreatingRun(): KeyedRunLimit<unknown>;
 }
+
 /** A run limit applied per key (computed from the run's input via `perKey`, or keyed by the creating run via
  * `perCreatingRun`). */
 export interface KeyedRunLimit<I> {
@@ -1976,6 +2185,7 @@ export interface KeyedRunLimit<I> {
 export interface AnySignal {
   readonly name: string;
 }
+
 /** A signal: its name, payload type `P` and reply type `R` (`never`: the signal takes no reply, so a reply to it and a
  * wait for its reply are type errors). */
 export interface SignalDefinition<N extends string, P, R> extends AnySignal {
@@ -2011,6 +2221,7 @@ export interface TaskDefinition<I, O, E> {
   parseLostSend(text: string): Ok<OutcomeUnknown<Sent<TaskRunRef<I, O, E>>, KeyConflict | RunLimitFull>> | InvalidCall;
   readonly [phantom]?: readonly [I, O, E];
 }
+
 /** A database step task: its body runs in the horsies database's step transaction (when app tables share the horsies
  * database, not a separate `AppDatabase`), committing application SQL and the step record together exactly once. */
 export interface DatabaseStepTaskDefinition<I, O, E> {
@@ -2018,6 +2229,7 @@ export interface DatabaseStepTaskDefinition<I, O, E> {
   readonly name: string;
   readonly [phantom]?: readonly [I, O, E];
 }
+
 /** A workflow definition: a graph or a durable function. One ref type names a run of either form. */
 export interface WorkflowDefinition<I, O, E> {
   readonly kind: "DURABLE_FUNCTION" | "GRAPH";
@@ -2028,13 +2240,17 @@ export interface WorkflowDefinition<I, O, E> {
   parseLostStart(text: string): Ok<OutcomeUnknown<Started<WorkflowRunRef<I, O, E>>, KeyConflict | RunLimitFull>> | InvalidCall;
   readonly [phantom]?: readonly [I, O, E];
 }
+
 export interface DurableFunctionDefinition<I, O, E> extends WorkflowDefinition<I, O, E> {
   readonly kind: "DURABLE_FUNCTION";
 }
+
 export interface GraphDefinition<I, O> extends WorkflowDefinition<I, O, never> {
   readonly kind: "GRAPH";
 }
+
 type AnyTaskDefinition = TaskDefinition<unknown, unknown, unknown>;
+
 type AnyWorkflowDefinition = WorkflowDefinition<unknown, unknown, unknown>;
 
 /** A task or a workflow that starts when a run or a step ends, with that end as its input (`H`: `RunEndHookInput` of
@@ -2045,6 +2261,7 @@ export interface EndHook<H> {
   readonly [brand]: "EndHook";
   readonly [phantom]?: (input: H) => void;
 }
+
 export interface EndHookNamespace {
   /** Starts a task run when the subject ends. `deadline`: positive duration (no maximum), or `null` / absent for no
    * hook deadline. */
@@ -2136,6 +2353,7 @@ export interface TaskImplementation {
   readonly [brand]: "TaskImplementation";
   readonly name: string;
 }
+
 export interface WorkflowImplementation {
   readonly [brand]: "WorkflowImplementation";
   readonly name: string;
@@ -2152,6 +2370,7 @@ export type _BodyOf<D> =
         : D extends DurableFunctionDefinition<infer I, infer O, infer E>
           ? (ctx: WorkflowContext, input: I) => Promise<WorkflowResult<O, E>>
           : never;
+
 export type _ImplementationOf<D> = D extends WorkflowDefinition<unknown, unknown, unknown> ? WorkflowImplementation : TaskImplementation;
 
 /** Gives a definition its body: `(attempt, input)` for a task, `(tx, input)` for a database step task, `(ctx, input)`
@@ -2171,6 +2390,7 @@ export interface SchedulePattern {
     readonly limit: number;
   }): Ok<readonly Date[]> | InvalidCall;
 }
+
 export interface SchedulePatternNamespace {
   /** Fires once each day at `hour` (0 to 23) and `minute` (0 to 59). */
   daily(options: { readonly hour: number; readonly minute: number }): SchedulePattern;
@@ -2199,23 +2419,27 @@ interface ScheduleBase<I> {
   readonly catchUp: number;
   readonly retention?: Retention | undefined;
 }
+
 interface TaskScheduleOptions {
   /** Task target only: positive duration (no maximum) from each fire time (absent: no deadline). */
   readonly deadlineAfter?: Duration | undefined;
   /** Task target only: 1 to 100 (absent: the target queue's priority). */
   readonly priority?: number | undefined;
 }
+
 type TargetInput<T> =
   T extends TaskDefinition<infer I, unknown, unknown>
     ? I
     : T extends WorkflowDefinition<infer I, unknown, unknown>
       ? I
       : never;
+
 type ScheduleDeclaration<T extends AnyTaskDefinition | AnyWorkflowDefinition> = ScheduleBase<TargetInput<T>> & {
   readonly target: T;
 } & (T extends AnyTaskDefinition
     ? TaskScheduleOptions
     : { readonly deadlineAfter?: never; readonly priority?: never });
+
 /** A schedule owned by code: written by each registration from `Definitions.schedules`. Task targets optionally accept
  * `priority` (1 to 100) and `deadlineAfter` (> 0, no maximum); workflow targets take neither. */
 export interface Schedule {
@@ -2243,10 +2467,13 @@ export type ReadRefusal =
   | InvalidCall
   | DeployError
   | TransientError;
+
 /** The refusals that a recorded call of durable code records (a replay takes the same branch). */
 type RecordedRefusal = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall;
+
 /** The result of a send with no key: it never lists `KEY_CONFLICT`. */
 export type SendResult<R> = Ok<Sent<R>> | RunLimitFull | OutcomeUnknown<Sent<R>, RunLimitFull> | InvalidCall | DeployError | TransientError;
+
 /** The result of a send with a key (`key: Once`). */
 type KeyedSendResult<R> =
   | Ok<Sent<R>>
@@ -2256,6 +2483,7 @@ type KeyedSendResult<R> =
   | InvalidCall
   | DeployError
   | TransientError;
+
 /** The result of a start with no key: it never lists `KEY_CONFLICT`. */
 export type StartResult<R> =
   | Ok<Started<R>>
@@ -2264,6 +2492,7 @@ export type StartResult<R> =
   | InvalidCall
   | DeployError
   | TransientError;
+
 /** The result of a start with a key (`key: Once`). */
 type KeyedStartResult<R> =
   | Ok<Started<R>>
@@ -2273,6 +2502,7 @@ type KeyedStartResult<R> =
   | InvalidCall
   | DeployError
   | TransientError;
+
 type SignalRepeatRefusal =
   | RunNotFound
   | RunDroppedByRetention
@@ -2282,8 +2512,11 @@ type SignalRepeatRefusal =
   | SignalRefusedWorkflowRunEnded
   | SignalBufferFull
   | SignalDedupKeyConflict;
+
 type SignalRefusal = SignalRepeatRefusal | InvalidCall | DeployError | TransientError;
+
 type SignalResult<S> = Ok<S> | SignalRefusal | OutcomeUnknown<S, SignalRepeatRefusal>;
+
 type SignalOrStartRepeatRefusal =
   | KeyConflict
   | KeyRunEnding
@@ -2292,25 +2525,35 @@ type SignalOrStartRepeatRefusal =
   | RunLimitFull
   | SignalBufferFull
   | SignalDedupKeyConflict;
+
 type SignalOrStartRefusal = SignalOrStartRepeatRefusal | InvalidCall | DeployError | TransientError;
+
 type RecordedSignalOrStartRefusal = SignalOrStartRepeatRefusal | InvalidCall;
+
 /** A command of the app or of the no-wait app: its answer `A`, the refusals `R` of its target's state, a lost reply, or
  * a read refusal of its target. */
 export type CommandResult<A, R> = Ok<A> | RunAlreadyEnded | R | OutcomeUnknown<A, RunAlreadyEnded | R> | ReadRefusal;
+
 /** A recorded command of durable code. */
 type RecordedCommandResult<A, R> = Ok<A> | RunAlreadyEnded | R | CommandOnOwnRun | RecordedRefusal;
+
 /** How a step (a task run of a durable function) ended: its value, a declared error, or a run end of horsies. */
 export type StepOutcome<O, E> = Ok<O> | Declared<E> | SystemFailure | Cancelled | DeadlinePassed;
+
 /** How a workflow run ended: the outcome of a child run, and the end that a run end hook gets. */
 export type RunEnd<O, E> = Ok<O> | Declared<E> | SystemFailure | Cancelled | DeadlinePassed | EndJoinNotMet;
+
 /** How a graph node ended, as a node input gets it (a child node holds `END_JOIN_NOT_MET` in its `E`). */
 export type NodeOutcome<O, E> = Ok<O> | Declared<E> | SystemFailure | Cancelled | DeadlinePassed | NodeSkipped;
+
 type UnblockRefusal = CommandNotAllowedInState | NotQuarantined | QuarantineNotCurrent;
+
 type VersionMoveRefusal =
   | CommandNotAllowedInState
   | VersionMoveOfGraphRun
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal;
+
 export type TaskWaitResult<O, E> =
   | Ok<O>
   | Declared<E>
@@ -2320,6 +2563,7 @@ export type TaskWaitResult<O, E> =
   | WaitTimedOut<TaskRunStateCode>
   | ValueErased
   | ReadRefusal;
+
 export type WorkflowWaitResult<O, E> =
   | Ok<O>
   | Declared<E>
@@ -2330,6 +2574,7 @@ export type WorkflowWaitResult<O, E> =
   | WaitTimedOut<WorkflowRunStateCode>
   | ValueErased
   | ReadRefusal;
+
 type TaskRerunRepeatRefusal =
   | RerunRefusedSourceCompleted
   | RerunRefusedSourceNotEnded
@@ -2339,12 +2584,16 @@ type TaskRerunRepeatRefusal =
   | RunDroppedByRetention
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition;
+
 type WorkflowRerunRepeatRefusal = TaskRerunRepeatRefusal | RerunSourceIsChild;
+
 type RerunRefusal = RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | KeyConflict | RunLimitFull | ReadRefusal;
+
 type StepReadRefusal = StepNotInGraph | StepNotRecordedYet | GraphNotBuiltYet | ValueErased | ReadRefusal;
 
 /** What a started child run does when its parent ends. */
 export type ChildAtParentEnd = "CANCEL" | "KEEP_RUNNING";
+
 /** `signalOrStart`: the key's open run took the signal (`started` false), or a new run started with it. */
 export interface SignaledOrStarted<R, S> {
   readonly run: R;
@@ -2357,13 +2606,17 @@ export interface SignaledOrStarted<R, S> {
 // =====================================================================================================================
 
 type WaitMemberKind = "Pending" | "ChangeOf" | "SignalArrival";
+
 /** One member of a wait. `A` is what the wait answers when this member comes first. */
 export interface WaitMember<A, K extends WaitMemberKind = WaitMemberKind> {
   readonly [brand]: K;
   readonly [phantom]?: A;
 }
+
 type AnswerOf<W> = W extends WaitMember<infer A, WaitMemberKind> ? A : never;
+
 type WaitMemberCount = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
 /** A type error for a signal with no reply type (`R` is `never`). */
 type TakesReply<R> = [R] extends [never] ? { readonly "a signal with no reply type has no reply": never } : unknown;
 
@@ -2376,12 +2629,14 @@ export interface SignalReceived<N extends string, P, R> {
   readonly sentAt: Date;
   readonly [phantom]?: (reply: R) => R;
 }
+
 /** The return value that ends the run cancelled because of an end request. Only `endRunCancelled()` makes it. */
 export interface EndRunCancelled {
   readonly ok: false;
   readonly kind: "END_RUN_CANCELLED";
   readonly [brand]: "EndRunCancelled";
 }
+
 /** A wait took the run's end request. The code decides; `windowEndsAt` is when the run ends cancelled if it has not
  * ended. */
 export interface EndRequested {
@@ -2391,11 +2646,13 @@ export interface EndRequested {
   readonly reason: string;
   endRunCancelled(): EndRunCancelled;
 }
+
 /** The `until` bound of a wait came first. */
 export interface TimeReached {
   readonly kind: "TIME_REACHED";
   readonly reachedAt: Date;
 }
+
 /** The return value that continues the run in a fresh record with the same run id (`ctx.newSegment(workflow, input)`). */
 export interface NewSegment {
   readonly ok: false;
@@ -2461,6 +2718,7 @@ interface CommandOptions {
   /** Required operator or run reason (1 to 1,024 UTF-8 bytes). */
   readonly reason: string;
 }
+
 /** The commands that every caller has, with its own result form `C<A, R>`. */
 interface RunCommands<Self extends "APP" | "NO_WAIT" | "RECORDED"> {
   cancel(
@@ -2501,6 +2759,7 @@ interface RunCommands<Self extends "APP" | "NO_WAIT" | "RECORDED"> {
     options: CommandOptions & { readonly version: number },
   ): Promise<CommandResultOf<Self, VersionMoveRecorded, VersionMoveRefusal>>;
 }
+
 type CommandResultOf<Self, A, R> = Self extends "APP"
   ? CommandResult<A, R>
   : Self extends "NO_WAIT"
@@ -2563,6 +2822,7 @@ export interface NoWaitApp extends RunCommands<"NO_WAIT"> {
   ): Promise<Ok<V> | NotPublishedYet | ValueErased | ReadRefusal>;
   repeat<S, R>(lost: OutcomeUnknown<S, R>): Promise<RepeatResult<S, R>>;
 }
+
 type RepeatResult<S, R> =
   | Ok<Repaired<S>>
   | R
@@ -2811,14 +3071,17 @@ export interface Node {
   /** A join member: the node ended, with any outcome. */
   ended(): Ended;
 }
+
 /** A join member: the node ended, with any outcome. */
 export interface Ended {
   readonly [brand]: "Ended";
 }
+
 /** A join: the rule of `waitsFor` and `completesWhen`. */
 export interface Join {
   readonly [brand]: "Join";
 }
+
 export type JoinMember = Node | Ended | Join;
 /** Holds when at least `minCompleted` members hold (completed for `Node` members, or satisfied for `Ended` / nested
  * `Join` members). */
@@ -2830,6 +3093,7 @@ export interface WorkNode<O, E> extends Node {
   /** A stand-in for the node's outcome, only for a field of another node's input. */
   outcome(): NodeOutcome<O, E>;
 }
+
 /** A node that waits for one signal (no reply in a graph). If `until` passes before a matching signal arrives, the node
  * fails with `SIGNAL_WAIT_TIMED_OUT`, so downstream nodes referencing `value()` are `NODE_SKIPPED` while `.ended()`
  * joins proceed. */
@@ -2838,9 +3102,11 @@ export interface SignalWaitNode<P> extends Node {
    * arrived before `until`). */
   value(): P;
 }
+
 export interface SleepNode extends Node {
   readonly sleep: true;
 }
+
 /** A node that holds a join and runs no work. */
 export interface JoinNode extends Node {
   readonly join: Join;
@@ -2854,9 +3120,11 @@ export interface GraphEnd<O> {
   readonly [brand]: "GraphEnd";
   readonly [phantom]?: O;
 }
+
 interface NodeOptions {
   readonly waitsFor?: Join | undefined;
 }
+
 /** Builds the nodes of one graph run from its input. At most 10,000 nodes; node ids are unique (1 to 255 bytes). */
 export interface GraphBuilder {
   /** A node that runs `task`. `waitsFor`: the join that must hold before it runs (absent: at once). `publishAs`: the
@@ -2912,6 +3180,7 @@ export interface RunEndHookInput<I, O, E> {
   readonly end: RunEnd<O, E>;
   readonly endKind: RunEndKind;
 }
+
 /** The input of a step end hook: the workflow run, the 1-based step number, its input and how it ended. */
 export interface StepEndHookInput<I, O, E> {
   readonly run: WorkflowRunId;
@@ -2942,6 +3211,7 @@ export interface Database {
   readonly tcpUserTimeout?: Duration | undefined;
   readonly poolerSessionUrl?: string | undefined;
 }
+
 /** A separate application database: a caller transaction on it (`app.transaction(conn, { database: name })`) defers
  * every call in its outbox table. horsies uses `url` to relay outbox rows and run live checks and never logs `url`.
  * `name`: `[a-z][a-z0-9_]{0,62}`; an app declares at most 64 app databases. */
@@ -2954,6 +3224,7 @@ export interface AppDatabase {
    * `"public"`). */
   readonly schema?: string;
 }
+
 /** How a worker learns that an app database's outbox has new rows. `LISTEN_ON_DATABASE_URL`: LISTEN through the app
  * database `url` (a worker refuses to start when `url` goes through a transaction pooler, where LISTEN does not work).
  * `LISTEN_ON_SESSION_URL`: LISTEN through a session-mode URL of the same database (never logged). `POLL`: no LISTEN;
@@ -2962,6 +3233,7 @@ export type RelayWake =
   | { readonly kind: "LISTEN_ON_DATABASE_URL" }
   | { readonly kind: "LISTEN_ON_SESSION_URL"; readonly url: string }
   | { readonly kind: "POLL"; readonly every: Duration };
+
 /** Cluster-wide settings registered by each worker and shared across every process. Defaults:
  * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 256 MiB).
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
@@ -2980,6 +3252,7 @@ export interface Cluster {
   readonly lockEntriesForOtherApps?: number | undefined;
   readonly clusterCap?: Cap | undefined;
 }
+
 /** Workflow execution policy of a worker running workflows:
  * - `wakeUpCrashLimit`: required consecutive wake-up crash limit before a workflow run is quarantined (1 to 1,000; also in `TestRuntime`).
  * - `wakeUpTimeLimit`: max total wall time of one workflow wake-up (1 s to 1 h; default 60 s).
@@ -2991,6 +3264,7 @@ export interface WorkflowPolicy {
   readonly wakeUpTimeSlice?: Duration | undefined;
   readonly linger?: Duration | undefined;
 }
+
 /** Shared child processes of a worker that run bodies on async seats.
  * - `count` (1 to 1,024), `seatsPerProcess` (1 to 1,000 on async seats, 1 to 256 on thread seats): required (worker capacity is explicit).
  * - `maxDrainTime`: required max time a draining child process waits for stuck seats before force-killing them; work
@@ -3007,20 +3281,24 @@ export interface SharedAsyncProcesses {
   readonly recycleAfterCount?: number | undefined;
   readonly recycleAboveMemoryBytes?: number | undefined;
 }
+
 /** Shared child processes of a worker that run bodies on thread seats (worker threads). Same rules as `SharedAsyncProcesses`. */
 export type SharedThreadProcesses = SharedAsyncProcesses;
+
 /** Isolated child processes of a worker that run one attempt or wake-up each (`count`: 1 to 1,024). */
 export interface IsolatedProcesses {
   readonly count: number;
   readonly recycleAfterCount?: number | undefined;
   readonly recycleAboveMemoryBytes?: number | undefined;
 }
+
 /** Startup hook run once in each new child process before any work, bounded by `maxDuration`. If `run` rejects or
  * exceeds `maxDuration`, the child process exits and fails startup before claiming work. */
 export interface ChildProcessStart {
   readonly run: () => Promise<void>;
   readonly maxDuration: Duration;
 }
+
 /** A worker profile: what this process runs when `app.serve()` is called. One profile per process. Its capacity is
  * its child process groups; `horsies check` refuses a worker with none (`WORKER_HAS_NO_CHILD_PROCESSES`).
  * - `name`: required profile name.
@@ -3049,18 +3327,22 @@ export interface Worker {
   readonly shutdownWaitLimit?: Duration | undefined;
   readonly parentCpu?: ParentCpu | undefined;
 }
+
 /** Where the worker's parent process runs. `"SHARED"` (default): the operating system places it on any CPU.
  * `"OWN_CORE"`: on Linux, the parent process gets a CPU core of its own, so its beats and claims stay on time while task
  * bodies use the other cores. Refusals at deploy (`DeployError`): `WORKER_PLACEMENT_NOT_ON_LINUX`,
  * `WORKER_ALLOWED_CPUS_UNREADABLE`, `WORKER_TOO_FEW_CORES_FOR_OWN_CORE`, `WORKER_CPU_TOPOLOGY_UNREADABLE`,
  * `WORKER_THREADS_UNLISTED`, `WORKER_THREADS_ABOVE_MAXIMUM`, `WORKER_THREAD_CPUS_REFUSED`. */
 export type ParentCpu = "SHARED" | "OWN_CORE";
+
 /** The scheduler of this process. `checkInterval`: how often due schedules are polled (whole seconds, 1 to 60; default 1 s); `scheduler: {}`
  * enables the scheduler with defaults. */
 export interface Scheduler {
   readonly checkInterval?: Duration | undefined;
 }
+
 export type LogFormat = "TEXT" | "JSON";
+
 /** Logs, metrics and traces. Defaults: text logs, no metrics endpoint, no trace export. `metricsPort`: TCP port for the
  * Prometheus-format metrics HTTP server (absent: metrics endpoint off). */
 export interface Telemetry {
@@ -3068,6 +3350,7 @@ export interface Telemetry {
   readonly metricsPort?: number | undefined;
   readonly otlpTraceEndpoint?: string | undefined;
 }
+
 /** What a stored value is, for the value codec. */
 export type CodecRole =
   | "INPUT"
@@ -3081,12 +3364,14 @@ export type CodecRole =
   | "STORED_SCHEDULE_INPUT"
   | "KEY_TEXT"
   | "MATCH_KEY_TEXT";
+
 /** (`CodecRoot`) The root of a `STORED_SCHEDULE_INPUT`: the schedule's id, before any run exists. */
 export interface CodecScheduleRoot {
   readonly kind: "CODEC_SCHEDULE_ROOT";
   readonly id: string;
   toText(): string;
 }
+
 /** (`CodecRoot`) The root of the `SIGNAL_PAYLOAD` and `MATCH_KEY_TEXT` of a signal or signal-or-start held in a caller
  * transaction: the call's id, until the relay delivers it and encodes it again for the receiving run's tree (a
  * destroyed key at that decode answers the call `VALUE_ERASED`). */
@@ -3095,15 +3380,18 @@ export interface CodecHeldCallRoot {
   readonly id: string;
   toText(): string;
 }
+
 /** The root of the tree whose key protects a value: a task run, a workflow run, a schedule, or a held call. Every
  * member has `toText()`, one text form for a codec that derives one key id and does not branch on the kind. */
 export type CodecRoot = TaskRunId | WorkflowRunId | CodecScheduleRoot | CodecHeldCallRoot;
+
 /** What the value codec knows of one value: its role and the root of its tree (one key per tree: erasure of a tree is
  * one key destroyed). */
 export interface CodecContext {
   readonly role: CodecRole;
   readonly root: CodecRoot;
 }
+
 /** Encrypts or compresses every stored value. Every process of an app declares the same codec. Returning `undefined`
  * from `decode` reports a destroyed key (`VALUE_ERASED` on typed reads); throwing from `encode` or `decode` refuses the
  * call with `DEPLOY_ERROR` (`VALUE_CODEC_REFUSED`). */
@@ -3279,18 +3567,21 @@ export interface ConfigProblem {
   readonly subject: string;
   readonly detail: string;
 }
+
 /** `Horsies.create` or `check` found problems. Every problem is in `problems`, at once. Not a refusal of a call. */
 export interface InvalidConfig {
   readonly ok: false;
   readonly kind: "INVALID_CONFIG";
   readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
 }
+
 /** `ops.checkLive` found problems of this build against the live database. An answer. */
 export interface LiveCheckProblems {
   readonly ok: false;
   readonly kind: "LIVE_CHECK_PROBLEMS";
   readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
 }
+
 export interface CheckPassed {
   readonly definitions: number;
   readonly buildersRun: number;
@@ -3316,6 +3607,7 @@ export interface DeferredCall<S = EncodedValue, R extends Refusal = Refusal> {
   toText(): string;
   readonly [phantom]?: readonly [S, R];
 }
+
 export type DeferredCallValueType = TextIdParser<DeferredCall<EncodedValue, Refusal>>;
 
 /** One item of a batch, with its own options. `delay`: a duration or a timestamp before the run may start. `queue`
@@ -3329,16 +3621,23 @@ export interface BatchItem<I, D = Deadline> {
   readonly retention?: Retention | undefined;
   readonly queue?: (D extends Deadline ? Queue : never) | undefined;
 }
+
 type UnkeyedBatchItem<I, D = Deadline> = Omit<BatchItem<I, D>, "key"> & { readonly key?: never };
 
 /** `TransientError` (retry `LATER`): the lazy connect, or a short read on the client's own pool, failed before the
  * caller's statements ran. The caller's own transaction is untouched; the same call can run again in it. */
 type CallerTransactionRefusal = CallerTransactionFailed | InvalidCall | DeployError | TransientError;
+
 type TxBatchRefusal = BatchItemRefused | CallerTransactionRefusal;
+
 type UnkeyedSendApplyRefusal = RunLimitFull | IdRangeClosed;
+
 type KeyedSendApplyRefusal = KeyConflict | RunLimitFull | IdRangeClosed;
+
 type UnkeyedStartApplyRefusal = RunLimitFull | IdRangeClosed;
+
 type KeyedStartApplyRefusal = KeyConflict | RunLimitFull | IdRangeClosed;
+
 type SignalApplyRefusal =
   | RunNotFound
   | RunDroppedByRetention
@@ -3349,6 +3648,7 @@ type SignalApplyRefusal =
   | SignalBufferFull
   | SignalDedupKeyConflict
   | ValueErased;
+
 type SignalOrStartApplyRefusal =
   | KeyConflict
   | KeyRunEnding
@@ -3359,6 +3659,7 @@ type SignalOrStartApplyRefusal =
   | SignalDedupKeyConflict
   | IdRangeClosed
   | ValueErased;
+
 type TaskRerunApplyRefusal =
   | RunNotFound
   | RunDroppedByRetention
@@ -3367,9 +3668,13 @@ type TaskRerunApplyRefusal =
   | RerunRefusedSourceNotEnded
   | RunLimitFull
   | IdRangeClosed;
+
 type KeyedTaskRerunApplyRefusal = TaskRerunApplyRefusal | KeyConflict;
+
 type WorkflowRerunApplyRefusal = TaskRerunApplyRefusal | RerunSourceIsChild;
+
 type KeyedWorkflowRerunApplyRefusal = WorkflowRerunApplyRefusal | KeyConflict;
+
 type BatchApplyRefusal = BatchItemRefused | BatchItemRunLimitFull | IdRangeClosed;
 
 /** The caller's open transaction on the horsies database (or a `DatabaseStepTask`'s step transaction).
@@ -3548,6 +3853,7 @@ export interface OutboxTransaction<Conn extends CallerConnection = CallerConnect
 export interface RunFilter {
   readonly [brand]: "RunFilter";
 }
+
 export interface RunFilterNamespace {
   /** Lists open or non-completed task runs (completed task runs are read from the event feed, not run lists). `task`:
    * a definition or a plain registered task name. */
@@ -3597,6 +3903,7 @@ interface PageOptions {
 export interface ScheduleCreated {
   readonly firstFireAt: Date;
 }
+
 type ScheduleRefusal = ScheduleWasRemoved | InvalidCall | DeployError | TransientError;
 
 /** Schedules at run time. A schedule is declared in code (`Definitions.schedules`, owner `"CODE"`) or created at run
@@ -3684,6 +3991,7 @@ export interface Limits {
 }
 
 type FeedRefusal = OutcomeUnknownCallAgain | InvalidCall | DeployError | TransientError;
+
 /** The event feed: every event in transaction order. A registered reader pins unread events up to its `maxLag`. */
 export interface Feed {
   /** Registers a durable feed reader starting at `start`. `maxLag` (>= 1 minute, no maximum): retention keeps
@@ -3727,6 +4035,7 @@ export interface ReplayQuarantineGroup {
   readonly runs: readonly WorkflowRunId[];
   readonly total: number;
 }
+
 export type ReplayCouldNotTestReason =
   /** This build has no code for the run's workflow version. */
   | "NO_BODY_IN_THIS_BUILD"
@@ -3738,10 +4047,12 @@ export type ReplayCouldNotTestReason =
   | "BODY_CALL_REFUSED"
   /** A recorded step of the run could not be decoded. */
   | "RECORD_UNREADABLE";
+
 /** (`ReplayCouldNotTestGroup.step`) The replay stopped before it reached any step. */
 export interface NoStepReached {
   readonly kind: "NO_STEP_REACHED";
 }
+
 /** Live runs of one workflow version that stopped at the same 1-based `step` (or `NoStepReached`) for the same
  * `reason`. `runs` holds a bounded sample of up to 100 run ids; `total` is the full count. */
 export interface ReplayCouldNotTestGroup {
@@ -3752,6 +4063,7 @@ export interface ReplayCouldNotTestGroup {
   readonly runs: readonly WorkflowRunId[];
   readonly total: number;
 }
+
 /** `notTested`: live runs over `maxRuns`. `couldNotTest`: runs within `maxRuns` that could not be replayed (in neither
  * `tested` nor `notTested`). `clean`: `notTested` is 0, and `groups` and `couldNotTest` are empty. */
 export interface ReplayReport {
@@ -3803,6 +4115,7 @@ export interface Ops {
 }
 
 export type WorkerStopCause = "STOP_SIGNAL" | "DRAIN_REQUEST";
+
 export interface WorkerStopped {
   readonly cause: WorkerStopCause;
   readonly stoppedAt: Date;
@@ -3824,6 +4137,7 @@ interface SendOptions {
   /** Absent: the task's queue. */
   readonly queue?: Queue | undefined;
 }
+
 interface StartOptions {
   /** Absent: the workflow version's deadline. */
   readonly deadline?: Duration | undefined;
@@ -3835,6 +4149,7 @@ interface StartOptions {
    * `DeployError` (`RETENTION_CLASS_NOT_REGISTERED`). */
   readonly retention?: Retention | undefined;
 }
+
 type BatchResult<S> =
   | Ok<BatchSent<S>>
   | BatchItemRefused
@@ -4081,6 +4396,7 @@ export interface Horsies extends RunCommands<"APP"> {
   /** Closes the app's connections. */
   close(): Promise<void>;
 }
+
 export interface HorsiesNamespace {
   /** Checks the configuration and the definitions, with no I/O. `worker` absent: a sender-only process. `scheduler`
    * absent: no scheduler. `valueCodec` absent: values are stored as they are. It parses the database settings and reads
@@ -4131,6 +4447,7 @@ export interface TestClock {
   advance(by: Duration): Promise<Ok<Date> | InvalidCall | DeployError | TransientError>;
   now(): Promise<Ok<Date> | DeployError | TransientError>;
 }
+
 export interface TestRuntime {
   readonly app: Horsies;
   readonly clock: TestClock;
@@ -4156,6 +4473,7 @@ export interface TestRuntime {
   /** Drops the test schema. */
   close(): Promise<void>;
 }
+
 export interface TestRuntimeNamespace {
   /** Makes a fresh horsies schema in the test database at `url` and registers `definitions` on an in-process worker:
    * it needs no worker profile and runs every execution mode in this process. `wakeUpCrashLimit`: a test value,

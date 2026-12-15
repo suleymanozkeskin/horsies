@@ -163,7 +163,10 @@ pub fn parse_database_settings_json(json: &str) -> Result<DatabaseSettings, Stri
     Ok(convert_database_settings(dto))
 }
 
-fn convert_client_config(dto: ClientConfigDto, codec: AppCodec) -> Result<ClientConfigData, String> {
+fn convert_client_config(
+    dto: ClientConfigDto,
+    codec: AppCodec,
+) -> Result<ClientConfigData, String> {
     let database = convert_database_settings(dto.database);
     let app_databases = convert_app_databases(dto.app_databases)?;
     let worker = match dto.worker {
@@ -380,8 +383,8 @@ fn convert_telemetry_settings(dto: TelemetryDto) -> Result<TelemetrySettings, St
     let metrics = match dto.metrics_port {
         None => MetricsPort::Off,
         Some(port) => {
-            let nz = NonZeroU16::new(port)
-                .ok_or_else(|| "metrics_port must be 1..=65535".to_owned())?;
+            let nz =
+                NonZeroU16::new(port).ok_or_else(|| "metrics_port must be 1..=65535".to_owned())?;
             MetricsPort::Port(nz)
         }
     };
@@ -419,8 +422,8 @@ mod tests {
             "telemetry": { "logs": "TEXT", "metrics_port": null, "otlp_trace": null },
             "sends_and_starts_allowed": true
         }"#;
-        let parsed = parse_client_config_json(json, AppCodec::PlainValues)
-            .expect("minimal config parses");
+        let parsed =
+            parse_client_config_json(json, AppCodec::PlainValues).expect("minimal config parses");
         assert!(matches!(parsed.worker, WorkerChoice::NoWorker));
         assert!(matches!(parsed.scheduler, SchedulerSettings::NoScheduler));
         assert!(matches!(parsed.sends_and_starts, SendsAndStarts::Allowed));

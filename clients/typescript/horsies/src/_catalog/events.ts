@@ -640,7 +640,7 @@ function readWholeNumber(value: EventWireValue | undefined, min: bigint, max: bi
 
   if (typeof value === "bigint") {
     whole = value;
-  } else if (typeof value === "number" && Number.isSafeInteger(value)) {
+  } else if (typeof value === "number" && Number.isFinite(value) && Number.isInteger(value)) {
     whole = BigInt(value);
   } else {
     return refuse("expected a whole JSON number");
@@ -709,6 +709,22 @@ const TIME_NANOSECONDS_MIN: bigint = -9_223_372_036_854_775_808n;
 const TIME_NANOSECONDS_MAX: bigint = 9_223_372_036_854_775_807n;
 
 function readTime(value: EventWireValue | undefined): FieldResult<bigint> {
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+
+    if (!Number.isFinite(ms)) {
+      return refuse("expected an RFC 3339 timestamp string or whole JSON number");
+    }
+
+    const ns = BigInt(Math.trunc(ms)) * 1_000_000n;
+
+    if (ns < TIME_NANOSECONDS_MIN || ns > TIME_NANOSECONDS_MAX) {
+      return refuse(`the timestamp is outside ${TIME_NANOSECONDS_MIN}..=${TIME_NANOSECONDS_MAX}`);
+    }
+
+    return accept(ns);
+  }
+
   return readWholeNumber(value, TIME_NANOSECONDS_MIN, TIME_NANOSECONDS_MAX);
 }
 

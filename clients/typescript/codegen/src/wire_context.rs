@@ -10,7 +10,9 @@ use horsies_core::operations::wire::context::{
 use horsies_core::operations::wire::shape::{WireShape, WireType};
 
 use crate::output::{catalog_file, GeneratedFile};
-use crate::ts_text::{import_types, import_values, module_text, pascal_case_of_snake, string_literal};
+use crate::ts_text::{
+    import_types, import_values, module_text, pascal_case_of_snake, string_literal,
+};
 use crate::wire_shape::{decode_expr, encode_expr, expr_uses_dec, Direction, ShapeEmitter};
 
 /// The stem of the generated durable context wire module.
@@ -18,7 +20,10 @@ pub const WIRE_CONTEXT_MODULE: &str = "wire_context";
 
 /// The generated `wire_context.ts` module. Pure.
 pub fn generated_files() -> Vec<GeneratedFile> {
-    vec![catalog_file(WIRE_CONTEXT_MODULE, render_wire_context_module())]
+    vec![catalog_file(
+        WIRE_CONTEXT_MODULE,
+        render_wire_context_module(),
+    )]
 }
 
 /// Render the full text of `wire_context.ts` from `CONTEXT_CALL_SCHEMAS`. Pure.
@@ -29,7 +34,12 @@ pub fn render_wire_context_module() -> String {
     for schema in CONTEXT_CALL_SCHEMAS {
         emit_context_call(schema, true, &mut emitter, &mut public_fns);
     }
-    emit_context_call(&SEGMENT_STEPS_LEFT_SCHEMA, false, &mut emitter, &mut public_fns);
+    emit_context_call(
+        &SEGMENT_STEPS_LEFT_SCHEMA,
+        false,
+        &mut emitter,
+        &mut public_fns,
+    );
     emit_context_call(&NEW_SEGMENT_SCHEMA, false, &mut emitter, &mut public_fns);
     emit_unanswered_decoder(&mut emitter, &mut public_fns);
 

@@ -43,6 +43,7 @@ export function checkChildMode(argv?: readonly string[]): {
 } {
   const args = argv !== undefined ? [...argv] : [...process.argv];
   const raw = unwrapSync("childMode", () => getAddon().childMode(args));
+
   const mode: "WORKER" | "CHILD" | "BAD_ARGUMENTS" =
     raw.mode === "CHILD"
       ? "CHILD"
@@ -51,12 +52,14 @@ export function checkChildMode(argv?: readonly string[]): {
         : "WORKER";
 
   const socketFd = raw.socketFd !== null && raw.socketFd !== undefined ? raw.socketFd : undefined;
+
   const workerPid =
     raw.workerPid !== null && raw.workerPid !== undefined
       ? raw.workerPid
       : socketFd !== undefined
         ? extractWorkerPidFromArgv(args, socketFd)
         : undefined;
+
   const error = raw.error !== null && raw.error !== undefined ? raw.error : undefined;
 
   return {
@@ -80,13 +83,16 @@ export async function serveChildProcess(options: {
   readonly flushBoundMs?: number | undefined;
 }): Promise<number> {
   const addon = getAddon();
+
   const serialized = serializeDefinitions(options.definitions, {
     valueCodec: options.valueCodec,
   });
+
   const callbacks = createHostCallbacks(options.definitions, options.valueCodec);
 
   const noticeHandlerNames: string[] =
     options.noticeHandlers !== undefined ? [...options.noticeHandlers.keys()] : [];
+
   const noticeHandlerCallback =
     noticeHandlerNames.length > 0 && options.noticeHandlers !== undefined
       ? wrapNativeCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) => {

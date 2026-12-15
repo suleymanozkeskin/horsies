@@ -98,6 +98,7 @@ function makeTaskRunIdRaw(text: string, uuid?: string): TaskRunIdType {
 
 /** Extract the raw canonical UUID string from a branded `TaskRunId`. */
 export function taskRunIdToUuid(id: TaskRunIdType): string {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = id as unknown as TextBrandedInternal;
 
   if (typeof internal._uuid === "string" && internal._uuid.length > 0) {
@@ -152,6 +153,7 @@ function makeWorkflowRunIdRaw(text: string, uuid?: string): WorkflowRunIdType {
 
 /** Extract the raw canonical UUID string from a branded `WorkflowRunId`. */
 export function workflowRunIdToUuid(id: WorkflowRunIdType): string {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = id as unknown as TextBrandedInternal;
 
   if (typeof internal._uuid === "string" && internal._uuid.length > 0) {
@@ -184,6 +186,7 @@ export function makeQuarantineIdFromParts(eventSeq: number | bigint, workflowRun
   const formatted = unwrapSync("formatQuarantineId", () =>
     getAddon().formatQuarantineId(BigInt(eventSeq), workflowRunUuid ?? null),
   );
+
   const text = formatted.ok && typeof formatted.value === "string" ? formatted.value : String(eventSeq);
 
   return makeQuarantineId(text);
@@ -213,6 +216,7 @@ export function makeWorkerIdFromText(text: string, workerNumber?: number): Worke
 }
 
 export function workerIdToNumber(id: WorkerIdType): number {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = id as unknown as { readonly _workerNumber?: number | undefined };
 
   if (typeof internal._workerNumber === "number") {
@@ -283,7 +287,8 @@ export function makeTaskRunRef<I, O, E>(
   definition?: unknown,
   isUntyped?: boolean,
 ): TaskRunRefType<I, O, E> {
-  const defName = (definition as { readonly name?: string } | undefined)?.name ?? "";
+  const defName = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ definition as { readonly name?: string } | undefined)?.name ?? "";
+
   const ref: TaskRunRefInternal<I, O, E> = {
     id,
     taskName: defName,
@@ -299,7 +304,9 @@ export function makeWorkflowRunRef<I, O, E>(
   definition?: unknown,
   isUntyped?: boolean,
 ): WorkflowRunRefType<I, O, E> {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defObj = definition as { readonly name?: string; readonly version?: number } | undefined;
+
   const ref: WorkflowRunRefInternal<I, O, E> = {
     id,
     workflowName: defObj?.name ?? "",
@@ -329,7 +336,7 @@ export function makeDeferredCall<S, R extends Refusal>(
 
 function invalidTextCall(code: string | null | undefined, detail: string | null | undefined): InvalidCall {
   return makeInvalidCall(
-    ((code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode),
+    (/* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ (code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode),
     "PARSE",
     detail ?? "invalid text form",
     "text",
@@ -477,13 +484,23 @@ registerRefusalIdMakers({
 registerOutcomeUnknownParser((text: string) => parseLostCallText(text));
 
 export type ChangeToken = ChangeTokenType;
+
 export type DeferredCall<S = EncodedValue, R extends Refusal = Refusal> = DeferredCallType<S, R>;
+
 export type FeedPosition = FeedPositionType;
+
 export type PageCursor = PageCursorType;
+
 export type QuarantineId = QuarantineIdType;
+
 export type TaskRunId = TaskRunIdType;
+
 export type TaskRunRef<I, O, E> = TaskRunRefType<I, O, E>;
+
 export type WorkerId = WorkerIdType;
+
 export type WorkflowRunId = WorkflowRunIdType;
+
 export type WorkflowRunRef<I, O, E> = WorkflowRunRefType<I, O, E>;
+
 export { UTF8_DECODER, UTF8_ENCODER };

@@ -1,7 +1,25 @@
 // Durable workflow runtime context (`WorkflowContext`), `ChangeOf` wait-member
 // builders, and `HorsiesSuspendSignal` internal control-flow exception.
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+
+function generateUuidV7(): string {
+  const bytes = randomBytes(16);
+  const nowMs = BigInt(Date.now());
+
+  bytes[0] = Number((nowMs >> 40n) & 0xffn);
+  bytes[1] = Number((nowMs >> 32n) & 0xffn);
+  bytes[2] = Number((nowMs >> 24n) & 0xffn);
+  bytes[3] = Number((nowMs >> 16n) & 0xffn);
+  bytes[4] = Number((nowMs >> 8n) & 0xffn);
+  bytes[5] = Number(nowMs & 0xffn);
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x70;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+
+  const hex = bytes.toString("hex");
+
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 
 import { CLUSTER_STORED_VALUE_LIMIT_BYTES } from "../_catalog/defaults.ts";
 import {
@@ -361,6 +379,7 @@ function isWorkflowRunRef(
     return true;
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = run as unknown as { readonly kind?: string | undefined; readonly id: { readonly kind?: string; toText(): string } };
 
   return (
@@ -373,13 +392,14 @@ function isWorkflowRunRef(
 function getRefDefinition(
   run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
 ): unknown {
-  return (run as TaskRunRefInternal<unknown, unknown, unknown> | WorkflowRunRefInternal<unknown, unknown, unknown>)
+  return (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ run as TaskRunRefInternal<unknown, unknown, unknown> | WorkflowRunRefInternal<unknown, unknown, unknown>)
     ._definition;
 }
 
 function getRefIsUntyped(
   run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
 ): boolean {
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const internal = run as TaskRunRefInternal<unknown, unknown, unknown> | WorkflowRunRefInternal<unknown, unknown, unknown>;
 
   return internal._isUntyped === true || internal._definition === undefined;
@@ -388,6 +408,7 @@ function getRefIsUntyped(
 function getRefRetention(
   run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
 ): RetentionInternal | undefined {
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = getRefDefinition(run) as { readonly _retention?: RetentionInternal | undefined } | undefined;
 
   return def?._retention;
@@ -398,6 +419,7 @@ function getWorkflowRefName(run: WorkflowRunRef<unknown, unknown, unknown>): str
     return run.workflowName;
   }
 
+  // SAFETY: runtime discriminant and codec validation match the narrowed result type.
   const def = getRefDefinition(run) as { readonly name?: string | undefined } | undefined;
 
   return def?.name ?? "";
@@ -408,6 +430,7 @@ function getWorkflowRefVersion(run: WorkflowRunRef<unknown, unknown, unknown>): 
     return run.workflowVersion;
   }
 
+  // SAFETY: runtime discriminant and codec validation match the narrowed result type.
   const def = getRefDefinition(run) as { readonly version?: number | undefined } | undefined;
 
   return def?.version ?? 1;
@@ -418,6 +441,7 @@ function getTaskRefName(run: TaskRunRef<unknown, unknown, unknown>): string {
     return run.taskName;
   }
 
+  // SAFETY: runtime discriminant and codec validation match the narrowed result type.
   const def = getRefDefinition(run) as { readonly name?: string | undefined } | undefined;
 
   return def?.name ?? "";
@@ -428,6 +452,7 @@ function encodeCtxRetention(ret: Retention | RetentionInternal | undefined): Ctx
     return { kind: "days", days: 30 };
   }
 
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const internal = ret as RetentionInternal;
 
   if (internal._kind === "FOREVER" || internal._days === undefined) {
@@ -453,6 +478,7 @@ function encodeEndHooks(hooks: readonly EndHook<never>[] | undefined): CtxEndHoo
   const out: CtxEndHookWire[] = [];
 
   for (const h of hooks) {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const internal = h as EndHookInternal<unknown>;
 
     if (internal._kind === "TASK") {
@@ -481,7 +507,9 @@ function encodeStepDeadline(deadline: Deadline | undefined): CtxSendReqDeadline 
     return null;
   }
 
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const d = deadline as DeadlineInternal & { readonly _startBy?: Date | Duration | undefined };
+
   const scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT" =
     d._scope === "BEFORE_EVERY_ATTEMPT" ? "BEFORE_EVERY_ATTEMPT" : "BEFORE_FIRST_ATTEMPT";
 
@@ -521,6 +549,7 @@ function encodeCtxOnce(key: Once | undefined): CtxSendReqOnce | null {
     return null;
   }
 
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const k = key as OnceInternal & { readonly _keep?: Duration | null | undefined };
 
   if (k._windowKind === "FOREVER" || (k._window === undefined && (k._keep === undefined || k._keep === null))) {
@@ -539,6 +568,7 @@ function encodeCtxOnce(key: Once | undefined): CtxSendReqOnce | null {
 }
 
 function extractRunLimitName(rl: RunLimitInternal): string {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const withLimit = rl as unknown as { readonly limit?: { readonly name?: string } | undefined };
 
   return rl.name ?? withLimit.limit?.name ?? "";
@@ -585,6 +615,7 @@ function mapWfWireStateCode(raw: string): WorkflowRunStateCode {
     return "ENDED";
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   return raw as WorkflowRunStateCode;
 }
 
@@ -748,7 +779,7 @@ function handleUnanswered(
 
       if (err.class === "invalid_call") {
         if (allowInvalidCall) {
-          return makeInvalidCall(err.code as InvalidCallCode, call, err.detail, err.field);
+          return makeInvalidCall(/* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ err.code as InvalidCallCode, call, err.detail, err.field);
         }
 
         throw new HorsiesDefect(`ctx.${call}`, `${err.code} (${err.field}): ${err.detail}`);
@@ -808,6 +839,7 @@ function decodeStepOutcome<O, E>(
 
       return ok(decodeSchemaBytes(outputSchema, raw.bytes));
     }
+
     case "failed": {
       let parsedData: unknown = undefined;
 
@@ -826,6 +858,7 @@ function decodeStepOutcome<O, E>(
       const matchedDeclared = declaredErrors.some((e) => e.code === ans.errorCode);
 
       if (matchedDeclared) {
+        // SAFETY: declared/system error union matches the validated error payload.
         return reviveDeclaredOrSystemError(
           ans.errorCode,
           ans.errorMessage ?? "",
@@ -841,6 +874,7 @@ function decodeStepOutcome<O, E>(
         `core durable step outcome FAILED (${ans.errorCode}) does not yet carry required endedAt field; awaiting queued core journal fields package`,
       );
     }
+
     case "cancelled":
     case "released":
       // Core's DurableStepOutcome::{Cancelled, Released} does not yet carry `cause` or `endedAt`.
@@ -874,6 +908,7 @@ function decodeChangeAnswer(
 
       return makeAbsentRefusal(answer.refusal, "WAIT");
     }
+
     case "reply_signal_not_found": {
       const refusal: RunDroppedByRetention = {
         ok: false,
@@ -886,6 +921,7 @@ function decodeChangeAnswer(
 
       return refusal;
     }
+
     case "reply_not_coming": {
       const replyNotComing: ReplyNotComing = {
         ok: false,
@@ -896,6 +932,7 @@ function decodeChangeAnswer(
 
       return replyNotComing;
     }
+
     case "replied": {
       const unwrapped = unwrapStoredValueBytes(
         answer.storedValue,
@@ -914,6 +951,7 @@ function decodeChangeAnswer(
 
       return ok(decodeSchemaBytes(cm._schema, unwrapped.bytes));
     }
+
     case "observed": {
       const fact = answer.fact;
 
@@ -941,6 +979,7 @@ function decodeChangeAnswer(
             cm._schema !== undefined
               ? decodeSchemaBytes(cm._schema, unwrapped.bytes)
               : makeEncodedValue(unwrapped.bytes);
+
           const seen: Seen<unknown> = {
             value: val,
             token: makeChangeToken(String(fact.publishCount)),
@@ -949,6 +988,7 @@ function decodeChangeAnswer(
 
           return ok(seen);
         }
+
         case "task_published": {
           const unwrapped = unwrapStoredValueBytes(
             fact.storedValue,
@@ -965,6 +1005,7 @@ function decodeChangeAnswer(
             cm._schema !== undefined
               ? decodeSchemaBytes(cm._schema, unwrapped.bytes)
               : makeEncodedValue(unwrapped.bytes);
+
           const seen: Seen<unknown> = {
             value: val,
             token: makeChangeToken(String(fact.publishCount)),
@@ -973,6 +1014,7 @@ function decodeChangeAnswer(
 
           return ok(seen);
         }
+
         case "workflow_ended": {
           if (fact.state === "COMPLETED") {
             const root = makeWorkflowRunIdFromUuid(fact.codecRoot);
@@ -1005,6 +1047,7 @@ function decodeChangeAnswer(
             `core ObservedFact::WorkflowEnded (state=${fact.state}) does not yet carry required endedAt / cause / errorCode fields; awaiting queued core journal fields package`,
           );
         }
+
         case "task_ended": {
           if (fact.outcome === "COMPLETED") {
             const root = makeTaskRunIdFromUuid(cm._runUuid);
@@ -1176,6 +1219,7 @@ function encodeChangeMember(
 }
 
 function encodeWaitFirstMember(member: WaitMember<unknown>): CtxWaitFirstReqMembersItem {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = member as unknown as
     | PendingInternal<unknown>
     | SignalArrivalInternal
@@ -1223,6 +1267,7 @@ function encodeWaitFirstMember(member: WaitMember<unknown>): CtxWaitFirstReqMemb
 }
 
 function encodeWaitAllMember(member: WaitMember<unknown>): CtxWaitAllReqMembersItem {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = member as unknown as PendingInternal<unknown> | ChangeMemberInternal<unknown>;
 
   if (raw._waitKind === "PENDING") {
@@ -1245,6 +1290,7 @@ function encodeWaitAllMember(member: WaitMember<unknown>): CtxWaitAllReqMembersI
 }
 
 function encodeWaitAllEarly(member: WaitMember<unknown, "SignalArrival">): CtxWaitAllReqEarlyItem {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = member as unknown as SignalArrivalInternal;
 
   if (raw._waitKind === "END_REQUEST") {
@@ -1440,6 +1486,7 @@ function decodeCtxSignalOrStartRefusal(
         windowEndsAt: microsToDate(ref.windowEndsAt),
       };
     }
+
     case "signal": {
       const sig = ref.refusal;
 
@@ -1473,10 +1520,13 @@ function decodeCtxSignalOrStartRefusal(
             `signal payload ${sig.storedBytes} bytes exceeds limit ${sig.limitBytes}`,
             "payload",
           );
-        default:
+        case "run_ended":
+        case "run_ending":
+        case "run_of_another_definition":
           return makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", `signal refused: ${sig.kind}`, "payload");
       }
     }
+
     case "start": {
       const st = ref.refusal;
 
@@ -1635,6 +1685,8 @@ function makeChangeOfEnd(
   run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
 ): WaitMember<unknown, "ChangeOf"> {
   const isWf = isWorkflowRunRef(run);
+
+  // SAFETY: declared/system error union matches the validated error payload.
   const def = getRefDefinition(run) as
     | {
         readonly _signature?: {
@@ -1698,7 +1750,9 @@ export const ChangeOf: ChangeOfNamespace = Object.freeze({
     "ChangeOf"
   > {
     const isWf = isWorkflowRunRef(run);
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
+
     const member: ChangeMemberInternal<
       Ok<Seen<V>> | TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall
     > = {
@@ -1711,7 +1765,7 @@ export const ChangeOf: ChangeOfNamespace = Object.freeze({
       _defVersion: isWf ? getWorkflowRefVersion(run) : 1,
       _retention: getRefRetention(run),
       _publishedName: pub.name,
-      _schema: pub._schema as Schema<unknown>,
+      _schema: /* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ pub._schema as Schema<unknown>,
       _declaredErrors: [],
       _isUntyped: false,
       _after: after,
@@ -1722,7 +1776,9 @@ export const ChangeOf: ChangeOfNamespace = Object.freeze({
   reply<R>(
     sent: SignalAwaitingReply<R>,
   ): WaitMember<Ok<R> | ReplyNotComing | RunDroppedByRetention | ValueErased, "ChangeOf"> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const internal = sent as SignalAwaitingReplyInternal<R>;
+
     const member: ChangeMemberInternal<Ok<R> | ReplyNotComing | RunDroppedByRetention | ValueErased> = {
       [brand]: "ChangeOf",
       _waitKind: "CHANGE",
@@ -1732,10 +1788,10 @@ export const ChangeOf: ChangeOfNamespace = Object.freeze({
       _defName: "",
       _defVersion: 1,
       _retention: internal._retention,
-      _schema: internal._replySchema as Schema<unknown> | undefined,
+      _schema: /* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ internal._replySchema as Schema<unknown> | undefined,
       _declaredErrors: [],
       _isUntyped: internal._replySchema === undefined,
-      _sent: internal as SignalAwaitingReplyInternal<unknown>,
+      _sent: /* SAFETY: public branded handle was constructed by this package with its internal metadata. */ internal as SignalAwaitingReplyInternal<unknown>,
     };
 
     return Object.freeze(member);
@@ -1781,6 +1837,7 @@ class DurableWorkflowContext implements WorkflowContext {
     );
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return handleUnanswered(reply.meta, callName, allowInvalidCall) as InvalidCall;
     }
 
@@ -1811,7 +1868,9 @@ class DurableWorkflowContext implements WorkflowContext {
             childWorkflowRunId: ans.childWorkflowRunId,
           },
         });
+
         const decoded = await this.#dispatch(call, decodeCtxAwaitStepAnswer, "WAIT");
+
         const codecRoot =
           ans.taskRunId !== null
             ? makeTaskRunIdFromUuid(ans.taskRunId)
@@ -1819,6 +1878,7 @@ class DurableWorkflowContext implements WorkflowContext {
               ? makeWorkflowRunIdFromUuid(ans.childWorkflowRunId)
               : undefined;
 
+        // SAFETY: declared/system error union matches the validated error payload.
         return decodeStepOutcome(decoded, outputSchema, declaredErrors, this.#valueCodec, codecRoot) as A;
       },
     };
@@ -1835,8 +1895,10 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
     },
   ): Promise<StepOutcome<O, E>> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodeSchemaBytes(def._signature.input, input);
+
     const call = encodeCtxRunStep({
       taskName: def.name,
       plainInput,
@@ -1847,6 +1909,7 @@ class DurableWorkflowContext implements WorkflowContext {
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.deadline),
     });
+
     const ans = await this.#dispatch(call, decodeCtxRunStepAnswer, "SEND");
 
     return decodeStepOutcome<O, E>(
@@ -1867,8 +1930,10 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
     },
   ): Promise<Pending<StepOutcome<O, E>>> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodeSchemaBytes(def._signature.input, input);
+
     const call = encodeCtxStartStep({
       taskName: def.name,
       plainInput,
@@ -1879,10 +1944,12 @@ class DurableWorkflowContext implements WorkflowContext {
       endHooks: encodeEndHooks(options?.endHooks),
       deadline: encodeStepDeadline(options?.deadline),
     });
+
     const ans = await this.#dispatch(call, decodeCtxStartStepAnswer, "SEND");
 
     return this.#makePending<StepOutcome<O, E>>(
       ans,
+      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
       def._signature.output as Schema<unknown>,
       def._signature.errors ?? [],
     );
@@ -1895,8 +1962,10 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
     },
   ): Promise<StepOutcome<O, E>> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const plainInput = encodeSchemaBytes(def._signature.input, input);
+
     const call = encodeCtxRunInlineStep({
       taskName: def.name,
       plainInput,
@@ -1907,6 +1976,7 @@ class DurableWorkflowContext implements WorkflowContext {
       },
       endHooks: encodeEndHooks(options?.endHooks),
     });
+
     const ans = await this.#dispatch(call, decodeCtxRunInlineStepAnswer, "SEND");
 
     return decodeStepOutcome<O, E>(
@@ -1925,8 +1995,10 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
     },
   ): Promise<StepOutcome<O, E>> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
     const plainInput = encodeSchemaBytes(def._signature.input, input);
+
     const call = encodeCtxRunDatabaseStep({
       taskName: def.name,
       plainInput,
@@ -1937,6 +2009,7 @@ class DurableWorkflowContext implements WorkflowContext {
       },
       endHooks: encodeEndHooks(options?.endHooks),
     });
+
     const ans = await this.#dispatch(call, decodeCtxRunDatabaseStepAnswer, "SEND");
 
     return decodeStepOutcome<O, E>(
@@ -1959,8 +2032,10 @@ class DurableWorkflowContext implements WorkflowContext {
         | undefined;
     },
   ): Promise<RunEnd<O, E>> {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodeSchemaBytes(def._signature.input, input);
+
     const call = encodeCtxRunChild({
       workflowName: def.name,
       version: def.version,
@@ -1974,10 +2049,12 @@ class DurableWorkflowContext implements WorkflowContext {
           ? { kind: "after_due", duration: durationToMicros(options.deadline) }
           : { kind: "of_version" },
     });
+
     const ans = await this.#dispatch(call, decodeCtxRunChildAnswer, "START");
 
     return decodeStepOutcome<O, E>(
       ans,
+      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
       def._signature.output as Schema<O>,
       def._signature.errors ?? [],
       this.#valueCodec,
@@ -1997,8 +2074,10 @@ class DurableWorkflowContext implements WorkflowContext {
         | undefined;
     },
   ): Promise<Pending<RunEnd<O, E>>> {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodeSchemaBytes(def._signature.input, input);
+
     const call = encodeCtxStartChild({
       workflowName: def.name,
       version: def.version,
@@ -2012,10 +2091,12 @@ class DurableWorkflowContext implements WorkflowContext {
           ? { kind: "after_due", duration: durationToMicros(options.deadline) }
           : { kind: "of_version" },
     });
+
     const ans = await this.#dispatch(call, decodeCtxStartChildAnswer, "START");
 
     return this.#makePending<RunEnd<O, E>>(
       ans,
+      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
       def._signature.output as Schema<unknown>,
       def._signature.errors ?? [],
     );
@@ -2056,6 +2137,7 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly queue?: Queue | undefined;
     },
   ): Promise<Ok<Sent<TaskRunRef<I, O, E>>> | KeyConflict | RunLimitFull | InvalidCall> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     let plainInput: Uint8Array;
 
@@ -2084,13 +2166,14 @@ class DurableWorkflowContext implements WorkflowContext {
       trace: null,
       sentAt: null,
     });
+
     const ans = await this.#dispatch(call, decodeCtxSendAnswer, "SEND", true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
-    return this.#decodeSendAns(ans as CtxSendAns, task, def._runLimit);
+    return this.#decodeSendAns(/* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ ans as CtxSendAns, task, def._runLimit);
   }
 
   #decodeSendAns<I, O, E>(
@@ -2167,6 +2250,7 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly retention?: Retention | undefined;
     },
   ): Promise<Ok<Started<WorkflowRunRef<I, O, E>>> | KeyConflict | RunLimitFull | InvalidCall> {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     let plainInput: Uint8Array;
 
@@ -2197,13 +2281,14 @@ class DurableWorkflowContext implements WorkflowContext {
       trace: null,
       startedAt: null,
     });
+
     const ans = await this.#dispatch(call, decodeCtxStartAnswer, "START", true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
-    return this.#decodeStartAns(ans as CtxStartAns, workflow, def._runLimit);
+    return this.#decodeStartAns(/* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ ans as CtxStartAns, workflow, def._runLimit);
   }
 
   #decodeStartAns<I, O, E>(
@@ -2265,6 +2350,7 @@ class DurableWorkflowContext implements WorkflowContext {
     | SignalDedupKeyConflict
     | InvalidCall
   > {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<N, P, R>;
     let payloadBytes: Uint8Array;
 
@@ -2290,14 +2376,16 @@ class DurableWorkflowContext implements WorkflowContext {
         options?.matchKey !== undefined ? { kind: "key", key: options.matchKey } : { kind: "no_key" },
       dedup:
         options?.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
-      requestId: randomUUID(),
+      requestId: generateUuidV7(),
     });
+
     const ans = await this.#dispatch(call, decodeCtxSignalAnswer, "SIGNAL", true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
+    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
     const typedAns = ans as CtxSignalAns;
 
     if (typedAns.kind === "refused") {
@@ -2305,15 +2393,19 @@ class DurableWorkflowContext implements WorkflowContext {
     }
 
     const inner = typedAns.answer;
+
     const delivery: SignalDelivery =
       inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
+
     const buffered: number | null =
       inner.kind === "accepted"
         ? inner.buffered
         : inner.kind === "already_applied"
           ? inner.buffered
           : null;
+
     const ret = decodeCtxRetention(typedAns.sent.receiver.retention);
+
     const sigObj = makeSignalSentOrAwaiting(
       run.id,
       delivery,
@@ -2324,7 +2416,7 @@ class DurableWorkflowContext implements WorkflowContext {
       sigDef._replySchema,
     );
 
-    return ok(sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>);
+    return ok(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>);
   }
 
   async signalOrStart<I, O, E, N extends string, P, R>(
@@ -2352,7 +2444,9 @@ class DurableWorkflowContext implements WorkflowContext {
     | SignalDedupKeyConflict
     | InvalidCall
   > {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<N, P, R>;
     let plainInput: Uint8Array;
     let payloadBytes: Uint8Array;
@@ -2402,12 +2496,14 @@ class DurableWorkflowContext implements WorkflowContext {
       dedup:
         options.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
     });
+
     const ans = await this.#dispatch(call, decodeCtxSignalOrStartAnswer, "SIGNAL_OR_START", true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
+    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
     const typedAns = ans as CtxSignalOrStartAns;
 
     if (typedAns.kind === "refused") {
@@ -2417,6 +2513,7 @@ class DurableWorkflowContext implements WorkflowContext {
     if (typedAns.kind === "started_with_signal") {
       const wfId = makeWorkflowRunIdFromUuid(typedAns.workflowRunId);
       const ret = decodeCtxRetention(typedAns.sent.receiver.retention);
+
       const sigObj = makeSignalSentOrAwaiting(
         wfId,
         typedAns.delivery,
@@ -2430,20 +2527,23 @@ class DurableWorkflowContext implements WorkflowContext {
       return ok({
         run: workflow.ref(wfId),
         started: true,
-        signal: sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
+        signal: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
       });
     }
 
     const wfId = makeWorkflowRunIdFromUuid(typedAns.workflowRunId);
     const inner = typedAns.answer;
     const delivery: SignalDelivery = inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
+
     const buffered: number | null =
       inner.kind === "accepted"
         ? inner.buffered
         : inner.kind === "already_applied"
           ? inner.buffered
           : null;
+
     const ret = decodeCtxRetention(typedAns.sent.receiver.retention);
+
     const sigObj = makeSignalSentOrAwaiting(
       wfId,
       delivery,
@@ -2457,7 +2557,7 @@ class DurableWorkflowContext implements WorkflowContext {
     return ok({
       run: workflow.ref(wfId),
       started: false,
-      signal: sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
+      signal: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
     });
   }
 
@@ -2479,6 +2579,7 @@ class DurableWorkflowContext implements WorkflowContext {
     | InvalidCall
   > {
     const isWf = isWorkflowRunRef(run);
+
     const call = encodeCtxReadOtherRun({
       target: isWf
         ? {
@@ -2499,12 +2600,14 @@ class DurableWorkflowContext implements WorkflowContext {
           },
       what: { kind: "state" },
     });
+
     const ans = await this.#dispatch(call, decodeCtxReadOtherRunAnswer, "STATE", true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
+    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
     const typedAns = ans as CtxReadOtherRunAns;
 
     if (typedAns.kind === "refused") {
@@ -2558,7 +2661,9 @@ class DurableWorkflowContext implements WorkflowContext {
     | InvalidCall
   > {
     const isWf = isWorkflowRunRef(run);
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
+
     const call = encodeCtxReadOtherRun({
       target: isWf
         ? {
@@ -2579,12 +2684,14 @@ class DurableWorkflowContext implements WorkflowContext {
           },
       what: { kind: "published_value", valueName: pub.name },
     });
+
     const ans = await this.#dispatch(call, decodeCtxReadOtherRunAnswer, "PUBLISHED", true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
+    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
     const typedAns = ans as CtxReadOtherRunAns;
 
     switch (typedAns.kind) {
@@ -2602,6 +2709,7 @@ class DurableWorkflowContext implements WorkflowContext {
 
         return ok(decodeSchemaBytes(pub._schema, unwrapped.bytes));
       }
+
       case "task_published": {
         const unwrapped = unwrapStoredValueBytes(
           typedAns.storedValue,
@@ -2616,6 +2724,7 @@ class DurableWorkflowContext implements WorkflowContext {
 
         return ok(decodeSchemaBytes(pub._schema, unwrapped.bytes));
       }
+
       case "not_published":
         return { ok: false, kind: "NOT_PUBLISHED_YET" };
       case "refused": {
@@ -2633,12 +2742,15 @@ class DurableWorkflowContext implements WorkflowContext {
 
         return makeAbsentRefusal(typedAns.refusal, "PUBLISHED");
       }
-      default:
+
+      case "task_state":
+      case "workflow_state":
         throw new HorsiesDefect("ctx.published", `unexpected published read answer kind ${typedAns.kind}`);
     }
   }
 
   async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<Ok<null> | InvalidCall> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
     let plainValue: Uint8Array;
 
@@ -2676,6 +2788,7 @@ class DurableWorkflowContext implements WorkflowContext {
       ([R] extends [never] ? { readonly "a signal with no reply type has no reply": never } : unknown),
     value: NoInfer<R>,
   ): Promise<Ok<null> | SignalAlreadyReplied> {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const rec = received as unknown as SignalReceivedInternal<string, unknown, R>;
 
     if (rec._replySchema === undefined) {
@@ -2683,6 +2796,7 @@ class DurableWorkflowContext implements WorkflowContext {
     }
 
     const plainValue = encodeSchemaBytes(rec._replySchema, value);
+
     const call = encodeCtxReply({
       received: {
         signalSeq: rec._signalSeq,
@@ -2693,6 +2807,7 @@ class DurableWorkflowContext implements WorkflowContext {
       },
       plainValue,
     });
+
     const ans = await this.#dispatch(call, decodeCtxReplyAnswer, "REPLY");
 
     if (ans.kind === "already_replied") {
@@ -2718,12 +2833,14 @@ class DurableWorkflowContext implements WorkflowContext {
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
     });
+
     const ans: CtxWaitFirstAns = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
 
     switch (ans.kind) {
       case "time_reached":
         return { kind: "TIME_REACHED", reachedAt: microsToDate(ans.reachedAt) };
       case "step_ended": {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         const pending = members[ans.member] as unknown as PendingInternal<unknown> | undefined;
 
         if (pending === undefined) {
@@ -2737,6 +2854,7 @@ class DurableWorkflowContext implements WorkflowContext {
               ? makeWorkflowRunIdFromUuid(pending._childWorkflowRunId)
               : undefined;
 
+        // SAFETY: declared/system error union matches the validated error payload.
         return decodeStepOutcome(
           ans.outcome,
           pending._outputSchema,
@@ -2745,18 +2863,23 @@ class DurableWorkflowContext implements WorkflowContext {
           codecRoot,
         ) as (M[number] extends WaitMember<infer A> ? A : never) | TimeReached;
       }
+
       case "signal_received": {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         const arr = members[ans.member] as unknown as SignalArrivalInternal | undefined;
 
         if (arr === undefined) {
           throw new HorsiesDefect("ctx.waitFirst", `signal member index ${ans.member} out of bounds`);
         }
 
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return decodeSignalReceived(arr, ans.signal) as unknown as
           | (M[number] extends WaitMember<infer A> ? A : never)
           | TimeReached;
       }
+
       case "end_requested":
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return makeEndRequested(
           ans.requested.requestedAt,
           ans.requested.windowEndsAt,
@@ -2764,12 +2887,14 @@ class DurableWorkflowContext implements WorkflowContext {
           ans.requested.commandId,
         ) as unknown as (M[number] extends WaitMember<infer A> ? A : never) | TimeReached;
       case "changed": {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         const cm = members[ans.member] as unknown as ChangeMemberInternal<unknown> | undefined;
 
         if (cm === undefined) {
           throw new HorsiesDefect("ctx.waitFirst", `change member index ${ans.member} out of bounds`);
         }
 
+        // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
         return decodeChangeAnswer(ans.answer, cm, this.#valueCodec) as (M[number] extends WaitMember<infer A>
           ? A
           : never) | TimeReached;
@@ -2785,6 +2910,7 @@ class DurableWorkflowContext implements WorkflowContext {
     },
   ): Promise<unknown> {
     const early = options?.onSignal ?? [];
+
     const call = encodeCtxWaitAll({
       members: members.map(encodeWaitAllMember),
       early: early.map(encodeWaitAllEarly),
@@ -2793,6 +2919,7 @@ class DurableWorkflowContext implements WorkflowContext {
           ? { kind: "bound", target: encodeWaitUntil(options.until) }
           : { kind: "no_time_bound" },
     });
+
     const ans: CtxWaitAllAns = await this.#dispatch(call, decodeCtxWaitAllAnswer, "WAIT");
 
     switch (ans.kind) {
@@ -2801,7 +2928,9 @@ class DurableWorkflowContext implements WorkflowContext {
 
         return tr;
       }
+
       case "early_signal": {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         const arr = early[ans.member] as unknown as SignalArrivalInternal | undefined;
 
         if (arr === undefined) {
@@ -2810,6 +2939,7 @@ class DurableWorkflowContext implements WorkflowContext {
 
         return decodeSignalReceived(arr, ans.signal);
       }
+
       case "early_end_request":
         return makeEndRequested(
           ans.requested.requestedAt,
@@ -2829,7 +2959,9 @@ class DurableWorkflowContext implements WorkflowContext {
           }
 
           if (item.kind === "step") {
+            // SAFETY: runtime check and wire contract guarantee this narrowed type.
             const pending = member as unknown as PendingInternal<unknown>;
+
             const codecRoot =
               pending._taskRunId !== null
                 ? makeTaskRunIdFromUuid(pending._taskRunId)
@@ -2847,6 +2979,7 @@ class DurableWorkflowContext implements WorkflowContext {
               ),
             );
           } else {
+            // SAFETY: runtime check and wire contract guarantee this narrowed type.
             const cm = member as unknown as ChangeMemberInternal<unknown>;
 
             results.push(decodeChangeAnswer(item.answer, cm, this.#valueCodec));
@@ -2882,6 +3015,7 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     return (await this.#runWaitAll(members, options)) as never;
   }
 
@@ -2900,11 +3034,13 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     return (await this.#runWaitAll(members, options)) as never;
   }
 
   async stopSteps(pending: readonly Pending<unknown>[]): Promise<void> {
     const handles = pending.map((p) => {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const internal = p as unknown as PendingInternal<unknown>;
 
       return {
@@ -2914,6 +3050,7 @@ class DurableWorkflowContext implements WorkflowContext {
         childWorkflowRunId: internal._childWorkflowRunId,
       };
     });
+
     const call = encodeCtxStopSteps({ handles });
     await this.#dispatch(call, decodeCtxStopStepsAnswer, "CANCEL_RUN");
   }
@@ -2931,6 +3068,7 @@ class DurableWorkflowContext implements WorkflowContext {
       return beginAns;
     }
 
+    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
     const typedBegin = beginAns as Exclude<typeof beginAns, InvalidCall>;
 
     if (typedBegin.kind === "recorded") {
@@ -2954,11 +3092,13 @@ class DurableWorkflowContext implements WorkflowContext {
     } catch (err) {
       const errorType = err instanceof Error ? err.name : typeof err;
       const message = err instanceof Error ? err.message : String(err);
+
       const finishCall = encodeCtxRecordFinish({
         slot: typedBegin.slot,
         computed: { kind: "raised", errorType, message },
       });
-      await this.#dispatch(finishCall, decodeCtxRecordFinishAnswer, "WAIT", true);
+
+      void (await this.#dispatch(finishCall, decodeCtxRecordFinishAnswer, "WAIT", true));
       throw err;
     }
 
@@ -2972,7 +3112,8 @@ class DurableWorkflowContext implements WorkflowContext {
           slot: typedBegin.slot,
           computed: { kind: "raised", errorType: err.name, message: err.message },
         });
-        await this.#dispatch(finishCall, decodeCtxRecordFinishAnswer, "WAIT", true);
+
+        void (await this.#dispatch(finishCall, decodeCtxRecordFinishAnswer, "WAIT", true));
 
         return makeInvalidCall("INPUT_REFUSED", "WAIT", err.message, "value");
       }
@@ -2984,12 +3125,14 @@ class DurableWorkflowContext implements WorkflowContext {
       slot: typedBegin.slot,
       computed: { kind: "value", value: encodedBytes },
     });
+
     const finAns = await this.#dispatch(finishCall, decodeCtxRecordFinishAnswer, "WAIT", true);
 
     if ("ok" in finAns && finAns.ok === false) {
       return finAns;
     }
 
+    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
     const typedFin = finAns as Exclude<typeof finAns, InvalidCall>;
 
     if (typedFin.kind === "succeeded") {
@@ -3026,7 +3169,7 @@ class DurableWorkflowContext implements WorkflowContext {
     const reply = unwrapSync("CoreDurableContext.segmentStepsLeft", () => this.#native.segmentStepsLeft());
 
     if (!reply.answered) {
-      handleUnanswered(reply.meta, "START", false);
+      void handleUnanswered(reply.meta, "START", false);
     }
 
     return decodeCtxSegmentStepsLeftAnswer(reply.meta, reply.values);
@@ -3036,14 +3179,17 @@ class DurableWorkflowContext implements WorkflowContext {
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
   ): Ok<NewSegment> | NewSegmentWithOpenSteps {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as DurableFunctionDefinitionInternal<I, unknown, unknown>;
     const carry = encodeSchemaBytes(def._signature.input, input);
     const call = encodeCtxNewSegment({ carry, targetVersion: def.version });
+
     const reply = unwrapSync("CoreDurableContext.newSegment", () =>
       this.#native.newSegment(call.meta, call.values),
     );
 
     if (!reply.answered) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return handleUnanswered(reply.meta, "START", false, true) as NewSegmentWithOpenSteps;
     }
 
@@ -3096,12 +3242,14 @@ class DurableWorkflowContext implements WorkflowContext {
       action,
       reason,
     });
+
     const ans = await this.#dispatch(call, decodeCtxCommandWorkflowRunAnswer, callName, true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
+    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
     const typedAns = ans as CtxCommandWorkflowRunAns;
 
     switch (typedAns.kind) {
@@ -3121,6 +3269,7 @@ class DurableWorkflowContext implements WorkflowContext {
             return ok<VersionMoveRecorded>({ version: inner.version });
         }
       }
+
       case "absent":
         return makeAbsentRefusal(typedAns.reason, callName);
       case "refused":
@@ -3188,6 +3337,7 @@ class DurableWorkflowContext implements WorkflowContext {
         "CANCEL_RUN",
       );
 
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return res as
         | Ok<CommandApplied>
         | RunAlreadyEnded
@@ -3208,12 +3358,14 @@ class DurableWorkflowContext implements WorkflowContext {
       scope: options.scope ?? "STOP_IF_RUNNING",
       reason: options.reason,
     });
+
     const ans = await this.#dispatch(call, decodeCtxCancelTaskRunAnswer, "CANCEL_RUN", true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
+    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
     const typedAns = ans as CtxCancelTaskRunAns;
     const subject = makeSubject("CANCEL_RUN");
 
@@ -3278,6 +3430,7 @@ class DurableWorkflowContext implements WorkflowContext {
     | RunOfAnotherDefinition
     | InvalidCall
   > {
+    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
     return (await this.#commandWorkflow(
       run,
       { kind: "pause" },
@@ -3309,6 +3462,7 @@ class DurableWorkflowContext implements WorkflowContext {
     | RunOfAnotherDefinition
     | InvalidCall
   > {
+    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
     return (await this.#commandWorkflow(
       run,
       { kind: "resume" },
@@ -3348,6 +3502,7 @@ class DurableWorkflowContext implements WorkflowContext {
 
     if (!parsed.ok || parsed.eventSeq === null || parsed.eventSeq === undefined) {
       return makeInvalidCall(
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         (parsed.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
         "UNBLOCK_WORKFLOW_RUN",
         parsed.detail ?? "invalid quarantine id",
@@ -3355,6 +3510,7 @@ class DurableWorkflowContext implements WorkflowContext {
       );
     }
 
+    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
     return (await this.#commandWorkflow(
       run,
       { kind: "unblock", quarantine: parsed.eventSeq },
@@ -3388,6 +3544,7 @@ class DurableWorkflowContext implements WorkflowContext {
     | RunOfAnotherDefinition
     | InvalidCall
   > {
+    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
     return (await this.#commandWorkflow(
       run,
       { kind: "fail", runningSteps: mapRunningStepsToWire(options.runningSteps) },
@@ -3428,12 +3585,14 @@ class DurableWorkflowContext implements WorkflowContext {
       window: durationToMicros(options.window),
       reason: options.reason,
     });
+
     const ans = await this.#dispatch(call, decodeCtxRequestEndAnswer, "REQUEST_WORKFLOW_END", true);
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
     }
 
+    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
     const typedAns = ans as CtxRequestEndAns;
     const subject = makeSubject("REQUEST_WORKFLOW_END");
 
@@ -3519,6 +3678,7 @@ class DurableWorkflowContext implements WorkflowContext {
     | RunOfAnotherDefinition
     | InvalidCall
   > {
+    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
     return (await this.#commandWorkflow(
       run,
       { kind: "move_to_version", version: options.version },

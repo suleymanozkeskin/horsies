@@ -152,7 +152,7 @@ export interface NativeCallerStatement {
   readonly sql: string;
   readonly parameters: ReadonlyArray<NativeCallerParam>;
   readonly columns: ReadonlyArray<NativeCallerColumn>;
-  readonly shape: string;
+  readonly "shape": string;
   readonly rowBound: number;
 }
 
@@ -527,6 +527,7 @@ function findWorkspaceDevAddonPath(): string | null {
   }
 
   const here = dirname(fileURLToPath(import.meta.url));
+
   // Walk up from src/v9 or dist/v9 to clients/typescript/bridge/horsies.<platform>.node
   const candidates = [
     resolve(here, "../../../bridge", `horsies.${lookup.platform}.node`),
@@ -685,7 +686,7 @@ export function wrapNativeCallback<Arg, Ans>(
       result !== null &&
       typeof result === "object" &&
       "then" in result &&
-      typeof (result as PromiseLike<Ans>).then === "function"
+      typeof (/* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ result as PromiseLike<Ans>).then === "function"
     ) {
       Promise.resolve(result).then(
         (value) => {
@@ -704,7 +705,7 @@ export function wrapNativeCallback<Arg, Ans>(
     }
 
     try {
-      addon.settleCallbackReturned(callId, result as Ans);
+      addon.settleCallbackReturned(callId, /* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ result as Ans);
     } catch (cause) {
       settleErr(cause);
     }

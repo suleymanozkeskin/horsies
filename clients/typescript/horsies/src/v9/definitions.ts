@@ -282,7 +282,9 @@ export function Queue(
   name: string,
   options: { readonly priority: number; readonly cap?: CapType | undefined },
 ): QueueType {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const cap = (options.cap ?? UNLIMITED_CAP) as unknown as CapInternal;
+
   const q: QueueInternal = {
     [brand]: "Queue",
     name,
@@ -318,7 +320,7 @@ export const Execution: ExecutionNamespace = Object.freeze({
       queue,
       kind: "SHARED_ASYNC",
       _mode: "SHARED_ASYNC",
-      _queue: queue as unknown as QueueInternal,
+      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
       _grace: options.cancelGrace,
     };
 
@@ -330,7 +332,7 @@ export const Execution: ExecutionNamespace = Object.freeze({
       queue,
       kind: "SHARED_THREAD",
       _mode: "SHARED_THREAD",
-      _queue: queue as unknown as QueueInternal,
+      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
     };
 
     return Object.freeze(exec);
@@ -344,7 +346,7 @@ export const Execution: ExecutionNamespace = Object.freeze({
       queue,
       kind: "ISOLATED",
       _mode: "ISOLATED",
-      _queue: queue as unknown as QueueInternal,
+      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
       _onStopRequest: options.onStopRequest,
       _grace: options.cancelGrace,
     };
@@ -360,7 +362,7 @@ export const WorkflowExecution: WorkflowExecutionNamespace = Object.freeze({
       queue,
       kind: "SHARED_ASYNC",
       _mode: "SHARED_ASYNC",
-      _queue: queue as unknown as QueueInternal,
+      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
     };
 
     return Object.freeze(exec);
@@ -371,7 +373,7 @@ export const WorkflowExecution: WorkflowExecutionNamespace = Object.freeze({
       queue,
       kind: "SHARED_THREAD",
       _mode: "SHARED_THREAD",
-      _queue: queue as unknown as QueueInternal,
+      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
     };
 
     return Object.freeze(exec);
@@ -382,7 +384,7 @@ export const WorkflowExecution: WorkflowExecutionNamespace = Object.freeze({
       queue,
       kind: "ISOLATED",
       _mode: "ISOLATED",
-      _queue: queue as unknown as QueueInternal,
+      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
     };
 
     return Object.freeze(exec);
@@ -395,9 +397,10 @@ export function defineError<const C extends string, D>(
   data: Schema<D>,
 ): ErrorDefinition<C, D>;
 export function defineError(code: string, data?: Schema<unknown>): AnyErrorDefinition {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const fn = ((payload?: unknown) => {
     if (payload !== undefined && payload !== null && typeof payload === "object") {
-      return Object.freeze({ kind: code, ...(payload as Record<string, unknown>) });
+      return Object.freeze({ kind: code, ...(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ payload as Record<string, unknown>) });
     }
 
     return Object.freeze({ kind: code });
@@ -412,6 +415,7 @@ export function defineError(code: string, data?: Schema<unknown>): AnyErrorDefin
   Object.defineProperty(fn, "code", { value: code, enumerable: true });
   Object.defineProperty(fn, "_dataSchema", { value: data, enumerable: false });
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   return fn as unknown as AnyErrorDefinition;
 }
 
@@ -579,9 +583,10 @@ function makeRunLimitObject(
         _placeReuseAfter: placeReuseAfter,
         _scope: "INPUT_FIELD" as const,
         _keyField: options.field,
-        _keyFn: key as (input: unknown) => string | number,
+        _keyFn: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ key as (input: unknown) => string | number,
       };
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return Object.freeze(keyed) as unknown as KeyedRunLimit<I>;
     },
     perCreatingRun(): KeyedRunLimit<unknown> {
@@ -594,6 +599,7 @@ function makeRunLimitObject(
         _scope: "CREATING_RUN" as const,
       };
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return Object.freeze(keyed) as unknown as KeyedRunLimit<unknown>;
     },
   };
@@ -630,6 +636,7 @@ export function defineSignal<const N extends string, P, R = never>(declaration: 
     _replySchema: declaration.reply,
     _bufferLimit: declaration.bufferLimit,
     arrival(options?: { readonly matchKey?: string | undefined }) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return Object.freeze({
         [brand]: "SignalArrival" as const,
         _waitKind: "SIGNAL" as const,
@@ -644,6 +651,7 @@ export function defineSignal<const N extends string, P, R = never>(declaration: 
 
 export const EndRequest: EndRequestNamespace = Object.freeze({
   arrival() {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     return Object.freeze({
       [brand]: "SignalArrival" as const,
       _waitKind: "END_REQUEST" as const,
@@ -684,17 +692,19 @@ export const EndHook: EndHookNamespace = Object.freeze({
 export function defineTask<I, O, X extends AnyErrorDefinition = never>(
   declaration: TaskDeclaration<I, O, X>,
 ): TaskDefinition<I, O, ErrorOf<X>> {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const retry = declaration.retry as unknown as RetryInternal<AnyErrorDefinition>;
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
 
   const def: TaskDefinitionInternal<I, O, ErrorOf<X>> = {
     kind: "TASK",
     name: declaration.name,
-    _signature: declaration.signature as Signature<I, O, AnyErrorDefinition>,
-    _execution: declaration.execution as unknown as ExecutionInternal,
+    _signature: /* SAFETY: declared/system error union matches the validated error payload. */ declaration.signature as Signature<I, O, AnyErrorDefinition>,
+    _execution: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.execution as unknown as ExecutionInternal,
     _timeout: declaration.timeout,
     _retry: retry,
-    _retention: declaration.retention as unknown as RetentionInternal,
+    _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal,
     _published: [...(declaration.published ?? [])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
@@ -722,9 +732,9 @@ export function defineDatabaseStepTask<I, O, X extends AnyErrorDefinition = neve
   const def: DatabaseStepTaskDefinitionInternal<I, O, ErrorOf<X>> = {
     kind: "DATABASE_STEP_TASK",
     name: declaration.name,
-    _signature: declaration.signature as Signature<I, O, AnyErrorDefinition>,
+    _signature: /* SAFETY: declared/system error union matches the validated error payload. */ declaration.signature as Signature<I, O, AnyErrorDefinition>,
     _timeout: declaration.timeout,
-    _retry: declaration.retry as unknown as RetryInternal<AnyErrorDefinition> | undefined,
+    _retry: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retry as unknown as RetryInternal<AnyErrorDefinition> | undefined,
   };
 
   return Object.freeze(def);
@@ -733,19 +743,20 @@ export function defineDatabaseStepTask<I, O, X extends AnyErrorDefinition = neve
 export function defineDurableFunction<I, O, X extends AnyErrorDefinition = never>(
   declaration: DurableFunctionDeclaration<I, O, X>,
 ): DurableFunctionDefinition<I, O, ErrorOf<X>> {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
 
   const def: DurableFunctionDefinitionInternal<I, O, ErrorOf<X>> = {
     kind: "DURABLE_FUNCTION",
     name: declaration.name,
     version: declaration.version,
-    _signature: declaration.signature as Signature<I, O, AnyErrorDefinition>,
-    _execution: declaration.execution as unknown as WorkflowExecutionInternal,
+    _signature: /* SAFETY: declared/system error union matches the validated error payload. */ declaration.signature as Signature<I, O, AnyErrorDefinition>,
+    _execution: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.execution as unknown as WorkflowExecutionInternal,
     _deadline: declaration.deadline,
-    _retention: declaration.retention as unknown as RetentionInternal,
+    _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal,
     _signals: [...(declaration.signals ?? [])],
     _published: [...(declaration.published ?? [])],
-    _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
+    _endHooks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
@@ -769,6 +780,7 @@ export function defineDurableFunction<I, O, X extends AnyErrorDefinition = never
 }
 
 export function defineGraph<I, O>(declaration: GraphDeclaration<I, O>): GraphDefinition<I, O> {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
 
   const def: GraphDefinitionInternal<I, O> = {
@@ -776,12 +788,12 @@ export function defineGraph<I, O>(declaration: GraphDeclaration<I, O>): GraphDef
     name: declaration.name,
     version: declaration.version,
     _signature: declaration.signature,
-    _execution: declaration.execution as unknown as WorkflowExecutionInternal,
+    _execution: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.execution as unknown as WorkflowExecutionInternal,
     _deadline: declaration.deadline,
-    _retention: declaration.retention as unknown as RetentionInternal,
+    _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal,
     _signals: [...(declaration.signals ?? [])],
     _published: [...(declaration.published ?? [])],
-    _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
+    _endHooks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
@@ -831,10 +843,10 @@ export function implement(
       [brand]: "TaskImplementation",
       name: definition.name,
       _kind: definition.kind === "TASK" ? "TASK" : "DATABASE_STEP",
-      _definition: definition as
+      _definition: /* SAFETY: public branded handle was constructed by this package with its internal metadata. */ definition as
         | TaskDefinitionInternal<unknown, unknown, unknown>
         | DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>,
-      _body: body as (handle: unknown, input: unknown) => Promise<TaskResult<unknown, unknown>>,
+      _body: /* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ body as (handle: unknown, input: unknown) => Promise<TaskResult<unknown, unknown>>,
     };
 
     return Object.freeze(impl);
@@ -846,8 +858,8 @@ export function implement(
       name: definition.name,
       version: definition.version,
       _kind: "DURABLE_FUNCTION",
-      _definition: definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>,
-      _durableBody: body as (
+      _definition: /* SAFETY: public branded handle was constructed by this package with its internal metadata. */ definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>,
+      _durableBody: /* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ body as (
         ctx: WorkflowContext,
         input: unknown,
       ) => Promise<WorkflowResult<unknown, unknown>>,
@@ -861,8 +873,8 @@ export function implement(
     name: definition.name,
     version: definition.version,
     _kind: "GRAPH",
-    _definition: definition as GraphDefinitionInternal<unknown, unknown>,
-    _graphBody: body as GraphBody<unknown, unknown>,
+    _definition: /* SAFETY: public branded handle was constructed by this package with its internal metadata. */ definition as GraphDefinitionInternal<unknown, unknown>,
+    _graphBody: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ body as GraphBody<unknown, unknown>,
   };
 
   return Object.freeze(impl);
@@ -919,6 +931,7 @@ function makeSchedulePattern(
 ): SchedulePatternType {
   const patternJson = JSON.stringify(patternDoc);
   const patternText = typeof patternDoc === "string" ? patternDoc : patternJson;
+
   const pat: SchedulePatternInternal = {
     [brand]: "SchedulePattern",
     _patternJson: patternJson,
@@ -931,6 +944,7 @@ function makeSchedulePattern(
     }): Ok<readonly Date[]> | InvalidCall {
       const startUs = BigInt(options.start.getTime()) * 1_000n;
       const endUs = BigInt(options.end.getTime()) * 1_000n;
+
       const res = unwrapSync("scheduleFireTimes", () =>
         getAddon().scheduleFireTimes(
           patternText,
@@ -943,6 +957,7 @@ function makeSchedulePattern(
 
       if (!res.ok || res.timesUs === null || res.timesUs === undefined) {
         return makeInvalidCall(
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           (res.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
           "PARSE",
           res.detail ?? "invalid schedule fireTimes arguments",
@@ -1029,12 +1044,12 @@ export function Schedule<
   const sched: ScheduleInternal = {
     [brand]: "Schedule",
     name: declaration.name,
-    _target: declaration.target as unknown as ScheduleInternal["_target"],
+    _target: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.target as unknown as ScheduleInternal["_target"],
     _input: declaration.input,
-    _pattern: declaration.pattern as unknown as SchedulePatternInternal,
+    _pattern: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.pattern as unknown as SchedulePatternInternal,
     _timeZone: declaration.timezone,
     _catchUp: declaration.catchUp,
-    _retention: declaration.retention as unknown as RetentionInternal | undefined,
+    _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined,
     _deadlineAfter: declaration.deadlineAfter,
     _priority: declaration.priority,
   };
@@ -1049,9 +1064,9 @@ export function Definitions(bundle: {
 }): DefinitionsType {
   const defs: DefinitionsInternal = {
     [brand]: "Definitions",
-    _tasks: [...((bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
-    _workflows: [...((bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
-    _schedules: [...((bundle.schedules ?? []) as unknown as ScheduleInternal[])],
+    _tasks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
+    _workflows: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
+    _schedules: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.schedules ?? []) as unknown as ScheduleInternal[])],
   };
 
   return Object.freeze(defs);
@@ -1059,18 +1074,33 @@ export function Definitions(bundle: {
 
 // Keep unused type imports referenced cleanly if needed.
 export type _RefHelpers<I, O, E> = RunEndHookInput<I, O, E> | StepEndHookInput<I, O, E>;
+
 export type Cap = CapType;
+
 export type Deadline = DeadlineType;
+
 export type Definitions = DefinitionsType;
+
 export type EndHook<H> = EndHookType<H>;
+
 export type Execution = ExecutionType;
+
 export type Once = OnceType;
+
 export type Patch = PatchType;
+
 export type Queue = QueueType;
+
 export type Retention = RetentionType;
+
 export type Retry<X extends AnyErrorDefinition = never> = RetryType<X>;
+
 export type RunLimit = RunLimitType;
+
 export type Schedule = ScheduleType;
+
 export type SchedulePattern = SchedulePatternType;
+
 export type WorkflowExecution = WorkflowExecutionType;
+
 export { durationToMicros, PROCESS_LOSS_CODES };

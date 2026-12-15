@@ -58,7 +58,10 @@ pub fn render_producer_metrics_module() -> String {
         string_constant("WORKFLOW_START_DURATION_NAME", start_duration.name),
         string_constant("WORKFLOW_START_DURATION_UNIT", start_duration.unit.symbol()),
         string_constant("WORKFLOW_START_DURATION_DESCRIPTION", start_duration.help),
-        seconds_array_constant("WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS", start_bounds),
+        seconds_array_constant(
+            "WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS",
+            start_bounds,
+        ),
         string_constant("TASK_ATTRIBUTE", LabelName::Task.attribute_key()),
         string_constant("WORKFLOW_ATTRIBUTE", LabelName::Workflow.attribute_key()),
         string_constant("QUEUE_ATTRIBUTE", LabelName::Queue.attribute_key()),

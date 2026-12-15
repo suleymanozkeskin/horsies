@@ -356,10 +356,9 @@ pub fn build_app_code_parts(
 
     let mut database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
     for name in dto.database_steps {
-        let dispatcher = callbacks
-            .db_step_body
-            .as_ref()
-            .ok_or_else(|| format!("database step {name:?} registered without dbStepBody callback"))?;
+        let dispatcher = callbacks.db_step_body.as_ref().ok_or_else(|| {
+            format!("database step {name:?} registered without dbStepBody callback")
+        })?;
         let reg_name = RegisteredName::new(name.clone()).map_err(|e| e.to_string())?;
         let _prev = database_steps.insert(
             reg_name,
@@ -386,19 +385,24 @@ pub fn build_app_code_parts(
             .ok_or_else(|| "value_types registered without typeCheck callback".to_owned())?;
         for entry in dto.value_types {
             let (owner, owner_key) = convert_value_type_owner(entry)?;
-            let _prev =
-                value_types.insert(owner, JsStoredValueTypeCheck::new(owner_key, Arc::clone(checker)));
+            let _prev = value_types.insert(
+                owner,
+                JsStoredValueTypeCheck::new(owner_key, Arc::clone(checker)),
+            );
         }
     }
 
-    let child_start_hooks = build_child_start_hooks(&dto.child_start_hooks, callbacks.child_start_hook.as_ref())?;
+    let child_start_hooks =
+        build_child_start_hooks(&dto.child_start_hooks, callbacks.child_start_hook.as_ref())?;
 
     let codec = match (dto.has_value_codec, callbacks.value_codec.as_ref()) {
         (true, Some(codec)) => {
             AppCodec::Codec(Arc::clone(codec) as Arc<dyn horsies_core::values::ValueCodec>)
         }
         (true, None) => {
-            return Err("has_value_codec is true but no valueCodec callback was provided".to_owned())
+            return Err(
+                "has_value_codec is true but no valueCodec callback was provided".to_owned(),
+            )
         }
         (false, _) => AppCodec::PlainValues,
     };
@@ -416,14 +420,15 @@ pub fn build_app_code_parts(
 /// Build a `ChildStartHook` from hook names and the shared JS dispatcher.
 pub fn build_child_start_hooks(
     hook_names: &[String],
-    hook_cb: Option<&Arc<JsCallback<NativeChildHookInvocation, NativeChildHookAnswer, CHILD_HOOK_QUEUE>>>,
+    hook_cb: Option<
+        &Arc<JsCallback<NativeChildHookInvocation, NativeChildHookAnswer, CHILD_HOOK_QUEUE>>,
+    >,
 ) -> Result<ChildStartHook, String> {
     if hook_names.is_empty() {
         return Ok(ChildStartHook::NoHook);
     }
-    let dispatcher = hook_cb.ok_or_else(|| {
-        "child_start_hooks registered without childStartHook callback".to_owned()
-    })?;
+    let dispatcher = hook_cb
+        .ok_or_else(|| "child_start_hooks registered without childStartHook callback".to_owned())?;
     let mut hooks = Vec::with_capacity(hook_names.len());
     for name in hook_names {
         let hook_name = name.clone();
@@ -463,8 +468,12 @@ pub fn build_child_start_hooks(
 pub fn build_workflow_code(
     durable_entries: &[DurableWorkflowEntryDto],
     graph_entries: &[GraphWorkflowEntryDto],
-    durable_cb: Option<&Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer, DURABLE_BODY_QUEUE>>>,
-    graph_cb: Option<&Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer, GRAPH_BUILDER_QUEUE>>>,
+    durable_cb: Option<
+        &Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer, DURABLE_BODY_QUEUE>>,
+    >,
+    graph_cb: Option<
+        &Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer, GRAPH_BUILDER_QUEUE>>,
+    >,
 ) -> Result<WorkflowCode, String> {
     let mut workflows = WorkflowCode::new();
     for entry in durable_entries {
@@ -776,10 +785,11 @@ impl GraphTextBuilder for JsGraphTextBuilder {
                 Ok(ans) if ans.ok => ans.blueprint_json.ok_or_else(|| {
                     GraphBuildUserError::new("graph builder returned ok without blueprintJson")
                 }),
-                Ok(ans) => Err(GraphBuildUserError::new(
-                    ans.message
-                        .unwrap_or_else(|| "graph builder threw an error".to_owned()),
-                )),
+                Ok(ans) => {
+                    Err(GraphBuildUserError::new(ans.message.unwrap_or_else(|| {
+                        "graph builder threw an error".to_owned()
+                    })))
+                }
                 Err(failure) => Err(GraphBuildUserError::new(format!(
                     "graph builder callback failed: {failure:?}"
                 ))),
@@ -842,10 +852,9 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
 
 fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepBodyError> {
     match ans.kind.as_str() {
-        "OK" => ans
-            .output
-            .map(|b| b.to_vec())
-            .ok_or_else(|| DatabaseStepBodyError::Unhandled("database step OK missing output".to_owned())),
+        "OK" => ans.output.map(|b| b.to_vec()).ok_or_else(|| {
+            DatabaseStepBodyError::Unhandled("database step OK missing output".to_owned())
+        }),
         "DECLARED_ERROR" => Err(DatabaseStepBodyError::Declared {
             error_code: ans.error_code.unwrap_or_default(),
             error_message: ans.error_message,

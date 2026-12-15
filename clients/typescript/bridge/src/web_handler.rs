@@ -108,12 +108,16 @@ impl CoreWebHandler {
 
     #[napi(ts_return_type = "NativeEnvelope<NativeRouteAccess>")]
     pub fn route_access(&self, method: String, path: String) -> Envelope<NativeRouteAccess> {
-        sync_call("CoreWebHandler.route_access", || match parse_method(&method) {
-            Ok(m) => Envelope::Value(NativeRouteAccess::from(self.inner.route_access(&m, &path))),
-            Err(rule) => Envelope::Thrown(NativeThrown::ClientDefect {
-                subject: "CoreWebHandler.route_access".to_owned(),
-                rule,
-            }),
+        sync_call("CoreWebHandler.route_access", || {
+            match parse_method(&method) {
+                Ok(m) => {
+                    Envelope::Value(NativeRouteAccess::from(self.inner.route_access(&m, &path)))
+                }
+                Err(rule) => Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "CoreWebHandler.route_access".to_owned(),
+                    rule,
+                }),
+            }
         })
     }
 
@@ -144,11 +148,12 @@ impl CoreWebHandler {
             Ok((parts, AccessGrant { view, act }, kind))
         })();
         match parsed {
-            Ok((parts, grant, kind)) => {
-                spawn_operation(env, "CoreWebHandler.handle", kind, move |_core| async move {
-                    NativeWebResponse::from(handler.handle(parts, grant).await)
-                })
-            }
+            Ok((parts, grant, kind)) => spawn_operation(
+                env,
+                "CoreWebHandler.handle",
+                kind,
+                move |_core| async move { NativeWebResponse::from(handler.handle(parts, grant).await) },
+            ),
             Err(rule) => {
                 let (deferred, promise) = env.create_deferred()?;
                 crate::call::operation::resolve(

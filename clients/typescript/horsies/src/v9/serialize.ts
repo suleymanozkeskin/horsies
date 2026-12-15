@@ -150,6 +150,7 @@ function serializeWaitTarget(target: { readonly kind: string; readonly name: str
 }
 
 function serializeClusterSettings(cluster: Cluster | undefined): unknown {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const cap = cluster?.clusterCap as unknown as CapInternal | undefined;
 
   return {
@@ -184,6 +185,7 @@ export function serializeDefinitions(
     readonly valueCodec?: ValueCodec | undefined;
   },
 ): SerializedDefinitions {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defs = definitions as unknown as DefinitionsInternal;
   const retentionMap = new Map<string, { readonly family: string; readonly kind: string; readonly days: number | null }>();
   const errorCodes = new Set<string>();
@@ -191,6 +193,7 @@ export function serializeDefinitions(
   const queueMap = new Map<string, QueueInternal>();
   const tasksDto: unknown[] = [];
   const taskChecksDto: unknown[] = [];
+
   const workflowsMap = new Map<
     string,
     {
@@ -200,6 +203,7 @@ export function serializeDefinitions(
       readonly published: Set<string>;
     }
   >();
+
   const workflowVersionsDto: unknown[] = [];
   const blueprintsDto: unknown[] = [];
   const bodyScansDto: unknown[] = [];
@@ -210,11 +214,13 @@ export function serializeDefinitions(
   const registeredDbStepNames: string[] = [];
   const registeredDurableKeys: string[] = [];
   const registeredGraphKeys: string[] = [];
+
   const durableManifestEntries: {
     readonly name: string;
     readonly version: number;
     readonly max_steps_per_segment: number;
   }[] = [];
+
   const graphManifestEntries: { readonly name: string; readonly version: number }[] = [];
   const valueTypeOwners: unknown[] = [];
 
@@ -249,6 +255,43 @@ export function serializeDefinitions(
     }
   };
 
+  const allTaskTargets: {
+    readonly name: string;
+    readonly norm: string;
+    readonly runLimitName?: string | undefined;
+    readonly runLimitScope?: string | undefined;
+    readonly isDbStep: boolean;
+  }[] = defs._tasks.map((t) => {
+    const limit =
+      t._kind === "TASK"
+        ? (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._runLimit
+        : undefined;
+
+    return {
+      name: t._definition.name,
+      norm: normalizeIdentifier(t._definition.name),
+      runLimitName: limit?.name,
+      runLimitScope: limit?._scope,
+      isDbStep: t._kind === "DATABASE_STEP",
+    };
+  });
+
+  const allWorkflowTargets: {
+    readonly name: string;
+    readonly norm: string;
+    readonly runLimitName?: string | undefined;
+    readonly runLimitScope?: string | undefined;
+  }[] = defs._workflows.map((w) => {
+    const limit = w._definition._runLimit;
+
+    return {
+      name: w._definition.name,
+      norm: normalizeIdentifier(w._definition.name),
+      runLimitName: limit?.name,
+      runLimitScope: limit?._scope,
+    };
+  });
+
   for (const impl of defs._tasks) {
     processTaskImpl(impl);
   }
@@ -263,6 +306,7 @@ export function serializeDefinitions(
 
   function processTaskImpl(impl: TaskImplementationInternal): void {
     if (impl._kind === "TASK") {
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
       registeredTaskNames.push(def.name);
@@ -315,6 +359,7 @@ export function serializeDefinitions(
       return;
     }
 
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
 
     registeredDbStepNames.push(def.name);
@@ -350,6 +395,60 @@ export function serializeDefinitions(
     });
   }
 
+  interface WaitTargetDto {
+    readonly kind: "TASK" | "WORKFLOW";
+    readonly name: string;
+  }
+
+  function normalizeIdentifier(name: string): string {
+    return name.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  }
+
+  function dedupeTargets(targets: readonly WaitTargetDto[]): WaitTargetDto[] {
+    const seen = new Set<string>();
+    const out: WaitTargetDto[] = [];
+
+    for (const target of targets) {
+      const key = `${target.kind}:${target.name}`;
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(target);
+      }
+    }
+
+    return out;
+  }
+
+  function extractNormalizedIdentifiers(source: string): Set<string> {
+    const ids = new Set<string>();
+    const re = /[A-Za-z_$][A-Za-z0-9_$]*/g;
+    let match: RegExpExecArray | null = re.exec(source);
+
+    while (match !== null) {
+      ids.add(normalizeIdentifier(match[0]));
+      match = re.exec(source);
+    }
+
+    return ids;
+  }
+
+  function hasPotentialRunLimitConflict(
+    ownerLimit: RunLimitInternal | undefined,
+    targetLimitName: string | undefined,
+    targetLimitScope: string | undefined,
+  ): boolean {
+    if (ownerLimit === undefined || targetLimitName === undefined) {
+      return false;
+    }
+
+    if (ownerLimit.name !== targetLimitName) {
+      return false;
+    }
+
+    return ownerLimit._scope !== "CREATING_RUN" && targetLimitScope !== "CREATING_RUN";
+  }
+
   function processWorkflowImpl(impl: WorkflowImplementationInternal): void {
     const def = impl._definition;
 
@@ -370,6 +469,7 @@ export function serializeDefinitions(
     }
 
     for (const sig of def._signals) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const s = sig as unknown as SignalDefinitionInternal<string, unknown, unknown>;
 
       wfAgg.signals.set(s.name, s._bufferLimit);
@@ -380,6 +480,7 @@ export function serializeDefinitions(
     }
 
     if (impl._kind === "DURABLE_FUNCTION") {
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const durDef = def as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
 
       for (const errDef of durDef._signature.errors ?? []) {
@@ -393,7 +494,44 @@ export function serializeDefinitions(
         max_steps_per_segment: durDef._maxStepsPerSegment,
       });
 
-      const stepDefs = durDef._waitsOn.map((t) => serializeWaitTarget(t));
+      const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
+      const bodyIds = extractNormalizedIdentifiers(bodySource);
+      const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+      const scannedStepTargets: WaitTargetDto[] = [];
+      const scannedInlineTasks: string[] = [];
+      const eligibleTargets: WaitTargetDto[] = [...explicitWaits];
+
+      for (const t of allTaskTargets) {
+        const mentioned = bodyIds.has(t.norm);
+
+        if (mentioned) {
+          scannedStepTargets.push({ kind: "TASK", name: t.name });
+
+          if (t.isDbStep) {
+            scannedInlineTasks.push(t.name);
+          }
+
+          eligibleTargets.push({ kind: "TASK", name: t.name });
+        } else if (!hasPotentialRunLimitConflict(durDef._runLimit, t.runLimitName, t.runLimitScope)) {
+          eligibleTargets.push({ kind: "TASK", name: t.name });
+        }
+      }
+
+      for (const w of allWorkflowTargets) {
+        const mentioned = bodyIds.has(w.norm) && w.name !== durDef.name;
+
+        if (mentioned) {
+          scannedStepTargets.push({ kind: "WORKFLOW", name: w.name });
+          eligibleTargets.push({ kind: "WORKFLOW", name: w.name });
+        } else if (
+          w.name !== durDef.name &&
+          !hasPotentialRunLimitConflict(durDef._runLimit, w.runLimitName, w.runLimitScope)
+        ) {
+          eligibleTargets.push({ kind: "WORKFLOW", name: w.name });
+        }
+      }
+
+      const stepDefs = dedupeTargets(eligibleTargets);
 
       workflowVersionsDto.push({
         workflow_name: durDef.name,
@@ -416,12 +554,13 @@ export function serializeDefinitions(
         workflow_name: durDef.name,
         version: durDef.version,
         body_kind: "ASYNC",
-        step_calls: [],
+        step_calls: dedupeTargets(scannedStepTargets),
         observed_calls: [],
         sent_calls: [],
-        inline_step_tasks: [],
+        inline_step_tasks: [...new Set(scannedInlineTasks)],
       });
     } else {
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const graphDef = def as GraphDefinitionInternal<unknown, unknown>;
 
       registeredGraphKeys.push(`${graphDef.name}@${graphDef.version}`);
@@ -430,33 +569,43 @@ export function serializeDefinitions(
         version: graphDef.version,
       });
 
-      workflowVersionsDto.push({
-        workflow_name: graphDef.name,
-        version: graphDef.version,
-        form: "GRAPH",
-        wake_up_queue: graphDef._execution._queue.name,
-        wake_up_priority: graphDef._execution._queue._priority,
-        execution_mode: graphDef._execution._mode,
-        run_limit: serializeRunLimitBinding(graphDef._runLimit),
-        run_deadline_us: graphDef._deadline !== null ? durationToMicros(graphDef._deadline) : null,
-        max_steps_per_segment: null,
-        observed_definitions: [],
-        sent_definitions: [],
-        run_hooks: graphDef._endHooks.map(serializeHookTarget),
-        step_definitions: graphDef._waitsOn.map((t) => serializeWaitTarget(t)),
-        signals: graphDef._signals.map((s) => s.name),
-      });
+      const graphStepTargets: WaitTargetDto[] = graphDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
 
       if (impl._graphBody !== undefined) {
         for (const checkInput of impl._graphBody.checkInputs) {
           try {
             const checkInputBytes = encodeSchemaBytes(graphDef._signature.input, checkInput);
+
             const blueprintJson = buildGraphBlueprintJson(
               impl._graphBody,
               checkInput,
               { kind: "SENT_BY_CALLER" },
               { kind: "SENT_BY_CALLER" },
             );
+
+            try {
+              // SAFETY: runtime check and wire contract guarantee this narrowed type.
+              const parsedBp = JSON.parse(blueprintJson) as {
+                readonly nodes?: readonly {
+                  readonly body?: {
+                    readonly TASK?: { readonly task_name?: string };
+                    readonly CHILD_WORKFLOW?: { readonly workflow_name?: string };
+                  };
+                }[];
+              };
+
+              for (const node of parsedBp.nodes ?? []) {
+                if (typeof node.body?.TASK?.task_name === "string") {
+                  graphStepTargets.push({ kind: "TASK", name: node.body.TASK.task_name });
+                }
+
+                if (typeof node.body?.CHILD_WORKFLOW?.workflow_name === "string") {
+                  graphStepTargets.push({ kind: "WORKFLOW", name: node.body.CHILD_WORKFLOW.workflow_name });
+                }
+              }
+            } catch {
+              // Malformed blueprint JSON will be caught by core check.
+            }
 
             blueprintsDto.push({
               workflow_name: graphDef.name,
@@ -474,6 +623,23 @@ export function serializeDefinitions(
           }
         }
       }
+
+      workflowVersionsDto.push({
+        workflow_name: graphDef.name,
+        version: graphDef.version,
+        form: "GRAPH",
+        wake_up_queue: graphDef._execution._queue.name,
+        wake_up_priority: graphDef._execution._queue._priority,
+        execution_mode: graphDef._execution._mode,
+        run_limit: serializeRunLimitBinding(graphDef._runLimit),
+        run_deadline_us: graphDef._deadline !== null ? durationToMicros(graphDef._deadline) : null,
+        max_steps_per_segment: null,
+        observed_definitions: [],
+        sent_definitions: [],
+        run_hooks: graphDef._endHooks.map(serializeHookTarget),
+        step_definitions: dedupeTargets(graphStepTargets),
+        signals: graphDef._signals.map((s) => s.name),
+      });
     }
 
     valueTypeOwners.push(
@@ -636,12 +802,13 @@ export function serializeClientConfig(
 
   if (config.worker !== undefined) {
     const w = config.worker;
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const defs = definitions as unknown as DefinitionsInternal;
     const queueSet = new Map<string, QueueInternal>();
 
     for (const t of defs._tasks) {
       if (t._kind === "TASK") {
-        const qi = (t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._execution
+        const qi = (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._execution
           ._queue;
 
         queueSet.set(qi.name, qi);

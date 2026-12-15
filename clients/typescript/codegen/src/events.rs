@@ -210,7 +210,11 @@ export type EventWireValue =
     }
 
     for event in contract.events {
-        sections.push(render_record_interface(event.name, event.name, event.fields));
+        sections.push(render_record_interface(
+            event.name,
+            event.name,
+            event.fields,
+        ));
     }
 
     let event_names: Vec<String> = contract.events.iter().map(|e| e.name.to_owned()).collect();
@@ -287,8 +291,9 @@ fn render_record_interface(type_name: &str, tag: &str, fields: &[EventField]) ->
 }
 
 fn render_event_types_tuple(events: &[EventType]) -> String {
-    let mut text =
-        String::from("/** The names of the event types, in contract order. */\nexport const EVENT_TYPES = [\n");
+    let mut text = String::from(
+        "/** The names of the event types, in contract order. */\nexport const EVENT_TYPES = [\n",
+    );
     for event in events {
         text.push_str(&format!("  {},\n", string_literal(event.name)));
     }
@@ -396,7 +401,7 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
 
   if (typeof value === "bigint") {
     whole = value;
-  } else if (typeof value === "number" && Number.isSafeInteger(value)) {
+  } else if (typeof value === "number" && Number.isFinite(value) && Number.isInteger(value)) {
     whole = BigInt(value);
   } else {
     return refuse("expected a whole JSON number");
@@ -505,6 +510,22 @@ fn render_helpers(usage: &Usage) -> Vec<String> {
         ));
         sections.push(
             r#"function readTime(value: EventWireValue | undefined): FieldResult<bigint> {
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+
+    if (!Number.isFinite(ms)) {
+      return refuse("expected an RFC 3339 timestamp string or whole JSON number");
+    }
+
+    const ns = BigInt(Math.trunc(ms)) * 1_000_000n;
+
+    if (ns < TIME_NANOSECONDS_MIN || ns > TIME_NANOSECONDS_MAX) {
+      return refuse(`the timestamp is outside ${TIME_NANOSECONDS_MIN}..=${TIME_NANOSECONDS_MAX}`);
+    }
+
+    return accept(ns);
+  }
+
   return readWholeNumber(value, TIME_NANOSECONDS_MIN, TIME_NANOSECONDS_MAX);
 }"#
             .to_owned(),
@@ -698,9 +719,7 @@ fn render_named_reader(named: &NamedType) -> Vec<String> {
         NamedShape::Variants { variants } => {
             let mut sections: Vec<String> = variants
                 .iter()
-                .map(|variant| {
-                    render_record_reader(variant.type_name, variant.tag, variant.fields)
-                })
+                .map(|variant| render_record_reader(variant.type_name, variant.tag, variant.fields))
                 .collect();
             sections.push(render_variants_reader(named.name, variants));
             sections

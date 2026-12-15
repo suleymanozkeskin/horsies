@@ -3,7 +3,9 @@
 
 // Runtime exports (51)
 export { Duration } from "./v9/units.ts";
+
 export { err, HorsiesDefect, ok, OutcomeUnknown } from "./v9/results.ts";
+
 export {
   ChangeToken,
   DeferredCall,
@@ -16,7 +18,9 @@ export {
   WorkflowRunId,
   WorkflowRunRef,
 } from "./v9/ids.ts";
+
 export { h } from "./v9/schema.ts";
+
 export {
   Cap,
   Deadline,
@@ -44,10 +48,15 @@ export {
   SUPPORTED_EXECUTION_KINDS,
   WorkflowExecution,
 } from "./v9/definitions.ts";
+
 export { ChangeOf } from "./v9/context.ts";
+
 export { AllOf, AnyOf, outcomesOf, QuorumOf, valuesOf } from "./v9/graph.ts";
+
 export { RunFilter } from "./v9/subsurfaces.ts";
+
 export { check, Horsies } from "./v9/app.ts";
+
 export { TestRuntime } from "./v9/test_runtime.ts";
 
 // Type exports (341 — matching frozen api/v9/typescript/horsies.d.ts)
@@ -351,6 +360,7 @@ export type {
   WorkflowCommand,
   WorkflowContext,
   WorkflowDefinition,
+  WorkflowFailureCause,
   WorkflowImplementation,
   WorkflowPolicy,
   WorkflowResult,

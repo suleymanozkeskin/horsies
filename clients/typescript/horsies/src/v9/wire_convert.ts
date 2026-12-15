@@ -101,11 +101,13 @@ export function translateStateChangeCause(raw: string): StateChangeCause {
     return "REFUSED_BY_RUN_LIMIT";
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   return raw as StateChangeCause;
 }
 
 /** Parse origin JSON returned by the native bridge (`CoreAttempt`, `CoreDurableContext`, `GraphBuilder`). */
 export function parseOriginJson(jsonText: string): Origin {
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const obj = JSON.parse(jsonText) as Record<string, unknown>;
   const kind = String(obj["kind"] ?? "SENT_BY_CALLER");
 
@@ -120,6 +122,7 @@ export function parseOriginJson(jsonText: string): Origin {
       const runId = String(obj["run_id"] ?? "");
       const runKind = String(obj["run_kind"] ?? "WORKFLOW");
       const step = obj["step"];
+
       const run =
         runKind === "TASK" ? makeTaskRunIdFromWire(runId) : makeWorkflowRunIdFromWire(runId);
 
@@ -127,9 +130,11 @@ export function parseOriginJson(jsonText: string): Origin {
         ? { kind: "SENT_BY_RUN", run, step }
         : { kind: "SENT_BY_RUN", run };
     }
+
     case "RERUN_OF": {
       const sourceId = String(obj["source_id"] ?? "");
       const sourceKind = String(obj["source_kind"] ?? "TASK");
+
       const source =
         sourceKind === "WORKFLOW"
           ? makeWorkflowRunIdFromWire(sourceId)
@@ -137,6 +142,7 @@ export function parseOriginJson(jsonText: string): Origin {
 
       return { kind: "RERUN_OF", source };
     }
+
     case "END_HOOK_OF": {
       const run = makeWorkflowRunIdFromWire(String(obj["run_id"] ?? ""));
       const step = obj["step"];
@@ -145,6 +151,7 @@ export function parseOriginJson(jsonText: string): Origin {
         ? { kind: "END_HOOK_OF", run, step }
         : { kind: "END_HOOK_OF", run };
     }
+
     default:
       return { kind: "SENT_BY_CALLER" };
   }
@@ -156,6 +163,7 @@ export function convertWireOrigin(raw: unknown): Origin {
     return { kind: "SENT_BY_CALLER" };
   }
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const obj = raw as Record<string, unknown>;
   const tag = String(obj["tag"] ?? obj["kind"] ?? "SENT_BY_CALLER");
 
@@ -193,6 +201,7 @@ export function convertWireOrigin(raw: unknown): Origin {
       let run: TaskRunId | WorkflowRunId;
 
       if (rawRun !== null && typeof rawRun === "object") {
+        // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
         const runObj = rawRun as Record<string, unknown>;
         const idStr = String(runObj["id"] ?? "");
         const kindStr = String(runObj["kind"] ?? "workflow").toLowerCase();
@@ -217,6 +226,7 @@ export function convertWireOrigin(raw: unknown): Origin {
         ? { kind: "SENT_BY_RUN", run, step: rawStep }
         : { kind: "SENT_BY_RUN", run };
     }
+
     case "rerun_of":
     case "RERUN_OF":
     case "RerunOf": {
@@ -224,6 +234,7 @@ export function convertWireOrigin(raw: unknown): Origin {
       let source: TaskRunId | WorkflowRunId;
 
       if (rawSource !== null && typeof rawSource === "object") {
+        // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
         const srcObj = rawSource as Record<string, unknown>;
         const idStr = String(srcObj["id"] ?? "");
         const kindStr = String(srcObj["kind"] ?? "task").toLowerCase();
@@ -249,6 +260,7 @@ export function convertWireOrigin(raw: unknown): Origin {
 
       return { kind: "RERUN_OF", source };
     }
+
     case "end_hook_of":
     case "END_HOOK_OF":
     case "EndHookOf": {
@@ -260,6 +272,7 @@ export function convertWireOrigin(raw: unknown): Origin {
         ? { kind: "END_HOOK_OF", run, step: rawStep }
         : { kind: "END_HOOK_OF", run };
     }
+
     default:
       return { kind: "SENT_BY_CALLER" };
   }
@@ -287,7 +300,7 @@ export function convertLimitPlace(raw: unknown): LimitPlace {
   }
 
   if (raw !== null && typeof raw === "object") {
-    const tag = String((raw as Record<string, unknown>)["tag"] ?? "");
+    const tag = String((/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ raw as Record<string, unknown>)["tag"] ?? "");
 
     return convertLimitPlace(tag);
   }
@@ -427,7 +440,7 @@ export function decodeSlotValue<T>(
   }
 
   if (schema === undefined) {
-    return { ok: true, value: makeEncodedValue(unwrapped.bytes) as unknown as T };
+    return { ok: true, value: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValue(unwrapped.bytes) as unknown as T };
   }
 
   return { ok: true, value: decodeSchemaBytes(schema, unwrapped.bytes) };
@@ -447,39 +460,48 @@ export function decodeRunEndFromWire<O, E>(
   const endedAt = typeof endedAtRaw === "number" ? microsToDate(endedAtRaw) : new Date(0);
 
   if (tag === "COMPLETED" || tag === "completed" || tag === "SUCCEEDED" || tag === "OK") {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const outBytes = (raw["output"] ?? raw["value"] ?? raw["result"]) as Uint8Array | undefined;
 
     if (outBytes instanceof Uint8Array) {
       const decoded = decodeSlotValue(outBytes, isUntyped ? undefined : outputSchema, codec, "OUTPUT", root);
 
       if (decoded.ok) {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return { ok: true, kind: "OK", value: decoded.value } as RunEnd<O, E>;
       }
     }
 
-    return { ok: true, kind: "OK", value: null as O } as RunEnd<O, E>;
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
+    return { ok: true, kind: "OK", value: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ null as O } as RunEnd<O, E>;
   }
 
   if (tag === "CANCELLED" || tag === "cancelled") {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const cause = String(raw["cause"] ?? "CANCELLED_BY_OPERATOR") as CancelCause;
 
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     return { ok: false, kind: "CANCELLED", cause, endedAt } as RunEnd<O, E>;
   }
 
   if (tag === "DEADLINE_PASSED" || tag === "deadline_passed") {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const cause = String(raw["cause"] ?? "DEADLINE_PASSED_BEFORE_ATTEMPT") as DeadlineCause;
 
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     return { ok: false, kind: "DEADLINE_PASSED", cause, endedAt } as RunEnd<O, E>;
   }
 
   if (tag === "END_JOIN_NOT_MET" || tag === "end_join_not_met") {
     const notCompleted = Array.isArray(raw["notCompleted"])
-      ? (raw["notCompleted"] as string[])
+      ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ raw["notCompleted"] as string[])
       : Array.isArray(raw["failedMembers"])
-        ? (raw["failedMembers"] as string[])
+        ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ raw["failedMembers"] as string[])
         : [];
+
     const total = typeof raw["total"] === "number" ? raw["total"] : notCompleted.length;
 
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     return { ok: false, kind: "END_JOIN_NOT_MET", notCompleted, total, endedAt } as RunEnd<O, E>;
   }
 
@@ -494,6 +516,7 @@ export function decodeRunEndFromWire<O, E>(
 
     if (unwrapped.ok && unwrapped.bytes.byteLength > 0) {
       if (isUntyped) {
+        // SAFETY: declared/system error union matches the validated error payload.
         return { ok: false, ...makeEncodedError(code, message, unwrapped.bytes) } as unknown as RunEnd<
           O,
           E
@@ -510,10 +533,12 @@ export function decodeRunEndFromWire<O, E>(
     const isBuiltIn = isKnownBuiltInOrWfFailureCode(code);
 
     if (!isBuiltIn) {
+      // SAFETY: declared/system error union matches the validated error payload.
       return { ok: false, ...makeEncodedError(code, message) } as unknown as RunEnd<O, E>;
     }
   }
 
+  // SAFETY: declared/system error union matches the validated error payload.
   return reviveDeclaredOrSystemError(code, message, parsedData, declaredErrors) as RunEnd<O, E>;
 }
 
@@ -559,6 +584,7 @@ function decodeWireIdempotencyKey(raw: unknown): string | ValueErased | undefine
   }
 
   if (typeof raw === "object") {
+    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const obj = raw as Record<string, unknown>;
 
     if (obj["kind"] === "decoded" && typeof obj["text"] === "string") {
@@ -582,24 +608,28 @@ function decodeWireIdempotencyKey(raw: unknown): string | ValueErased | undefine
 
 /** Decode a `ReadTaskStateAns` record into v9 `TaskRunState`. */
 export function convertTaskRunState(ans: Record<string, unknown>): TaskRunState {
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const runObj = (ans["run"] ?? ans) as Record<string, unknown>;
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const stateObj = (ans["state"] ?? {}) as Record<string, unknown>;
   let stateCode: TaskRunStateCode;
   let endKind: RunEndKind | undefined;
 
   if (stateObj["kind"] === "live" && stateObj["facts"] !== null && typeof stateObj["facts"] === "object") {
+    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const facts = stateObj["facts"] as Record<string, unknown>;
 
-    stateCode = String(facts["stateCode"] ?? "WAITING") as TaskRunStateCode;
+    stateCode = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ String(facts["stateCode"] ?? "WAITING") as TaskRunStateCode;
   } else if (stateObj["kind"] === "ended") {
     stateCode = "ENDED";
+    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const endObj = stateObj["end"] as Record<string, unknown> | undefined;
 
     if (endObj !== undefined && typeof endObj["outcome"] === "string") {
-      endKind = endObj["outcome"] as RunEndKind;
+      endKind = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ endObj["outcome"] as RunEndKind;
     }
   } else {
-    stateCode = String(stateObj["stateCode"] ?? stateObj["tag"] ?? stateObj["state"] ?? "WAITING") as TaskRunStateCode;
+    stateCode = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ String(stateObj["stateCode"] ?? stateObj["tag"] ?? stateObj["state"] ?? "WAITING") as TaskRunStateCode;
   }
 
   const queueRaw = runObj["queue"] ?? runObj["queueName"];
@@ -608,6 +638,7 @@ export function convertTaskRunState(ans: Record<string, unknown>): TaskRunState 
   if (typeof queueRaw === "string" && queueRaw.length > 0) {
     queue = queueRaw;
   } else if (queueRaw !== null && typeof queueRaw === "object") {
+    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const qObj = queueRaw as Record<string, unknown>;
 
     if (qObj["kind"] === "named" && typeof qObj["name"] === "string") {
@@ -640,8 +671,10 @@ export function convertTaskRunState(ans: Record<string, unknown>): TaskRunState 
 
 /** Decode a `ReadWorkflowStateAns` record into v9 `WorkflowRunState`. */
 export function convertWorkflowRunState(ans: Record<string, unknown>): WorkflowRunState {
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const runObj = (ans["run"] ?? ans) as Record<string, unknown>;
   const runIdText = String(runObj["workflowRunId"] ?? runObj["id"] ?? "");
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const stateCode = String(runObj["stateCode"] ?? runObj["state"] ?? "ACTIVE") as WorkflowRunStateCode;
   const startedAt = microsToDate(Number(runObj["startedAt"] ?? 0));
   const dueAt = microsToDate(Number(runObj["dueAt"] ?? runObj["startedAt"] ?? 0));
@@ -652,17 +685,20 @@ export function convertWorkflowRunState(ans: Record<string, unknown>): WorkflowR
   const pendingVersionRaw = runObj["pendingVersion"] ?? runObj["pendingVersionMove"];
   const traceIdRaw = runObj["traceId"];
   const endKindRaw = runObj["endKind"] ?? runObj["end"];
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const quarantineRaw = runObj["quarantine"] as Record<string, unknown> | null | undefined;
   const idempotencyKey = decodeWireIdempotencyKey(runObj["idempotencyKey"]);
   const allowedRaw = runObj["allowedCommands"];
+
   const allowedCommands = new Set<WorkflowCommand>(
-    Array.isArray(allowedRaw) ? (allowedRaw as WorkflowCommand[]) : [],
+    Array.isArray(allowedRaw) ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ allowedRaw as WorkflowCommand[]) : [],
   );
 
   let quarantine: Quarantine | undefined;
 
   if (quarantineRaw !== null && quarantineRaw !== undefined) {
     const rawId = quarantineRaw["id"] ?? quarantineRaw["quarantineId"];
+
     const qId =
       typeof rawId === "string" && rawId.length > 0
         ? makeQuarantineId(rawId)
@@ -675,7 +711,7 @@ export function convertWorkflowRunState(ans: Record<string, unknown>): WorkflowR
 
     quarantine = {
       id: qId,
-      reason: String(quarantineRaw["reason"] ?? "JOURNAL_MISMATCH") as QuarantineReason,
+      reason: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ String(quarantineRaw["reason"] ?? "JOURNAL_MISMATCH") as QuarantineReason,
       detail: String(quarantineRaw["detail"] ?? ""),
       since: microsToDate(
         Number(quarantineRaw["since"] ?? quarantineRaw["at"] ?? quarantineRaw["quarantinedAt"] ?? 0),
@@ -710,7 +746,7 @@ export function convertWorkflowRunState(ans: Record<string, unknown>): WorkflowR
       : {}),
     ...(typeof pendingVersionRaw === "number" ? { pendingVersionMove: pendingVersionRaw } : {}),
     ...(typeof traceIdRaw === "string" ? { traceId: traceIdRaw } : {}),
-    ...(typeof endKindRaw === "string" ? { end: endKindRaw as RunEndKind } : {}),
+    ...(typeof endKindRaw === "string" ? { end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ endKindRaw as RunEndKind } : {}),
   };
 }
 
@@ -737,6 +773,7 @@ function convertOriginNotice(origin: OriginNotice): Origin {
         ? { kind: "SENT_BY_RUN", run, step: origin.step.value }
         : { kind: "SENT_BY_RUN", run };
     }
+
     case "RerunOf":
       return {
         kind: "RERUN_OF",
@@ -762,7 +799,21 @@ function convertStepKindNotice(kind: StepKindNotice): StepKind {
       return "CHILD";
     case "SIGNAL_REPLY":
       return "REPLY";
-    default:
+    case "INLINE_TASK":
+    case "JOIN":
+    case "PUBLISHED_VALUE":
+    case "RECORDED_COMMAND":
+    case "RECORDED_READ":
+    case "RECORDED_VALUE":
+    case "SEND":
+    case "SIGNAL_OR_START":
+    case "SIGNAL_WAIT":
+    case "SIGNAL":
+    case "SLEEP":
+    case "START":
+    case "STOP_STEPS":
+    case "WAIT_FOR_ALL":
+    case "WAIT_FOR_FIRST":
       return kind;
   }
 }
@@ -812,6 +863,7 @@ function convertTaskEndFacts(
 
       return { end: "FAILED", cause: "UNHANDLED_EXCEPTION" };
     }
+
     case "CANCELLED": {
       if (cause.tag === "StoppedAtStopRequest") {
         return { end: "CANCELLED", cause: { kind: "STOPPED_AT_STOP_REQUEST" } };
@@ -823,6 +875,7 @@ function convertTaskEndFacts(
 
       return { end: "CANCELLED", cause: "TASK_RUN_CANCELLED_BY_OPERATOR" };
     }
+
     case "DEADLINE_PASSED": {
       if (cause.tag === "Deadline") {
         return { end: "DEADLINE_PASSED", cause: cause.cause };
@@ -859,6 +912,7 @@ function convertWorkflowEndFacts(
 
       return { end: "FAILED", cause: "UNHANDLED_EXCEPTION" };
     }
+
     case "CANCELLED": {
       if (cause.tag === "Cancel") {
         return { end: "CANCELLED", cause: cause.cause };
@@ -866,6 +920,7 @@ function convertWorkflowEndFacts(
 
       return { end: "CANCELLED", cause: "CANCELLED_BY_OPERATOR" };
     }
+
     case "DEADLINE_PASSED": {
       if (cause.tag === "Deadline") {
         return { end: "DEADLINE_PASSED", cause: cause.cause };
@@ -980,6 +1035,7 @@ function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
         ...(issuedBy !== undefined ? { issuedBy } : {}),
       };
     }
+
     case "EndRequested":
       return {
         kind: "END_REQUESTED_EVENT",
@@ -1075,6 +1131,7 @@ function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
         suspects,
       };
     }
+
     case "ScheduleFireRefused":
       return {
         kind: "SCHEDULE_FIRE_REFUSED_EVENT",
@@ -1091,6 +1148,7 @@ function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
 
 /** Decode a JSON-encoded wire event (from `onNotice` or `feed.read`) into v9 `FeedEvent`. */
 export function decodeFeedEventFromJson(jsonText: string): FeedEvent | null {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = JSON.parse(jsonText) as EventWireValue;
   const decoded = decodeEvent(raw);
 

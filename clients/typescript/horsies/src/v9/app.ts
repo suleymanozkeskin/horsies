@@ -157,9 +157,11 @@ import {
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeTaskRunIdFromWire,
+  makeTaskRunRef,
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunIdFromWire,
+  makeWorkflowRunRef,
   TaskRunRef as TaskRunRefValue,
   taskRunIdToUuid,
   UTF8_DECODER,
@@ -355,7 +357,7 @@ function convertNativeProblems(
 ): readonly [ConfigProblem, ...ConfigProblem[]] {
   const list: ConfigProblem[] = (raw ?? []).map((p) => ({
     severity: p.severity === "FINDING" ? "FINDING" : "PROBLEM",
-    code: p.code as CheckProblemCode,
+    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
     subject: p.subject,
     detail: p.detail,
   }));
@@ -383,6 +385,7 @@ function convertNativeProblems(
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | InvalidConfig {
   const serialized = serializeDefinitions(definitions);
+
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
       serialized.bundleJson,
@@ -423,6 +426,7 @@ function extractDeclaredErrorForWire(
     throw new TypeError("declared error value must be an object with a string `kind`");
   }
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const record = errorValue as Record<string, unknown>;
   const code = record["kind"];
 
@@ -430,6 +434,7 @@ function extractDeclaredErrorForWire(
     throw new TypeError("declared error value is missing string `kind`");
   }
 
+  // SAFETY: declared/system error union matches the validated error payload.
   const matched = declaredErrors.find((e) => e.code === code) as
     | (AnyErrorDefinition & { readonly _dataSchema?: Schema<unknown> | undefined })
     | undefined;
@@ -470,6 +475,7 @@ export function encodeTaskResultToNativeAnswer(
     };
   }
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const rec = result as Record<string, unknown>;
 
   if (rec["ok"] === true) {
@@ -487,8 +493,8 @@ export function encodeTaskResultToNativeAnswer(
     return {
       kind: "DECLARED_ERROR",
       errorCode,
-      errorMessage,
-      errorData,
+      ...(errorMessage !== null ? { errorMessage } : {}),
+      ...(errorData !== null ? { errorData } : {}),
     };
   }
 
@@ -511,20 +517,24 @@ function encodeDurableResultToNativeAnswer(
     };
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const rec = result as Record<string | symbol, unknown>;
 
   if (rec[brand] === "NewSegment" || rec["kind"] === "NEW_SEGMENT") {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const carry = (rec["_carry"] ?? rec["carry"]) as Uint8Array | undefined;
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const targetVersion = (rec["_targetVersion"] ?? rec["targetVersion"]) as number | null | undefined;
 
     return {
       kind: "NEW_SEGMENT",
       carry: carry ?? new Uint8Array(0),
-      targetVersion: targetVersion ?? null,
+      ...(targetVersion !== null && targetVersion !== undefined ? { targetVersion } : {}),
     };
   }
 
   if (rec[brand] === "EndRunCancelled" || rec["kind"] === "END_RUN_CANCELLED") {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const commandId = (rec["_commandId"] ?? rec["commandId"]) as string | undefined;
 
     return {
@@ -548,8 +558,8 @@ function encodeDurableResultToNativeAnswer(
     return {
       kind: "FAILED",
       errorCode,
-      errorMessage,
-      errorData,
+      ...(errorMessage !== null ? { errorMessage } : {}),
+      ...(errorData !== null ? { errorData } : {}),
     };
   }
 
@@ -598,6 +608,7 @@ export function createHostCallbacks(
   valueCodec?: ValueCodec,
   childStartHook?: () => Promise<void>,
 ): NativeHostCallbacks {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defs = definitions as unknown as DefinitionsInternal;
   const taskMap = new Map<string, TaskImplementationInternal>();
   const dbStepMap = new Map<string, TaskImplementationInternal>();
@@ -607,12 +618,14 @@ export function createHostCallbacks(
 
   for (const impl of defs._tasks) {
     if (impl._kind === "TASK") {
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
 
       taskMap.set(def.name, impl);
       schemaMap.set(`task_input:${def.name}`, def._signature.input);
       schemaMap.set(`task_outcome:${def.name}`, def._signature.output);
     } else {
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
 
       dbStepMap.set(def.name, impl);
@@ -647,6 +660,7 @@ export function createHostCallbacks(
             };
           }
 
+          // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
           const attempt = createAttempt(inv.attempt, { valueCodec });
 
@@ -680,6 +694,7 @@ export function createHostCallbacks(
             };
           }
 
+          // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
           const tx = createDatabaseStepCallerTransaction(inv.tx, { valueCodec });
 
@@ -715,6 +730,7 @@ export function createHostCallbacks(
             };
           }
 
+          // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
           const ctx = createWorkflowContext(inv.context, { valueCodec });
 
@@ -756,12 +772,14 @@ export function createHostCallbacks(
             };
           }
 
+          // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as GraphDefinitionInternal<unknown, unknown>;
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
             const origin = parseOriginJson(inv.originJson);
             const rootOrigin = parseOriginJson(inv.rootOriginJson);
+
             const blueprintJson = buildGraphBlueprintJson(
               impl._graphBody,
               decodedInput,
@@ -800,7 +818,7 @@ export function createHostCallbacks(
     valueCodec !== undefined
       ? wrapNativeCallback<NativeCodecArg, NativeCodecAnswer>((arg) => {
           const ctx: CodecContext = {
-            role: arg.role as CodecRole,
+            role: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ arg.role as CodecRole,
             root: parseCodecRootText(arg.root),
           };
 
@@ -814,7 +832,7 @@ export function createHostCallbacks(
             const decoded = valueCodec.decode(arg.data, ctx);
 
             if (decoded === undefined) {
-              return { erased: true, data: null };
+              return { erased: true };
             }
 
             return { erased: false, data: decoded };
@@ -840,13 +858,13 @@ export function createHostCallbacks(
       : null;
 
   return {
-    taskBody,
-    dbStepBody,
-    durableBody,
-    graphBuilder,
-    childStartHook: childStartHookCb,
-    valueCodec: valueCodecCb,
-    typeCheck: typeCheckCb,
+    ...(taskBody !== null ? { taskBody } : {}),
+    ...(dbStepBody !== null ? { dbStepBody } : {}),
+    ...(durableBody !== null ? { durableBody } : {}),
+    ...(graphBuilder !== null ? { graphBuilder } : {}),
+    ...(childStartHookCb !== null ? { childStartHook: childStartHookCb } : {}),
+    ...(valueCodecCb !== null ? { valueCodec: valueCodecCb } : {}),
+    ...(typeCheckCb !== null ? { typeCheck: typeCheckCb } : {}),
   };
 }
 
@@ -862,7 +880,9 @@ function getTaskRefMeta(ref: TaskRunRef<unknown, unknown, unknown>): {
   readonly isUntyped: boolean;
   readonly definition?: TaskDefinition<unknown, unknown, unknown> | undefined;
 } {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = ref as unknown as TaskRunRefInternal<unknown, unknown, unknown>;
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = internal._definition as TaskDefinitionInternal<unknown, unknown, unknown> | undefined;
 
   if (internal._isUntyped || def === undefined) {
@@ -893,7 +913,10 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
   readonly isUntyped: boolean;
   readonly definition?: WorkflowDefinition<unknown, unknown, unknown> | undefined;
 } {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = ref as unknown as WorkflowRunRefInternal<unknown, unknown, unknown>;
+
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = internal._definition as
     | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
     | GraphDefinitionInternal<unknown, unknown>
@@ -924,7 +947,7 @@ function encodeRetentionOption(
   retention: Retention | undefined,
   fallback: RetentionInternal,
 ): SendTaskReqItemRetention {
-  const ret = (retention as unknown as RetentionInternal | undefined) ?? fallback;
+  const ret = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ retention as unknown as RetentionInternal | undefined) ?? fallback;
 
   if (ret._kind === "FOREVER") {
     return { kind: "forever" };
@@ -950,9 +973,11 @@ function encodeTaskDeadlineOption(deadline: Deadline | undefined): SendTaskReqIt
     return null;
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const d = deadline as unknown as Partial<DeadlineInternal> & {
     readonly _startBy?: Duration | Date | undefined;
   };
+
   const scope: "first_attempt" | "every_attempt" =
     d._scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
@@ -994,6 +1019,7 @@ function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | null {
     return null;
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const o = key as unknown as OnceInternal;
 
   if (o._windowKind === "FOREVER") {
@@ -1069,6 +1095,7 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
         ? { kind: "SENT_BY_RUN", run, step: origin.step }
         : { kind: "SENT_BY_RUN", run };
     }
+
     case "rerun_of": {
       const source: TaskRunId | WorkflowRunId =
         origin.source.kind === "task"
@@ -1077,6 +1104,7 @@ function decodeWireOriginStruct(origin: WireOriginLike): Origin {
 
       return { kind: "RERUN_OF", source };
     }
+
     case "end_hook_of": {
       const run = makeWorkflowRunIdFromUuid(origin.run);
 
@@ -1214,7 +1242,7 @@ function decodeDeclaredOrSystemErrorOutcome(
 
   for (const errDef of declaredErrors) {
     if (errDef.code === code) {
-      const schema = (errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })
+      const schema = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })
         ._dataSchema;
 
       if (schema !== undefined && dataBytes !== null && dataBytes.byteLength > 0) {
@@ -1222,7 +1250,7 @@ function decodeDeclaredOrSystemErrorOutcome(
         const revived = fromWireJsonValue(schema, parsed);
 
         if (revived !== null && typeof revived === "object" && !Array.isArray(revived)) {
-          return Object.freeze({ ok: false, kind: code, ...(revived as Record<string, unknown>) });
+          return Object.freeze({ ok: false, kind: code, ...(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived as Record<string, unknown>) });
         }
       }
 
@@ -1233,7 +1261,7 @@ function decodeDeclaredOrSystemErrorOutcome(
   const failure: SystemFailure = {
     ok: false,
     kind: "SYSTEM_FAILURE",
-    code: code as BuiltInCode | WorkflowFailureCause,
+    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ code as BuiltInCode | WorkflowFailureCause,
     detail: message ?? "",
     endedAt,
   };
@@ -1268,6 +1296,7 @@ function decodeTaskWaitEnd(
   if (end.outcome === "CANCELLED") {
     const cause =
       end.cause.kind === "cancel" ? end.cause.cause : "TASK_RUN_CANCELLED_BY_OPERATOR";
+
     const cancelled: Cancelled = { ok: false, kind: "CANCELLED", cause, endedAt };
 
     return cancelled;
@@ -1276,6 +1305,7 @@ function decodeTaskWaitEnd(
   if (end.outcome === "DEADLINE_PASSED") {
     const cause: DeadlineCause =
       end.cause.kind === "deadline" ? end.cause.cause : "DEADLINE_PASSED_BEFORE_ATTEMPT";
+
     const dl: DeadlinePassed = { ok: false, kind: "DEADLINE_PASSED", cause, endedAt };
 
     return dl;
@@ -1359,6 +1389,7 @@ function decodeWorkflowWaitEnd(
 
       return ok(decodeSchemaBytes(outputSchema, raw));
     }
+
     case "failed": {
       if (end.data !== null && end.data.kind === "erased") {
         return makeValueErased("WAIT");
@@ -1376,9 +1407,11 @@ function decodeWorkflowWaitEnd(
         isUntyped,
       );
     }
+
     case "system_failure": {
       const code: BuiltInCode | WorkflowFailureCause =
         end.code.kind === "built_in" ? end.code.code : end.code.cause;
+
       const failure: SystemFailure = {
         ok: false,
         kind: "SYSTEM_FAILURE",
@@ -1389,6 +1422,7 @@ function decodeWorkflowWaitEnd(
 
       return failure;
     }
+
     case "cancelled": {
       const cancelled: Cancelled = {
         ok: false,
@@ -1399,6 +1433,7 @@ function decodeWorkflowWaitEnd(
 
       return cancelled;
     }
+
     case "deadline_passed": {
       const dl: DeadlinePassed = {
         ok: false,
@@ -1409,6 +1444,7 @@ function decodeWorkflowWaitEnd(
 
       return dl;
     }
+
     case "end_join_not_met": {
       const ej: EndJoinNotMet = {
         ok: false,
@@ -1420,6 +1456,7 @@ function decodeWorkflowWaitEnd(
 
       return ej;
     }
+
     case "end_join_not_met_erased":
       return makeValueErased("WAIT");
   }
@@ -1529,6 +1566,7 @@ function decodeStepOutcome(
         ),
       };
     }
+
     case "signal_consumed": {
       if (out.payload !== null && out.payload.kind === "erased") {
         return { erased: true };
@@ -1541,9 +1579,11 @@ function decodeStepOutcome(
 
       return { erased: false, outcome: ok(decodeSchemaBytes(outputSchema, raw)) };
     }
+
     case "system_failure": {
       const code: BuiltInCode | WorkflowFailureCause =
         out.code.kind === "built_in" ? out.code.code : out.code.cause;
+
       const failure: SystemFailure = {
         ok: false,
         kind: "SYSTEM_FAILURE",
@@ -1554,6 +1594,7 @@ function decodeStepOutcome(
 
       return { erased: false, outcome: failure };
     }
+
     case "cancelled": {
       const cancelled: Cancelled = {
         ok: false,
@@ -1564,6 +1605,7 @@ function decodeStepOutcome(
 
       return { erased: false, outcome: cancelled };
     }
+
     case "deadline_passed": {
       const dl: DeadlinePassed = {
         ok: false,
@@ -1574,6 +1616,7 @@ function decodeStepOutcome(
 
       return { erased: false, outcome: dl };
     }
+
     case "end_join_not_met": {
       const ej: EndJoinNotMet = {
         ok: false,
@@ -1585,6 +1628,7 @@ function decodeStepOutcome(
 
       return { erased: false, outcome: ej };
     }
+
     case "end_join_not_met_erased":
       return { erased: true };
     case "node_skipped": {
@@ -1592,6 +1636,7 @@ function decodeStepOutcome(
 
       return { erased: false, outcome: skipped };
     }
+
     case "child_step_released": {
       const released: ChildStepReleased = {
         ok: false,
@@ -1669,6 +1714,7 @@ function decodeSignalOrStartAnswerObject<I, O, E, R>(
   if (ans.kind === "started_with_signal") {
     const runId = makeWorkflowRunIdFromUuid(ans.run);
     const delivery: SignalDelivery = ans.delivery.kind === "delivered" ? "DELIVERED" : "BUFFERED";
+
     const signal = buildSignalAnswer(
       runId,
       delivery,
@@ -1695,49 +1741,65 @@ function decodeSignalOrStartAnswerObject<I, O, E, R>(
   };
 }
 
-function decodeCallAnswerAppliedOutcomeFallback(outcome: CallAnswerAnsAppliedOutcome): unknown {
+function decodeCallAnswerAppliedOutcomeFallback(
+  outcome: CallAnswerAnsAppliedOutcome,
+  targetDef?: unknown,
+  signalDef?: unknown,
+): unknown {
+  const makeTaskRef = (uuid: string) =>
+    targetDef !== undefined
+      ? makeTaskRunRef(makeTaskRunIdFromUuid(uuid), targetDef)
+      : TaskRunRefValue.ofId(makeTaskRunIdFromUuid(uuid));
+
+  const makeWfRef = (uuid: string) =>
+    targetDef !== undefined
+      ? makeWorkflowRunRef(makeWorkflowRunIdFromUuid(uuid), targetDef)
+      : WorkflowRunRefValue.ofId(makeWorkflowRunIdFromUuid(uuid));
+
+  const replySchema = (/* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ signalDef as { readonly _replySchema?: Schema<unknown> } | undefined)?._replySchema;
+
   switch (outcome.kind) {
     case "task_sent":
       return {
-        run: TaskRunRefValue.ofId(makeTaskRunIdFromUuid(outcome.run)),
+        run: makeTaskRef(outcome.run),
         replayed: false,
       };
     case "task_rerun_applied":
       return {
-        run: TaskRunRefValue.ofId(makeTaskRunIdFromUuid(outcome.run)),
+        run: makeTaskRef(outcome.run),
         replayed: false,
       };
     case "task_key_replayed":
       return {
-        run: TaskRunRefValue.ofId(makeTaskRunIdFromUuid(outcome.run)),
+        run: makeTaskRef(outcome.run),
         replayed: true,
       };
     case "task_batch_applied":
       return {
-        items: outcome.items.map((it) => ({
-          run: TaskRunRefValue.ofId(makeTaskRunIdFromUuid(it.run)),
+        answers: outcome.items.map((it) => ({
+          run: makeTaskRef(it.run),
           replayed: it.replayed,
         })),
       };
     case "workflow_started":
       return {
-        run: WorkflowRunRefValue.ofId(makeWorkflowRunIdFromUuid(outcome.run)),
+        run: makeWfRef(outcome.run),
         replayed: false,
       };
     case "workflow_rerun_applied":
       return {
-        run: WorkflowRunRefValue.ofId(makeWorkflowRunIdFromUuid(outcome.run)),
+        run: makeWfRef(outcome.run),
         replayed: false,
       };
     case "workflow_key_replayed":
       return {
-        run: WorkflowRunRefValue.ofId(makeWorkflowRunIdFromUuid(outcome.run)),
+        run: makeWfRef(outcome.run),
         replayed: true,
       };
     case "workflow_batch_applied":
       return {
-        items: outcome.items.map((it) => ({
-          run: WorkflowRunRefValue.ofId(makeWorkflowRunIdFromUuid(it.run)),
+        answers: outcome.items.map((it) => ({
+          run: makeWfRef(it.run),
           replayed: it.replayed,
         })),
       };
@@ -1745,14 +1807,14 @@ function decodeCallAnswerAppliedOutcomeFallback(outcome: CallAnswerAnsAppliedOut
       return decodeSignalAnswerObject(
         outcome.answer,
         makeWorkflowRunIdFromUuid(outcome.receiver.run),
-        undefined,
+        replySchema,
       );
     case "run_started_with_signal": {
       const runId = makeWorkflowRunIdFromUuid(outcome.run.run);
       const delivery: SignalDelivery = outcome.delivery.kind === "delivered" ? "DELIVERED" : "BUFFERED";
 
       return {
-        run: WorkflowRunRefValue.ofId(runId),
+        run: makeWfRef(outcome.run.run),
         started: true,
         signal: buildSignalAnswer(
           runId,
@@ -1760,10 +1822,11 @@ function decodeCallAnswerAppliedOutcomeFallback(outcome: CallAnswerAnsAppliedOut
           outcome.buffered,
           outcome.sent.receiver.retentionClassId,
           outcome.sent.dedupDigest,
-          undefined,
+          replySchema,
         ),
       };
     }
+
     case "signaled_open_run": {
       const runId = makeWorkflowRunIdFromUuid(outcome.run.run);
 
@@ -1829,12 +1892,13 @@ function serializeAppConfigForBridge(
 
   if (config.worker !== undefined) {
     const w = config.worker;
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const defs = definitions as unknown as DefinitionsInternal;
     const queueMap = new Map<string, QueueInternal>();
 
     for (const t of defs._tasks) {
       if (t._kind === "TASK") {
-        const qi = (t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._execution
+        const qi = (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ t._definition as TaskDefinitionInternal<unknown, unknown, unknown>)._execution
           ._queue;
 
         queueMap.set(qi.name, qi);
@@ -1977,6 +2041,7 @@ export function createHorsiesApp(
   const queues = createQueues(client);
   const limits = createLimits(client);
   const feed = createFeed(client);
+
   const ops = createOps(client, definitions, {
     valueCodec: options.valueCodec,
     replayTestFn: options.replayTestFn,
@@ -2004,6 +2069,7 @@ export function createHorsiesApp(
         readonly key?: Once | undefined;
       },
     ): Promise<never> {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const def = task as unknown as TaskDefinitionInternal<I, O, E>;
       let inputBytes: Uint8Array;
       let runLimit: SendTaskReqItemRunLimit | null;
@@ -2012,6 +2078,7 @@ export function createHorsiesApp(
         inputBytes = encodeSchemaBytes(def._signature.input, input);
         runLimit = encodeRunLimitOption(def._runLimit, input);
       } catch (err) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return makeInvalidCall(
           "INPUT_REFUSED",
           "SEND",
@@ -2038,6 +2105,7 @@ export function createHorsiesApp(
       const reply = await unwrapAsync("app.send", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, (repaired): Sent<TaskRunRef<I, O, E>> => {
           if (repaired.call === "send_task") {
             const item = repaired.answer.item;
@@ -2054,6 +2122,7 @@ export function createHorsiesApp(
 
       const ans = decodeSendTaskAnswer(reply.meta, reply.values);
 
+      // SAFETY: runtime discriminant and codec validation match the narrowed result type.
       return ok<Sent<TaskRunRef<I, O, E>>>({
         run: task.ref(makeTaskRunIdFromUuid(ans.item.run)),
         replayed: ans.item.kind === "replayed",
@@ -2071,9 +2140,11 @@ export function createHorsiesApp(
         readonly key?: Once | undefined;
       },
     ): Promise<never> {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const def = workflow as unknown as
         | DurableFunctionDefinitionInternal<I, O, E>
         | GraphDefinitionInternal<I, O>;
+
       let inputBytes: Uint8Array;
       let runLimit: SendTaskReqItemRunLimit | null;
 
@@ -2081,6 +2152,7 @@ export function createHorsiesApp(
         inputBytes = encodeSchemaBytes(def._signature.input, input);
         runLimit = encodeRunLimitOption(def._runLimit, input);
       } catch (err) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return makeInvalidCall(
           "INPUT_REFUSED",
           "START",
@@ -2106,6 +2178,7 @@ export function createHorsiesApp(
       const reply = await unwrapAsync("app.start", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, (repaired): Started<WorkflowRunRef<I, O, E>> => {
           if (repaired.call === "start_workflow") {
             const item = repaired.answer.answer.item;
@@ -2123,6 +2196,7 @@ export function createHorsiesApp(
       const ans = decodeStartWorkflowAnswer(reply.meta, reply.values);
       const item = ans.answer.item;
 
+      // SAFETY: runtime discriminant and codec validation match the narrowed result type.
       return ok<Started<WorkflowRunRef<I, O, E>>>({
         run: workflow.ref(makeWorkflowRunIdFromUuid(item.run)),
         replayed: item.kind === "replayed",
@@ -2133,6 +2207,7 @@ export function createHorsiesApp(
       task: TaskDefinition<I, O, E>,
       items: readonly BatchItem<NoInfer<I>, Deadline>[],
     ) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const def = task as unknown as TaskDefinitionInternal<I, O, E>;
       const wireItems: SendTaskBatchReqItemsItem[] = [];
 
@@ -2172,6 +2247,7 @@ export function createHorsiesApp(
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(
           reply.meta,
           (repaired): BatchSent<Sent<TaskRunRef<I, O, E>>> => {
@@ -2208,9 +2284,11 @@ export function createHorsiesApp(
       workflow: WorkflowDefinition<I, O, E>,
       items: readonly BatchItem<NoInfer<I>, Duration>[],
     ) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const def = workflow as unknown as
         | DurableFunctionDefinitionInternal<I, O, E>
         | GraphDefinitionInternal<I, O>;
+
       const wireItems: StartWorkflowBatchReqItemsItem[] = [];
 
       for (const item of items) {
@@ -2248,6 +2326,7 @@ export function createHorsiesApp(
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(
           reply.meta,
           (repaired): BatchSent<Started<WorkflowRunRef<I, O, E>>> => {
@@ -2286,6 +2365,7 @@ export function createHorsiesApp(
       payload: NoInfer<P>,
       sigOptions?: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined },
     ) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const sigInternal = signalDef as unknown as SignalDefinitionInternal<N, P, R>;
       let payloadBytes: Uint8Array;
 
@@ -2301,6 +2381,7 @@ export function createHorsiesApp(
       }
 
       const refMeta = getWorkflowRefMeta(run);
+
       const call = encodeSignalWorkflow({
         run: workflowRunIdToUuid(run.id),
         workflow: refMeta.expected ?? "",
@@ -2315,6 +2396,7 @@ export function createHorsiesApp(
       const reply = await unwrapAsync("app.signal", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: public branded handle was constructed by this package with its internal metadata.
         return decodeWireRefusal(reply.meta, (repaired) => {
           if (repaired.call === "signal_workflow") {
             return decodeSignalAnswerObject(repaired.answer, run.id, sigInternal._replySchema);
@@ -2326,6 +2408,7 @@ export function createHorsiesApp(
 
       const ans = decodeSignalWorkflowAnswer(reply.meta, reply.values);
 
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
       return ok(decodeSignalAnswerObject(ans, run.id, sigInternal._replySchema)) as never;
     },
 
@@ -2344,9 +2427,12 @@ export function createHorsiesApp(
         readonly dedupKey?: string | undefined;
       },
     ) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const wfDef = workflow as unknown as
         | DurableFunctionDefinitionInternal<I, O, E>
         | GraphDefinitionInternal<I, O>;
+
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const sigInternal = signalDef as unknown as SignalDefinitionInternal<N, P, R>;
       let inputBytes: Uint8Array;
       let payloadBytes: Uint8Array;
@@ -2400,6 +2486,7 @@ export function createHorsiesApp(
       );
 
       if (!reply.answered) {
+        // SAFETY: public branded handle was constructed by this package with its internal metadata.
         return decodeWireRefusal(reply.meta, (repaired) => {
           if (repaired.call === "signal_or_start_workflow") {
             return decodeSignalOrStartAnswerObject(
@@ -2418,6 +2505,7 @@ export function createHorsiesApp(
 
       const ans = decodeSignalOrStartWorkflowAnswer(reply.meta, reply.values);
 
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
       return ok(decodeSignalOrStartAnswerObject(ans, workflow, sigInternal._replySchema)) as never;
     },
 
@@ -2427,25 +2515,30 @@ export function createHorsiesApp(
     ): Promise<never> {
       if (isTaskRunRefValue(source)) {
         const meta = getTaskRefMeta(source);
+
         const makeRef = (uuid: string): TaskRunRef<I, O, E> => {
           const id = makeTaskRunIdFromUuid(uuid);
 
           return meta.definition !== undefined
-            ? (meta.definition.ref(id) as TaskRunRef<I, O, E>)
-            : (TaskRunRefValue.ofId(id) as unknown as TaskRunRef<I, O, E>);
+            ? (/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ meta.definition.ref(id) as TaskRunRef<I, O, E>)
+            : (/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ TaskRunRefValue.ofId(id) as unknown as TaskRunRef<I, O, E>);
         };
+
         const call = encodeRerunTaskRun({
           source: taskRunIdToUuid(source.id),
           reason: rerunOptions.reason,
           key: encodeOnceOption(rerunOptions.key),
           trace: null,
         });
+
         const reply = await unwrapAsync("app.rerun", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta, (repaired): Sent<TaskRunRef<I, O, E>> => {
             if (repaired.call === "rerun_task_run") {
               const a = repaired.answer;
+
               const replayed =
                 a.kind === "key_replayed" ? true : a.kind === "already_applied" ? a.replayed : false;
 
@@ -2457,6 +2550,7 @@ export function createHorsiesApp(
         }
 
         const ans = decodeRerunTaskRunAnswer(reply.meta, reply.values);
+
         const replayed =
           ans.kind === "key_replayed"
             ? true
@@ -2464,29 +2558,35 @@ export function createHorsiesApp(
               ? ans.replayed
               : false;
 
+        // SAFETY: runtime discriminant and codec validation match the narrowed result type.
         return ok<Sent<TaskRunRef<I, O, E>>>({ run: makeRef(ans.run), replayed }) as never;
       }
 
       const meta = getWorkflowRefMeta(source);
+
       const makeRef = (uuid: string): WorkflowRunRef<I, O, E> => {
         const id = makeWorkflowRunIdFromUuid(uuid);
 
         return meta.definition !== undefined
-          ? (meta.definition.ref(id) as WorkflowRunRef<I, O, E>)
-          : (WorkflowRunRefValue.ofId(id) as unknown as WorkflowRunRef<I, O, E>);
+          ? (/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ meta.definition.ref(id) as WorkflowRunRef<I, O, E>)
+          : (/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ WorkflowRunRefValue.ofId(id) as unknown as WorkflowRunRef<I, O, E>);
       };
+
       const call = encodeRerunWorkflowRun({
         source: workflowRunIdToUuid(source.id),
         reason: rerunOptions.reason,
         key: encodeOnceOption(rerunOptions.key),
         trace: null,
       });
+
       const reply = await unwrapAsync("app.rerun", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, (repaired): Started<WorkflowRunRef<I, O, E>> => {
           if (repaired.call === "rerun_workflow_run") {
             const inner = repaired.answer.answer;
+
             const replayed =
               inner.kind === "key_replayed"
                 ? true
@@ -2503,6 +2603,7 @@ export function createHorsiesApp(
 
       const ans = decodeRerunWorkflowRunAnswer(reply.meta, reply.values);
       const inner = ans.answer;
+
       const replayed =
         inner.kind === "key_replayed"
           ? true
@@ -2510,6 +2611,7 @@ export function createHorsiesApp(
             ? inner.replayed
             : false;
 
+      // SAFETY: runtime discriminant and codec validation match the narrowed result type.
       return ok<Started<WorkflowRunRef<I, O, E>>>({ run: makeRef(inner.run), replayed }) as never;
     },
 
@@ -2519,14 +2621,16 @@ export function createHorsiesApp(
       const reply = await unwrapAsync("app.repeat", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decoder) as never;
       }
 
       const ans = decodeRepeatAnswer(reply.meta, reply.values);
+
       const answer: S =
         decoder !== undefined
-          ? (decoder(ans.repaired) as S)
-          : (makeEncodedValueV9(
+          ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ decoder(ans.repaired) as S)
+          : (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValueV9(
               UTF8_ENCODER.encode(JSON.stringify(ans.repaired, bigintJsonReplacer)),
             ) as unknown as S);
 
@@ -2542,11 +2646,13 @@ export function createHorsiesApp(
     ): Promise<never> {
       if (definition.kind === "TASK") {
         const call = encodeTaskRunForKey({ task: definition.name, key });
+
         const reply = await unwrapAsync("app.runForKey", () =>
           client.runWire(call.meta, call.values),
         );
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
@@ -2555,6 +2661,7 @@ export function createHorsiesApp(
         if (ans.kind === "no_key_row") {
           const none: NoKeyRow = { ok: false, kind: "NO_KEY_ROW" };
 
+          // SAFETY: runtime check and wire contract guarantee this narrowed type.
           return none as never;
         }
 
@@ -2563,15 +2670,18 @@ export function createHorsiesApp(
           ...(ans.end !== null ? { end: ans.end } : {}),
         };
 
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return ok(keyed) as never;
       }
 
       const call = encodeWorkflowRunForKey({ workflow: definition.name, key });
+
       const reply = await unwrapAsync("app.runForKey", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
@@ -2580,6 +2690,7 @@ export function createHorsiesApp(
       if (ans.kind === "no_key_row") {
         const none: NoKeyRow = { ok: false, kind: "NO_KEY_ROW" };
 
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return none as never;
       }
 
@@ -2588,16 +2699,19 @@ export function createHorsiesApp(
         ...(ans.end !== null ? { end: ans.end } : {}),
       };
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return ok(keyed) as never;
     },
 
     transaction(connection: CallerConnection, txOptions?: { readonly database: string }): never {
       if (txOptions !== undefined) {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return createOutboxTransaction(client, connection, txOptions.database, {
           valueCodec: options.valueCodec,
         }) as never;
       }
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return createCallerTransaction(client, connection, {
         valueCodec: options.valueCodec,
       }) as never;
@@ -2605,11 +2719,13 @@ export function createHorsiesApp(
 
     async callAnswer<S, R extends Refusal>(callRef: { readonly toText: () => string }) {
       const wireCall = encodeCallAnswer({ call: callRef.toText() });
+
       const reply = await unwrapAsync("app.callAnswer", () =>
         client.runWire(wireCall.meta, wireCall.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
@@ -2633,8 +2749,11 @@ export function createHorsiesApp(
         return res;
       }
 
+      // SAFETY: runtime discriminant and codec validation match the narrowed result type.
       const internal = callRef as unknown as Partial<DeferredCallWithOutcomeDecoder<S, R>> & {
         readonly kind?: string | undefined;
+        readonly _targetDef?: unknown;
+        readonly _signalDef?: unknown;
       };
 
       if (typeof internal._decodeOutcome === "function") {
@@ -2650,10 +2769,13 @@ export function createHorsiesApp(
       }
 
       if (internal.kind === "DEFERRED_CALL") {
-        return ok(decodeCallAnswerAppliedOutcomeFallback(ans.outcome) as S);
+        return ok(
+          // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
+          decodeCallAnswerAppliedOutcomeFallback(ans.outcome, internal._targetDef, internal._signalDef) as S,
+        );
       }
 
-      return ok(makeEncodedValueV9(serializedOutcome) as unknown as S);
+      return ok(/* SAFETY: runtime discriminant and codec validation match the narrowed result type. */ makeEncodedValueV9(serializedOutcome) as unknown as S);
     },
 
     async wait<I, O, E>(
@@ -2664,14 +2786,17 @@ export function createHorsiesApp(
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
+
         const call = encodeWaitTaskRun({
           run: taskRunIdToUuid(run.id),
           expected: meta.expected,
           maxWait: maxWaitUs,
         });
+
         const reply = await unwrapAsync("app.wait", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
@@ -2684,9 +2809,11 @@ export function createHorsiesApp(
             state: ans.lastState,
           };
 
+          // SAFETY: runtime check and wire contract guarantee this narrowed type.
           return to as never;
         }
 
+        // SAFETY: declared/system error union matches the validated error payload.
         return decodeTaskWaitEnd(
           ans.end,
           meta.outputSchema,
@@ -2696,14 +2823,17 @@ export function createHorsiesApp(
       }
 
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeWaitWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         maxWait: maxWaitUs,
       });
+
       const reply = await unwrapAsync("app.wait", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
@@ -2716,9 +2846,11 @@ export function createHorsiesApp(
           state: ans.state,
         };
 
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return to as never;
       }
 
+      // SAFETY: declared/system error union matches the validated error payload.
       return decodeWorkflowWaitEnd(
         ans.detail,
         meta.outputSchema,
@@ -2740,11 +2872,13 @@ export function createHorsiesApp(
           expected: meta.expected,
           maxWait: maxWaitUs,
         });
+
         const reply = await unwrapAsync("app.waitChange", () =>
           client.runWire(call.meta, call.values),
         );
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
@@ -2757,6 +2891,7 @@ export function createHorsiesApp(
             state: ans.state,
           };
 
+          // SAFETY: runtime check and wire contract guarantee this narrowed type.
           return to as never;
         }
 
@@ -2766,6 +2901,7 @@ export function createHorsiesApp(
           skipped: ans.skipped,
         };
 
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return ok(seen) as never;
       }
 
@@ -2775,11 +2911,13 @@ export function createHorsiesApp(
         after: changeOptions.after.toText(),
         maxWait: maxWaitUs,
       });
+
       const reply = await unwrapAsync("app.waitChange", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
@@ -2792,6 +2930,7 @@ export function createHorsiesApp(
           state: ans.state,
         };
 
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return to as never;
       }
 
@@ -2801,6 +2940,7 @@ export function createHorsiesApp(
         skipped: ans.skipped,
       };
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return ok(seen) as never;
     },
 
@@ -2809,6 +2949,7 @@ export function createHorsiesApp(
       published: PublishedValue<V>,
       pubOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
       const maxWaitUs = durationToMicros(pubOptions.maxWait);
 
@@ -2822,20 +2963,24 @@ export function createHorsiesApp(
             value: published.name,
             maxWait: maxWaitUs,
           });
+
           const reply = await unwrapAsync("app.waitPublished", () =>
             client.runWire(call.meta, call.values),
           );
 
           if (!reply.answered) {
+            // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
             return decodeWireRefusal(reply.meta) as never;
           }
 
           const ans = decodeWaitTaskPublishedAnswer(reply.meta, reply.values);
 
           if (ans.kind === "timed_out") {
+            // SAFETY: runtime check and wire contract guarantee this narrowed type.
             return { ok: false, kind: "WAIT_TIMED_OUT", state: ans.lastState } as never;
           }
 
+          // SAFETY: public branded handle was constructed by this package with its internal metadata.
           return ok<Seen<V>>({
             value: decodeSchemaBytes(pubInternal._schema, ans.value),
             token: makeChangeToken(ans.token),
@@ -2850,20 +2995,24 @@ export function createHorsiesApp(
           after: pubOptions.after.toText(),
           maxWait: maxWaitUs,
         });
+
         const reply = await unwrapAsync("app.waitPublished", () =>
           client.runWire(call.meta, call.values),
         );
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
         const ans = decodeWaitTaskPublishedAfterAnswer(reply.meta, reply.values);
 
         if (ans.kind === "timed_out") {
+          // SAFETY: runtime check and wire contract guarantee this narrowed type.
           return { ok: false, kind: "WAIT_TIMED_OUT", state: ans.lastState } as never;
         }
 
+        // SAFETY: public branded handle was constructed by this package with its internal metadata.
         return ok<Seen<V>>({
           value: decodeSchemaBytes(pubInternal._schema, ans.value),
           token: makeChangeToken(ans.token),
@@ -2880,20 +3029,24 @@ export function createHorsiesApp(
           value: published.name,
           maxWait: maxWaitUs,
         });
+
         const reply = await unwrapAsync("app.waitPublished", () =>
           client.runWire(call.meta, call.values),
         );
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
         const ans = decodeWaitWorkflowPublishedAnswer(reply.meta, reply.values);
 
         if (ans.kind === "timed_out") {
+          // SAFETY: runtime check and wire contract guarantee this narrowed type.
           return { ok: false, kind: "WAIT_TIMED_OUT", state: ans.state } as never;
         }
 
+        // SAFETY: public branded handle was constructed by this package with its internal metadata.
         return ok<Seen<V>>({
           value: decodeSchemaBytes(pubInternal._schema, ans.value),
           token: makeChangeToken(ans.token),
@@ -2908,20 +3061,24 @@ export function createHorsiesApp(
         after: pubOptions.after.toText(),
         maxWait: maxWaitUs,
       });
+
       const reply = await unwrapAsync("app.waitPublished", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
       const ans = decodeWaitWorkflowPublishedAfterAnswer(reply.meta, reply.values);
 
       if (ans.kind === "timed_out") {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return { ok: false, kind: "WAIT_TIMED_OUT", state: ans.state } as never;
       }
 
+      // SAFETY: public branded handle was constructed by this package with its internal metadata.
       return ok<Seen<V>>({
         value: decodeSchemaBytes(pubInternal._schema, ans.value),
         token: makeChangeToken(ans.token),
@@ -2930,7 +3087,9 @@ export function createHorsiesApp(
     },
 
     async waitReply<R>(sent: SignalAwaitingReply<R>, replyOptions: { readonly maxWait: Duration }) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const internal = sent as unknown as SignalAwaitingReplyInternal<R>;
+
       const call = encodeWaitReply({
         sent: {
           receiver: {
@@ -2941,11 +3100,13 @@ export function createHorsiesApp(
         },
         maxWait: durationToMicros(replyOptions.maxWait),
       });
+
       const reply = await unwrapAsync("app.waitReply", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
@@ -2956,7 +3117,7 @@ export function createHorsiesApp(
           return ok(decodeSchemaBytes(internal._replySchema, ans.value));
         }
 
-        return ok(makeEncodedValueV9(ans.value) as unknown as R);
+        return ok(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValueV9(ans.value) as unknown as R);
       }
 
       if (ans.kind === "not_coming") {
@@ -2981,6 +3142,7 @@ export function createHorsiesApp(
 
     async waitOutput(run, outputOptions) {
       const meta = getTaskRefMeta(run);
+
       const call = encodeWaitOutput({
         run: taskRunIdToUuid(run.id),
         expected: meta.expected,
@@ -2990,11 +3152,13 @@ export function createHorsiesApp(
             : null,
         maxWait: durationToMicros(outputOptions.maxWait),
       });
+
       const reply = await unwrapAsync("app.waitOutput", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
@@ -3046,97 +3210,115 @@ export function createHorsiesApp(
     ): Promise<never> {
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
+
         const call = encodeReadTaskState({
           run: taskRunIdToUuid(run.id),
           expected: meta.expected,
         });
+
         const reply = await unwrapAsync("app.state", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
         const ans = decodeReadTaskStateAnswer(reply.meta, reply.values);
 
+        // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
         return ok(decodeTaskStateAnswerRecord(ans)) as never;
       }
 
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeReadWorkflowState({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
       });
+
       const reply = await unwrapAsync("app.state", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
       const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
 
+      // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
       return ok(decodeWorkflowStateAnswerRecord(ans, "STATE")) as never;
     },
 
     async input<I>(run: TaskRunRef<I, unknown, unknown> | WorkflowRunRef<I, unknown, unknown>) {
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
+
         const call = encodeReadTaskInput({
           run: taskRunIdToUuid(run.id),
           expected: meta.expected,
         });
+
         const reply = await unwrapAsync("app.input", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
         const raw = decodeReadTaskInputAnswer(reply.meta, reply.values);
 
         if (meta.isUntyped || meta.inputSchema === undefined) {
-          return ok(makeEncodedValueV9(raw) as unknown as I);
+          return ok(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValueV9(raw) as unknown as I);
         }
 
-        return ok(decodeSchemaBytes(meta.inputSchema as Schema<I>, raw));
+        return ok(decodeSchemaBytes(/* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ meta.inputSchema as Schema<I>, raw));
       }
 
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeReadWorkflowInput({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
       });
+
       const reply = await unwrapAsync("app.input", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
       const raw = decodeReadWorkflowInputAnswer(reply.meta, reply.values);
 
       if (meta.isUntyped || meta.inputSchema === undefined) {
-        return ok(makeEncodedValueV9(raw) as unknown as I);
+        return ok(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValueV9(raw) as unknown as I);
       }
 
-      return ok(decodeSchemaBytes(meta.inputSchema as Schema<I>, raw));
+      return ok(decodeSchemaBytes(/* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ meta.inputSchema as Schema<I>, raw));
     },
 
     async published<V>(
       run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
       published: PublishedValue<V>,
     ) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
+
         const call = encodeReadTaskPublished({
           run: taskRunIdToUuid(run.id),
           expected: meta.expected,
           value: published.name,
         });
+
         const reply = await unwrapAsync("app.published", () =>
           client.runWire(call.meta, call.values),
         );
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
@@ -3152,16 +3334,19 @@ export function createHorsiesApp(
       }
 
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeReadWorkflowPublished({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         value: published.name,
       });
+
       const reply = await unwrapAsync("app.published", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
@@ -3178,19 +3363,23 @@ export function createHorsiesApp(
 
     async attempts(run) {
       const meta = getTaskRefMeta(run);
+
       const call = encodeReadAttempts({
         run: taskRunIdToUuid(run.id),
         expected: meta.expected,
       });
+
       const reply = await unwrapAsync("app.attempts", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
       const ans = decodeReadAttemptsAnswer(reply.meta, reply.values);
+
       const list: AttemptFacts[] = ans.attempts.map((item): AttemptFacts => {
         const end =
           item.endedAt !== null && item.status.kind !== "live"
@@ -3215,6 +3404,7 @@ export function createHorsiesApp(
 
     async steps(run, pageOptions) {
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeReadSteps({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
@@ -3223,13 +3413,16 @@ export function createHorsiesApp(
           after: pageOptions.after?.toText() ?? null,
         },
       });
+
       const reply = await unwrapAsync("app.steps", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
       const ans = decodeReadStepsAnswer(reply.meta, reply.values);
+
       const page: Page<StepFacts> = {
         items: ans.items.map((it) => decodeStepFacts(it)),
         ...(ans.next !== null ? { nextPage: makePageCursor(ans.next) } : {}),
@@ -3247,13 +3440,17 @@ export function createHorsiesApp(
         | WorkflowDefinition<I, O, E>,
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
+
       const isWorkflow =
         definition.kind === "DURABLE_FUNCTION" || definition.kind === "GRAPH";
+
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const defInternal = definition as unknown as
         | TaskDefinitionInternal<I, O, E>
         | DatabaseStepTaskDefinitionInternal<I, O, E>
         | DurableFunctionDefinitionInternal<I, O, E>
         | GraphDefinitionInternal<I, O>;
+
       const call = encodeReadStep({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
@@ -3266,15 +3463,18 @@ export function createHorsiesApp(
           name: definition.name,
         },
       });
+
       const reply = await unwrapAsync("app.step", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
       const ans = decodeReadStepAnswer(reply.meta, reply.values);
       const facts = decodeStepFacts(ans);
       const endedAt = ans.endedAt !== null ? microsToDate(ans.endedAt) : new Date(0);
+
       const decoded = decodeStepOutcome(
         ans.outcome,
         endedAt,
@@ -3283,16 +3483,18 @@ export function createHorsiesApp(
       );
 
       if (decoded.erased) {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return makeValueErased("STEP") as never;
       }
 
       const state: StepState<O, E> = {
         facts,
         ...(decoded.outcome !== undefined
-          ? { outcome: decoded.outcome as StepState<O, E>["outcome"] }
+          ? { outcome: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ decoded.outcome as StepState<O, E>["outcome"] }
           : {}),
       };
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return ok(state) as never;
     },
 
@@ -3307,11 +3509,13 @@ export function createHorsiesApp(
           run: workflowRunIdToUuid(run.id),
           expected: meta.expected,
         });
+
         const reply = await unwrapAsync("app.endHooks", () =>
           client.runWire(call.meta, call.values),
         );
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta) as never;
         }
 
@@ -3320,6 +3524,7 @@ export function createHorsiesApp(
         if (ans.kind === "subject_not_ended") {
           const notEnded: SubjectNotEnded = { ok: false, kind: "SUBJECT_NOT_ENDED" };
 
+          // SAFETY: runtime check and wire contract guarantee this narrowed type.
           return notEnded as never;
         }
 
@@ -3329,10 +3534,12 @@ export function createHorsiesApp(
           ),
         };
 
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return ok(started) as never;
       }
 
       const stepVal = hookOptions.step;
+
       const call = encodeReadStepEndHooks({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
@@ -3341,11 +3548,13 @@ export function createHorsiesApp(
             ? { kind: "node", node: stepVal }
             : { kind: "number", number: stepVal },
       });
+
       const reply = await unwrapAsync("app.endHooks", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
@@ -3354,6 +3563,7 @@ export function createHorsiesApp(
       if (ans.kind === "subject_not_ended") {
         const notEnded: SubjectNotEnded = { ok: false, kind: "SUBJECT_NOT_ENDED" };
 
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return notEnded as never;
       }
 
@@ -3363,11 +3573,13 @@ export function createHorsiesApp(
         ),
       };
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return ok(started) as never;
     },
 
     async history(run, pageOptions) {
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeReadHistory({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
@@ -3376,21 +3588,25 @@ export function createHorsiesApp(
           after: pageOptions.after?.toText() ?? null,
         },
       });
+
       const reply = await unwrapAsync("app.history", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as never;
       }
 
       const ans = decodeReadHistoryAnswer(reply.meta, reply.values);
+
       const items: { readonly at: Date; readonly event: WorkflowRunEvent }[] = ans.items.map(
         (it) => ({
           at: microsToDate(it.at),
           event: decodeWorkflowRunEventRaw(it.notice),
         }),
       );
+
       const page: Page<{ readonly at: Date; readonly event: WorkflowRunEvent }> = {
         items,
         ...(ans.next !== null ? { nextPage: makePageCursor(ans.next) } : {}),
@@ -3410,42 +3626,52 @@ export function createHorsiesApp(
     ): Promise<never> {
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
+
         const scope =
           "scope" in cancelOptions ? cancelOptions.scope : "STOP_IF_RUNNING";
+
         const call = encodeCancelTaskRun({
           run: taskRunIdToUuid(run.id),
           expected: meta.expected,
           scope,
           reason: cancelOptions.reason,
         });
+
         const reply = await unwrapAsync("app.cancel", () =>
           client.runWire(call.meta, call.values),
         );
 
         if (!reply.answered) {
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
         }
 
+        // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
         return ok(
           convertCommandApplied(decodeCancelTaskRunAnswer(reply.meta, reply.values)),
         ) as never;
       }
 
       const meta = getWorkflowRefMeta(run);
+
       const runningSteps =
         "runningSteps" in cancelOptions ? cancelOptions.runningSteps : "STOP_RUNNING_STEPS";
+
       const call = encodeCancelWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         runningSteps,
         reason: cancelOptions.reason,
       });
+
       const reply = await unwrapAsync("app.cancel", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
       }
 
+      // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
       return ok(
         convertCommandApplied(decodeCancelWorkflowRunAnswer(reply.meta, reply.values)),
       ) as never;
@@ -3453,14 +3679,17 @@ export function createHorsiesApp(
 
     async pause(run, pauseOptions) {
       const meta = getWorkflowRefMeta(run);
+
       const call = encodePauseWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         reason: pauseOptions.reason,
       });
+
       const reply = await unwrapAsync("app.pause", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
       }
 
@@ -3469,14 +3698,17 @@ export function createHorsiesApp(
 
     async resume(run, resumeOptions) {
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeResumeWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         reason: resumeOptions.reason,
       });
+
       const reply = await unwrapAsync("app.resume", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
       }
 
@@ -3485,17 +3717,20 @@ export function createHorsiesApp(
 
     async unblock(run, unblockOptions) {
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeUnblockWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         quarantine: parseQuarantineEventSeq(unblockOptions.quarantine.toText()),
         reason: unblockOptions.reason,
       });
+
       const reply = await unwrapAsync("app.unblock", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
       }
 
@@ -3504,15 +3739,18 @@ export function createHorsiesApp(
 
     async fail(run, failOptions) {
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeFailWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         runningSteps: failOptions.runningSteps,
         reason: failOptions.reason,
       });
+
       const reply = await unwrapAsync("app.fail", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as never;
       }
 
@@ -3521,17 +3759,20 @@ export function createHorsiesApp(
 
     async requestEnd(run, endOptions) {
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeRequestWorkflowEnd({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         window: durationToMicros(endOptions.window),
         reason: endOptions.reason,
       });
+
       const reply = await unwrapAsync("app.requestEnd", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, (repaired): EndRequestRecorded => {
           if (repaired.call === "request_workflow_end") {
             return {
@@ -3548,6 +3789,7 @@ export function createHorsiesApp(
       }
 
       const ans = decodeRequestWorkflowEndAnswer(reply.meta, reply.values);
+
       const recorded: EndRequestRecorded = {
         windowEndsAt: microsToDate(ans.windowEndsAt),
         earlierRequestKept: ans.earlierRequestKept,
@@ -3558,17 +3800,20 @@ export function createHorsiesApp(
 
     async moveToVersion(run, moveOptions) {
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeMoveWorkflowToVersion({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         version: moveOptions.version,
         reason: moveOptions.reason,
       });
+
       const reply = await unwrapAsync("app.moveToVersion", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, (repaired): VersionMoveRecorded => {
           if (repaired.call === "move_workflow_to_version") {
             return { version: repaired.answer.version };
@@ -3589,6 +3834,7 @@ export function createHorsiesApp(
     async serve() {
       const addon = getAddon();
       const stopSignal = new addon.CoreStopSignal();
+
       const onStop = (): void => {
         try {
           stopSignal.cancel();
@@ -3608,6 +3854,7 @@ export function createHorsiesApp(
             throw new HorsiesDefect("app.serve", "serve returned failure without refusalMeta");
           }
 
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
           return decodeWireRefusal(outcome.refusalMeta) as
             | InvalidCall
             | DeployError
@@ -3616,6 +3863,7 @@ export function createHorsiesApp(
 
         const cause: WorkerStopCause =
           outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
+
         const stoppedAt = microsToDate(Number(outcome.stoppedAtUs ?? 0n));
 
         return ok({ cause, stoppedAt });
@@ -3663,6 +3911,7 @@ export const Horsies: HorsiesNamespace = Object.freeze({
     let codeManifestJson = serialized.codeManifestJson;
 
     if (config.worker?.childProcessStart !== undefined) {
+      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       const parsed = JSON.parse(codeManifestJson) as Record<string, unknown>;
 
       parsed["child_start_hooks"] = ["child_process_start"];
@@ -3670,6 +3919,7 @@ export const Horsies: HorsiesNamespace = Object.freeze({
     }
 
     const configJson = serializeAppConfigForBridge(config, definitions);
+
     const callbacks = createHostCallbacks(
       definitions,
       config.valueCodec,

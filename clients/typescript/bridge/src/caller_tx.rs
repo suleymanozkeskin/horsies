@@ -297,8 +297,8 @@ fn decode_caller_answer(
         }
         RowShape::AtMost(bound) => {
             let rows = decode_rows(answer.rows.unwrap_or_default(), columns)?;
-            let bounded =
-                BoundedRows::new(stmt_name, bound, rows).map_err(|err| driver_err(&err.to_string()))?;
+            let bounded = BoundedRows::new(stmt_name, bound, rows)
+                .map_err(|err| driver_err(&err.to_string()))?;
             Ok(CallerResult::Rows(bounded))
         }
     }
@@ -331,10 +331,11 @@ fn decode_cell(cell: NativeCallerCell, ty: CallerType) -> Result<StatementValue,
         return Ok(StatementValue::Null(ty));
     }
     match ty {
-        CallerType::Bool => Ok(StatementValue::Bool(
-            cell.bool_value
-                .ok_or_else(|| driver_err("expected bool_value for BOOL column"))?,
-        )),
+        CallerType::Bool => {
+            Ok(StatementValue::Bool(cell.bool_value.ok_or_else(|| {
+                driver_err("expected bool_value for BOOL column")
+            })?))
+        }
         CallerType::Int2 => {
             let v = req_i64(cell.int_value, "INT2")?;
             let n = i16::try_from(v).map_err(|_| driver_err("INT2 out of range"))?;
@@ -346,10 +347,11 @@ fn decode_cell(cell: NativeCallerCell, ty: CallerType) -> Result<StatementValue,
             Ok(StatementValue::Int4(n))
         }
         CallerType::Int8 => Ok(StatementValue::Int8(req_i64(cell.int_value, "INT8")?)),
-        CallerType::Text => Ok(StatementValue::Text(
-            cell.text_value
-                .ok_or_else(|| driver_err("expected text_value for TEXT column"))?,
-        )),
+        CallerType::Text => {
+            Ok(StatementValue::Text(cell.text_value.ok_or_else(|| {
+                driver_err("expected text_value for TEXT column")
+            })?))
+        }
         CallerType::Bytea => Ok(StatementValue::Bytea(
             cell.bytes_value
                 .ok_or_else(|| driver_err("expected bytes_value for BYTEA column"))?

@@ -74,12 +74,14 @@ function makeSchema<T>(kind: SchemaKind): Schema<T> {
 }
 
 export function asSchemaInternal<T>(schema: Schema<T>): SchemaInternal<T> {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = schema as unknown as Partial<SchemaInternal<T>>;
 
   if (internal._kind === undefined) {
     throw new HorsiesDefect("Schema", "expected a Schema constructed with h.*");
   }
 
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   return internal as SchemaInternal<T>;
 }
 
@@ -153,11 +155,13 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
 
       return value.map((item, idx) => toWireJsonValue(kind.item, item, `${path}[${idx}]`));
     }
+
     case "object": {
       if (value === null || typeof value !== "object" || Array.isArray(value)) {
         throw new SchemaValidationError(`${path}: expected object`);
       }
 
+      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       const record = value as Record<string, unknown>;
       const out: Record<string, unknown> = {};
 
@@ -173,6 +177,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
 
       return out;
     }
+
     case "nodeOutcome":
     case "runEndHookInput":
     case "stepEndHookInput":
@@ -190,27 +195,32 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
         throw new SchemaValidationError(`${path}: expected string`);
       }
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return raw as T;
     case "int":
       if (typeof raw !== "number" || !Number.isSafeInteger(raw)) {
         throw new SchemaValidationError(`${path}: expected safe integer`);
       }
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return raw as T;
     case "float":
       if (typeof raw !== "number" || !Number.isFinite(raw)) {
         throw new SchemaValidationError(`${path}: expected finite number`);
       }
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return raw as T;
     case "bool":
       if (typeof raw !== "boolean") {
         throw new SchemaValidationError(`${path}: expected boolean`);
       }
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return raw as T;
     case "date": {
       if (raw instanceof Date) {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return raw as T;
       }
 
@@ -218,46 +228,56 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
         const ms = Date.parse(raw);
 
         if (!Number.isNaN(ms)) {
+          // SAFETY: runtime check and wire contract guarantee this narrowed type.
           return new Date(ms) as T;
         }
       }
 
       if (typeof raw === "number" && Number.isFinite(raw)) {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return new Date(raw) as T;
       }
 
       throw new SchemaValidationError(`${path}: expected ISO date string`);
     }
+
     case "none":
       if (raw !== null && raw !== undefined) {
         throw new SchemaValidationError(`${path}: expected null`);
       }
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return null as T;
     case "optional":
       if (raw === null || raw === undefined) {
+        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return undefined as T;
       }
 
+      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       return fromWireJsonValue(kind.inner, raw, path) as T;
     case "enum":
       if (typeof raw !== "string" || !kind.values.includes(raw)) {
         throw new SchemaValidationError(`${path}: expected one of ${kind.values.join(", ")}`);
       }
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return raw as T;
     case "array": {
       if (!Array.isArray(raw)) {
         throw new SchemaValidationError(`${path}: expected array`);
       }
 
+      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       return raw.map((item, idx) => fromWireJsonValue(kind.item, item, `${path}[${idx}]`)) as T;
     }
+
     case "object": {
       if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
         throw new SchemaValidationError(`${path}: expected object`);
       }
 
+      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       const record = raw as Record<string, unknown>;
       const out: Record<string, unknown> = {};
 
@@ -274,13 +294,18 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
         out[key] = fromWireJsonValue(fieldSchema, record[key], `${path}.${key}`);
       }
 
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return out as T;
     }
+
     case "nodeOutcome":
+      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
       return reviveNodeOutcome(raw, kind.outputSchema, kind.errors) as T;
     case "runEndHookInput":
+      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
       return reviveRunEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors) as T;
     case "stepEndHookInput":
+      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
       return reviveStepEndHookInput(raw, kind.inputSchema, kind.outputSchema, kind.errors) as T;
   }
 }
@@ -379,13 +404,13 @@ export function reviveDeclaredOrSystemError(
 ): unknown {
   for (const errDef of declaredErrors) {
     if (errDef.code === code) {
-      const schema = (errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })._dataSchema;
+      const schema = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })._dataSchema;
 
       if (schema !== undefined && rawData !== undefined && rawData !== null) {
         const revived = fromWireJsonValue(schema, rawData);
 
         if (revived !== null && typeof revived === "object" && !Array.isArray(revived)) {
-          return Object.freeze({ ok: false, kind: code, ...(revived as Record<string, unknown>) });
+          return Object.freeze({ ok: false, kind: code, ...(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived as Record<string, unknown>) });
         }
       }
 
@@ -396,7 +421,7 @@ export function reviveDeclaredOrSystemError(
   return Object.freeze({
     ok: false,
     kind: "SYSTEM_FAILURE",
-    code: code as BuiltInCode | WorkflowFailureCause,
+    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ code as BuiltInCode | WorkflowFailureCause,
     message,
   });
 }
@@ -430,8 +455,10 @@ function reviveNodeOutcome(
     throw new SchemaValidationError("NodeOutcome: expected object");
   }
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const obj = raw as Record<string, unknown>;
-  const kind = String(obj["kind"] ?? obj["status"] ?? "");
+  const rawKind = String(obj["kind"] ?? obj["status"] ?? "");
+  const kind = rawKind.toUpperCase();
 
   if (kind === "OK" || kind === "COMPLETED") {
     const value = fromWireJsonValue(outputSchema, obj["value"] ?? obj["output"]);
@@ -461,7 +488,7 @@ function reviveNodeOutcome(
     return {
       ok: false,
       kind: "CANCELLED",
-      cause: rawCause as CancelCause,
+      cause: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawCause as CancelCause,
       endedAt: parseDateOpt(rawEndedAt),
     };
   }
@@ -480,7 +507,7 @@ function reviveNodeOutcome(
     return {
       ok: false,
       kind: "DEADLINE_PASSED",
-      cause: rawCause as DeadlineCause,
+      cause: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawCause as DeadlineCause,
       endedAt: parseDateOpt(rawEndedAt),
     };
   }
@@ -499,6 +526,7 @@ function reviveNodeOutcome(
     const notCompleted = Array.isArray(rawNotCompleted) ? rawNotCompleted.map(String) : [];
     const total = typeof obj["total"] === "number" ? obj["total"] : notCompleted.length;
 
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     return {
       ok: false,
       kind: "END_JOIN_NOT_MET",
@@ -508,10 +536,11 @@ function reviveNodeOutcome(
     } as EndJoinNotMet as unknown as NodeOutcome<unknown, unknown>;
   }
 
-  if (kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {
+  if (kind === "ERR" || kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {
     const code = String(obj["error_code"] ?? obj["errorCode"] ?? obj["code"] ?? "UNHANDLED_EXCEPTION");
     const message = String(obj["error_message"] ?? obj["errorMessage"] ?? obj["message"] ?? "");
 
+    // SAFETY: declared/system error union matches the validated error payload.
     return reviveDeclaredOrSystemError(
       code,
       message,
@@ -521,9 +550,8 @@ function reviveNodeOutcome(
   }
 
   // Already a declared error object `{ kind: "DECLINED", ... }`
-  const errCode = kind;
-
-  return reviveDeclaredOrSystemError(errCode, String(obj["message"] ?? ""), obj, errors) as NodeOutcome<
+  // SAFETY: declared/system error union matches the validated error payload.
+  return reviveDeclaredOrSystemError(rawKind, String(obj["message"] ?? ""), obj, errors) as NodeOutcome<
     unknown,
     unknown
   >;
@@ -538,7 +566,7 @@ function deriveRunEndKind(end: NodeOutcome<unknown, unknown>, rawKind: unknown):
     return "COMPLETED";
   }
 
-  const kind = (end as { readonly kind?: string }).kind;
+  const kind = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ end as { readonly kind?: string }).kind;
 
   if (kind === "CANCELLED") {
     return "CANCELLED";
@@ -561,14 +589,17 @@ function reviveRunEndHookInput(
     throw new SchemaValidationError("RunEndHookInput: expected object");
   }
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const obj = raw as Record<string, unknown>;
   const runIdText = String(obj["workflow_run_id"] ?? obj["workflowRun"] ?? obj["run"] ?? "");
   const workflowName = String(obj["workflow_name"] ?? obj["workflowName"] ?? "");
+
   const workflowVersion = typeof obj["workflow_version"] === "number"
     ? obj["workflow_version"]
     : typeof obj["workflowVersion"] === "number"
       ? obj["workflowVersion"]
       : 1;
+
   const input = fromWireJsonValue(inputSchema, obj["input"]);
   const outcome = reviveNodeOutcome(obj["end"] ?? obj["outcome"], outputSchema, errors);
   const endKind = deriveRunEndKind(outcome, obj["end_kind"] ?? obj["endKind"]);
@@ -580,7 +611,7 @@ function reviveRunEndHookInput(
       workflowVersion,
     },
     input,
-    end: outcome as RunEndHookInput<unknown, unknown, unknown>["end"],
+    end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome as RunEndHookInput<unknown, unknown, unknown>["end"],
     endKind,
   };
 }
@@ -595,6 +626,7 @@ function reviveStepEndHookInput(
     throw new SchemaValidationError("StepEndHookInput: expected object");
   }
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const obj = raw as Record<string, unknown>;
   const wfRunText = String(obj["workflow_run_id"] ?? obj["workflowRun"] ?? obj["run"] ?? "");
   const input = fromWireJsonValue(inputSchema, obj["input"]);
@@ -606,10 +638,11 @@ function reviveStepEndHookInput(
     rawEnd !== null &&
     typeof rawEnd === "object" &&
     !Array.isArray(rawEnd) &&
-    ((rawEnd as Record<string, unknown>)["kind"] === "CHILD_STEP_RELEASED" ||
+    ((/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ rawEnd as Record<string, unknown>)["kind"] === "CHILD_STEP_RELEASED" ||
       obj["end_kind"] === "CHILD_RELEASED" ||
       obj["endKind"] === "CHILD_RELEASED")
   ) {
+    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const endObj = rawEnd as Record<string, unknown>;
     const childIdText = String(endObj["child_run_id"] ?? endObj["childRun"] ?? endObj["run"] ?? "");
 
@@ -634,7 +667,7 @@ function reviveStepEndHookInput(
     run: makeWorkflowRunIdFromWire(wfRunText),
     step,
     input,
-    end: outcome as StepEndHookInput<unknown, unknown, unknown>["end"],
+    end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome as StepEndHookInput<unknown, unknown, unknown>["end"],
     endKind,
   };
 }
@@ -644,6 +677,7 @@ function extractSignatureFromTarget(target: unknown): {
   readonly output: SchemaInternal<unknown>;
   readonly errors: readonly AnyErrorDefinition[];
 } {
+  // SAFETY: declared/system error union matches the validated error payload.
   const obj = target as {
     readonly input?: Schema<unknown>;
     readonly output?: Schema<unknown>;

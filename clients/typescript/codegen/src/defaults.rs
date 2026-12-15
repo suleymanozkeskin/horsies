@@ -122,10 +122,8 @@ fn client_defaults_object() -> String {
         beat_interval = whole_seconds("worker.beat_interval", d.worker.beat_interval),
         self_stop_after = whole_seconds("worker.self_stop_after", d.worker.self_stop_after),
         liveness_margin = whole_seconds("worker.liveness_margin", d.worker.liveness_margin),
-        shutdown_wait_limit = whole_seconds(
-            "worker.shutdown_wait_limit",
-            d.worker.shutdown_wait_limit,
-        ),
+        shutdown_wait_limit =
+            whole_seconds("worker.shutdown_wait_limit", d.worker.shutdown_wait_limit,),
         check_interval = whole_seconds("scheduler.check_interval", d.scheduler.check_interval),
         max_steps_per_segment = int_lit(i128::from(d.workflow.max_steps_per_segment)),
     )
@@ -135,17 +133,32 @@ fn flat_default_sections() -> Vec<String> {
     let d = CLIENT_DEFAULTS;
     vec![
         int_const("DATABASE_POOL_SIZE", i128::from(d.database.pool_size)),
-        seconds_const("DATABASE_ACQUIRE_TIMEOUT_SECONDS", d.database.acquire_timeout),
+        seconds_const(
+            "DATABASE_ACQUIRE_TIMEOUT_SECONDS",
+            d.database.acquire_timeout,
+        ),
         seconds_const("DATABASE_RECYCLE_AFTER_SECONDS", d.database.recycle_after),
-        seconds_const("DATABASE_TCP_USER_TIMEOUT_SECONDS", d.database.tcp_user_timeout),
+        seconds_const(
+            "DATABASE_TCP_USER_TIMEOUT_SECONDS",
+            d.database.tcp_user_timeout,
+        ),
         int_const(
             "CLUSTER_STORED_VALUE_LIMIT_BYTES",
             i128::from(d.cluster.stored_value_limit_bytes),
         ),
         seconds_const("CLUSTER_REPEAT_RECORDS_SECONDS", d.cluster.repeat_records),
-        seconds_const("CLUSTER_WORKER_SNAPSHOTS_SECONDS", d.cluster.worker_snapshots),
-        seconds_const("CLUSTER_INCIDENT_RECORDS_SECONDS", d.cluster.incident_records),
-        int_const("CLUSTER_BATCHES_AT_ONCE", i128::from(d.cluster.batches_at_once)),
+        seconds_const(
+            "CLUSTER_WORKER_SNAPSHOTS_SECONDS",
+            d.cluster.worker_snapshots,
+        ),
+        seconds_const(
+            "CLUSTER_INCIDENT_RECORDS_SECONDS",
+            d.cluster.incident_records,
+        ),
+        int_const(
+            "CLUSTER_BATCHES_AT_ONCE",
+            i128::from(d.cluster.batches_at_once),
+        ),
         int_const(
             "CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS",
             i128::from(d.cluster.lock_entries_for_other_apps),
@@ -167,7 +180,10 @@ fn flat_default_sections() -> Vec<String> {
             "WORKER_SHUTDOWN_WAIT_LIMIT_SECONDS",
             d.worker.shutdown_wait_limit,
         ),
-        seconds_const("SCHEDULER_CHECK_INTERVAL_SECONDS", d.scheduler.check_interval),
+        seconds_const(
+            "SCHEDULER_CHECK_INTERVAL_SECONDS",
+            d.scheduler.check_interval,
+        ),
         int_const(
             "WORKFLOW_MAX_STEPS_PER_SEGMENT",
             i128::from(d.workflow.max_steps_per_segment),

@@ -273,8 +273,8 @@ pub struct HostProblemDto {
 
 /// Parse a `DefinitionsBundleDto` JSON string into core structures.
 pub fn parse_definitions_bundle_json(json: &str) -> Result<ParsedDefinitionsBundle, String> {
-    let dto: DefinitionsBundleDto =
-        serde_json::from_str(json).map_err(|err| format!("invalid definitions bundle JSON: {err}"))?;
+    let dto: DefinitionsBundleDto = serde_json::from_str(json)
+        .map_err(|err| format!("invalid definitions bundle JSON: {err}"))?;
     let definitions = convert_app_definitions(dto.definitions)?;
     let queues = dto
         .queues
@@ -435,11 +435,10 @@ fn convert_task(dto: TaskDto) -> Result<TaskDeclaration, String> {
             let queue_name = dto
                 .queue_name
                 .ok_or_else(|| format!("QUEUED task {:?} missing queue_name", dto.name))?;
-            let execution_mode = parse_execution_mode(
-                dto.execution_mode
-                    .as_deref()
-                    .ok_or_else(|| format!("QUEUED task {:?} missing execution_mode", dto.name))?,
-            )?;
+            let execution_mode =
+                parse_execution_mode(dto.execution_mode.as_deref().ok_or_else(|| {
+                    format!("QUEUED task {:?} missing execution_mode", dto.name)
+                })?)?;
             let run_limit = convert_run_limit_binding(dto.run_limit)?;
             let timeout_ms = match dto.timeout_ms {
                 Some(ms) => DeclaredMilliseconds::Set(ms),
@@ -473,22 +472,21 @@ fn convert_task(dto: TaskDto) -> Result<TaskDeclaration, String> {
             })
         }
         "DATABASE_STEP" => {
-            let timeout_ms = u32::try_from(
-                dto.timeout_ms
-                    .ok_or_else(|| format!("DATABASE_STEP task {:?} missing timeout_ms", dto.name))?,
-            )
-            .unwrap_or(u32::MAX);
-            let options = match TaskOptionsSpec::of_declared_database_step(
-                DeclaredDatabaseStepOptions {
+            let timeout_ms =
+                u32::try_from(dto.timeout_ms.ok_or_else(|| {
+                    format!("DATABASE_STEP task {:?} missing timeout_ms", dto.name)
+                })?)
+                .unwrap_or(u32::MAX);
+            let options =
+                match TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
                     task_name: dto.name.clone(),
                     timeout_ms,
                     retry,
                     retry_codes,
-                },
-            ) {
-                Ok(spec) => spec,
-                Err(_) => TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-            };
+                }) {
+                    Ok(spec) => spec,
+                    Err(_) => TaskOptionsSpec::from_encoded(b"{}".to_vec()),
+                };
             Ok(TaskDeclaration {
                 name: dto.name,
                 placement: TaskPlacement::DatabaseStep,
@@ -597,11 +595,7 @@ fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<WorkflowVersionDe
         run_limit: convert_run_limit_binding(dto.run_limit)?,
         run_deadline,
         body,
-        run_hooks: dto
-            .run_hooks
-            .into_iter()
-            .map(convert_hook_target)
-            .collect(),
+        run_hooks: dto.run_hooks.into_iter().map(convert_hook_target).collect(),
         step_definitions: dto
             .step_definitions
             .into_iter()
@@ -734,13 +728,21 @@ fn convert_body_scan(dto: BodyScanDto) -> Result<DurableBodyScan, String> {
         workflow_name: dto.workflow_name,
         version: dto.version,
         body_kind,
-        step_calls: dto.step_calls.into_iter().map(convert_wait_target).collect(),
+        step_calls: dto
+            .step_calls
+            .into_iter()
+            .map(convert_wait_target)
+            .collect(),
         observed_calls: dto
             .observed_calls
             .into_iter()
             .map(convert_wait_target)
             .collect(),
-        sent_calls: dto.sent_calls.into_iter().map(convert_wait_target).collect(),
+        sent_calls: dto
+            .sent_calls
+            .into_iter()
+            .map(convert_wait_target)
+            .collect(),
         inline_step_tasks: dto.inline_step_tasks,
     })
 }

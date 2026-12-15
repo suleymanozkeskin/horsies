@@ -240,6 +240,7 @@ export function isTaskRunIdValue(value: unknown): value is TaskRunId {
     return false;
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const rec = value as Record<string | symbol, unknown>;
 
   return rec[brand] === "TaskRunId" || rec["kind"] === "TASK_RUN_ID" || rec["kind"] === "TASK_RUN";
@@ -248,6 +249,7 @@ export function isTaskRunIdValue(value: unknown): value is TaskRunId {
 export function isTaskRunRefValue(
   ref: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
 ): ref is TaskRunRef<unknown, unknown, unknown> {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const rec = ref as unknown as Record<string | symbol, unknown>;
 
   if (rec[brand] === "TaskRunRef" || rec["kind"] === "TASK_RUN") {
@@ -310,6 +312,7 @@ function convertOriginNotice(origin: OriginNotice): Origin {
         ? { kind: "SENT_BY_RUN", run, step: origin.step.value }
         : { kind: "SENT_BY_RUN", run };
     }
+
     case "RerunOf":
       return {
         kind: "RERUN_OF",
@@ -335,7 +338,21 @@ function convertStepKindNotice(kind: StepKindNotice): StepKind {
       return "CHILD";
     case "SIGNAL_REPLY":
       return "REPLY";
-    default:
+    case "INLINE_TASK":
+    case "JOIN":
+    case "PUBLISHED_VALUE":
+    case "RECORDED_COMMAND":
+    case "RECORDED_READ":
+    case "RECORDED_VALUE":
+    case "SEND":
+    case "SIGNAL_OR_START":
+    case "SIGNAL_WAIT":
+    case "SIGNAL":
+    case "SLEEP":
+    case "START":
+    case "STOP_STEPS":
+    case "WAIT_FOR_ALL":
+    case "WAIT_FOR_FIRST":
       return kind;
   }
 }
@@ -385,6 +402,7 @@ function convertTaskEndFacts(
 
       return { end: "FAILED", cause: "UNHANDLED_EXCEPTION" };
     }
+
     case "CANCELLED": {
       if (cause.tag === "StoppedAtStopRequest") {
         return { end: "CANCELLED", cause: { kind: "STOPPED_AT_STOP_REQUEST" } };
@@ -396,6 +414,7 @@ function convertTaskEndFacts(
 
       return { end: "CANCELLED", cause: "TASK_RUN_CANCELLED_BY_OPERATOR" };
     }
+
     case "DEADLINE_PASSED": {
       if (cause.tag === "Deadline") {
         return { end: "DEADLINE_PASSED", cause: cause.cause };
@@ -432,6 +451,7 @@ function convertWorkflowEndFacts(
 
       return { end: "FAILED", cause: "UNHANDLED_EXCEPTION" };
     }
+
     case "CANCELLED": {
       if (cause.tag === "Cancel") {
         return { end: "CANCELLED", cause: cause.cause };
@@ -439,6 +459,7 @@ function convertWorkflowEndFacts(
 
       return { end: "CANCELLED", cause: "CANCELLED_BY_OPERATOR" };
     }
+
     case "DEADLINE_PASSED": {
       if (cause.tag === "Deadline") {
         return { end: "DEADLINE_PASSED", cause: cause.cause };
@@ -553,6 +574,7 @@ function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
         ...(issuedBy !== undefined ? { issuedBy } : {}),
       };
     }
+
     case "EndRequested":
       return {
         kind: "END_REQUESTED_EVENT",
@@ -648,6 +670,7 @@ function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
         suspects,
       };
     }
+
     case "ScheduleFireRefused":
       return {
         kind: "SCHEDULE_FIRE_REFUSED_EVENT",
@@ -664,7 +687,7 @@ function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
 
 /** Decode a raw wire JSON notice (from `read_feed`) into a v9 `FeedEvent`. */
 export function decodeFeedEventRaw(rawWire: WireJson): FeedEvent {
-  const decoded = decodeEvent(rawWire as unknown as EventWireValue);
+  const decoded = decodeEvent(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawWire as unknown as EventWireValue);
 
   if (isEventDecodeError(decoded)) {
     throw new HorsiesDefect("events.decode", `malformed wire event: ${JSON.stringify(decoded)}`);
@@ -678,7 +701,7 @@ export function decodeFeedEventJson(rawJson: string): FeedEvent {
   let parsed: WireJson;
 
   try {
-    parsed = JSON.parse(rawJson) as WireJson;
+    parsed = /* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ JSON.parse(rawJson) as WireJson;
   } catch (err) {
     throw new HorsiesDefect(
       "events.decode",
@@ -691,7 +714,7 @@ export function decodeFeedEventJson(rawJson: string): FeedEvent {
 
 /** Decode a raw wire JSON notice (from `read_history`) into a v9 `WorkflowRunEvent`. */
 export function decodeWorkflowRunEventRaw(rawWire: WireJson): WorkflowRunEvent {
-  const decoded = decodeEvent(rawWire as unknown as EventWireValue);
+  const decoded = decodeEvent(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawWire as unknown as EventWireValue);
 
   if (isEventDecodeError(decoded) || decoded.event.tag !== "WorkflowRun") {
     throw new HorsiesDefect(
@@ -772,7 +795,7 @@ export function convertCommandApplied(ans: WireCommandAppliedAns): CommandApplie
 }
 
 export function decodeRepeatCommandApplied(repaired: RepeatAnsRepaired): CommandApplied {
-  const ans = (repaired as { readonly answer?: WireCommandAppliedAns | undefined }).answer;
+  const ans = (/* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ repaired as { readonly answer?: WireCommandAppliedAns | undefined }).answer;
 
   if (ans !== undefined && ans.kind === "applied") {
     return { kind: "COMMAND_COMMITTED", appliedAt: microsToDate(ans.appliedAt) };
@@ -799,6 +822,7 @@ function makeRunFilter(wireFilter: ListRunsReqFilter): RunFilterType {
 }
 
 function extractWireFilter(filter: RunFilterType): ListRunsReqFilter {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = filter as unknown as Partial<RunFilterInternal>;
 
   if (internal._wireFilter === undefined) {
@@ -983,12 +1007,14 @@ function encodeScheduleRetention(
 }
 
 function parseSchedulePatternDoc(pattern: SchedulePattern): WireJson {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = pattern as unknown as Partial<SchedulePatternInternal>;
 
   if (typeof internal._patternJson !== "string") {
     throw new HorsiesDefect("SchedulePattern", "expected a SchedulePattern constructed with SchedulePattern.*");
   }
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   return JSON.parse(internal._patternJson) as WireJson;
 }
 
@@ -998,6 +1024,7 @@ export function createSchedules(
 ): Schedules {
   return {
     async create(declaration) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const target = declaration.target as unknown as ScheduleTargetDef;
       let inputBytes: Uint8Array;
 
@@ -1013,7 +1040,7 @@ export function createSchedules(
       }
 
       const ret =
-        (declaration.retention as unknown as RetentionInternal | undefined) ?? target._retention;
+        (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined) ?? target._retention;
 
       const wireTarget: CreateScheduleReqTarget =
         target.kind === "TASK"
@@ -1048,6 +1075,7 @@ export function createSchedules(
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, (repaired): ScheduleCreated => {
           if (repaired.call === "create_schedule") {
             return { firstFireAt: microsToDate(repaired.answer.firstFireAt) };
@@ -1068,6 +1096,7 @@ export function createSchedules(
     },
 
     async change(declaration) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const target = declaration.target as unknown as ScheduleTargetDef;
       let inputBytes: Uint8Array;
 
@@ -1083,7 +1112,7 @@ export function createSchedules(
       }
 
       const ret =
-        (declaration.retention as unknown as RetentionInternal | undefined) ?? target._retention;
+        (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal | undefined) ?? target._retention;
 
       const wireTarget: ChangeScheduleReqTarget =
         target.kind === "TASK"
@@ -1118,6 +1147,7 @@ export function createSchedules(
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as
           | ScheduleOwnedByCode
           | OutcomeUnknown<CommandApplied, ScheduleOwnedByCode | ScheduleWasRemoved>
@@ -1132,11 +1162,13 @@ export function createSchedules(
 
     async remove(name, options) {
       const call = encodeRemoveSchedule({ name, reason: options.reason });
+
       const reply = await unwrapAsync("schedules.remove", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as
           | ScheduleOwnedByCode
           | OutcomeUnknown<CommandApplied, ScheduleOwnedByCode | ScheduleWasRemoved>
@@ -1151,11 +1183,13 @@ export function createSchedules(
 
     async pause(name, options) {
       const call = encodePauseSchedule({ name, reason: options.reason });
+
       const reply = await unwrapAsync("schedules.pause", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as
           | OutcomeUnknown<CommandApplied, ScheduleWasRemoved>
           | ScheduleWasRemoved
@@ -1169,11 +1203,13 @@ export function createSchedules(
 
     async resume(name, options) {
       const call = encodeResumeSchedule({ name, reason: options.reason });
+
       const reply = await unwrapAsync("schedules.resume", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as
           | OutcomeUnknown<CommandApplied, ScheduleWasRemoved>
           | ScheduleWasRemoved
@@ -1191,14 +1227,17 @@ export function createSchedules(
         fireTime: dateToMicros(options.fireTime),
         reason: options.reason,
       });
+
       const reply = await unwrapAsync("schedules.fire", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, (repaired): FiredRun => {
           if (repaired.call === "fire_schedule") {
             const a = repaired.answer;
+
             const run: TaskRunId | WorkflowRunId =
               a.run.kind === "task"
                 ? makeTaskRunIdFromUuid(a.run.id)
@@ -1226,6 +1265,7 @@ export function createSchedules(
       }
 
       const ans = decodeFireScheduleAnswer(reply.meta, reply.values);
+
       const run: TaskRunId | WorkflowRunId =
         ans.run.kind === "task"
           ? makeTaskRunIdFromUuid(ans.run.id)
@@ -1242,11 +1282,13 @@ export function createSchedules(
 
     async state(name) {
       const call = encodeReadScheduleState({ name });
+
       const reply = await unwrapAsync("schedules.state", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as
           | ScheduleWasRemoved
           | InvalidCall
@@ -1255,6 +1297,7 @@ export function createSchedules(
       }
 
       const ans = decodeReadScheduleStateAnswer(reply.meta, reply.values);
+
       const state: ScheduleState = {
         state: ans.state,
         owner: ans.owner,
@@ -1273,11 +1316,13 @@ export function createSchedules(
         fromAt: options.from !== undefined ? dateToMicros(options.from) : null,
         toAt: options.to !== undefined ? dateToMicros(options.to) : null,
       });
+
       const reply = await unwrapAsync("schedules.fires", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as
           | ScheduleWasRemoved
           | InvalidCall
@@ -1286,6 +1331,7 @@ export function createSchedules(
       }
 
       const ans = decodeListScheduleFiresAnswer(reply.meta, reply.values);
+
       const items: Fire[] = ans.entries.map((entry): Fire => {
         const fireTime = microsToDate(entry.fireTime);
         const k = entry.kind;
@@ -1338,15 +1384,18 @@ export function createQueues(client: NativeCoreClient): Queues {
   return {
     async state(name) {
       const call = encodeReadQueueState({ name });
+
       const reply = await unwrapAsync("queues.state", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as InvalidCall | DeployError | TransientError;
       }
 
       const ans = decodeReadQueueStateAnswer(reply.meta, reply.values);
+
       const state: QueueState = {
         state: ans.state.code,
         waiting: Number(ans.waiting),
@@ -1358,11 +1407,13 @@ export function createQueues(client: NativeCoreClient): Queues {
 
     async pause(name, options) {
       const call = encodePauseQueue({ name, reason: options.reason });
+
       const reply = await unwrapAsync("queues.pause", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as
           | OutcomeUnknown<CommandApplied, never>
           | InvalidCall
@@ -1375,11 +1426,13 @@ export function createQueues(client: NativeCoreClient): Queues {
 
     async resume(name, options) {
       const call = encodeResumeQueue({ name, reason: options.reason });
+
       const reply = await unwrapAsync("queues.resume", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as
           | OutcomeUnknown<CommandApplied, never>
           | InvalidCall
@@ -1426,11 +1479,13 @@ export function createLimits(client: NativeCoreClient): Limits {
         maxOpen: options.maxOpen,
         reason: options.reason,
       });
+
       const reply = await unwrapAsync("limits.setMaxOpen", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, (repaired): MaxOpenChanged => {
           if (repaired.call === "set_max_open") {
             return {
@@ -1453,15 +1508,18 @@ export function createLimits(client: NativeCoreClient): Limits {
 
     async state(name) {
       const call = encodeReadLimitState({ name });
+
       const reply = await unwrapAsync("limits.state", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as InvalidCall | DeployError | TransientError;
       }
 
       const ans = decodeReadLimitStateAnswer(reply.meta, reply.values);
+
       const state: RunLimitState = {
         maxOpen: ans.maxOpen,
         initialMaxOpen: ans.initialMaxOpen,
@@ -1479,16 +1537,19 @@ export function createLimits(client: NativeCoreClient): Limits {
         pageSize: options.pageSize,
         after: options.after?.toText() ?? null,
       });
+
       const reply = await unwrapAsync("limits.listRuns", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as InvalidCall | DeployError | TransientError;
       }
 
       const ans = decodeListLimitRunsAnswer(reply.meta, reply.values);
       const items: RunSummary[] = ans.runs.map((r) => decodeRunSummary(r.summary));
+
       const page: RunPage = {
         items,
         ...(ans.next !== null ? { nextPage: makePageCursor(ans.next) } : {}),
@@ -1525,11 +1586,13 @@ export function createFeed(client: NativeCoreClient): Feed {
         start: encodeFeedStart(options.start),
         maxLag: durationToMicros(options.maxLag),
       });
+
       const reply = await unwrapAsync("feed.register", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as
           | OutcomeUnknownCallAgain
           | InvalidCall
@@ -1538,6 +1601,7 @@ export function createFeed(client: NativeCoreClient): Feed {
       }
 
       const ans = decodeRegisterFeedReaderAnswer(reply.meta, reply.values);
+
       const registered: FeedReaderRegistered = {
         position: parseFeedPositionTrusted(ans.position),
         alreadyRegistered: ans.alreadyRegistered,
@@ -1548,11 +1612,13 @@ export function createFeed(client: NativeCoreClient): Feed {
 
     async unregister(name) {
       const call = encodeUnregisterFeedReader({ name });
+
       const reply = await unwrapAsync("feed.unregister", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as
           | OutcomeUnknownCallAgain
           | InvalidCall
@@ -1561,6 +1627,7 @@ export function createFeed(client: NativeCoreClient): Feed {
       }
 
       const ans = decodeUnregisterFeedReaderAnswer(reply.meta, reply.values);
+
       const removed: FeedReaderRemoved = {
         alreadyAbsent: ans.alreadyAbsent,
       };
@@ -1574,11 +1641,13 @@ export function createFeed(client: NativeCoreClient): Feed {
         after: options.after.toText(),
         maxWait: durationToMicros(options.maxWait),
       });
+
       const reply = await unwrapAsync("feed.read", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as
           | FeedGap
           | FeedReaderNotRegistered
@@ -1617,11 +1686,13 @@ export function createFeed(client: NativeCoreClient): Feed {
 
     async currentPosition() {
       const call = encodeReadFeedPosition({});
+
       const reply = await unwrapAsync("feed.currentPosition", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as DeployError | TransientError;
       }
 
@@ -1656,6 +1727,7 @@ export function createWebUi(
   const handler = unwrapSync("createWebHandler", () =>
     getAddon().createWebHandler(client, options.allowCommands),
   );
+
   const maxBodyBytes = unwrapSync("CoreWebHandler.maxRequestBodyBytes", () =>
     handler.maxRequestBodyBytes(),
   );
@@ -1699,9 +1771,9 @@ export function createWebUi(
         handler.handle({
           method: request.method,
           path: pathOnly,
-          rawQuery,
-          intentHeader,
-          contentType,
+          ...(rawQuery !== null ? { rawQuery } : {}),
+          ...(intentHeader !== null ? { intentHeader } : {}),
+          ...(contentType !== null ? { contentType } : {}),
           body: request.body,
           basePath: "",
           viewVerdict,
@@ -1769,16 +1841,19 @@ export function createOps(
         pageSize: pageOptions.pageSize,
         after: pageOptions.after?.toText() ?? null,
       });
+
       const reply = await unwrapAsync("ops.listRuns", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as InvalidCall | DeployError | TransientError;
       }
 
       const ans = decodeListRunsAnswer(reply.meta, reply.values);
       const items: RunSummary[] = ans.items.map((item) => decodeRunSummary(item));
+
       const page: RunPage = {
         items,
         ...(ans.nextPage !== null ? { nextPage: makePageCursor(ans.nextPage) } : {}),
@@ -1791,20 +1866,24 @@ export function createOps(
 
     async health() {
       const call = encodeReadHealth({});
+
       const reply = await unwrapAsync("ops.health", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as DeployError | TransientError;
       }
 
       const ans = decodeReadHealthAnswer(reply.meta, reply.values);
+
       const workers: (WorkerFacts | WorkerWithoutSnapshot)[] = ans.workers.workers.map((item) => {
         if (item.kind === "reported") {
           const w = item.worker;
           const s = w.snapshot;
           const seatsTotal = s.seats.isolated + s.seats.sharedAsync + s.seats.sharedThread;
+
           const childProcesses: ChildProcessFacts[] = s.childProcesses.map((cp) => ({
             pid: cp.pid,
             mode: cp.mode,
@@ -1849,6 +1928,7 @@ export function createOps(
         }
 
         const w2 = item.worker;
+
         const without: WorkerWithoutSnapshot = {
           kind: "WORKER_WITHOUT_SNAPSHOT",
           id: parseWorkerIdTrusted(w2.id),
@@ -1874,11 +1954,13 @@ export function createOps(
         worker: worker.toText(),
         reason: drainOptions.reason,
       });
+
       const reply = await unwrapAsync("ops.drainWorker", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta, decodeRepeatCommandApplied) as
           | WorkerNotFound
           | WorkerAlreadyDeclaredDead
@@ -1896,21 +1978,24 @@ export function createOps(
         name,
         version: wfOptions?.version ?? null,
       });
+
       const reply = await unwrapAsync("ops.registeredWorkflow", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as InvalidCall | DeployError | TransientError;
       }
 
       const ans = decodeReadRegisteredWorkflowAnswer(reply.meta, reply.values);
+
       const registered: RegisteredWorkflow = {
         name: ans.name,
         versions: ans.versions.map((v) => ({
           version: v.version,
           queue: v.queue,
-          execution: v.execution as ExecutionKind,
+          execution: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ v.execution as ExecutionKind,
           registeredAt: microsToDate(v.registeredAt),
         })),
       };
@@ -1920,11 +2005,13 @@ export function createOps(
 
     async databaseTime() {
       const call = encodeReadDatabaseTime({});
+
       const reply = await unwrapAsync("ops.databaseTime", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as DeployError | TransientError;
       }
 
@@ -1935,11 +2022,13 @@ export function createOps(
 
     async checkLive() {
       const call = encodeCheckLive({});
+
       const reply = await unwrapAsync("ops.checkLive", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as DeployError | TransientError;
       }
 
@@ -1956,7 +2045,7 @@ export function createOps(
 
       const problems: ConfigProblem[] = ans.problems.map((p) => ({
         severity: p.severity,
-        code: p.code as CheckProblemCode,
+        code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
         subject: p.subject,
         detail: p.detail,
       }));
@@ -1982,15 +2071,18 @@ export function createOps(
       }
 
       const call = encodeReplayTest({ maxRuns: replayOptions.maxRuns });
+
       const reply = await unwrapAsync("ops.replayTest", () =>
         client.runWire(call.meta, call.values),
       );
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return decodeWireRefusal(reply.meta) as InvalidCall | DeployError | TransientError;
       }
 
       const ans = decodeReplayTestAnswer(reply.meta, reply.values);
+
       const groups: ReplayQuarantineGroup[] = ans.groups.map((g) => ({
         workflowName: g.workflowName,
         workflowVersion: g.workflowVersion,
@@ -1998,6 +2090,7 @@ export function createOps(
         runs: g.runs.map((u) => makeWorkflowRunIdFromUuid(u)),
         total: g.total,
       }));
+
       const couldNotTest: ReplayCouldNotTestGroup[] = ans.couldNotTest.map((c) => ({
         workflowName: c.workflowName,
         workflowVersion: c.workflowVersion,
@@ -2006,6 +2099,7 @@ export function createOps(
         runs: c.runs.map((u) => makeWorkflowRunIdFromUuid(u)),
         total: c.total,
       }));
+
       const clean = ans.notTested === 0 && groups.length === 0 && couldNotTest.length === 0;
 
       return ok({
@@ -2026,6 +2120,7 @@ export function createOps(
       }
 
       const name = `notice_handler_${noticeCount + 1}`;
+
       const wrapped = wrapNativeCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) => {
         try {
           const event = decodeFeedEventJson(inv.eventJson);

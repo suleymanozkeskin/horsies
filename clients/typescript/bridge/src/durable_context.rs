@@ -470,7 +470,9 @@ fn native_step_row(row: StepRow) -> Vec<NativeStepCell> {
                 kind: "TIMESTAMP".to_owned(),
                 text_value: None,
                 bytes_value: None,
-                int_value: Some(crate::values::boundary::bigint_of_i64(dt.timestamp_micros())),
+                int_value: Some(crate::values::boundary::bigint_of_i64(
+                    dt.timestamp_micros(),
+                )),
                 float_value: None,
                 bool_value: None,
             },

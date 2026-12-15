@@ -108,7 +108,7 @@ function applyDefectRule(addon: DefectAddon, defect: CoreDefect): void {
 
       return;
     case "abortWithRecord":
-      abort(addon, giveToSink(answer.record));
+      abort(addon, giveToSink(answer));
 
       return;
     default: {
@@ -131,7 +131,7 @@ function defectAnswer(addon: DefectAddon, defect: CoreDefect): DefectAnswer {
 }
 
 /** Give the defect record to the package's log sink, on this thread. */
-function giveToSink(_record: unknown): RecordHandoff {
+function giveToSink(_answer: Extract<DefectAnswer, { readonly kind: "abortWithRecord" }>): RecordHandoff {
   return "notGiven";
 }
 

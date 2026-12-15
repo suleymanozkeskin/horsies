@@ -141,7 +141,9 @@ mod tests {
     fn wire_ops_module_emits_every_operation_in_operation_schemas() {
         let rendered = render_wire_ops_module();
         assert!(!OPERATION_SCHEMAS.is_empty());
-        assert!(rendered.contains("export const OPERATIONS: Readonly<Record<string, OperationMeta>>"));
+        assert!(
+            rendered.contains("export const OPERATIONS: Readonly<Record<string, OperationMeta>>")
+        );
         for schema in OPERATION_SCHEMAS {
             let op_pascal = pascal_case_of_snake(schema.name);
             assert!(

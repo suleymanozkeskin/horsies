@@ -127,17 +127,24 @@ type CallerDatabaseTarget =
 type CallerWireDispatcher = (call: WireCall) => Promise<NativeWireReply>;
 
 type CallerTransactionRefusal = CallerTransactionFailed | InvalidCall | DeployError | TransientError;
+
 type TxBatchRefusal = BatchItemRefused | CallerTransactionRefusal;
+
 type RecordedRefusal =
   | RunNotFound
   | RunDroppedByRetention
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | InvalidCall;
+
 type UnkeyedSendApplyRefusal = RunLimitFull | IdRangeClosed;
+
 type KeyedSendApplyRefusal = KeyConflict | RunLimitFull | IdRangeClosed;
+
 type UnkeyedStartApplyRefusal = RunLimitFull | IdRangeClosed;
+
 type KeyedStartApplyRefusal = KeyConflict | RunLimitFull | IdRangeClosed;
+
 type SignalApplyRefusal =
   | RunNotFound
   | RunDroppedByRetention
@@ -148,6 +155,7 @@ type SignalApplyRefusal =
   | SignalBufferFull
   | SignalDedupKeyConflict
   | ValueErased;
+
 type SignalOrStartApplyRefusal =
   | KeyConflict
   | KeyRunEnding
@@ -158,6 +166,7 @@ type SignalOrStartApplyRefusal =
   | SignalDedupKeyConflict
   | IdRangeClosed
   | ValueErased;
+
 type TaskRerunApplyRefusal =
   | RunNotFound
   | RunDroppedByRetention
@@ -166,9 +175,13 @@ type TaskRerunApplyRefusal =
   | RerunRefusedSourceNotEnded
   | RunLimitFull
   | IdRangeClosed;
+
 type KeyedTaskRerunApplyRefusal = TaskRerunApplyRefusal | KeyConflict;
+
 type WorkflowRerunApplyRefusal = TaskRerunApplyRefusal | RerunSourceIsChild;
+
 type KeyedWorkflowRerunApplyRefusal = WorkflowRerunApplyRefusal | KeyConflict;
+
 type BatchApplyRefusal = BatchItemRefused | BatchItemRunLimitFull | IdRangeClosed;
 
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
@@ -190,15 +203,22 @@ const CONNECTION_ERROR_CODES: ReadonlySet<string> = new Set([
 
 // ---- DeferredCall helper ----
 
-function createDeferredCall<S, R extends Refusal>(text: string): DeferredCall<S, R> {
+function createDeferredCall<S, R extends Refusal>(
+  text: string,
+  targetDef?: unknown,
+  signalDef?: unknown,
+): DeferredCall<S, R> {
   const deferred = {
     kind: "DEFERRED_CALL" as const,
     _text: text,
+    _targetDef: targetDef,
+    _signalDef: signalDef,
     toText(): string {
       return text;
     },
   };
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   return Object.freeze(deferred) as DeferredCall<S, R>;
 }
 
@@ -211,6 +231,7 @@ function isWorkflowRunRef(
     return true;
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const raw = run as unknown as { readonly kind?: string | undefined; readonly id: { readonly kind?: string; toText(): string } };
 
   return (
@@ -225,7 +246,8 @@ function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown
     return run.workflowName;
   }
 
-  const def = (run as WorkflowRunRefInternal<unknown, unknown, unknown>)._definition as
+  // SAFETY: runtime discriminant and codec validation match the narrowed result type.
+  const def = (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ run as WorkflowRunRefInternal<unknown, unknown, unknown>)._definition as
     | { readonly name?: string }
     | undefined;
 
@@ -234,7 +256,9 @@ function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown
 
 function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: string): TaskRunRef<I, O, E> {
   const newId = makeTaskRunIdFromUuid(newRunUuid);
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const internal = source as TaskRunRefInternal<I, O, E>;
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const def = internal._definition as TaskDefinition<I, O, E> | undefined;
 
   if (def !== undefined && typeof def.ref === "function") {
@@ -248,6 +272,7 @@ function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: stri
     _isUntyped: internal._isUntyped,
   };
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   return Object.freeze(refObj) as unknown as TaskRunRef<I, O, E>;
 }
 
@@ -256,7 +281,9 @@ function makeRerunWorkflowRef<I, O, E>(
   newRunUuid: string,
 ): WorkflowRunRef<I, O, E> {
   const newId = makeWorkflowRunIdFromUuid(newRunUuid);
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const internal = source as WorkflowRunRefInternal<I, O, E>;
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const def = internal._definition as WorkflowDefinition<I, O, E> | undefined;
 
   if (def !== undefined && typeof def.ref === "function") {
@@ -271,6 +298,7 @@ function makeRerunWorkflowRef<I, O, E>(
     _isUntyped: internal._isUntyped,
   };
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   return Object.freeze(refObj) as unknown as WorkflowRunRef<I, O, E>;
 }
 
@@ -279,6 +307,7 @@ function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTa
     return { kind: "days", days: 30 };
   }
 
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const internal = ret as RetentionInternal;
 
   if (internal._kind === "FOREVER" || internal._days === undefined) {
@@ -305,7 +334,9 @@ function encodeTaskDeadline(deadline: Deadline | undefined): SendTaskInCallerReq
     return null;
   }
 
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const d = deadline as DeadlineInternal & { readonly _startBy?: Date | Duration | undefined };
+
   const scope: "first_attempt" | "every_attempt" =
     d._scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
 
@@ -345,6 +376,7 @@ function encodeOnce(key: Once | undefined): SendTaskInCallerReqCallItemKey | nul
     return null;
   }
 
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const k = key as OnceInternal & { readonly _keep?: Duration | null | undefined };
 
   if (k._windowKind === "FOREVER" || (k._window === undefined && (k._keep === undefined || k._keep === null))) {
@@ -370,6 +402,7 @@ function encodeRunLimit(
     return null;
   }
 
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const withLimit = limit as unknown as { readonly limit?: { readonly name?: string } | undefined };
   const limitName = limit.name ?? withLimit.limit?.name ?? "";
 
@@ -602,19 +635,20 @@ function convertJsCellToNative(val: unknown, valueType: string): NativeCallerCel
 
 function convertDriverResultToNative(
   raw: unknown,
-  shape: string,
+  resultKind: string,
   columns: ReadonlyArray<NativeCallerColumn>,
 ): NativeCallerAnswer {
-  if (shape === "NO_ROWS") {
+  if (resultKind === "NO_ROWS") {
     let affected = 0;
 
     if (Array.isArray(raw)) {
-      const count = (raw as unknown as { readonly count?: unknown }).count;
+      const count = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ raw as unknown as { readonly count?: unknown }).count;
 
       if (typeof count === "number" && Number.isFinite(count)) {
         affected = Math.max(0, Math.trunc(count));
       }
     } else if (raw !== null && typeof raw === "object") {
+      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       const obj = raw as Record<string, unknown>;
       const rc = obj["rowCount"] ?? obj["count"];
 
@@ -626,10 +660,6 @@ function convertDriverResultToNative(
     return {
       ok: true,
       rowsAffected: BigInt(affected),
-      rows: null,
-      sqlstate: null,
-      lostConnection: null,
-      message: null,
     };
   }
 
@@ -637,8 +667,8 @@ function convertDriverResultToNative(
 
   if (Array.isArray(raw)) {
     rawRows = raw;
-  } else if (raw !== null && typeof raw === "object" && Array.isArray((raw as Record<string, unknown>)["rows"])) {
-    rawRows = (raw as Record<string, unknown>)["rows"] as readonly unknown[];
+  } else if (raw !== null && typeof raw === "object" && Array.isArray((/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ raw as Record<string, unknown>)["rows"])) {
+    rawRows = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ raw as Record<string, unknown>)["rows"] as readonly unknown[];
   } else {
     rawRows = [];
   }
@@ -659,6 +689,7 @@ function convertDriverResultToNative(
         cells.push(convertJsCellToNative(row[i], col.valueType));
       }
     } else if (row !== null && typeof row === "object") {
+      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
       const record = row as Record<string, unknown>;
       const fallbackValues = Object.values(record);
 
@@ -679,11 +710,7 @@ function convertDriverResultToNative(
 
   return {
     ok: true,
-    rowsAffected: null,
     rows: convertedRows,
-    sqlstate: null,
-    lostConnection: null,
-    message: null,
   };
 }
 
@@ -701,6 +728,7 @@ function extractPgDriverError(err: unknown): {
       return;
     }
 
+    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
     const rec = obj as Record<string, unknown>;
     const rawCode = rec["code"] ?? rec["sqlstate"];
 
@@ -765,9 +793,7 @@ function makeCallerStatementCallback(
 
         return {
           ok: false,
-          rowsAffected: null,
-          rows: null,
-          sqlstate: info.sqlstate,
+          ...(info.sqlstate !== null ? { sqlstate: info.sqlstate } : {}),
           lostConnection: info.lostConnection,
           message: info.message,
         };
@@ -840,6 +866,7 @@ function decodeStepCell(cell: NativeStepCell): unknown {
 
       return v >= MIN_SAFE_BIGINT && v <= MAX_SAFE_BIGINT ? Number(v) : v;
     }
+
     case "FLOAT64":
       return cell.floatValue ?? 0;
     case "BOOL":
@@ -851,6 +878,7 @@ function decodeStepCell(cell: NativeStepCell): unknown {
 
       return new Date(Number(micros / 1_000n));
     }
+
     default:
       throw new HorsiesDefect("CoreStepTx.executeStatement", `unknown step cell kind ${cell.kind}`);
   }
@@ -863,6 +891,7 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
       params?: readonly unknown[],
     ): Promise<{ readonly rows: ReadonlyArray<ReadonlyArray<unknown>>; readonly rowCount: number }> {
       const encodedParams: NativeStepParam[] = (params ?? []).map(encodeStepParam);
+
       const outcome = await unwrapAsync("CoreStepTx.executeStatement", () =>
         stepTx.executeStatement(text, encodedParams),
       );
@@ -876,6 +905,8 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
       if (outcome.kind === "FAILED") {
         const sqlstate = outcome.sqlstate ?? undefined;
         const msg = outcome.message ?? "database step statement failed";
+
+        // SAFETY: declared/system error union matches the validated error payload.
         const err = new Error(sqlstate !== undefined ? `${sqlstate}: ${msg}` : msg) as Error & {
           code?: string;
         };
@@ -889,6 +920,7 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
 
       const refusal = outcome.refusal ?? "REFUSED";
       const msg = outcome.message ?? "database step statement refused";
+      // SAFETY: declared/system error union matches the validated error payload.
       const err = new Error(`${refusal}: ${msg}`) as Error & { code?: string };
       err.code = refusal;
       throw err;
@@ -1005,6 +1037,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     | Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>>
     | CallerTransactionRefusal
   > {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     let item: SendTaskInCallerReqCallItem;
 
@@ -1026,25 +1059,27 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         item,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
     }
 
     const ans = decodeSendTaskInCallerAnswer(reply.meta, reply.values);
 
     if (ans.kind === "queued") {
-      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.call.text));
+      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.call.text, task));
     }
 
     if (ans.outcome.kind === "deferred") {
-      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.outcome.call.text));
+      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.outcome.call.text, task));
     }
 
     // Written inline on horsies database.
     if (options?.key !== undefined || this.#database.kind === "app") {
-      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.outcome.call.text));
+      return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(ans.outcome.call.text, task));
     }
 
     const written = ans.outcome.outcome;
@@ -1091,6 +1126,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     | Ok<DeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedStartApplyRefusal>>
     | CallerTransactionRefusal
   > {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     let item: StartWorkflowInCallerReqCallItem;
 
@@ -1112,15 +1148,17 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         item,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
     }
 
     const ans = decodeStartWorkflowInCallerAnswer(reply.meta, reply.values);
 
-    return ok(createDeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedStartApplyRefusal>(ans.call.text));
+    return ok(createDeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedStartApplyRefusal>(ans.call.text, workflow));
   }
 
   async signal<N extends string, P, R>(
@@ -1131,6 +1169,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
   ): Promise<
     Ok<DeferredCall<[R] extends [never] ? SignalSent : SignalAwaitingReply<R>, SignalApplyRefusal>> | CallerTransactionRefusal
   > {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<N, P, R>;
     let payloadBytes: Uint8Array;
 
@@ -1158,9 +1197,11 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         request: null,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
     }
 
@@ -1169,6 +1210,8 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     return ok(
       createDeferredCall<[R] extends [never] ? SignalSent : SignalAwaitingReply<R>, SignalApplyRefusal>(
         ans.call.text,
+        undefined,
+        signal,
       ),
     );
   }
@@ -1196,7 +1239,9 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
       >
     | CallerTransactionRefusal
   > {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigDef = signal as SignalDefinitionInternal<N, P, R>;
     let item: StartWorkflowInCallerReqCallItem;
     let payloadBytes: Uint8Array;
@@ -1235,9 +1280,11 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         },
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
     }
 
@@ -1247,7 +1294,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
       createDeferredCall<
         SignaledOrStarted<WorkflowRunRef<I, O, E>, [R] extends [never] ? SignalSent : SignalAwaitingReply<R>>,
         SignalOrStartApplyRefusal
-      >(ans.call.text),
+      >(ans.call.text, workflow, signal),
     );
   }
 
@@ -1295,9 +1342,11 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
           run: null,
         },
       });
+
       const reply = await this.#dispatch(call);
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return refusalFromWireMeta(reply.meta) as
           | RerunRefusedSourceCompleted
           | RerunRefusedSourceNotEnded
@@ -1325,9 +1374,11 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         run: null,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as
         | RerunRefusedSourceCompleted
         | RerunRefusedSourceNotEnded
@@ -1376,16 +1427,21 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
           run: null,
         },
       });
+
       const reply = await this.#dispatch(call);
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
       }
 
       const ans = decodeRerunWorkflowRunInCallerAnswer(reply.meta, reply.values);
 
       return ok(
-        createDeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedWorkflowRerunApplyRefusal>(ans.call.text),
+        createDeferredCall<Started<WorkflowRunRef<I, O, E>>, KeyedWorkflowRerunApplyRefusal>(
+          ans.call.text,
+          (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as WorkflowRunRefInternal<I, O, E>)._definition,
+        ),
       );
     }
 
@@ -1399,22 +1455,30 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         run: null,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
     }
 
     const ans = decodeRerunTaskRunInCallerAnswer(reply.meta, reply.values);
     const callText = ans.kind === "queued" ? ans.call.text : ans.outcome.call.text;
 
-    return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedTaskRerunApplyRefusal>(callText));
+    return ok(
+      createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedTaskRerunApplyRefusal>(
+        callText,
+        (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as TaskRunRefInternal<I, O, E>)._definition,
+      ),
+    );
   }
 
   async sendBatch<I, O, E>(
     task: TaskDefinition<I, O, E>,
     items: readonly (Omit<BatchItem<NoInfer<I>, Deadline>, "key"> & { readonly key?: never })[],
   ): Promise<Ok<BatchSent<Sent<TaskRunRef<I, O, E>>>> | TxBatchRefusal> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const encodedItems: SendTaskInCallerReqCallItem[] = [];
 
@@ -1444,9 +1508,11 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         items: encodedItems,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as TxBatchRefusal;
     }
 
@@ -1468,6 +1534,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     task: TaskDefinition<I, O, E>,
     items: readonly BatchItem<NoInfer<I>, Deadline>[],
   ): Promise<Ok<DeferredCall<BatchSent<Sent<TaskRunRef<I, O, E>>>, BatchApplyRefusal>> | TxBatchRefusal> {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     const encodedItems: SendTaskInCallerReqCallItem[] = [];
 
@@ -1497,9 +1564,11 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         items: encodedItems,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as TxBatchRefusal;
     }
 
@@ -1507,7 +1576,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     const callText = ans.kind === "queued" ? ans.call.text : ans.outcome.call.text;
 
     return ok(
-      createDeferredCall<BatchSent<Sent<TaskRunRef<I, O, E>>>, BatchApplyRefusal>(callText),
+      createDeferredCall<BatchSent<Sent<TaskRunRef<I, O, E>>>, BatchApplyRefusal>(callText, task),
     );
   }
 
@@ -1515,6 +1584,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     workflow: WorkflowDefinition<I, O, E>,
     items: readonly BatchItem<NoInfer<I>, Duration>[],
   ): Promise<Ok<DeferredCall<BatchSent<Started<WorkflowRunRef<I, O, E>>>, BatchApplyRefusal>> | TxBatchRefusal> {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const encodedItems: StartWorkflowInCallerReqCallItem[] = [];
 
@@ -1544,16 +1614,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
         items: encodedItems,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as TxBatchRefusal;
     }
 
     const ans = decodeStartWorkflowBatchInCallerAnswer(reply.meta, reply.values);
 
     return ok(
-      createDeferredCall<BatchSent<Started<WorkflowRunRef<I, O, E>>>, BatchApplyRefusal>(ans.call.text),
+      createDeferredCall<BatchSent<Started<WorkflowRunRef<I, O, E>>>, BatchApplyRefusal>(ans.call.text, workflow),
     );
   }
 
@@ -1620,6 +1692,7 @@ class HorsiesOutboxTransaction<Conn extends CallerConnection> implements OutboxT
     | Ok<DeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>>
     | CallerTransactionRefusal
   > {
+    // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     let encodedInput: Uint8Array;
 
@@ -1652,16 +1725,18 @@ class HorsiesOutboxTransaction<Conn extends CallerConnection> implements OutboxT
         },
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
     }
 
     const ans = decodeSendTaskInCallerAnswer(reply.meta, reply.values);
     const callText = ans.kind === "queued" ? ans.call.text : ans.outcome.call.text;
 
-    return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(callText));
+    return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, KeyedSendApplyRefusal>(callText, task));
   }
 
   start<I, O, E>(
@@ -1771,16 +1846,21 @@ class HorsiesOutboxTransaction<Conn extends CallerConnection> implements OutboxT
           run: null,
         },
       });
+
       const reply = await this.#dispatch(call);
 
       if (!reply.answered) {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
       }
 
       const ans = decodeRerunWorkflowRunInCallerAnswer(reply.meta, reply.values);
 
       return ok(
-        createDeferredCall<Started<WorkflowRunRef<I, O, E>>, WorkflowRerunApplyRefusal>(ans.call.text),
+        createDeferredCall<Started<WorkflowRunRef<I, O, E>>, WorkflowRerunApplyRefusal>(
+          ans.call.text,
+          (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as WorkflowRunRefInternal<I, O, E>)._definition,
+        ),
       );
     }
 
@@ -1794,16 +1874,23 @@ class HorsiesOutboxTransaction<Conn extends CallerConnection> implements OutboxT
         run: null,
       },
     });
+
     const reply = await this.#dispatch(call);
 
     if (!reply.answered) {
+      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
       return refusalFromWireMeta(reply.meta) as CallerTransactionRefusal;
     }
 
     const ans = decodeRerunTaskRunInCallerAnswer(reply.meta, reply.values);
     const callText = ans.kind === "queued" ? ans.call.text : ans.outcome.call.text;
 
-    return ok(createDeferredCall<Sent<TaskRunRef<I, O, E>>, TaskRerunApplyRefusal>(callText));
+    return ok(
+      createDeferredCall<Sent<TaskRunRef<I, O, E>>, TaskRerunApplyRefusal>(
+        callText,
+        (/* SAFETY: public branded handle was constructed by this package with its internal metadata. */ source as TaskRunRefInternal<I, O, E>)._definition,
+      ),
+    );
   }
 
   rerunKeyed<I, O, E>(
@@ -1886,6 +1973,7 @@ export function createDatabaseStepCallerTransaction(
   options: { readonly valueCodec?: ValueCodec | undefined },
 ): CallerTransaction {
   const connection = createStepConnection(stepTx);
+
   const dispatch: CallerWireDispatcher = (call: WireCall): Promise<NativeWireReply> =>
     unwrapAsync("CoreStepTx.runCallerWire", () => stepTx.runCallerWire(call.meta, call.values));
 

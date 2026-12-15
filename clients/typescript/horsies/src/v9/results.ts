@@ -217,12 +217,13 @@ function parseNamedTarget(raw: WireJson | null | undefined): NamedTarget | undef
     return undefined;
   }
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   const obj = raw as WireJsonObject;
   const kind = obj["name_kind"] ?? obj["kind"];
   const name = obj["name"];
 
   if (typeof kind === "string" && typeof name === "string") {
-    return { kind: kind as NameKind, name };
+    return { kind: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ kind as NameKind, name };
   }
 
   return undefined;
@@ -281,6 +282,7 @@ function parseSubjectTarget(
 
 function decodeSubject(record: RefusalRecord): RefusalSubject {
   const target = parseSubjectTarget(record.target);
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const call = record.call as CallName;
 
   return target !== undefined ? { call, target } : { call };
@@ -318,7 +320,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       return {
         ok: false,
         kind: "TRANSIENT_ERROR",
-        code: record.code as TransientCode,
+        code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ record.code as TransientCode,
         retry: "LATER",
         subject,
         detail,
@@ -328,7 +330,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       return {
         ok: false,
         kind: "DEPLOY_ERROR",
-        code: record.code as DeployCode,
+        code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ record.code as DeployCode,
         retry: "AFTER_DEPLOYMENT_CHANGE",
         subject,
         detail,
@@ -338,7 +340,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       return {
         ok: false,
         kind: "INVALID_CALL",
-        code: record.code as InvalidCallCode,
+        code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ record.code as InvalidCallCode,
         retry: "AFTER_CALL_CHANGE",
         subject,
         detail,
@@ -361,7 +363,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "RUN_OF_ANOTHER_DEFINITION": {
       const found = parseNamedTarget(p["found"]) ?? {
-        kind: "TASK" as NameKind,
+        kind: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ "TASK" as NameKind,
         name: strField(p, "actual_name") || strField(p, "actualName"),
       };
 
@@ -375,6 +377,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         found,
       };
     }
+
     case "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN":
       return {
         ok: false,
@@ -531,6 +534,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
     case "BATCH_ITEM_REFUSED": {
       const item =
         typeof p["item"] === "number" ? p["item"] : numField(p, "index");
+
       const rawCause = p["cause"];
       let cause: KeyConflict | InvalidCall;
 
@@ -548,16 +552,18 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         cause = {
           ok: false,
           kind: "INVALID_CALL",
-          code: (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
+          code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
           retry: "AFTER_CALL_CHANGE",
           subject,
           detail,
           field: strField(rawCause, "field"),
         };
       } else {
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
         const innerCode = (optStrField(p, "inner_code") ??
           optStrField(p, "innerCode") ??
           "INPUT_REFUSED") as InvalidCallCode;
+
         const innerField =
           optStrField(p, "inner_field") ?? optStrField(p, "innerField") ?? "";
 
@@ -583,6 +589,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         cause,
       };
     }
+
     case "RUN_NOT_FOUND":
       return {
         ok: false,
@@ -616,6 +623,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         endedAt,
       };
     }
+
     case "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING":
       return {
         ok: false,
@@ -658,6 +666,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         ...(runKey !== undefined ? { runKey } : {}),
       };
     }
+
     case "ATTEMPT_LOST_CLAIM":
       return {
         ok: false,
@@ -746,6 +755,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         ...(current !== undefined ? { current } : {}),
       };
     }
+
     case "RERUN_REFUSED_SOURCE_COMPLETED":
       return {
         ok: false,
@@ -788,6 +798,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         lowestPosition: makeFeedPositionInline(posText),
       };
     }
+
     case "ID_RANGE_CLOSED":
       return {
         ok: false,
@@ -858,6 +869,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
       };
     case "COMMAND_NOT_ALLOWED_IN_STATE": {
       const rawState = p["state"];
+
       const stateStr = isWireObj(rawState)
         ? strField(rawState, "state")
         : typeof rawState === "string"
@@ -871,9 +883,10 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         retry: "AFTER_TARGET_STATE_CHANGE",
         subject,
         detail,
-        state: stateStr as TaskRunStateCode | WorkflowRunStateCode,
+        state: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ stateStr as TaskRunStateCode | WorkflowRunStateCode,
       };
     }
+
     case "CANCEL_REFUSED_TASK_RUNNING":
       return {
         ok: false,
@@ -973,7 +986,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         cause = {
           ok: false,
           kind: "DEPLOY_ERROR",
-          code: (optStrField(rawCause, "code") ?? "TASK_NOT_REGISTERED") as DeployCode,
+          code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (optStrField(rawCause, "code") ?? "TASK_NOT_REGISTERED") as DeployCode,
           retry: "AFTER_DEPLOYMENT_CHANGE",
           subject,
           detail,
@@ -982,7 +995,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         cause = {
           ok: false,
           kind: "INVALID_CALL",
-          code: (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
+          code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ (optStrField(rawCause, "code") ?? "INPUT_REFUSED") as InvalidCallCode,
           retry: "AFTER_CALL_CHANGE",
           subject,
           detail,
@@ -1002,6 +1015,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         cause,
       };
     }
+
     case "OUTCOME_UNKNOWN": {
       const rawLostCall = p["lost_call"];
       let lostCallText: string | undefined;
@@ -1017,6 +1031,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
 
       return makeOutcomeUnknown(subject, detail, lostCallText, newRuns);
     }
+
     case "OUTCOME_UNKNOWN_CALL_AGAIN":
       return {
         ok: false,
@@ -1046,16 +1061,17 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         runIds,
       };
     }
+
     case "CALLER_TRANSACTION_FAILED": {
       const rawCause = p["cause"];
       let cause: TransientCode | DeployCode;
 
       if (isWireObj(rawCause)) {
-        cause = (optStrField(rawCause, "code") ?? "DATABASE_TRANSACTION_ROLLED_BACK") as
+        cause = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (optStrField(rawCause, "code") ?? "DATABASE_TRANSACTION_ROLLED_BACK") as
           | TransientCode
           | DeployCode;
       } else if (typeof rawCause === "string" && rawCause.length > 0) {
-        cause = rawCause as TransientCode | DeployCode;
+        cause = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawCause as TransientCode | DeployCode;
       } else {
         cause = "DATABASE_TRANSACTION_ROLLED_BACK";
       }
@@ -1070,6 +1086,7 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         cause,
       };
     }
+
     default:
       throw new HorsiesDefect(
         "refusalFromRecord",

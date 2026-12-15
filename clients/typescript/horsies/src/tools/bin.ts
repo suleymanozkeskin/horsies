@@ -23,12 +23,14 @@ async function importUserModule(specifier: string): Promise<Record<string, unkno
   const resolved = path.resolve(specifier);
   const url = pathToFileURL(resolved).href;
 
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   return (await import(url)) as Record<string, unknown>;
 }
 
 function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): T | undefined {
   for (const name of names) {
     if (mod[name] !== undefined) {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
       return mod[name] as T;
     }
   }

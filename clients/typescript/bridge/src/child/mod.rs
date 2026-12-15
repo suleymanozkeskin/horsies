@@ -144,27 +144,20 @@ pub fn serve_child<'env>(
         ))
     })();
 
-    let (
-        child_args,
-        flush_bound,
-        app_code,
-        handler_start_hook,
-        notice_set,
-        host_loop,
-        socket_hold,
-    ) = match setup {
-        Ok(v) => v,
-        Err(rule) => {
-            resolve(
-                deferred,
-                Envelope::<i32>::Thrown(NativeThrown::ClientDefect {
-                    subject: "serve_child".to_owned(),
-                    rule,
-                }),
-            );
-            return Ok(promise);
-        }
-    };
+    let (child_args, flush_bound, app_code, handler_start_hook, notice_set, host_loop, socket_hold) =
+        match setup {
+            Ok(v) => v,
+            Err(rule) => {
+                resolve(
+                    deferred,
+                    Envelope::<i32>::Thrown(NativeThrown::ClientDefect {
+                        subject: "serve_child".to_owned(),
+                        rule,
+                    }),
+                );
+                return Ok(promise);
+            }
+        };
 
     let _core = core_for_call();
 

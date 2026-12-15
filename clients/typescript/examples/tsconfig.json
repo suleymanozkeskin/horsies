@@ -11,11 +11,8 @@
     "isolatedDeclarations": false,
     "declaration": false,
     "paths": {
-      "horsies": ["../horsies/src/index.ts"],
-      "horsies/zod": ["../horsies/src/zod.ts"],
-      "horsies/caller/pg": ["../horsies/src/caller/pg.ts"],
-      "horsies/caller/postgres": ["../horsies/src/caller/postgres.ts"]
+      "horsies": ["../horsies/src/index.ts"]
     }
   },
-  "include": ["*.ts", "dev"]
+  "include": ["*.ts"]
 }

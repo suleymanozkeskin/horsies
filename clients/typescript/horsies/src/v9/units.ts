@@ -41,6 +41,7 @@ export type Duration = DurationType;
 
 /** Extract whole milliseconds from a branded `Duration`. */
 export function durationToMs(value: DurationType): number {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = value as unknown as Partial<DurationInternal>;
 
   if (typeof internal._ms !== "number" || !Number.isSafeInteger(internal._ms)) {

@@ -10,7 +10,10 @@ pub const WIRE_COMMON_MODULE: &str = "wire_common";
 
 /// The generated `wire_common.ts` module. Pure.
 pub fn generated_files() -> Vec<GeneratedFile> {
-    vec![catalog_file(WIRE_COMMON_MODULE, render_wire_common_module())]
+    vec![catalog_file(
+        WIRE_COMMON_MODULE,
+        render_wire_common_module(),
+    )]
 }
 
 const WIRE_COMMON_SECTIONS: &[&str] = &[
