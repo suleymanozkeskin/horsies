@@ -293,6 +293,9 @@ class RefusalCode(Enum):
     DATABASE_SCHEMA_OLDER_THAN_CLIENT = 'DATABASE_SCHEMA_OLDER_THAN_CLIENT'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
+    SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS = 'SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS'
+    """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
     DATABASE_SCHEMA_NOT_OWN_CHAIN = 'DATABASE_SCHEMA_NOT_OWN_CHAIN'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -595,6 +598,12 @@ class RefusalCode(Enum):
     TIME_BEFORE_MINIMUM = 'TIME_BEFORE_MINIMUM'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
+    TIME_NOT_WHOLE_MICROSECONDS = 'TIME_NOT_WHOLE_MICROSECONDS'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    DURATION_NOT_WHOLE_MICROSECONDS = 'DURATION_NOT_WHOLE_MICROSECONDS'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
     KEY_CONFLICT = 'KEY_CONFLICT'
     """The code of a domain or recovery class of refusal."""
 
@@ -880,6 +889,12 @@ class CheckProblemCode(Enum):
 
     GRAPH_TOO_LARGE = 'GRAPH_TOO_LARGE'
     """The graph blueprint text of a graph is over the bound of the stored blueprint text."""
+
+    GRAPH_JOIN_TREE_TOO_DEEP = 'GRAPH_JOIN_TREE_TOO_DEEP'
+    """A join tree of a graph is nested deeper than the bound of a join tree."""
+
+    GRAPH_JOIN_TREE_TOO_LARGE = 'GRAPH_JOIN_TREE_TOO_LARGE'
+    """A join tree of a graph holds more items than the bound of a join tree."""
 
     GRAPH_BUILDER_READS_CLOCK = 'GRAPH_BUILDER_READS_CLOCK'
     """The check problem `GRAPH_BUILDER_READS_CLOCK`."""
@@ -1663,7 +1678,7 @@ class StateChangeCause(Enum):
 
     ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE = 'ENDING_BY_END_WINDOW_WAITING_FOR_LIMIT_PLACE'
 
-    ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL = 'ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL'
+    REFUSED_BY_RUN_LIMIT = 'REFUSED_BY_RUN_LIMIT'
 
     QUARANTINE_LIFTED_BY_OPERATOR_CANCEL = 'QUARANTINE_LIFTED_BY_OPERATOR_CANCEL'
 
