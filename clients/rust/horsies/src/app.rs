@@ -2994,10 +2994,10 @@ impl Feed {
         start: FeedStart,
         max_lag: Duration,
     ) -> Result<FeedReaderRegistered, FeedError> {
-        todo!()
+        crate::calls_ops::feed_register(&self.shared.link, name, start, max_lag).await
     }
     pub async fn unregister(&self, name: &str) -> Result<FeedReaderRemoved, FeedError> {
-        todo!()
+        crate::calls_ops::feed_unregister(&self.shared.link, name).await
     }
     /// Reads at most 1,000 events after `after`, in feed order, advancing the reader's acknowledged position to `after`.
     /// Every event has its own position: a reader that saves the position of an event and crashes passes it as `after`
@@ -3008,23 +3008,31 @@ impl Feed {
         after: &FeedPosition,
         max_wait: Duration,
     ) -> Result<FeedRead, FeedReadError> {
-        todo!()
+        crate::calls_ops::feed_read(&self.shared.link, name, after, max_wait).await
     }
     pub async fn current_position(&self) -> Result<FeedPosition, ServiceRefusal> {
-        todo!()
+        crate::calls_ops::feed_current_position(&self.shared.link).await
     }
 }
 
 /// A mountable web UI: live state and history, and the commands when `allow_commands` is true.
-#[derive(Debug)]
 pub struct WebUi {
+    handler: horsies_core::web::WebHandler,
     allow_commands: bool,
+}
+
+impl std::fmt::Debug for WebUi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebUi")
+            .field("allow_commands", &self.allow_commands)
+            .finish_non_exhaustive()
+    }
 }
 
 impl WebUi {
     /// Handles one HTTP request (`method`, `path`) and returns `(status_code, body)`.
     pub async fn handle(&self, method: &str, path: &str) -> (u16, String) {
-        todo!()
+        crate::calls_ops::web_ui_handle(&self.handler, self.allow_commands, method, path).await
     }
 }
 
@@ -3112,7 +3120,7 @@ impl Ops {
     }
     /// Cluster health checks and live worker snapshots (bounded by registered workers and checks).
     pub async fn health(&self) -> Result<HealthReport, ServiceRefusal> {
-        todo!()
+        crate::calls_ops::health(&self.shared.link).await
     }
     /// Asks a worker on any host to drain: it takes no new work and lets running work finish.
     pub async fn drain_worker(
@@ -3135,19 +3143,22 @@ impl Ops {
     }
     /// The checks of `horsies check --live`: this build against the live database.
     pub async fn check_live(&self) -> Result<LiveCheck, ServiceRefusal> {
-        todo!()
+        crate::calls_ops::check_live(&self.shared.link).await
     }
     /// Runs this build's durable function code against the records of its live runs, with no side effect. `max_runs`: 1 to 1,000,000.
     pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayReport, InfrastructureRefusal> {
-        todo!()
+        crate::calls_ops::replay_test(&self.shared.link, max_runs).await
     }
     /// Calls `handler` in this worker process for each event that this worker writes (best-effort local telemetry;
     /// requires a configured `Worker`; use `feed` for durable consumption).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
-        todo!()
+        crate::calls_ops::on_notice(&self.shared, handler);
     }
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
-        todo!()
+        WebUi {
+            handler: crate::calls_ops::web_ui_handler(&self.shared.link, allow_commands),
+            allow_commands,
+        }
     }
 }
 
@@ -3209,6 +3220,7 @@ pub(crate) struct ClientShared {
     pub(crate) link: crate::link::Link,
     pub(crate) registry: std::sync::Arc<crate::registry::Registry>,
     pub(crate) specs: std::sync::Arc<crate::registry::CallSpecs>,
+    pub(crate) notice_counter: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for ClientShared {
@@ -3250,6 +3262,7 @@ impl Client {
             link,
             registry,
             specs,
+            notice_counter: std::sync::atomic::AtomicUsize::new(0),
         });
         Client {
             schedules: Schedules {

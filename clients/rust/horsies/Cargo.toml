@@ -11,7 +11,7 @@ keywords = ["task-queue", "workflow", "distributed", "postgresql", "async"]
 categories = ["asynchronous", "database"]
 
 [dependencies]
-horsies-core = { version = "0.8.2", path = "../../../core" }
+horsies-core = { version = "0.8.2", path = "../../../core", features = ["web"] }
 horsies-derive = { version = "0.9.0", path = "../macros" }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }

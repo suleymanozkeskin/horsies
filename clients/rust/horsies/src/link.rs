@@ -113,6 +113,13 @@ impl CoreOwner {
             CoreOwner::Runtime(runtime) => runtime.app(),
         }
     }
+
+    fn core_arc(&self) -> Arc<ClientCore> {
+        match self {
+            CoreOwner::Own(core) => Arc::clone(core),
+            CoreOwner::Runtime(runtime) => runtime.app_arc(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Link {
@@ -141,6 +148,10 @@ impl Link {
 
     pub(crate) fn core(&self) -> &ClientCore {
         self.core.core()
+    }
+
+    pub(crate) fn core_arc(&self) -> Arc<ClientCore> {
+        self.core.core_arc()
     }
 
     pub(crate) fn form(&self) -> CallForm {

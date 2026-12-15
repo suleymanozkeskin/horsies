@@ -319,3 +319,448 @@ pub(crate) async fn database_time(
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Feed
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn feed_reader_name(
+    call: CallName,
+    name: &str,
+) -> Result<horsies_core::operations::feed::FeedReaderName, InvalidCall> {
+    horsies_core::operations::feed::FeedReaderName::parse(name).map_err(|error| {
+        wire::invalid_call(
+            call,
+            InvalidCallCode::TextSizeOutOfRange,
+            "name",
+            error.to_string(),
+        )
+    })
+}
+
+fn feed_max_lag(
+    call: CallName,
+    max_lag: std::time::Duration,
+) -> Result<horsies_core::operations::feed::FeedMaxLag, InvalidCall> {
+    horsies_core::operations::feed::FeedMaxLag::new(max_lag).map_err(|error| {
+        wire::invalid_call(
+            call,
+            InvalidCallCode::DurationOutOfRange,
+            "max_lag",
+            error.to_string(),
+        )
+    })
+}
+
+pub(crate) async fn feed_register(
+    link: &Link,
+    name: &str,
+    start: FeedStart,
+    max_lag: std::time::Duration,
+) -> Result<FeedReaderRegistered, FeedError> {
+    use horsies_core::operations::feed::{FeedStartAt, RegisterFeedReader};
+
+    let call = CallName::RegisterFeedReader;
+    let name = feed_reader_name(call, name).map_err(invalid::<FeedError>)?;
+    let max_lag = feed_max_lag(call, max_lag).map_err(invalid::<FeedError>)?;
+    let start = match start {
+        FeedStart::Now => FeedStartAt::Now,
+        FeedStart::Oldest => FeedStartAt::Oldest,
+        FeedStart::After(pos) => FeedStartAt::After(pos.to_core()),
+    };
+    match link
+        .run::<RegisterFeedReader>(RegisterFeedReader {
+            name,
+            start,
+            max_lag,
+        })
+        .await
+    {
+        Ok(registered) => Ok(FeedReaderRegistered {
+            position: FeedPosition::of_core(registered.position),
+            already_registered: registered.already_registered,
+        }),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+pub(crate) async fn feed_unregister(
+    link: &Link,
+    name: &str,
+) -> Result<FeedReaderRemoved, FeedError> {
+    use horsies_core::operations::feed::UnregisterFeedReader;
+
+    let name =
+        feed_reader_name(CallName::UnregisterFeedReader, name).map_err(invalid::<FeedError>)?;
+    match link
+        .run::<UnregisterFeedReader>(UnregisterFeedReader { name })
+        .await
+    {
+        Ok(removed) => Ok(FeedReaderRemoved {
+            already_absent: removed.already_absent,
+        }),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+pub(crate) async fn feed_read(
+    link: &Link,
+    name: &str,
+    after: &FeedPosition,
+    max_wait: std::time::Duration,
+) -> Result<FeedRead, FeedReadError> {
+    use horsies_core::operations::feed::{FeedReadAnswer, ReadFeed};
+
+    let call = CallName::ReadFeed;
+    let name = feed_reader_name(call, name).map_err(invalid::<FeedReadError>)?;
+    let max_wait = wire::max_wait(call, max_wait).map_err(invalid::<FeedReadError>)?;
+    match link
+        .run::<ReadFeed>(ReadFeed {
+            name,
+            after: after.to_core(),
+            max_wait,
+        })
+        .await
+    {
+        Ok(FeedReadAnswer::Empty { position }) => Ok(FeedRead::Empty {
+            position: FeedPosition::of_core(position),
+        }),
+        Ok(FeedReadAnswer::Window(window)) => Ok(FeedRead::Window {
+            events: window
+                .events
+                .into_iter()
+                .map(|item| EventAtPosition {
+                    event: crate::events_map::feed_event_of_notice(&item.notice),
+                    position: FeedPosition::of_core(item.position),
+                    at: item.at,
+                })
+                .collect(),
+            last_position: FeedPosition::of_core(window.last_position),
+        }),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+pub(crate) async fn feed_current_position(link: &Link) -> Result<FeedPosition, ServiceRefusal> {
+    use horsies_core::operations::feed::ReadFeedPosition;
+
+    match link.run::<ReadFeedPosition>(ReadFeedPosition).await {
+        Ok(position) => Ok(FeedPosition::of_core(position)),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Ops: health, check_live, replay_test, on_notice, web_ui
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn worker_state_of(state: horsies_core::operations::ops::WorkerStateOfRow) -> WorkerStateCode {
+    use horsies_core::operations::ops::WorkerStateOfRow;
+    match state {
+        WorkerStateOfRow::Live => WorkerStateCode::Live,
+        WorkerStateOfRow::DrainRequested { .. } => WorkerStateCode::DrainRequested,
+        WorkerStateOfRow::DeclaredDead { .. } => WorkerStateCode::DeclaredDead,
+    }
+}
+
+fn telemetry_state_of(state: horsies_core::operations::ops::TelemetryState) -> TelemetryState {
+    use horsies_core::operations::ops::TelemetryState as CoreTelemetry;
+    match state {
+        CoreTelemetry::Off => TelemetryState::Off,
+        CoreTelemetry::Binding => TelemetryState::Binding,
+        CoreTelemetry::Serving => TelemetryState::Serving,
+        CoreTelemetry::Down => TelemetryState::Down,
+    }
+}
+
+fn child_state_of(state: horsies_core::operations::ops::ChildState) -> ChildProcessState {
+    use horsies_core::operations::ops::ChildState;
+    match state {
+        ChildState::Serving => ChildProcessState::Serving,
+        ChildState::Draining => ChildProcessState::Draining,
+        ChildState::Killed => ChildProcessState::KilledExitNotSeen,
+    }
+}
+
+fn health_check_name_of(name: horsies_core::operations::ops::HealthCheckName) -> HealthCheckName {
+    use horsies_core::operations::ops::HealthCheckName as CoreName;
+    match name {
+        CoreName::Schema => HealthCheckName::Schema,
+        CoreName::FutureIdRanges => HealthCheckName::FutureIdRanges,
+        CoreName::FeedReaderLag => HealthCheckName::FeedReaderLag,
+        CoreName::TaskBodyMissing => HealthCheckName::TaskBodyMissing,
+        CoreName::FeedSequencerLag => HealthCheckName::FeedSequencerLag,
+        CoreName::PinnedRanges => HealthCheckName::PinnedRanges,
+        CoreName::EndingRuns => HealthCheckName::EndingRuns,
+    }
+}
+
+fn health_status_of(status: horsies_core::operations::ops::HealthStatus) -> HealthCheckStatus {
+    use horsies_core::operations::ops::HealthStatus;
+    match status {
+        HealthStatus::Passing => HealthCheckStatus::Passing,
+        HealthStatus::Failing => HealthCheckStatus::Failing,
+    }
+}
+
+fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerEntry {
+    use horsies_core::operations::ops::WorkerEntry as CoreEntry;
+    match entry {
+        CoreEntry::NotYetReported(worker) => WorkerEntry::WithoutSnapshot {
+            id: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(worker.worker_id)),
+            state: worker_state_of(worker.state),
+            started_at: worker.started_at,
+            last_beat_at: worker.last_beat_at,
+        },
+        CoreEntry::Reported(worker) => {
+            let snap = worker.snapshot;
+            let seats_busy = snap.seats_busy();
+            let seats_total = u32::try_from(snap.seats.total()).unwrap_or(u32::MAX);
+            WorkerEntry::Reported(WorkerFacts {
+                id: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(worker.worker_id)),
+                profile: snap.profile,
+                state: worker_state_of(worker.state),
+                hostname: snap.hostname,
+                pid: u32::try_from(snap.pid).unwrap_or(0),
+                started_at: worker.started_at,
+                snapshot_at: snap.snapshot_at,
+                last_beat_at: worker.last_beat_at,
+                memory_bytes: snap.memory_bytes.and_then(|v| u64::try_from(v).ok()),
+                children_memory_bytes: snap
+                    .children_memory_bytes
+                    .and_then(|v| u64::try_from(v).ok()),
+                cpu_millicores: snap.cpu_millicores.and_then(|v| u32::try_from(v).ok()),
+                attempts_running: snap.attempts_running,
+                attempts_claimed: snap.attempts_claimed,
+                wake_ups_running: snap.wake_ups_running,
+                seats_busy,
+                seats_total,
+                seats_isolated: snap.seats.isolated,
+                seats_shared_async: snap.seats.shared_async,
+                seats_shared_thread: snap.seats.shared_thread,
+                seats_down: snap.seats.down,
+                telemetry_state: telemetry_state_of(snap.telemetry),
+                queues: snap.queues,
+                tasks_without_body: snap.tasks_without_body,
+                tasks_without_body_count: snap.tasks_without_body_count,
+                child_processes: snap
+                    .child_processes
+                    .into_iter()
+                    .map(|child| ChildProcessFacts {
+                        pid: u32::try_from(child.pid).unwrap_or(0),
+                        mode: crate::convert::execution_kind_of_mode(child.mode),
+                        state: child_state_of(child.state),
+                        occupants: u32::try_from(child.occupants).unwrap_or(0),
+                        stuck: u32::try_from(child.stuck_occupants).unwrap_or(0),
+                    })
+                    .collect(),
+                child_process_count: snap.child_process_count,
+            })
+        }
+    }
+}
+
+pub(crate) async fn health(link: &Link) -> Result<HealthReport, ServiceRefusal> {
+    use horsies_core::operations::ops::ReadHealth;
+    use horsies_core::operations::wire::families::feed_ops::NoArguments;
+
+    match link.run::<ReadHealth>(NoArguments {}).await {
+        Ok(report) => Ok(HealthReport {
+            workers: report
+                .workers
+                .workers
+                .into_iter()
+                .map(worker_entry_of)
+                .collect(),
+            checks: report
+                .checks
+                .into_iter()
+                .map(|check| HealthCheck {
+                    name: health_check_name_of(check.name),
+                    status: health_status_of(check.status),
+                    detail: check.detail,
+                })
+                .collect(),
+        }),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+pub(crate) async fn check_live(link: &Link) -> Result<LiveCheck, ServiceRefusal> {
+    use horsies_core::operations::ops::check_live::{CheckLive, LiveCheck as CoreLiveCheck};
+    use horsies_core::operations::wire::families::feed_ops::NoArguments;
+
+    match link.run::<CheckLive>(NoArguments {}).await {
+        Ok(CoreLiveCheck::Passed(passed)) => Ok(LiveCheck::Passed(CheckPassed {
+            definitions: passed.definitions,
+            builders_run: passed.builders_run,
+        })),
+        Ok(CoreLiveCheck::Problems(problems)) => Ok(LiveCheck::Problems(
+            problems
+                .problems
+                .problems()
+                .iter()
+                .map(crate::checks::config_problem_of)
+                .collect(),
+        )),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+pub(crate) async fn replay_test(
+    link: &Link,
+    max_runs: u32,
+) -> Result<ReplayReport, InfrastructureRefusal> {
+    use horsies_core::operations::ops::replay_test::{
+        ReplayCouldNotTestReason as CoreReason, ReplayReachedStep, ReplayTest, REPLAY_RUNS_MAXIMUM,
+        REPLAY_RUNS_MINIMUM,
+    };
+    use horsies_core::operations::wire::families::feed_ops::ReplayTestRequest;
+
+    let max_runs_wire =
+        wire::int::<{ REPLAY_RUNS_MINIMUM as i64 }, { REPLAY_RUNS_MAXIMUM as i64 }>(
+            CallName::ReplayTest,
+            "max_runs",
+            i64::from(max_runs),
+        )
+        .map_err(invalid::<InfrastructureRefusal>)?;
+    match link
+        .run::<ReplayTest>(ReplayTestRequest {
+            max_runs: max_runs_wire,
+        })
+        .await
+    {
+        Ok(report) => Ok(ReplayReport {
+            tested: report.tested,
+            not_tested: report.not_tested,
+            groups: report
+                .groups
+                .into_iter()
+                .map(|group| ReplayQuarantineGroup {
+                    workflow_name: group.workflow_name,
+                    workflow_version: u16::try_from(group.workflow_version).unwrap_or(0),
+                    first_difference: group.first_difference,
+                    runs: group
+                        .runs
+                        .into_iter()
+                        .map(|id| {
+                            WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id))
+                        })
+                        .collect(),
+                    total: group.total,
+                })
+                .collect(),
+            could_not_test: report
+                .could_not_test
+                .into_iter()
+                .map(|group| ReplayCouldNotTestGroup {
+                    workflow_name: group.workflow_name,
+                    workflow_version: u16::try_from(group.workflow_version).unwrap_or(0),
+                    step: match group.step {
+                        ReplayReachedStep::NoStepReached => ReplayStopStep::NoStepReached,
+                        ReplayReachedStep::Step(n) => ReplayStopStep::Step(n),
+                    },
+                    reason: match group.reason {
+                        CoreReason::NoBodyInThisBuild => {
+                            ReplayCouldNotTestReason::NoBodyInThisBuild
+                        }
+                        CoreReason::ReadFailed => ReplayCouldNotTestReason::ReadFailed,
+                        CoreReason::RunEndedDuringTest => {
+                            ReplayCouldNotTestReason::RunEndedDuringTest
+                        }
+                        CoreReason::BodyCallRefused => ReplayCouldNotTestReason::BodyCallRefused,
+                        CoreReason::RecordUnreadable => ReplayCouldNotTestReason::RecordUnreadable,
+                    },
+                    runs: group
+                        .runs
+                        .into_iter()
+                        .map(|id| {
+                            WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id))
+                        })
+                        .collect(),
+                    total: group.total,
+                })
+                .collect(),
+        }),
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}
+
+pub(crate) fn on_notice(
+    shared: &ClientShared,
+    handler: impl Fn(&FeedEvent) + Send + Sync + 'static,
+) {
+    let index = shared
+        .notice_counter
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("on_notice_{}", index + 1);
+    let result = crate::link::with_v9_defects_sync(|| {
+        shared.link.core().register_notice_handler(|set| {
+            set.add_blocking::<horsies_core::events::FeedNotice>(name, move |notice| {
+                let event = crate::events_map::feed_event_of_notice(&notice);
+                handler(&event);
+                Ok(())
+            })
+        })
+    });
+    if let Err(refused) = result {
+        crate::link::defect(
+            "on_notice".to_owned(),
+            format!("failed to register notice handler: {refused}"),
+        );
+    }
+}
+
+pub(crate) fn web_ui_handler(link: &Link, allow_commands: bool) -> horsies_core::web::WebHandler {
+    horsies_core::web::WebHandler::from_client(link.core_arc(), allow_commands)
+}
+
+pub(crate) async fn web_ui_handle(
+    handler: &horsies_core::web::WebHandler,
+    allow_commands: bool,
+    method: &str,
+    path: &str,
+) -> (u16, String) {
+    use horsies_core::web::{AccessGrant, AccessNeed, Bytes, Method, RequestParts, Verdict};
+
+    let Ok(http_method) = Method::from_bytes(method.as_bytes()) else {
+        return (400, format!("invalid HTTP method: {method:?}"));
+    };
+    let (path_only, raw_query) = match path.split_once('?') {
+        Some((p, q)) => (p, Some(q.to_owned())),
+        None => (path, None),
+    };
+    let access = handler.route_access(&http_method, path_only);
+    let grant = match access.need {
+        AccessNeed::Public => AccessGrant {
+            view: Verdict::NotAsked,
+            act: Verdict::NotAsked,
+        },
+        AccessNeed::View => AccessGrant {
+            view: Verdict::Allowed,
+            act: Verdict::NotAsked,
+        },
+        AccessNeed::ViewReportAct | AccessNeed::ViewAndAct => AccessGrant {
+            view: Verdict::Allowed,
+            act: if allow_commands {
+                Verdict::Allowed
+            } else {
+                Verdict::Refused
+            },
+        },
+    };
+    let request = RequestParts {
+        method: http_method,
+        path: path_only.to_owned(),
+        raw_query,
+        intent_header: None,
+        content_type: None,
+        body: Bytes::new(),
+        base_path: String::new(),
+    };
+    let response = crate::link::with_v9_defects(handler.handle(request, grant)).await;
+    (
+        response.status.as_u16(),
+        String::from_utf8_lossy(&response.body).into_owned(),
+    )
+}
