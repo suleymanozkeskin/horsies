@@ -45,6 +45,38 @@ pub enum StoredTraceId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraceIdHex([u8; TRACE_ID_BYTES]);
 
+impl TraceIdHex {
+    /// The trace id that a row stores as a `uuid` (its 16 bytes). Pure.
+    pub const fn of_uuid(id: uuid::Uuid) -> Self {
+        Self(*id.as_bytes())
+    }
+
+    /// The trace id of `text`: 32 lowercase hex digits. `None` for any other
+    /// text. Pure.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() != TRACE_ID_BYTES * 2 {
+            return None;
+        }
+        let mut bytes = [0_u8; TRACE_ID_BYTES];
+        for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
+            let [high, low] = pair else {
+                return None;
+            };
+            *byte = (lower_hex_value(*high)? << 4) | lower_hex_value(*low)?;
+        }
+        Some(Self(bytes))
+    }
+}
+
+/// The value of one lowercase hex digit.
+const fn lower_hex_value(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
+    }
+}
+
 impl std::fmt::Display for TraceIdHex {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0

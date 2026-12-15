@@ -45,6 +45,7 @@ pub(crate) enum AnyRefusal {
     SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded),
     AttemptLostClaim(AttemptLostClaim),
     OutputAfterLimit(OutputAfterLimit),
+    InlineStepHasNoOutput(InlineStepHasNoOutput),
     SignalAlreadyReplied(SignalAlreadyReplied),
     ScheduleWasRemoved(ScheduleWasRemoved),
     RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
@@ -126,6 +127,7 @@ struct_from_any!(
     SignalRefusedWorkflowRunEnded,
     AttemptLostClaim,
     OutputAfterLimit,
+    InlineStepHasNoOutput,
     SignalAlreadyReplied,
     ScheduleWasRemoved,
     RepeatRefusedFirstCallNotCommitted,
@@ -272,9 +274,12 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
         RefusalKind::OutputAfterLimit => {
             AnyRefusal::OutputAfterLimit(OutputAfterLimit { subject, detail })
         }
-        RefusalKind::SignalAlreadyReplied => {
+        RefusalKind::InlineStepHasNoOutput => {
+            AnyRefusal::InlineStepHasNoOutput(InlineStepHasNoOutput { subject, detail })
+        }
+        RefusalKind::SignalAlreadyReplied { replied_at } => {
             AnyRefusal::SignalAlreadyReplied(SignalAlreadyReplied {
-                replied_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                replied_at,
                 subject,
                 detail,
             })
@@ -531,9 +536,10 @@ fn named_target_of(named: core_refusal::NamedTarget) -> NamedTarget {
     }
 }
 
-fn run_key_of(key: core_refusal::RunKey) -> Option<String> {
+fn run_key_of(key: core_refusal::RunKey) -> Option<RunKey> {
     match key {
-        core_refusal::RunKey::Keyed(text) => Some(text.as_str().to_owned()),
+        core_refusal::RunKey::Keyed(text) => Some(RunKey::Value(text.as_str().to_owned())),
+        core_refusal::RunKey::Erased => Some(RunKey::Erased),
         core_refusal::RunKey::Unkeyed => None,
     }
 }

@@ -184,7 +184,7 @@ async fn isolated_route(fx: &TaskSendFixture) -> ClaimRouteInput {
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
     )
     .bind(queue_id)
-    .bind(ExecutionMode::Isolated.as_i16())
+    .bind(ExecutionMode::Isolated.to_db_code())
     .fetch_one(&fx.pool)
     .await
     .expect("resolve the claim route");

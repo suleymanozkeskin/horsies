@@ -19,6 +19,7 @@ use super::bounds::{
 use super::child_frames::RunRef;
 use super::event_batch::{decode_event_batch, EventBatch};
 use super::header::{pack, EncodedFrame, FrameEncodeError, NO_BODY};
+use super::lineage_frame::{decode_lineage, lineage_wire, LineageWire};
 use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
@@ -33,7 +34,9 @@ use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
 use crate::core::mask_database_url;
-use crate::core::task::fencing::TaskAttempt;
+use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
+use crate::core::task::AttemptLineage;
+use crate::core::value_codec::CodecRoot;
 use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
 
 /// The database URL a child connects with. It holds a password, so it
@@ -357,8 +360,10 @@ pub struct RunFrame {
     /// ([`crate::core::task::fencing::operation_chain_root`]): the id that the
     /// body gives as its operation key.
     pub operation_chain_root: Uuid,
-    /// Task run origin (`1..=7`).
+    /// Task run origin (`1..=8`).
     pub origin: i16,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub lineage: AttemptLineage,
     pub work: IsolatedWork,
     /// The trace carrier that the send stored on the task row.
     pub trace: RunTrace,
@@ -375,6 +380,22 @@ impl RunFrame {
             self.attempt,
             self.max_retries,
         )
+        .placed(AttemptPlace::Claimed(ClaimedPlace {
+            worker_id: self.worker_id,
+            retention_class_id: self.retention_class_id,
+            origin_code: self.origin,
+        }))
+        .with_lineage(self.lineage.clone())
+    }
+
+    /// The typed codec root of this run's tree: workflow-owned origins (`4`,
+    /// `5`, `6`) root at a workflow run; all other task origins root at a task
+    /// run.
+    pub const fn codec_root(&self) -> CodecRoot {
+        match self.origin {
+            4..=6 => CodecRoot::workflow_run(self.tree_root),
+            _ => CodecRoot::task_run(self.tree_root),
+        }
     }
 }
 
@@ -407,10 +428,22 @@ pub struct SharedRunFrame {
     pub operation_chain_root: Uuid,
     /// As [`RunFrame::origin`].
     pub origin: i16,
+    /// As [`RunFrame::lineage`].
+    pub lineage: AttemptLineage,
     pub work: SharedWork,
     /// As [`RunFrame::trace`].
     pub trace: RunTrace,
     pub input: TaskInputText,
+}
+
+impl SharedRunFrame {
+    /// The typed codec root of this run's tree: as [`RunFrame::codec_root`].
+    pub const fn codec_root(&self) -> CodecRoot {
+        match self.origin {
+            4..=6 => CodecRoot::workflow_run(self.tree_root),
+            _ => CodecRoot::task_run(self.tree_root),
+        }
+    }
 }
 
 /// Lifecycle events for a handler child, in the order that the core emitted
@@ -443,6 +476,11 @@ pub enum CancelRunCause {
     RunCancel,
     /// The claim fence of the attempt was lost.
     ClaimLost,
+    /// The wake-up reached its `wake_up_time_limit`.
+    WakeUpTimeLimit,
+    /// The worker is draining; cooperative task code may finish cleanly
+    /// before `shutdown_wait_limit`.
+    WorkerDraining,
 }
 
 impl CancelRunCause {
@@ -453,6 +491,8 @@ impl CancelRunCause {
             Self::WorkflowStopSteps => "workflow_stop_steps",
             Self::RunCancel => "run_cancel",
             Self::ClaimLost => "claim_lost",
+            Self::WakeUpTimeLimit => "wake_up_time_limit",
+            Self::WorkerDraining => "worker_draining",
         }
     }
 }
@@ -664,6 +704,7 @@ enum ParentWire<'a> {
         tree_root: Uuid,
         operation_chain_root: Uuid,
         origin: i16,
+        lineage: LineageWire<'a>,
         work: IsolatedWorkWire<'a>,
         trace: TraceWire<'a>,
         run_lease: RunLeaseWire,
@@ -682,6 +723,7 @@ enum ParentWire<'a> {
         tree_root: Uuid,
         operation_chain_root: Uuid,
         origin: i16,
+        lineage: LineageWire<'a>,
         work: SharedWorkWire<'a>,
         trace: TraceWire<'a>,
         run_lease: RunLeaseWire,
@@ -872,7 +914,7 @@ struct PoolWire {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum MemoryLimitWire {
     Off,
-    AtMb { mb: u64 },
+    AtBytes { bytes: u64 },
 }
 
 #[derive(Serialize)]
@@ -997,7 +1039,7 @@ fn pool_wire(pool: ChildPool) -> PoolWire {
 fn memory_limit_wire(limit: MemoryLimit) -> MemoryLimitWire {
     match limit {
         MemoryLimit::Off => MemoryLimitWire::Off,
-        MemoryLimit::AtMb(mb) => MemoryLimitWire::AtMb { mb: mb.get() },
+        MemoryLimit::AtBytes(bytes) => MemoryLimitWire::AtBytes { bytes: bytes.get() },
     }
 }
 
@@ -1135,6 +1177,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 tree_root: run.tree_root,
                 operation_chain_root: run.operation_chain_root,
                 origin: run.origin,
+                lineage: lineage_wire(&run.lineage),
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
                 run_lease: run_lease_wire(*run_lease),
@@ -1156,6 +1199,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 tree_root: run.tree_root,
                 operation_chain_root: run.operation_chain_root,
                 origin: run.origin,
+                lineage: lineage_wire(&run.lineage),
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
                 run_lease: run_lease_wire(*run_lease),
@@ -1454,6 +1498,8 @@ fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, Malfor
         "workflow_stop_steps" => Ok(CancelRunCause::WorkflowStopSteps),
         "run_cancel" => Ok(CancelRunCause::RunCancel),
         "claim_lost" => Ok(CancelRunCause::ClaimLost),
+        "wake_up_time_limit" => Ok(CancelRunCause::WakeUpTimeLimit),
+        "worker_draining" => Ok(CancelRunCause::WorkerDraining),
         _ => Err(fields.broken_rule(
             "cause",
             "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost",
@@ -1715,10 +1761,12 @@ fn decode_memory_limit(limit: &Fields<'_>) -> Result<MemoryLimit, MalformedFrame
             limit.only(&["kind"])?;
             Ok(MemoryLimit::Off)
         }
-        "at_mb" => {
-            limit.only(&["kind", "mb"])?;
-            let mb: NonZeroU32 = config_count(limit, "mb")?;
-            Ok(MemoryLimit::AtMb(NonZeroU64::from(mb)))
+        "at_bytes" => {
+            limit.only(&["kind", "bytes"])?;
+            let bytes = limit.whole("bytes")?;
+            let bytes = crate::core::config::worker_profile::MemoryBytes::try_from(bytes)
+                .map_err(|_| limit.out_of_bounds("bytes"))?;
+            Ok(MemoryLimit::AtBytes(NonZeroU64::from(bytes)))
         }
         other => Err(limit.unknown_kind(other)),
     }
@@ -1860,7 +1908,7 @@ pub(crate) fn is_carrier_object(text: &str) -> bool {
 
 fn decode_origin(fields: &Fields<'_>) -> Result<i16, MalformedFrame> {
     let origin = fields.positive_i16("origin")?;
-    if !(1..=7).contains(&origin) {
+    if !(1..=8).contains(&origin) {
         return Err(fields.out_of_bounds("origin"));
     }
     Ok(origin)
@@ -1881,6 +1929,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         "tree_root",
         "operation_chain_root",
         "origin",
+        "lineage",
         "work",
         "trace",
         "run_lease",
@@ -1898,6 +1947,7 @@ fn decode_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<RunFrame, MalformedF
         tree_root: fields.task_id("tree_root")?,
         operation_chain_root: fields.task_id("operation_chain_root")?,
         origin: decode_origin(fields)?,
+        lineage: decode_lineage(fields)?,
         work: decode_isolated_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
         input: TaskInputText::new(text_body(body)?),
@@ -1920,6 +1970,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         "tree_root",
         "operation_chain_root",
         "origin",
+        "lineage",
         "work",
         "trace",
         "run_lease",
@@ -1938,6 +1989,7 @@ fn decode_shared_run(fields: &Fields<'_>, body: Vec<u8>) -> Result<SharedRunFram
         tree_root: fields.task_id("tree_root")?,
         operation_chain_root: fields.task_id("operation_chain_root")?,
         origin: decode_origin(fields)?,
+        lineage: decode_lineage(fields)?,
         work: decode_shared_work(&fields.object("work")?)?,
         trace: decode_trace(&fields.object("trace")?)?,
         input: TaskInputText::new(text_body(body)?),

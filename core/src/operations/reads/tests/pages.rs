@@ -15,10 +15,14 @@ use crate::catalog::InvalidCallCode;
 use crate::operations::reads::paging::{
     cursor_at, history_cursor_at, history_position_of, page_of, position_of, ListKind, PageAsked,
 };
+use crate::operations::wire::families::reads::PageSize;
 use crate::refusal::{CallField, Failure, RefusalKind};
 
 fn asked(size: usize, after: Option<PageCursorText>) -> PageAsked {
-    PageAsked { size, after }
+    PageAsked {
+        size: PageSize::new(size).expect("a page size inside its bound"),
+        after,
+    }
 }
 
 fn numbers(count: i64) -> Vec<i64> {
@@ -70,15 +74,14 @@ fn a_list_with_no_item_gives_an_empty_page() {
     assert_eq!(page.next, None);
 }
 
+/// A page size outside 1 to 1,000 is refused at its constructor with the
+/// code that the reader of the wire gives it, so no page ask holds one.
 #[test]
-fn a_size_outside_one_to_one_thousand_is_a_count_out_of_range_of_page_size() {
+fn a_page_size_outside_one_to_one_thousand_is_refused_at_its_constructor() {
     for size in [0, 1_001] {
-        let refusal = page_of(ListKind::Steps, numbers(3), |n| *n, &asked(size, None))
-            .expect_err("a size refusal");
-        assert_eq!(
-            refused(refusal),
-            invalid(InvalidCallCode::CountOutOfRange, CallField::PageSize)
-        );
+        let refused = PageSize::new(size).expect_err("a size outside the bound");
+        assert_eq!(refused.invalid_call(), InvalidCallCode::CountOutOfRange);
+        assert_eq!(refused.to_string(), format!("{size} is outside 1..=1000"));
     }
     assert!(page_of(ListKind::Steps, numbers(3), |n| *n, &asked(1_000, None)).is_ok());
     assert!(page_of(ListKind::Steps, numbers(3), |n| *n, &asked(1, None)).is_ok());

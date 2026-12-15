@@ -1,7 +1,6 @@
 //! The frozen data layouts of the packed feed events: what the `data` of each
-//! kind holds beyond its head fields. Big endian. An empty data element is
-//! the form of a writer that does not pack the facts yet: the decoder answers
-//! [`FeedField::NotPacked`] for them, never a guess.
+//! kind holds beyond its head fields. Big endian. A packed event whose `data`
+//! is missing a required fact fails decoding instead of guessing.
 //!
 //! | kind | data |
 //! |---|---|

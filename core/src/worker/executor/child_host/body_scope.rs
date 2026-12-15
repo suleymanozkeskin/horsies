@@ -36,7 +36,7 @@ use super::run_work::CancelCause;
 use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::events::{AttemptNumber, RunTrace};
-use crate::Execution;
+use crate::ExecutionMode;
 
 /// Non-negative workflow node/step index carried by span attribution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -144,7 +144,7 @@ pub struct BodyRun<'a> {
     /// The worker that claimed the task.
     pub worker_id: &'a str,
     /// The execution class of the child that runs the body.
-    pub execution: Execution,
+    pub execution: ExecutionMode,
     /// The workflow node that links the task, as the start read it.
     pub workflow: RunWorkflow,
     /// The trace carrier that the send stored on the task row.
@@ -227,7 +227,9 @@ impl<'a> BodyOutcome<'a> {
     pub(super) fn of_parent_stop(cause: CancelCause) -> BodyOutcome<'a> {
         match cause {
             CancelCause::Deadline => BodyOutcome::TimedOut,
-            CancelCause::Operator => BodyOutcome::Cancelled,
+            CancelCause::Operator | CancelCause::WakeUpTimeLimit | CancelCause::WorkerDraining => {
+                BodyOutcome::Cancelled
+            }
             CancelCause::ClaimLost => BodyOutcome::ClaimLost,
         }
     }
@@ -262,7 +264,7 @@ impl BodyScope {
     pub(super) fn open(
         &self,
         facts: &RunFacts,
-        execution: Execution,
+        execution: ExecutionMode,
         source: SpanSource<'_>,
     ) -> OpenBody {
         match self {

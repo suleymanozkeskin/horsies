@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    outcomes_of, AllOf, Execution, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, Retention,
-    Task,
+    outcomes_of, AllOf, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, Retention, Task,
+    WorkflowExecution,
 };
 
 use crate::graph_fanout::domain::{BatchInput, BatchSummary, ProcessFileInput};
@@ -26,7 +26,7 @@ impl Graph for ProcessBatch {
             },
             vec![BatchInput { files: Vec::new() }],
         );
-        let execution = Execution::shared_async(BATCH, Duration::from_secs(1));
+        let execution = WorkflowExecution::shared_async(BATCH);
         let retention = Retention::days(14);
         GraphDefinitionSpec::new(
             execution,

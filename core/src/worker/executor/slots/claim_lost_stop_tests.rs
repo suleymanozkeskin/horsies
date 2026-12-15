@@ -120,7 +120,7 @@ fn isolated_child_answering_the_stop(task: &ClaimedTask, after_stop: &str) -> St
 /// the run is no longer held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_run_with_no_grace_is_killed_at_once() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = isolated_child_answering_the_stop(&first, "sleep 60");
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
@@ -148,7 +148,7 @@ async fn an_isolated_run_with_no_grace_is_killed_at_once() {
 /// the grace after the stop passed, not before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_run_with_a_grace_is_killed_after_the_grace() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = isolated_child_answering_the_stop(&first, "sleep 60");
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
@@ -178,7 +178,7 @@ async fn an_isolated_run_with_a_grace_is_killed_after_the_grace() {
 /// grace, the child is not killed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_child_that_reports_the_stopped_run_ends_it_as_a_lost_claim() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = isolated_child_answering_the_stop(
         &first,
         &send(&[run_cancelled(
@@ -212,7 +212,7 @@ async fn an_isolated_child_that_reports_the_stopped_run_ends_it_as_a_lost_claim(
 /// grace, the child is not killed before it answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_result_after_the_stop_is_the_end_to_write() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = isolated_child_answering_the_stop(&first, &send(&[result_frame(&first, 4)]));
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
@@ -238,7 +238,7 @@ async fn an_isolated_result_after_the_stop_is_the_end_to_write() {
 
 fn seat(work: RunWork, report: RunStopReport) -> SeatRun<()> {
     SeatRun {
-        run: run_ref(&task(1, ExecutionClass::SharedAsync), 1),
+        run: run_ref(&task(1, ExecutionMode::SharedAsync), 1),
         work,
         sent_at: tokio::time::Instant::now(),
         report,
@@ -303,8 +303,8 @@ fn a_shared_run_keeps_the_cause_of_its_stop() {
 /// any deadline.
 #[test]
 fn the_stop_of_a_lost_claim_closes_a_thread_child_only() {
-    let stopped = run_ref(&task(1, ExecutionClass::SharedThread), 1);
-    let neighbour = run_ref(&task(2, ExecutionClass::SharedThread), 2);
+    let stopped = run_ref(&task(1, ExecutionMode::SharedThread), 1);
+    let neighbour = run_ref(&task(2, ExecutionMode::SharedThread), 2);
     let mut async_child = ChildService::Open;
     async_child.close_at_lost_claim(SharedChildKind::Async, stopped);
     assert_eq!(async_child, ChildService::Open);
@@ -340,16 +340,16 @@ fn on_claim_lost(frames: &[ChildFrame]) -> String {
 /// in an async and a thread child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_child_gets_the_stop_and_the_run_ends_as_a_lost_claim() {
-    for kind in [ExecutionClass::SharedAsync, ExecutionClass::SharedThread] {
+    for kind in [ExecutionMode::SharedAsync, ExecutionMode::SharedThread] {
         let first = task(1, kind);
         let run = run_ref(&first, 1);
         let (board_layout, init, work) = match kind {
-            ExecutionClass::SharedThread => (
+            ExecutionMode::SharedThread => (
                 super::scripted::layout(0, 0, 1),
                 shared_thread_init(2),
                 super::scripted::thread_work(LONG_MS),
             ),
-            ExecutionClass::SharedAsync | ExecutionClass::Isolated => (
+            ExecutionMode::SharedAsync | ExecutionMode::Isolated => (
                 super::scripted::layout(0, 1, 0),
                 shared_async_init(2),
                 super::scripted::async_work(LONG_MS, 100),
@@ -392,7 +392,7 @@ async fn a_shared_child_gets_the_stop_and_the_run_ends_as_a_lost_claim() {
 /// lost claim whose child was killed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_async_run_that_ignores_the_stop_ends_with_its_child_killed() {
-    let first = task(1, ExecutionClass::SharedAsync);
+    let first = task(1, ExecutionMode::SharedAsync);
     let run = run_ref(&first, 1);
     let script = format!(
         "{}{}",
@@ -447,8 +447,8 @@ const STOPPED_THREAD_RUN_ON_S: &str = "1";
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_child_takes_no_new_task_after_the_stop_of_a_lost_claim() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::SharedThread);
-    let second = task(2, ExecutionClass::SharedThread);
+    let first = task(1, ExecutionMode::SharedThread);
+    let second = task(2, ExecutionMode::SharedThread);
     let first_run = run_ref(&first, 1);
     let stop_seen = dir.path().join("stop-seen");
     let first_child = format!(

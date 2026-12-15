@@ -23,7 +23,7 @@ use crate::broker::registries::WorkflowForm;
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause,
+    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, EndedBy,
     EndingTaskPolicy, GraphBuildStage, LimitPlace, PauseReason, QuarantineReason, RunEndKind,
     TaskRunStateCode, WakeUpQueueState, WorkflowCommand, WorkflowEventKind, WorkflowFailureCause,
     WorkflowOrigin, WorkflowRunState, WorkflowRunStateCode, WorkflowStateChangeCause,
@@ -114,6 +114,7 @@ wire_code!(
 );
 wire_code!(LimitPlace, LimitPlace::ALL, LimitPlace::as_str);
 wire_code!(AttemptEndedBy, AttemptEndedBy::ALL, AttemptEndedBy::as_str);
+wire_code!(EndedBy, EndedBy::ALL, EndedBy::as_str);
 wire_code!(
     WorkflowCommand,
     WorkflowCommand::ALL,
@@ -397,6 +398,19 @@ fn narrow<Narrow: TryFrom<i64>>(value: i64) -> Narrow {
 
 /// The `smallint` of a read stored `smallint`.
 pub fn small_of(value: StoredSmallint) -> i16 {
+    narrow(value.0)
+}
+
+/// The number of an attempt of a task run: 1 to the largest stored attempt.
+pub type AttemptNumberWire = Int<1, { i16::MAX as i64 }>;
+
+/// The wire value of an attempt number.
+pub fn attempt_wire(attempt: i16) -> AttemptNumberWire {
+    Int(i64::from(attempt))
+}
+
+/// The attempt number of a read wire attempt number.
+pub fn attempt_of(value: AttemptNumberWire) -> i16 {
     narrow(value.0)
 }
 

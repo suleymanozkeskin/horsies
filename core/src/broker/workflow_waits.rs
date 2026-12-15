@@ -59,6 +59,9 @@ pub struct WorkflowWaitOptions {
     pub known_retention_class_id: Option<i16>,
     /// The slice between two reads (at least `MIN_WORKFLOW_WAIT_REPOLL_SLICE`).
     pub repoll_slice: Duration,
+    /// The name of the workflow that the run must be a run of; `None` accepts
+    /// any workflow. A run of another workflow ends the wait at its first read.
+    pub expected_workflow_name: Option<String>,
 }
 
 impl Default for WorkflowWaitOptions {
@@ -67,6 +70,7 @@ impl Default for WorkflowWaitOptions {
             max_wait: None,
             known_retention_class_id: None,
             repoll_slice: DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE,
+            expected_workflow_name: None,
         }
     }
 }
@@ -87,6 +91,11 @@ pub enum WorkflowWaitOutcome {
         workflow_run_id: Uuid,
         reason: WorkflowAbsenceReason,
     },
+    /// The run is a run of another workflow than the wait expected.
+    OfAnotherDefinition {
+        workflow_run_id: Uuid,
+        found_name: String,
+    },
 }
 
 /// Why a workflow run wait did not answer.
@@ -106,6 +115,7 @@ enum Probe {
         state: WorkflowRunStateCode,
     },
     Absent(WorkflowAbsenceReason),
+    OfAnotherDefinition(String),
 }
 
 /// Waits for the end of `workflow_run_id`: reads, subscribes to the run end
@@ -125,8 +135,16 @@ pub async fn wait_workflow_run_end(
     let limit = WaitLimit::parse(options.max_wait)?;
     let deadline = limit.deadline_from(Instant::now());
     let known_class = options.known_retention_class_id;
-    let (class, state) = match probe(pool, log, workflow_run_id, known_class, codec).await? {
+    let expected = options.expected_workflow_name.as_deref();
+    let first = probe(pool, log, workflow_run_id, known_class, codec, expected).await?;
+    let (class, state) = match first {
         Probe::Ended(detail) => return Ok(WorkflowWaitOutcome::Ended(detail)),
+        Probe::OfAnotherDefinition(found_name) => {
+            return Ok(WorkflowWaitOutcome::OfAnotherDefinition {
+                workflow_run_id,
+                found_name,
+            })
+        }
         Probe::Absent(reason) => {
             return Ok(WorkflowWaitOutcome::Absent {
                 workflow_run_id,
@@ -143,6 +161,7 @@ pub async fn wait_workflow_run_end(
         log,
         workflow_run_id,
         codec,
+        expected,
         known_class: class,
         last_state: state,
     };
@@ -181,6 +200,8 @@ struct RunWait<'a> {
     log: StatementLog,
     workflow_run_id: Uuid,
     codec: Option<&'a dyn ValueCodec>,
+    /// The workflow that the run must be a run of.
+    expected: Option<&'a str>,
     known_class: i16,
     /// The run's state at the last read: the answer when the limit passes.
     last_state: WorkflowRunStateCode,
@@ -191,8 +212,23 @@ impl RunWait<'_> {
     /// run keeps its class and state for the next read.
     async fn read(&mut self) -> Result<Option<WorkflowWaitOutcome>, WorkflowReadError> {
         let class = Some(self.known_class);
-        match probe(self.pool, self.log, self.workflow_run_id, class, self.codec).await? {
+        let read = probe(
+            self.pool,
+            self.log,
+            self.workflow_run_id,
+            class,
+            self.codec,
+            self.expected,
+        )
+        .await?;
+        match read {
             Probe::Ended(detail) => Ok(Some(WorkflowWaitOutcome::Ended(detail))),
+            Probe::OfAnotherDefinition(found_name) => {
+                Ok(Some(WorkflowWaitOutcome::OfAnotherDefinition {
+                    workflow_run_id: self.workflow_run_id,
+                    found_name,
+                }))
+            }
             Probe::Absent(reason) => Ok(Some(WorkflowWaitOutcome::Absent {
                 workflow_run_id: self.workflow_run_id,
                 reason,
@@ -223,11 +259,17 @@ async fn probe(
     workflow_run_id: Uuid,
     known_class: Option<i16>,
     codec: Option<&dyn ValueCodec>,
+    expected: Option<&str>,
 ) -> Result<Probe, WorkflowReadError> {
     let detail = match read_workflow_run(pool, log, workflow_run_id, known_class, codec).await? {
         WorkflowReadOutcome::Absent(reason) => return Ok(Probe::Absent(reason)),
         WorkflowReadOutcome::Found(detail) => detail,
     };
+    if let Some(name) = expected {
+        if detail.run.workflow_name != name {
+            return Ok(Probe::OfAnotherDefinition(detail.run.workflow_name));
+        }
+    }
     Ok(match detail.run.state {
         WorkflowRunState::Completed
         | WorkflowRunState::Failed

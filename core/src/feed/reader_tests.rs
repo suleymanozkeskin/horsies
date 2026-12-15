@@ -202,6 +202,48 @@ async fn a_reader_registers_at_now_oldest_or_after_a_position_and_a_repeat_gives
     );
 }
 
+/// A maximum lag with a part below a microsecond has no stored form and is
+/// refused, never rounded; a lag of whole microseconds is stored exactly,
+/// also above the range where a float of seconds loses microseconds.
+#[test]
+fn a_maximum_lag_is_whole_microseconds() {
+    let part = Duration::from_secs(60) + Duration::from_nanos(1);
+    assert_eq!(
+        FeedMaxLag::new(part),
+        Err(FeedMaxLagError::NotWholeMicroseconds { given: part })
+    );
+    assert!(FeedMaxLag::new(Duration::from_secs(60) + Duration::from_micros(1)).is_ok());
+}
+
+#[tokio::test]
+async fn a_registered_maximum_lag_is_stored_in_whole_microseconds() {
+    let fx = feed_fixture().await;
+    let given = Duration::from_secs(400 * 365 * 86_400) + Duration::from_micros(1);
+    register_reader(
+        &fx.core,
+        StatementLog::Off,
+        &name("exact"),
+        FeedStart::Now,
+        FeedMaxLag::new(given).expect("a maximum lag"),
+    )
+    .await
+    .expect("register");
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let stored: i64 = observer
+        .query_one(
+            "SELECT round(extract(epoch FROM max_lag)::numeric * 1000000)::int8 \
+             FROM horsies.horsies_feed_readers WHERE name = 'exact'",
+            &[],
+        )
+        .await
+        .expect("read the lag")
+        .get(0);
+    assert_eq!(
+        u64::try_from(stored).ok(),
+        u64::try_from(given.as_micros()).ok()
+    );
+}
+
 #[tokio::test]
 async fn a_start_after_a_position_the_feed_never_gave_is_refused() {
     let fx = feed_fixture().await;

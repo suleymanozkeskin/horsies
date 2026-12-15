@@ -1,10 +1,10 @@
 //! Tasks for the process_batch graph nodes.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, Execution, NodeOutcome, Retention, Retry, Task, TaskDefinitionSpec, PROCESS_LOSS_CODES,
+    Attempt, Execution, NoError, NodeOutcome, Retention, Retry, Task, TaskDefinitionSpec,
+    PROCESS_LOSS_CODES,
 };
 
 use crate::graph_fanout::clients::FILE_PROCESSOR;
@@ -46,7 +46,7 @@ impl Task for Summarize {
     const NAME: &'static str = "summarize";
     type Input = SummarizeInput;
     type Output = BatchSummary;
-    type Error = Infallible;
+    type Error = NoError;
 
     fn spec() -> TaskDefinitionSpec<Self> {
         let retry = Retry::fixed(2, Duration::from_secs(5)).on_built_in(PROCESS_LOSS_CODES);
@@ -55,7 +55,7 @@ impl Task for Summarize {
         TaskDefinitionSpec::new(execution, Duration::from_secs(30), retry, retention)
     }
 
-    async fn run(_attempt: Attempt, input: SummarizeInput) -> Result<BatchSummary, Infallible> {
+    async fn run(_attempt: Attempt, input: SummarizeInput) -> Result<BatchSummary, NoError> {
         let mut good_files = 0;
         let mut corrupt_files = 0;
         let mut unfinished_files = 0;

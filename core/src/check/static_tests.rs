@@ -1,6 +1,6 @@
 //! One test for each static rule of the core: a definition that makes the
-//! problem and the clean definition that does not. Config rules run on a
-//! worker manifest.
+//! problem and the clean definition that does not. Config rules run on the
+//! worker manifest that the check builds of the worker settings.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,21 +15,27 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
-    test_durable_body, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
-    ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
-    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL, TEST_DURABLE_SEGMENT_STEPS,
+    test_durable_body, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
+    EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    ScheduleTargetSpec, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    WorkflowVersionBody, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
+    TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::BuiltInCode;
+use crate::client::SchedulerSettings;
+use crate::client::{
+    ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, QueueCapSettings,
+    QueueSettings, RecycleSettings, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+};
 use crate::client::{ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts};
-use crate::client::{TelemetrySettings, WorkerChoice};
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 use crate::core::task::fn_trait::{
@@ -43,8 +49,6 @@ use crate::host::{
 use crate::refusal::RegisteredName;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::tests::{full_profile, manifest, named, parsed};
-use crate::worker_manifest::SchedulerChoice;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::durable::DurableBodyResult;
 use crate::workflow_engine::graph_blueprint_data::{
@@ -103,6 +107,46 @@ fn version(name: &str, steps: Vec<WaitTarget>, signals: &[&str]) -> WorkflowVers
     }
 }
 
+/// The worker of the clean fixture: two isolated child processes and one
+/// shared async child process of 20 seats, a workflow policy, the queues
+/// `high` and `low`, and child processes that start as the host program.
+fn clean_worker() -> WorkerSettings {
+    let launch = ChildLaunchSettings {
+        command: crate::host::ChildCommand {
+            program: "/usr/bin/true".into(),
+            args: Vec::new(),
+        },
+        program: crate::worker_manifest::ChildProgram::Host,
+        preload: PreloadSettings::NoPreload,
+        log_level: crate::worker_manifest::WorkerLogLevel::Info,
+    };
+    let queues = vec![
+        QueueSettings {
+            name: "high".to_owned(),
+            priority: 1,
+            cap: QueueCapSettings::AtMost(3),
+        },
+        QueueSettings {
+            name: "low".to_owned(),
+            priority: 100,
+            cap: QueueCapSettings::Unlimited,
+        },
+    ];
+    WorkerSettings {
+        isolated: IsolatedProcessesSettings::Processes {
+            count: 2,
+            recycle: RecycleSettings::NO_RECYCLE,
+        },
+        shared_async: SharedProcessesSettings::Processes(SharedProcessSettings::of_spec(
+            1,
+            20,
+            Duration::from_secs(15),
+        )),
+        workflows: WorkflowPolicySettings::with_defaults(5),
+        ..WorkerSettings::with_defaults("batch".to_owned(), queues, launch)
+    }
+}
+
 fn clean_definitions() -> AppDefinitions {
     let mut durable = version("wf.d", vec![WaitTarget::Task("t.a".to_owned())], &[]);
     durable.body = test_durable_body();
@@ -151,12 +195,12 @@ fn clean_definitions() -> AppDefinitions {
 fn one_task_blueprint() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "a",
             GraphTaskNodeSpec::new("t.a"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -228,10 +272,10 @@ struct Fixture {
     body_scans: Vec<DurableBodyScan>,
     family: ClientFamily,
     code: Option<AppCode>,
-    manifest: Value,
+    worker: WorkerSettings,
     database_url: String,
     session_url: Option<String>,
-    scheduler: SchedulerChoice,
+    scheduler: SchedulerSettings,
 }
 
 impl Fixture {
@@ -248,10 +292,10 @@ impl Fixture {
             body_scans: Vec::new(),
             family: ClientFamily::Python,
             code: None,
-            manifest: manifest(&json!({"batch": full_profile()}), &named("batch")),
+            worker: clean_worker(),
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
-            scheduler: SchedulerChoice::NoScheduler,
+            scheduler: SchedulerSettings::NoScheduler,
         }
     }
 
@@ -271,7 +315,7 @@ impl Fixture {
     /// worker.
     fn checked(self) -> Result<crate::check::CheckedClient, crate::check::InvalidConfig> {
         let code = self.code.unwrap_or_else(|| code_of(&self.defs));
-        let worker = WorkerChoice::Worker(Box::new(parsed(&self.manifest)));
+        let worker = WorkerChoice::Worker(Box::new(self.worker));
         let config = ClientConfigData {
             database: crate::client::DatabaseSettings {
                 session: match self.session_url {
@@ -294,6 +338,7 @@ impl Fixture {
             },
             codec: AppCodec::PlainValues,
             sends_and_starts: SendsAndStarts::Allowed,
+            process_exit: crate::process_exit::ProcessExit::default(),
         };
         let inputs = ClientInputs {
             family: self.family,
@@ -318,7 +363,10 @@ fn a_client_with_a_worker_parses_its_database_settings_for_the_app_connect() {
     let checked = Fixture::clean()
         .checked()
         .unwrap_or_else(|invalid| panic!("the clean fixture passes: {:?}", invalid.problems));
-    assert!(matches!(checked.config().worker(), WorkerChoice::Worker(_)));
+    assert!(matches!(
+        checked.config().worker(),
+        crate::client::config::CheckedWorker::Worker(_)
+    ));
     assert_eq!(
         checked.config().connect().profile(),
         crate::broker::PoolProfile::Producer
@@ -369,8 +417,8 @@ fn set_blueprint(f: &mut Fixture, blueprint: GraphBlueprint) {
 
 fn both_end() -> GraphEndRule {
     GraphEndRule::all_of(
-        Some(0),
-        vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+        Some(1),
+        vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
     )
 }
 
@@ -380,7 +428,7 @@ rule_case!(
     |f| {
         set_blueprint(
             &mut f,
-            bp(vec![node(0, "a", vec![]), node(1, "a", vec![])], both_end()),
+            bp(vec![node(1, "a", vec![]), node(2, "a", vec![])], both_end()),
         );
     }
 );
@@ -389,8 +437,8 @@ rule_case!(an_empty_node_id_is_node_id_invalid, NodeIdInvalid, |f| {
     set_blueprint(
         &mut f,
         bp(
-            vec![node(0, "", vec![])],
-            GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            vec![node(1, "", vec![])],
+            GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         ),
     );
 });
@@ -399,14 +447,14 @@ rule_case!(
     an_outcome_of_a_node_that_is_no_dependency_is_node_input_not_a_dependency,
     NodeInputNotADependency,
     |f| {
-        let mut second = GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.a"), vec![]);
+        let mut second = GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), vec![]);
         if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut second.kind {
             spec.input_bindings = vec![NodeInputBinding::NodeOutcome {
                 field: "x".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             }];
         }
-        set_blueprint(&mut f, bp(vec![node(0, "a", vec![]), second], both_end()));
+        set_blueprint(&mut f, bp(vec![node(1, "a", vec![]), second], both_end()));
     }
 );
 
@@ -417,8 +465,8 @@ rule_case!(
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![])],
-                GraphEndRule::quorum_of(Some(0), 3, vec![GraphEdge::succeeded(0)]),
+                vec![node(1, "a", vec![])],
+                GraphEndRule::quorum_of(Some(1), 3, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -431,7 +479,7 @@ rule_case!(
         let nodes = (0..GRAPH_NODE_COUNT_MAXIMUM + 1)
             .map(|index| {
                 node(
-                    i32::try_from(index).expect("a small index"),
+                    i32::try_from(index + 1).expect("a small index"),
                     &format!("n{index}"),
                     vec![],
                 )
@@ -441,7 +489,7 @@ rule_case!(
             &mut f,
             bp(
                 nodes,
-                GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -454,8 +502,8 @@ rule_case!(
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![]), node(1, "b", vec![])],
-                GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                vec![node(1, "a", vec![]), node(2, "b", vec![])],
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -468,10 +516,10 @@ rule_case!(
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![]), node(1, "b", vec![])],
+                vec![node(1, "a", vec![]), node(2, "b", vec![])],
                 GraphEndRule::any_of(
-                    Some(0),
-                    vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                    Some(1),
+                    vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
                 ),
             ),
         );
@@ -483,7 +531,7 @@ rule_case!(
     GraphSignalWaitOfEndRequest,
     |f| {
         let wait = GraphNodeSpec::signal_wait(
-            0,
+            1,
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: RESERVED_END_REQUEST_SIGNAL.to_owned(),
@@ -497,7 +545,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![wait],
-                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -508,23 +556,23 @@ rule_case!(
     RunLimitKeyIsNodeReference,
     |f| {
         let mut second = GraphNodeSpec::task(
-            1,
+            2,
             "b",
             GraphTaskNodeSpec::new("t.a"),
-            vec![GraphEdge::succeeded(0)],
+            vec![GraphEdge::succeeded(1)],
         );
         if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut second.kind {
             spec.run_limit_key_field = Some("x".to_owned());
             spec.input_bindings = vec![NodeInputBinding::NodeValue {
                 field: "x".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             }];
         }
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![]), second],
-                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+                vec![node(1, "a", vec![]), second],
+                GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
             ),
         );
     }
@@ -535,7 +583,7 @@ rule_case!(
     DurationNotAboveZero,
     |f| {
         let sleep = GraphNodeSpec::sleep(
-            0,
+            1,
             "s",
             GraphTimerTarget::after_duration(Duration::ZERO),
             vec![],
@@ -544,7 +592,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![sleep],
-                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -562,7 +610,7 @@ rule_case!(
     a_static_input_above_the_stored_limit_is_node_input_too_large,
     NodeInputTooLarge,
     |f| {
-        let mut big = GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+        let mut big = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
         if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut big.kind {
             let mut input = vec![0];
             input.extend_from_slice(b"{\"a\":\"");
@@ -574,7 +622,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![big],
-                GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -585,7 +633,7 @@ rule_case!(
     SleepLongerThanDeadline,
     |f| {
         let sleep = GraphNodeSpec::sleep(
-            0,
+            1,
             "s",
             GraphTimerTarget::after_duration(Duration::from_secs(7_200)),
             vec![],
@@ -594,7 +642,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![sleep],
-                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -605,7 +653,7 @@ rule_case!(
     SignalNotDeclared,
     |f| {
         let wait = GraphNodeSpec::signal_wait(
-            0,
+            1,
             "w",
             GraphSignalWaitNodeSpec {
                 signal_name: "nope".to_owned(),
@@ -619,7 +667,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![wait],
-                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -629,7 +677,7 @@ rule_case!(
     a_published_name_the_workflow_does_not_declare_is_published_value_not_declared,
     PublishedValueNotDeclared,
     |f| {
-        let mut publishing = GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+        let mut publishing = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
         if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) =
             &mut publishing.kind
         {
@@ -639,7 +687,7 @@ rule_case!(
             &mut f,
             bp(
                 vec![publishing],
-                GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -708,6 +756,21 @@ rule_case!(
         f.defs.workflow_versions[0].run_deadline = WorkflowRunDeadline::NoDeadline;
     }
 );
+
+#[test]
+fn a_refusing_limited_workflow_with_no_deadline_is_not_a_problem() {
+    let mut fixture = Fixture::clean();
+    let mut refusing = limit("lim", RunLimitScope::WholeLimit);
+    refusing.when_full = RunLimitWhenFull::Refuse;
+    fixture.defs.run_limits = vec![refusing];
+    fixture.defs.workflow_versions[0].run_limit = bind("lim", RunLimitScope::WholeLimit);
+    fixture.defs.workflow_versions[0].run_deadline = WorkflowRunDeadline::NoDeadline;
+    let problems = fixture.problems();
+    assert!(
+        !problems.contains(&CheckProblemCode::LimitedWorkflowWithoutDeadline),
+        "{problems:?}"
+    );
+}
 
 rule_case!(
     the_end_request_on_a_durable_function_is_signal_name_reserved,
@@ -802,6 +865,14 @@ rule_case!(
 );
 
 rule_case!(
+    a_retry_policy_that_names_no_code_is_retry_policy_has_no_codes,
+    RetryPolicyHasNoCodes,
+    |f| {
+        f.task_checks = vec![retry_check("t.a", &[], Vec::new())];
+    }
+);
+
+rule_case!(
     a_crash_retry_without_every_process_loss_code_is_certain_crash_retry_without_loss_codes,
     CertainCrashRetryWithoutLossCodes,
     |f| {
@@ -890,6 +961,17 @@ rule_case!(
 );
 
 rule_case!(
+    a_signal_declared_with_two_buffer_limits_is_signal_buffer_limit_conflict,
+    SignalBufferLimitConflict,
+    |f| {
+        f.defs.workflows[0].signals.push(SignalDeclaration {
+            name: "go".to_owned(),
+            buffer_limit: 3,
+        });
+    }
+);
+
+rule_case!(
     a_published_name_twice_is_published_value_name_repeated,
     PublishedValueNameRepeated,
     |f| {
@@ -919,13 +1001,12 @@ fn schedule(name: &str, input: Vec<u8>) -> CodeScheduleDeclaration {
             deadline_after: None,
             retention: RetentionKind::Forever,
         },
-        pattern: "* * * * *".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: std::time::Duration::from_secs(60),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input,
-        request_digest: uuid::Uuid::nil(),
-        next_fire_at: chrono::Utc::now(),
-        config_hash: [0; 32],
     }
 }
 
@@ -934,8 +1015,25 @@ rule_case!(
     ScheduleNameRepeated,
     |f| {
         f.defs.code_schedules = vec![schedule("s", Vec::new()), schedule("s", Vec::new())];
-        f.scheduler = SchedulerChoice::RunScheduler {
-            check_interval_seconds: serde_json::from_value(json!(5)).expect("an interval"),
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
+        };
+    }
+);
+
+rule_case!(
+    a_schedule_of_a_workflow_version_that_the_definitions_do_not_list_is_definition_referenced_not_listed,
+    DefinitionReferencedNotListed,
+    |f| {
+        let mut declared = schedule("s", Vec::new());
+        declared.target = ScheduleTargetSpec::Workflow {
+            workflow_name: "wf.g".to_owned(),
+            version: 30_000,
+            retention: RetentionKind::Forever,
+        };
+        f.defs.code_schedules = vec![declared];
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
         };
     }
 );
@@ -1005,23 +1103,21 @@ rule_case!(
     }
 );
 
-fn patch(f: &mut Fixture, path: &[&str], value: Value) {
-    let mut at = &mut f.manifest;
-    for step in &path[..path.len() - 1] {
-        at = &mut at[*step];
+/// The workflow policy of the clean worker with `slice` as its time slice.
+fn policy_with_slice(slice: Duration) -> WorkflowPolicySettings {
+    WorkflowPolicySettings::Policy {
+        wake_up_crash_limit: 5,
+        wake_up_time_limit: Duration::from_secs(60),
+        wake_up_time_slice: slice,
+        linger: Duration::from_secs(2),
     }
-    at[path[path.len() - 1]] = value;
 }
 
 rule_case!(
     a_worker_with_workflows_and_no_crash_limit_is_workflow_policy_missing,
     WorkflowPolicyMissing,
     |f| {
-        patch(
-            &mut f,
-            &["recovery", "wake_up_crash_limit"],
-            json!({"kind": "NOT_SET"}),
-        );
+        f.worker.workflows = WorkflowPolicySettings::NoPolicy;
     }
 );
 
@@ -1029,11 +1125,8 @@ rule_case!(
     a_worker_profile_with_no_children_is_worker_has_no_child_processes,
     WorkerHasNoChildProcesses,
     |f| {
-        let mut empty = full_profile();
-        empty["isolated"] = json!({"kind": "NO_CHILDREN"});
-        empty["shared_async"] = json!({"kind": "NO_CHILDREN"});
-        empty["claim"]["per_queue_per_pass"] = json!({"kind": "NO_LIMIT"});
-        patch(&mut f, &["profiles", "batch"], empty);
+        f.worker.isolated = IsolatedProcessesSettings::NoProcesses;
+        f.worker.shared_async = SharedProcessesSettings::NoProcesses;
     }
 );
 
@@ -1041,11 +1134,7 @@ rule_case!(
     a_slice_and_linger_not_below_the_limit_is_wake_up_slice_and_linger_not_below_time_limit,
     WakeUpSliceAndLingerNotBelowTimeLimit,
     |f| {
-        patch(
-            &mut f,
-            &["recovery", "wake_up_time_slice_ms"],
-            json!(58_000),
-        );
+        f.worker.workflows = policy_with_slice(Duration::from_secs(58));
     }
 );
 
@@ -1053,7 +1142,7 @@ rule_case!(
     a_self_stop_not_above_the_beat_is_self_stop_not_above_beat_interval,
     SelfStopNotAboveBeatInterval,
     |f| {
-        patch(&mut f, &["recovery", "beat_interval_ms"], json!(120_000));
+        f.worker.beat_interval = Duration::from_secs(120);
     }
 );
 
@@ -1061,12 +1150,11 @@ rule_case!(
     a_prefetch_buffer_with_a_cluster_cap_is_cluster_cap_with_prefetch,
     ClusterCapWithPrefetch,
     |f| {
-        patch(&mut f, &["claim", "prefetch_buffer"], json!(5));
-        patch(
-            &mut f,
-            &["claim", "cluster_wide_cap"],
-            json!({"kind": "TASKS", "tasks": 10}),
-        );
+        f.worker.prefetch_buffer = 5;
+        f.defs.cluster_settings.cluster_cap = Some(ClusterCapDeclaration {
+            limit: 10,
+            stripes: None,
+        });
     }
 );
 
@@ -1074,45 +1162,34 @@ rule_case!(
     a_queue_declared_twice_is_queue_name_repeated,
     QueueNameRepeated,
     |f| {
-        let queue = json!({"name": "q", "priority": 5, "max_concurrency": {"kind": "NO_LIMIT"}});
-        patch(
-            &mut f,
-            &["claim", "queues"],
-            json!({"kind": "CUSTOM", "queues": [queue.clone(), queue]}),
-        );
+        let queue = QueueSettings {
+            name: "q".to_owned(),
+            priority: 5,
+            cap: QueueCapSettings::Unlimited,
+        };
+        f.worker.queues = vec![queue.clone(), queue];
     }
 );
 
 rule_case!(
-    more_step_connections_than_the_pool_are_database_step_connections_above_pool_size,
-    DatabaseStepConnectionsAbovePoolSize,
+    a_worker_setting_outside_its_bound_is_value_out_of_bound,
+    ValueOutOfBound,
     |f| {
-        patch(
-            &mut f,
-            &[
-                "profiles",
-                "batch",
-                "shared_async",
-                "database_step_connections",
-            ],
-            json!(5),
-        );
-        patch(
-            &mut f,
-            &["profiles", "batch", "shared_async", "pool", "max_size"],
-            json!({"kind": "CONNECTIONS", "connections": 2}),
-        );
+        f.worker.isolated = IsolatedProcessesSettings::Processes {
+            count: 0,
+            recycle: RecycleSettings::NO_RECYCLE,
+        };
     }
 );
 
 // --- sibling codes of the causes that one code held ---
 
 fn value_reader(dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
-    let mut reader = GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.a"), dependencies);
+    let mut reader = GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.a"), dependencies);
     if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut reader.kind {
         spec.input_bindings = vec![NodeInputBinding::NodeValue {
             field: "x".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         }];
     }
     reader
@@ -1122,12 +1199,12 @@ rule_case!(
     a_value_of_a_dependency_that_waits_for_does_not_require_is_node_value_not_required_by_waits_for,
     NodeValueNotRequiredByWaitsFor,
     |f| {
-        let reader = value_reader(vec![GraphEdge::ended(0)]);
+        let reader = value_reader(vec![GraphEdge::ended(1)]);
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![]), reader],
-                GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+                vec![node(1, "a", vec![]), reader],
+                GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
             ),
         );
     }
@@ -1138,7 +1215,7 @@ fn a_value_of_a_node_that_is_no_dependency_is_not_the_waits_for_code() {
     let mut fixture = Fixture::clean();
     set_blueprint(
         &mut fixture,
-        bp(vec![node(0, "a", vec![]), value_reader(vec![])], both_end()),
+        bp(vec![node(1, "a", vec![]), value_reader(vec![])], both_end()),
     );
     let found = fixture.problems();
     assert!(found.contains(&CheckProblemCode::NodeInputNotADependency));
@@ -1152,8 +1229,8 @@ rule_case!(
         set_blueprint(
             &mut f,
             bp(
-                vec![node(0, "a", vec![])],
-                GraphEndRule::quorum_of(Some(0), 0, vec![GraphEdge::succeeded(0)]),
+                vec![node(1, "a", vec![])],
+                GraphEndRule::quorum_of(Some(1), 0, vec![GraphEdge::succeeded(1)]),
             ),
         );
     }
@@ -1165,8 +1242,8 @@ fn a_quorum_of_zero_is_not_the_above_dependency_count_code() {
     set_blueprint(
         &mut fixture,
         bp(
-            vec![node(0, "a", vec![])],
-            GraphEndRule::quorum_of(Some(0), 0, vec![GraphEdge::succeeded(0)]),
+            vec![node(1, "a", vec![])],
+            GraphEndRule::quorum_of(Some(1), 0, vec![GraphEdge::succeeded(1)]),
         ),
     );
     assert!(!fixture
@@ -1194,7 +1271,7 @@ rule_case!(
 // --- the end hooks of a node ---
 
 fn set_node_hooks(f: &mut Fixture, hooks: Vec<HookTargetSpec>) {
-    let mut only = GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+    let mut only = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
     if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
         spec.end_hooks = hooks;
     }
@@ -1202,7 +1279,7 @@ fn set_node_hooks(f: &mut Fixture, hooks: Vec<HookTargetSpec>) {
         f,
         bp(
             vec![only],
-            GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         ),
     );
 }
@@ -1274,12 +1351,12 @@ fn self_starting_child(check_input: &[u8], dependencies: Vec<GraphEdge>) -> Fixt
     let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
     spec.version = Some(1);
     spec.static_input = Some(check_input.to_vec());
-    let child = GraphNodeSpec::child(0, "again", spec, dependencies);
+    let child = GraphNodeSpec::child(1, "again", spec, dependencies);
     set_blueprint(
         &mut fixture,
         bp(
             vec![child],
-            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
         ),
     );
     fixture.blueprints[0].check_input = check_input.to_vec();
@@ -1296,16 +1373,16 @@ fn a_graph_that_starts_itself_with_its_input_and_waits_for_nothing_is_graph_nest
 #[test]
 fn a_graph_that_starts_itself_after_a_node_is_not_reported() {
     let mut fixture = self_starting_child(&plain_json("{\"n\":1}"), vec![]);
-    let first = node(0, "first", vec![]);
+    let first = node(1, "first", vec![]);
     let mut spec = crate::workflow_engine::graph_runtime::GraphChildNodeSpec::new("wf.g");
     spec.version = Some(1);
     spec.static_input = Some(plain_json("{\"n\":1}"));
-    let child = GraphNodeSpec::child(1, "again", spec, vec![GraphEdge::succeeded(0)]);
+    let child = GraphNodeSpec::child(2, "again", spec, vec![GraphEdge::succeeded(1)]);
     set_blueprint(
         &mut fixture,
         bp(
             vec![first, child],
-            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            GraphEndRule::all_of(None, vec![GraphEdge::succeeded(2)]),
         ),
     );
     assert!(!fixture
@@ -1449,11 +1526,7 @@ fn a_slice_and_linger_not_below_the_limit_is_reported_with_no_workflow_in_the_de
     fixture.defs.workflow_versions.clear();
     fixture.defs.workflows.clear();
     fixture.blueprints.clear();
-    patch(
-        &mut fixture,
-        &["recovery", "wake_up_time_slice_ms"],
-        json!(58_000),
-    );
+    fixture.worker.workflows = policy_with_slice(Duration::from_secs(58));
     assert!(fixture
         .problems()
         .contains(&CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit));
@@ -1528,19 +1601,20 @@ fn database_step_task(name: &str) -> TaskDeclaration {
     }
 }
 
-fn custom_queues(queues: &Value) -> Value {
-    json!({"kind": "CUSTOM", "queues": queues})
-}
-
-fn queue_of(name: &str, max_concurrency: &Value) -> Value {
-    json!({"name": name, "priority": 5, "max_concurrency": max_concurrency})
+/// A served queue named `name` with `cap`.
+fn queue_of(name: &str, cap: QueueCapSettings) -> QueueSettings {
+    QueueSettings {
+        name: name.to_owned(),
+        priority: 5,
+        cap,
+    }
 }
 
 rule_case!(
     a_worker_that_lists_no_queue_is_worker_serves_no_queue,
     WorkerServesNoQueue,
     |f| {
-        patch(&mut f, &["claim", "queues"], custom_queues(&json!([])));
+        f.worker.queues = Vec::new();
     }
 );
 
@@ -1548,8 +1622,7 @@ rule_case!(
     a_served_queue_with_an_empty_name_is_name_invalid,
     NameInvalid,
     |f| {
-        let queue = queue_of("", &json!({"kind": "NO_LIMIT"}));
-        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
+        f.worker.queues = vec![queue_of("", QueueCapSettings::Unlimited)];
     }
 );
 
@@ -1558,8 +1631,7 @@ rule_case!(
     NameInvalid,
     |f| {
         let name = "q".repeat(crate::broker::registries::QUEUE_NAME_MAX_BYTES + 1);
-        let queue = queue_of(&name, &json!({"kind": "NO_LIMIT"}));
-        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
+        f.worker.queues = vec![queue_of(&name, QueueCapSettings::Unlimited)];
     }
 );
 
@@ -1567,8 +1639,7 @@ rule_case!(
     a_served_queue_with_a_cap_of_zero_is_value_out_of_bound,
     ValueOutOfBound,
     |f| {
-        let queue = queue_of("capped", &json!({"kind": "TASKS", "tasks": 0}));
-        patch(&mut f, &["claim", "queues"], custom_queues(&json!([queue])));
+        f.worker.queues = vec![queue_of("capped", QueueCapSettings::AtMost(0))];
     }
 );
 
@@ -1584,8 +1655,8 @@ rule_case!(
             retention: RetentionKind::Forever,
         };
         f.defs.code_schedules = vec![declared];
-        f.scheduler = SchedulerChoice::RunScheduler {
-            check_interval_seconds: serde_json::from_value(json!(5)).expect("an interval"),
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
         };
     }
 );
@@ -1612,8 +1683,8 @@ rule_case!(
             retention: RetentionKind::Forever,
         };
         f.defs.code_schedules = vec![declared];
-        f.scheduler = SchedulerChoice::RunScheduler {
-            check_interval_seconds: serde_json::from_value(json!(5)).expect("an interval"),
+        f.scheduler = SchedulerSettings::RunScheduler {
+            check_interval: std::time::Duration::from_secs(5),
         };
     }
 );

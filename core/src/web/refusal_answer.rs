@@ -105,7 +105,8 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         | RefusalKind::SignalRefusedWorkflowRunEnded { .. }
         | RefusalKind::AttemptLostClaim
         | RefusalKind::OutputAfterLimit
-        | RefusalKind::SignalAlreadyReplied
+        | RefusalKind::InlineStepHasNoOutput
+        | RefusalKind::SignalAlreadyReplied { .. }
         | RefusalKind::RepeatRefusedFirstCallNotCommitted
         | RefusalKind::RunLimitFull { .. }
         | RefusalKind::SignalBufferFull { .. }

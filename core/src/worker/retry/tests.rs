@@ -7,10 +7,10 @@ fn options_with_policy(policy: &str) -> String {
     format!(r#"{{"task_name": "t", "retry_policy": {policy}}}"#)
 }
 
-fn fixed_policy(intervals: &str, retries: u32, jitter: bool) -> String {
+fn fixed_policy(intervals_micros: &str, retries: u32, jitter_percent: u8) -> String {
     format!(
-        r#"{{"max_retries": {retries}, "intervals_seconds": {intervals}, "backoff_strategy": "fixed",
-            "jitter": {jitter}, "max_delay_seconds": null, "retry_for": ["TRANSIENT"]}}"#
+        r#"{{"max_retries": {retries}, "intervals_micros": {intervals_micros}, "backoff_strategy": "fixed",
+            "jitter_percent": {jitter_percent}, "max_delay_micros": null, "retry_for": ["TRANSIENT"]}}"#
     )
 }
 
@@ -296,7 +296,7 @@ fn a_long_int_reads_in_any_member() {
 fn a_refused_timeout_keeps_a_valid_retry_policy() {
     let text = format!(
         r#"{{"timeout_ms": 4294967296, "retry_policy": {}}}"#,
-        fixed_policy("[1, 1]", 2, false)
+        fixed_policy("[1000000, 1000000]", 2, 0)
     );
     let options = read_stored_options(Some(&text));
     assert!(matches!(options.run_permit(), RunPermit::Refuse(_)));
@@ -305,52 +305,70 @@ fn a_refused_timeout_keeps_a_valid_retry_policy() {
 
 #[test]
 fn a_valid_policy_reads_as_a_rule() {
-    let rule = rule_of(&fixed_policy("[60, 300, 900]", 3, true));
-    assert_eq!(rule.intervals_seconds, vec![60, 300, 900]);
+    let rule = rule_of(&fixed_policy("[60000000, 300000000, 900000000]", 3, 25));
+    assert_eq!(
+        rule.intervals_micros,
+        vec![60_000_000, 300_000_000, 900_000_000]
+    );
     assert_eq!(rule.backoff, Backoff::Fixed);
-    assert!(rule.jitter);
+    assert_eq!(rule.jitter_percent, 25);
     assert_eq!(rule.delay_cap, DelayCap::Uncapped);
     assert_eq!(rule.retry_for, vec!["TRANSIENT".to_owned()]);
+
+    // Single constant delay for fixed policy with >1 retries, sub-second, and >1 day.
+    let constant = rule_of(&fixed_policy("[1500000]", 5, 10));
+    assert_eq!(constant.max_retries, 5);
+    assert_eq!(constant.intervals_micros, vec![1_500_000]);
+    assert_eq!(constant.jitter_percent, 10);
+
+    let two_days = rule_of(&fixed_policy("[172800000000]", 2, 0));
+    assert_eq!(two_days.intervals_micros, vec![172_800_000_000]);
 }
 
 #[test]
 fn a_policy_outside_its_rule_refuses_the_run_and_cannot_retry() {
     let cases = [
         // retry_for is required and non-empty.
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "fixed", "jitter": false}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "fixed", "jitter": false,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "fixed", "jitter_percent": 0}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "fixed", "jitter_percent": 0,
             "retry_for": []}"#,
         // Codes are text: the tagged built-in object is not a stored code.
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "fixed", "jitter": false,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "fixed", "jitter_percent": 0,
             "retry_for": [{"__builtin_task_code__": "TASK_TIMEOUT"}]}"#,
-        // No interval list, an empty one, a float, a zero, one above a day.
-        r#"{"max_retries": 1, "backoff_strategy": "fixed", "jitter": false,
+        // Empty interval list, float, below 1 second floor.
+        r#"{"max_retries": 1, "intervals_micros": [], "backoff_strategy": "fixed", "jitter_percent": 0,
             "retry_for": ["X"]}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [], "backoff_strategy": "fixed", "jitter": false,
+        r#"{"max_retries": 1, "intervals_micros": [1000000.5], "backoff_strategy": "fixed", "jitter_percent": 0,
             "retry_for": ["X"]}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [1.5], "backoff_strategy": "fixed", "jitter": false,
+        r#"{"max_retries": 1, "intervals_micros": [999999], "backoff_strategy": "fixed", "jitter_percent": 0,
             "retry_for": ["X"]}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [0], "backoff_strategy": "fixed", "jitter": false,
-            "retry_for": ["X"]}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [86401], "backoff_strategy": "fixed",
-            "jitter": false, "retry_for": ["X"]}"#,
         // A strategy that is not fixed or exponential.
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "linear", "jitter": false,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "linear", "jitter_percent": 0,
             "retry_for": ["X"]}"#,
-        // Fixed: one interval per retry. Exponential: one base interval.
-        r#"{"max_retries": 2, "intervals_seconds": [1], "backoff_strategy": "fixed", "jitter": false,
+        // Fixed: 1 interval or one interval per retry. Exponential: one base interval.
+        r#"{"max_retries": 3, "intervals_micros": [1000000, 2000000], "backoff_strategy": "fixed", "jitter_percent": 0,
             "retry_for": ["X"]}"#,
-        r#"{"max_retries": 2, "intervals_seconds": [1, 2], "backoff_strategy": "exponential",
-            "jitter": false, "retry_for": ["X"]}"#,
-        // max_retries 1..=32766, max_delay_seconds positive, no extra keys.
-        r#"{"max_retries": 0, "intervals_seconds": [1], "backoff_strategy": "exponential",
-            "jitter": false, "retry_for": ["X"]}"#,
-        r#"{"max_retries": 32767, "intervals_seconds": [1], "backoff_strategy": "exponential",
-            "jitter": false, "retry_for": ["X"]}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "exponential",
-            "jitter": false, "max_delay_seconds": 0, "retry_for": ["X"]}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "exponential",
-            "jitter": false, "retry_for": ["X"], "extra": 1}"#,
+        r#"{"max_retries": 2, "intervals_micros": [1000000, 2000000], "backoff_strategy": "exponential",
+            "jitter_percent": 0, "retry_for": ["X"]}"#,
+        // jitter_percent 0..=100, bool not allowed.
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "fixed",
+            "jitter_percent": 101, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "fixed",
+            "jitter_percent": -1, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "fixed",
+            "jitter_percent": true, "retry_for": ["X"]}"#,
+        // max_retries 1..=32766, max_delay_micros positive, no extra keys.
+        r#"{"max_retries": 0, "intervals_micros": [1000000], "backoff_strategy": "exponential",
+            "jitter_percent": 0, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 32767, "intervals_micros": [1000000], "backoff_strategy": "exponential",
+            "jitter_percent": 0, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "exponential",
+            "jitter_percent": 0, "max_delay_micros": 0, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "exponential",
+            "jitter_percent": 0, "retry_for": ["X"], "extra": 1}"#,
+        // Old seconds/bool keys refused.
+        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "fixed", "jitter": false,
+            "retry_for": ["X"]}"#,
         // A policy that is not an object.
         r#"[1, 2]"#,
     ];
@@ -371,32 +389,33 @@ fn a_policy_outside_its_rule_refuses_the_run_and_cannot_retry() {
     }
 }
 
-/// Python `stored_retry_policy` validates `RetryPolicy` in strict mode: a key
-/// that the policy leaves out takes the field default, as at enqueue.
 #[test]
 fn a_key_the_policy_leaves_out_takes_the_field_default() {
     let defaults = rule_of(r#"{"retry_for": ["X"]}"#);
     assert_eq!(defaults.max_retries, 3);
-    assert_eq!(defaults.intervals_seconds, vec![60, 300, 900]);
+    assert_eq!(
+        defaults.intervals_micros,
+        vec![60_000_000, 300_000_000, 900_000_000]
+    );
     assert_eq!(defaults.backoff, Backoff::Fixed);
-    assert!(defaults.jitter);
+    assert_eq!(defaults.jitter_percent, 0);
     assert_eq!(defaults.delay_cap, DelayCap::Uncapped);
 
-    let partial = rule_of(r#"{"max_retries": 1, "intervals_seconds": [5], "retry_for": ["X"]}"#);
+    let partial =
+        rule_of(r#"{"max_retries": 1, "intervals_micros": [5000000], "retry_for": ["X"]}"#);
     assert_eq!(partial.max_retries, 1);
-    assert_eq!(partial.intervals_seconds, vec![5]);
+    assert_eq!(partial.intervals_micros, vec![5_000_000]);
     assert_eq!(partial.backoff, Backoff::Fixed);
-    assert!(partial.jitter);
+    assert_eq!(partial.jitter_percent, 0);
 }
 
-/// A key that is present with `null` is not left out: strict mode refuses it.
 #[test]
 fn a_null_value_is_not_a_left_out_key() {
     for key in [
         "max_retries",
-        "intervals_seconds",
+        "intervals_micros",
         "backoff_strategy",
-        "jitter",
+        "jitter_percent",
     ] {
         let policy = format!(r#"{{"{key}": null, "retry_for": ["X"]}}"#);
         assert!(
@@ -408,19 +427,17 @@ fn a_null_value_is_not_a_left_out_key() {
         );
     }
     let no_cap = rule_of(
-        r#"{"max_retries": 1, "intervals_seconds": [5], "max_delay_seconds": null,
+        r#"{"max_retries": 1, "intervals_micros": [5000000], "max_delay_micros": null,
             "retry_for": ["X"]}"#,
     );
     assert_eq!(no_cap.delay_cap, DelayCap::Uncapped);
 }
 
-/// Python `validate_error_code_string`: each code is `^[A-Z][A-Z0-9_]*$`,
-/// and `WORKFLOW_STOPPED` is reserved (#1078).
 #[test]
 fn each_retry_for_code_must_be_an_error_code_text() {
     let policy = |code: &str| {
         format!(
-            r#"{{"max_retries": 1, "intervals_seconds": [5], "retry_for": ["X", {}]}}"#,
+            r#"{{"max_retries": 1, "intervals_micros": [5000000], "retry_for": ["X", {}]}}"#,
             serde_json::Value::from(code)
         )
     };
@@ -450,19 +467,15 @@ fn each_retry_for_code_must_be_an_error_code_text() {
     }
 }
 
-/// Python's `max_delay_seconds` is a `PositiveInt` with no upper bound.
 #[test]
 fn a_delay_cap_above_the_u32_range_reads() {
     let rule = rule_of(
-        r#"{"max_retries": 1, "intervals_seconds": [5], "max_delay_seconds": 5000000000,
+        r#"{"max_retries": 1, "intervals_micros": [5000000], "max_delay_micros": 5000000000000000,
             "retry_for": ["X"]}"#,
     );
-    assert_eq!(rule.delay_cap, DelayCap::AtMost(5_000_000_000));
+    assert_eq!(rule.delay_cap, DelayCap::AtMost(5_000_000_000_000_000));
 }
 
-/// Every refusal starts with Python's text, `stored retry_policy does not
-/// validate: `, and refuses the run with it; a policy that is not an object
-/// names its Python type, as Python does.
 #[test]
 fn every_refusal_starts_with_python_s_text() {
     let not_objects = [
@@ -486,14 +499,14 @@ fn every_refusal_starts_with_python_s_text() {
         assert_eq!(options.run_permit(), RunPermit::Refuse(expected));
     }
     for policy in [
-        r#"{"max_retries": 2, "intervals_seconds": [], "backoff_strategy": "fixed", "jitter": false,
+        r#"{"max_retries": 2, "intervals_micros": [], "backoff_strategy": "fixed", "jitter_percent": 0,
             "retry_for": ["X"]}"#,
-        r#"{"max_retries": 2, "intervals_seconds": [5, 10], "backoff_strategy": "quadratic",
-            "jitter": false, "retry_for": ["X"]}"#,
-        r#"{"max_retries": 3, "intervals_seconds": [5, 10], "backoff_strategy": "fixed",
-            "jitter": false, "retry_for": ["X"]}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [5], "retry_for": ["x"]}"#,
-        r#"{"max_retries": 1, "intervals_seconds": [5], "retry_for": ["X"], "extra": 1}"#,
+        r#"{"max_retries": 2, "intervals_micros": [5000000, 10000000], "backoff_strategy": "quadratic",
+            "jitter_percent": 0, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 3, "intervals_micros": [5000000, 10000000], "backoff_strategy": "fixed",
+            "jitter_percent": 0, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [5000000], "retry_for": ["x"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [5000000], "retry_for": ["X"], "extra": 1}"#,
     ] {
         match read_stored_options(Some(&options_with_policy(policy))).run_permit() {
             RunPermit::Refuse(reason) => assert!(
@@ -505,8 +518,6 @@ fn every_refusal_starts_with_python_s_text() {
     }
 }
 
-/// Python reads only `retry_policy.retry_for`: a top-level
-/// `retry_for` key is not a policy.
 #[test]
 fn a_top_level_retry_for_is_not_a_policy() {
     let retry = retry_of(r#"{"retry_for": ["TRANSIENT"]}"#);
@@ -520,7 +531,11 @@ fn a_top_level_retry_for_is_not_a_policy() {
 // --- admission ------------------------------------------------------------
 
 fn transient_retry() -> StoredRetry {
-    retry_of(&options_with_policy(&fixed_policy("[1, 1, 1]", 3, false)))
+    retry_of(&options_with_policy(&fixed_policy(
+        "[1000000, 1000000, 1000000]",
+        3,
+        0,
+    )))
 }
 
 #[test]
@@ -574,8 +589,8 @@ fn no_policy_is_not_admitted() {
 /// admits the reaper's crash retry.
 #[test]
 fn a_built_in_code_is_compared_by_its_value() {
-    let policy = r#"{"max_retries": 2, "intervals_seconds": [5], "backoff_strategy": "exponential",
-        "jitter": false, "retry_for": ["WORKER_CRASHED", "TASK_TIMEOUT"]}"#;
+    let policy = r#"{"max_retries": 2, "intervals_micros": [5000000], "backoff_strategy": "exponential",
+        "jitter_percent": 0, "retry_for": ["WORKER_CRASHED", "TASK_TIMEOUT"]}"#;
     let retry = retry_of(&options_with_policy(policy));
     let crashed = crate::core::task::error::TaskErrorCode::from(
         crate::core::task::error::OperationalCode::WorkerCrashed,
@@ -600,63 +615,141 @@ fn a_built_in_code_is_compared_by_its_value() {
 
 #[test]
 fn fixed_backoff_uses_the_interval_of_the_attempt_and_clamps_to_the_last() {
-    let rule = rule_of(&fixed_policy("[60, 300, 900]", 3, false));
-    assert_eq!(rule.delay_seconds(1), 60.0);
-    assert_eq!(rule.delay_seconds(2), 300.0);
-    assert_eq!(rule.delay_seconds(3), 900.0);
-    assert_eq!(rule.delay_seconds(4), 900.0);
+    let rule = rule_of(&fixed_policy("[60000000, 300000000, 900000000]", 3, 0));
+    assert_eq!(rule.retry_delay(1), Duration::from_secs(60));
+    assert_eq!(rule.retry_delay(2), Duration::from_secs(300));
+    assert_eq!(rule.retry_delay(3), Duration::from_secs(900));
+    assert_eq!(rule.retry_delay(4), Duration::from_secs(900));
+
+    // Constant sub-second fixed delay and >1 day fixed delay.
+    let sub = rule_of(&fixed_policy("[1500000]", 4, 0));
+    assert_eq!(sub.retry_delay(1), Duration::from_millis(1_500));
+    assert_eq!(sub.retry_delay(4), Duration::from_millis(1_500));
+
+    let two_days = rule_of(&fixed_policy("[172800000000]", 2, 0));
+    assert_eq!(two_days.retry_delay(1), Duration::from_secs(2 * 86_400));
 }
 
 #[test]
 fn exponential_backoff_doubles_the_base_interval() {
     let rule = rule_of(
-        r#"{"max_retries": 5, "intervals_seconds": [30], "backoff_strategy": "exponential",
-            "jitter": false, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 5, "intervals_micros": [1500000], "backoff_strategy": "exponential",
+            "jitter_percent": 0, "retry_for": ["X"]}"#,
     );
-    assert_eq!(rule.delay_seconds(1), 30.0);
-    assert_eq!(rule.delay_seconds(2), 60.0);
-    assert_eq!(rule.delay_seconds(3), 120.0);
-    assert_eq!(rule.delay_seconds(20), 30.0 * 2.0_f64.powi(19));
+    assert_eq!(rule.retry_delay(1), Duration::from_millis(1_500));
+    assert_eq!(rule.retry_delay(2), Duration::from_secs(3));
+    assert_eq!(rule.retry_delay(3), Duration::from_secs(6));
+    assert_eq!(
+        rule.retry_delay(18),
+        Duration::from_millis(1_500 * (1 << 17))
+    );
 }
 
 #[test]
-fn the_cap_bounds_the_delay_after_backoff_and_jitter() {
+fn the_cap_applies_before_symmetric_jitter_and_the_floor_last() {
     let rule = rule_of(
-        r#"{"max_retries": 32766, "intervals_seconds": [30], "backoff_strategy": "exponential",
-            "jitter": true, "max_delay_seconds": 100, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 32766, "intervals_micros": [30000000], "backoff_strategy": "exponential",
+            "jitter_percent": 25, "max_delay_micros": 100000000, "retry_for": ["X"]}"#,
     );
-    for attempt in [1, 2, 10, 20, 100, 2000, 32_766] {
-        assert!(rule.delay_seconds(attempt) <= 100.0);
+    // Attempt 10 base is 30 * 512 = 15,360s -> capped to 100s FIRST -> symmetric ±25% = [75s, 125s].
+    assert_eq!(
+        rule.retry_delay_with_jitter(10, 0.0),
+        Duration::from_secs(75)
+    );
+    assert_eq!(
+        rule.retry_delay_with_jitter(10, 0.5),
+        Duration::from_secs(100)
+    );
+    assert_eq!(
+        rule.retry_delay_with_jitter(10, 1.0),
+        Duration::from_secs(125)
+    );
+    for attempt in [10, 20, 100, 2000, 32_766] {
+        let d = rule.retry_delay(attempt);
+        assert!(
+            (Duration::from_secs(75)..=Duration::from_secs(125)).contains(&d),
+            "attempt {attempt}: {d:?}"
+        );
     }
-    assert_eq!(rule.delay_seconds(10), 100.0);
-    assert_eq!(rule.delay_seconds(2000), 100.0);
+
+    // Floor of 1 second is applied LAST even when downward jitter drops below 1 second.
+    let small = rule_of(
+        r#"{"max_retries": 3, "intervals_micros": [1200000], "backoff_strategy": "exponential",
+            "jitter_percent": 50, "max_delay_micros": 1200000, "retry_for": ["X"]}"#,
+    );
+    assert_eq!(
+        small.retry_delay_with_jitter(1, 0.0),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        small.retry_delay_with_jitter(1, 0.5),
+        Duration::from_millis(1_200)
+    );
+    assert_eq!(
+        small.retry_delay_with_jitter(1, 1.0),
+        Duration::from_millis(1_800)
+    );
 }
 
 #[test]
-fn jitter_adds_up_to_a_quarter_above_the_base() {
-    let rule = rule_of(&fixed_policy("[100]", 1, true));
+fn jitter_varies_symmetrically_around_the_base() {
+    let rule = rule_of(&fixed_policy("[100000000]", 1, 25));
+    assert_eq!(
+        rule.retry_delay_with_jitter(1, 0.0),
+        Duration::from_secs(75)
+    );
+    assert_eq!(
+        rule.retry_delay_with_jitter(1, 0.5),
+        Duration::from_secs(100)
+    );
+    assert_eq!(
+        rule.retry_delay_with_jitter(1, 1.0),
+        Duration::from_secs(125)
+    );
+    let mut below = false;
+    let mut above = false;
     for _ in 0..200 {
-        let delay = rule.delay_seconds(1);
-        assert!((100.0..=125.0).contains(&delay), "{delay}");
+        let delay = rule.retry_delay(1);
+        assert!(
+            (Duration::from_secs(75)..=Duration::from_secs(125)).contains(&delay),
+            "{delay:?}"
+        );
+        if delay < Duration::from_secs(100) {
+            below = true;
+        }
+        if delay > Duration::from_secs(100) {
+            above = true;
+        }
     }
+    assert!(
+        below && above,
+        "symmetric jitter must produce delays both below and above base"
+    );
 }
 
 #[test]
 fn the_delay_is_at_least_one_second() {
-    let rule = rule_of(&fixed_policy("[1]", 1, false));
-    assert_eq!(rule.delay_seconds(1), 1.0);
-    let jittered = rule_of(&fixed_policy("[1]", 1, true));
+    let rule = rule_of(&fixed_policy("[1000000]", 1, 0));
+    assert_eq!(rule.retry_delay(1), Duration::from_secs(1));
+    let jittered = rule_of(&fixed_policy("[1000000]", 1, 100));
+    assert_eq!(
+        jittered.retry_delay_with_jitter(1, 0.0),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        jittered.retry_delay_with_jitter(1, 1.0),
+        Duration::from_secs(2)
+    );
     for _ in 0..200 {
-        let delay = jittered.delay_seconds(1);
-        assert!((1.0..=1.25).contains(&delay), "{delay}");
+        let delay = jittered.retry_delay(1);
+        assert!(
+            (Duration::from_secs(1)..=Duration::from_secs(2)).contains(&delay),
+            "{delay:?}"
+        );
     }
 }
 
 // --- stored retry limit ----------------------------------------------------
-//
-// Python `clients/python/tests/integration/test_enqueue_retry_limit.py`
-// (`test_valid_policies_store_their_limits`,
-// `test_a_malformed_policy_is_refused_without_a_row`).
 
 #[test]
 fn options_without_a_policy_store_zero_retries() {
@@ -673,11 +766,12 @@ fn options_without_a_policy_store_zero_retries() {
 #[test]
 fn a_policy_that_fits_the_rule_stores_its_limit() {
     for (policy, limit) in [
-        (fixed_policy("[60]", 1, true), 1),
-        (fixed_policy("[60, 300, 900]", 3, false), 3),
+        (fixed_policy("[60000000]", 1, 25), 1),
+        (fixed_policy("[60000000, 300000000, 900000000]", 3, 0), 3),
+        (fixed_policy("[1500000]", 10, 50), 10),
         (
-            r#"{"max_retries": 32766, "intervals_seconds": [30], "backoff_strategy": "exponential",
-                "jitter": true, "retry_for": ["X"]}"#
+            r#"{"max_retries": 32766, "intervals_micros": [30000000], "backoff_strategy": "exponential",
+                "jitter_percent": 25, "retry_for": ["X"]}"#
                 .to_owned(),
             32_766,
         ),
@@ -703,15 +797,12 @@ fn options_that_do_not_parse_or_are_not_an_object_are_refused() {
     }
 }
 
-/// Policies that a lenient reader would turn into a limit (3 for a policy
-/// without an integer `max_retries`, the stored number otherwise), and the
-/// other shapes that Python's `RetryPolicy` refuses.
 #[test]
 fn a_policy_that_does_not_fit_the_rule_is_refused_not_guessed() {
     let exponential = |max_retries: &str| {
         format!(
-            r#"{{"max_retries": {max_retries}, "intervals_seconds": [60], "backoff_strategy": "exponential",
-                "jitter": true, "retry_for": ["X"]}}"#
+            r#"{{"max_retries": {max_retries}, "intervals_micros": [60000000], "backoff_strategy": "exponential",
+                "jitter_percent": 25, "retry_for": ["X"]}}"#
         )
     };
     let refused = [
@@ -725,11 +816,11 @@ fn a_policy_that_does_not_fit_the_rule_is_refused_not_guessed() {
         exponential("32767"),
         r#"5"#.to_owned(),
         r#"[3]"#.to_owned(),
-        r#"{"max_retries": 2, "intervals_seconds": [60, 60], "backoff_strategy": "fixed",
-            "jitter": true, "retry_for": []}"#
+        r#"{"max_retries": 2, "intervals_micros": [60000000, 60000000], "backoff_strategy": "fixed",
+            "jitter_percent": 25, "retry_for": []}"#
             .to_owned(),
-        r#"{"max_retries": 2, "intervals_seconds": [60, 60], "backoff_strategy": "fixed",
-            "jitter": true, "retry_for": ["X"], "extra": 1}"#
+        r#"{"max_retries": 2, "intervals_micros": [60000000, 60000000], "backoff_strategy": "fixed",
+            "jitter_percent": 25, "retry_for": ["X"], "extra": 1}"#
             .to_owned(),
     ];
     for policy in refused {
@@ -765,7 +856,12 @@ fn the_refusal_is_python_s_detail() {
 
 #[test]
 fn a_cancel_grace_inside_the_bounds_is_kept() {
-    for ms in [MIN_CANCEL_GRACE_MS, 1_000, MAX_CANCEL_GRACE_MS] {
+    for ms in [
+        MIN_CANCEL_GRACE_MS,
+        1_000,
+        5_184_000_000,
+        MAX_CANCEL_GRACE_MS,
+    ] {
         let options = read_stored_options(Some(&format!(r#"{{"cancel_grace_ms": {ms}}}"#)));
         assert_eq!(
             options.cancel_grace(),
@@ -783,19 +879,19 @@ fn a_cancel_grace_inside_the_bounds_is_kept() {
 fn a_cancel_grace_outside_its_rule_is_refused_with_python_text() {
     let cases = [
         (
-            r#"{"cancel_grace_ms": 99}"#,
+            r#"{"cancel_grace_ms": 0}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 100 ms",
+            "stored cancel_grace_ms is below 1 ms",
         ),
         (
             r#"{"cancel_grace_ms": -5}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 100 ms",
+            "stored cancel_grace_ms is below 1 ms",
         ),
         (
-            r#"{"cancel_grace_ms": 10001}"#,
+            r#"{"cancel_grace_ms": 9223372036854775808}"#,
             GraceRefusal::AboveMaximum,
-            "stored cancel_grace_ms is above 10000 ms",
+            "stored cancel_grace_ms is above 9223372036854775807 ms",
         ),
         (
             r#"{"cancel_grace_ms": true}"#,
@@ -829,12 +925,12 @@ fn a_cancel_grace_outside_its_rule_is_refused_with_python_text() {
         (
             r#"{"cancel_grace_ms": 18446744073709551616}"#,
             GraceRefusal::AboveMaximum,
-            "stored cancel_grace_ms is above 10000 ms",
+            "stored cancel_grace_ms is above 9223372036854775807 ms",
         ),
         (
             r#"{"cancel_grace_ms": -18446744073709551616}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 100 ms",
+            "stored cancel_grace_ms is below 1 ms",
         ),
     ];
     for (text, refusal, message) in cases {

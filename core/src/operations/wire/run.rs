@@ -97,6 +97,18 @@ impl<'a> WireHost<'a> {
         }
     }
 
+    /// The run that makes the calls of this host: the run of the attempt, or
+    /// none for the app.
+    fn creating_run(self) -> Option<uuid::Uuid> {
+        match self {
+            WireHost::App(_) => None,
+            WireHost::Attempt { handle, .. } => match handle.fence() {
+                crate::client::HeldFence::Here(origin) => origin.creating_run(),
+                crate::client::HeldFence::InWorkerParent => None,
+            },
+        }
+    }
+
     /// The checked inputs and the id clock that builds read.
     fn build_facts(self) -> (&'a CheckedClient, IdClock) {
         match self {
@@ -258,6 +270,7 @@ async fn build_operation<O: WireOperation>(
         connected: &connected,
         checked,
         ids,
+        creating_run: host.creating_run(),
     };
     O::build(request, &context)
         .await
@@ -270,7 +283,7 @@ async fn build_operation<O: WireOperation>(
 ///
 /// Errors: `InvalidCall` with the argument of the first value outside its
 /// bound. A shape failure is a defect of the writer of the request.
-fn read_back<R: ReadWire + WriteWire>(
+pub(crate) fn read_back<R: ReadWire + WriteWire>(
     call: CallName,
     allowed: &[crate::refusal::RefusalCode],
     request: &R,
@@ -321,6 +334,20 @@ impl ClientCore {
     }
 }
 
+/// Runs the operation `O` in the database step's transaction `tx` for a wire call.
+///
+/// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
+/// payload.
+pub(crate) async fn run_one_in_database_step<O: WireCallerOperation>(
+    args: &Value,
+    area: ValueArea<'_>,
+    tx: &mut crate::workflow_engine::durable::database_step::DatabaseStepTx<'_, '_>,
+) -> Result<WireAnswer, Refusal> {
+    let request: O::Request = read_request(O::CALL, args, area, O::REFUSALS)?;
+    let answer = O::run_in_database_step(request, tx).await?;
+    Ok(encode_answer(&answer))
+}
+
 /// Runs the operation `O` in the caller's transaction `caller` for the call.
 ///
 /// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
@@ -354,6 +381,7 @@ async fn build_caller_operation<O: WireCallerOperation>(
         connected: &connected,
         checked,
         ids,
+        creating_run: None,
     };
     O::build(request, &context)
         .await

@@ -31,8 +31,9 @@ mod workflow_records;
 
 // The members of the requests of the reads and waits.
 pub use arguments::{
-    ChangeTokenWire, MaxWait, OutputPosition, PageArguments, PageCursorWire, PageSize,
-    ReceiverArguments, RetentionClassNumber, SentSignalArguments, StepAddress, StepDefinition,
+    ChangeTokenWire, MaxWait, MaxWaitRefused, OutputStartWire, PageArguments, PageCursorWire,
+    PageSize, ReceiverArguments, RetentionClassNumber, SentSignalArguments, StepAddress,
+    StepDefinition,
 };
 
 #[cfg(test)]
@@ -78,7 +79,7 @@ macro_rules! wire_read {
             type Request = Self;
 
             fn connect_wait(request: &Self) -> crate::client::ConnectWait {
-                crate::client::ConnectWait::UpTo(request.max_wait)
+                crate::client::ConnectWait::UpTo(request.max_wait.get())
             }
 
             fn build<'a>(
@@ -288,7 +289,7 @@ wire_read!(WaitReply, "wait_reply", waits up to max_wait);
 wire_request!(WaitOutput {
     run: TaskRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Task,
-    after: OutputPosition => CallField::After,
+    after: OutputStartWire => CallField::After,
     max_wait: MaxWait => CallField::MaxWait,
 });
 wire_read!(WaitOutput, "wait_output", waits up to max_wait);

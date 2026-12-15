@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::vector_file;
 use crate::core::history::enqueue::prepare_enqueue_facts;
 use crate::core::task::{
-    BackoffStrategy, BuiltInTaskCode, CustomCode, Execution, RetryPolicy, TaskErrorCode,
+    BackoffStrategy, BuiltInTaskCode, CustomCode, ExecutionMode, RetryPolicy, TaskErrorCode,
     TaskOptions,
 };
 use crate::worker::retry::{read_stored_options, stored_max_retries, RunPermit};
@@ -47,11 +47,11 @@ fn whole_number(name: &str, value: &Value) -> Option<u32> {
     }
 }
 
-fn execution(name: &str, options: &Value) -> Execution {
+fn execution(name: &str, options: &Value) -> ExecutionMode {
     match options["execution"].as_str() {
-        Some("ISOLATED") => Execution::Isolated,
-        Some("SHARED_ASYNC") => Execution::SharedAsync,
-        Some("SHARED_THREAD") => Execution::SharedThread,
+        Some("ISOLATED") => ExecutionMode::Isolated,
+        Some("SHARED_ASYNC") => ExecutionMode::SharedAsync,
+        Some("SHARED_THREAD") => ExecutionMode::SharedThread,
         other => panic!("{name}: execution {other:?}"),
     }
 }
@@ -63,6 +63,24 @@ fn code(name: &str, text: &str) -> TaskErrorCode {
             CustomCode::parse(text).unwrap_or_else(|refused| panic!("{name}: {refused}")),
         ),
     }
+}
+
+fn whole_u64(name: &str, value: &Value) -> Option<u64> {
+    match value {
+        Value::Null => None,
+        given => Some(
+            given
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: {given} is not a u64")),
+        ),
+    }
+}
+
+fn whole_u8(name: &str, value: &Value) -> u8 {
+    value
+        .as_u64()
+        .and_then(|number| u8::try_from(number).ok())
+        .unwrap_or_else(|| panic!("{name}: {value} is not a u8"))
 }
 
 /// The core's `TaskOptions` of a vector's options.
@@ -78,11 +96,11 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
                 Some("exponential") => BackoffStrategy::Exponential,
                 other => panic!("{name}: backoff_strategy {other:?}"),
             };
-            let intervals_seconds = given["intervals_seconds"]
+            let intervals_micros = given["intervals_micros"]
                 .as_array()
-                .unwrap_or_else(|| panic!("{name}: intervals_seconds is a list"))
+                .unwrap_or_else(|| panic!("{name}: intervals_micros is a list"))
                 .iter()
-                .map(|interval| whole_number(name, interval).expect("an interval"))
+                .map(|interval| whole_u64(name, interval).expect("an interval"))
                 .collect();
             let codes = given["retry_for"]
                 .as_array()
@@ -93,10 +111,10 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
             (
                 Some(RetryPolicy {
                     max_retries: whole_number(name, &given["max_retries"]).expect("max_retries"),
-                    intervals_seconds,
+                    intervals_micros,
                     backoff_strategy,
-                    jitter: given["jitter"].as_bool().expect("jitter is a bool"),
-                    max_delay_seconds: whole_number(name, &given["max_delay_seconds"]),
+                    jitter_percent: whole_u8(name, &given["jitter_percent"]),
+                    max_delay_micros: whole_u64(name, &given["max_delay_micros"]),
                 }),
                 Some(codes),
             )
@@ -110,7 +128,7 @@ fn core_options(vector: &OptionsVector) -> TaskOptions {
         retry_policy,
         timeout_ms: whole_number(name, &options["timeout_ms"]),
         execution: execution(name, options),
-        cancel_grace_ms: whole_number(name, &options["cancel_grace_ms"]),
+        cancel_grace_ms: whole_number(name, &options["cancel_grace_ms"]).map(u64::from),
     }
 }
 

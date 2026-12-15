@@ -515,12 +515,12 @@ pub(super) fn code_with_hooks(
 fn single_node_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
     Ok(GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only",
             GraphTaskNodeSpec::new(ECHO),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     })
 }
 
@@ -955,6 +955,26 @@ async fn a_sleep_fires_when_the_test_clock_passes_its_due_time() {
         runtime.clock().advance(Duration::ZERO).await,
         Err(ClockError::NoAdvance)
     ));
+    runtime.close().await.expect("close");
+}
+
+/// The clock keeps whole microseconds: an advance with a smaller part is
+/// refused and the clock stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_clock_refuses_an_advance_with_a_part_below_one_microsecond() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let before = runtime.clock().now().await.expect("now");
+    assert!(matches!(
+        runtime.clock().advance(Duration::from_nanos(500)).await,
+        Err(ClockError::AdvanceHasPartBelowMicrosecond { .. })
+    ));
+    assert!(matches!(
+        runtime.clock().advance(Duration::from_nanos(1_500)).await,
+        Err(ClockError::AdvanceHasPartBelowMicrosecond { .. })
+    ));
+    let after = runtime.clock().now().await.expect("now");
+    assert!(after - before < chrono::Duration::seconds(5));
     runtime.close().await.expect("close");
 }
 

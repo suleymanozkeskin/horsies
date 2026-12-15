@@ -16,9 +16,10 @@ use super::*;
 use crate::broker::migrations::install_lock_key;
 use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
+use crate::client::SchedulerSettings;
 use crate::client::{
     ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope, HostLoopOnThread,
-    LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings,
+    LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::rerun::{CallerResult, CallerStatement, SqlStateOf};
@@ -29,7 +30,6 @@ use crate::refusal::{RefusalCode, SubjectTarget};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::SchedulerChoice;
 
 /// The refusals that the test operations may answer: the refusals of a
 /// connect, and the refusal of turned-off sends and starts.
@@ -50,7 +50,7 @@ pub(crate) fn small_config(url: &str) -> PostgresConfig {
     let mut config = PostgresConfig::from_database_url(url);
     config.pool_size = 4;
     config.max_overflow = 0;
-    config.pool_timeout_seconds = 5;
+    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(5);
     config
 }
 
@@ -89,7 +89,7 @@ pub(crate) fn app_code() -> AppCode {
 pub(crate) fn checked_on(
     config: PostgresConfig,
     sends: SendsAndStarts,
-    worker: WorkerChoice,
+    worker: CheckedWorker,
 ) -> CheckedClient {
     checked_with_definitions(config, sends, worker, empty_definitions())
 }
@@ -98,7 +98,7 @@ pub(crate) fn checked_on(
 pub(crate) fn checked_with_definitions(
     config: PostgresConfig,
     sends: SendsAndStarts,
-    worker: WorkerChoice,
+    worker: CheckedWorker,
     definitions: AppDefinitions,
 ) -> CheckedClient {
     let data = ClientConfigData {
@@ -107,8 +107,10 @@ pub(crate) fn checked_with_definitions(
         ),
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
-        worker,
-        scheduler: SchedulerChoice::NoScheduler,
+        // The check builds the worker of the settings; this test helper
+        // gives the checked worker itself.
+        worker: WorkerChoice::NoWorker,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
@@ -116,12 +118,13 @@ pub(crate) fn checked_with_definitions(
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: sends,
+        process_exit: crate::process_exit::ProcessExit::default(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
     CheckedClient::for_test(
         ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect),
+        ClientConfig::of_checked(data, connect, worker),
         definitions,
         app_code(),
     )
@@ -131,7 +134,7 @@ fn client_on(url: &str) -> ClientCore {
     ClientCore::create(checked_on(
         small_config(url),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ))
 }
 
@@ -441,11 +444,11 @@ async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_
     let database = TestDatabase::create().await;
     let holder = InstallLockHolder::take(&database).await;
     let mut config = small_config(database.url());
-    config.pool_timeout_seconds = 1;
+    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(1);
     let client = Arc::new(ClientCore::create(checked_on(
         config,
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     )));
 
     let answers = join_all((0..3).map(|_| {
@@ -872,6 +875,20 @@ async fn a_blocking_call_where_the_host_loop_runs_is_a_defect_before_any_connect
 }
 
 #[tokio::test]
+async fn a_blocking_call_on_the_own_runtime_of_a_client_runs_where_a_runtime_is_current() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+
+    let answer = client
+        .run(ProbeWait, CallForm::BlockingOnOwnRuntime)
+        .await
+        .expect("the call runs: its thread belongs to the runtime of the client");
+    assert_ne!(answer, 0, "the probe answers the address of the connection");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn a_call_inside_a_host_callback_is_a_defect_before_any_connect() {
     let database = TestDatabase::create().await;
     let client = client_on(database.url());
@@ -924,7 +941,7 @@ async fn each_creating_call_is_refused_through_run_when_sends_and_starts_are_tur
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::TurnedOff,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
 
     turned_off_through_run!(
@@ -951,7 +968,7 @@ fn an_attempt_of_a_client_that_turned_off_sends_and_starts_is_refused_a_creating
     let client = ClientCore::create(checked_on(
         small_config("postgresql://postgres@127.0.0.1:55433/never_connected"),
         SendsAndStarts::TurnedOff,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
     let crate::client::AttemptApp::OfClient(facts) = client.attempt_app() else {
         panic!("a client gives the facts of its attempts");
@@ -977,7 +994,7 @@ async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
     let client = ClientCore::create(checked_on(
         small_config(database.url()),
         SendsAndStarts::TurnedOff,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
 
     turned_off_through_run_caller!(
@@ -1035,7 +1052,7 @@ async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
 
 // ---- The notice handlers ----
 
-fn worker_choice() -> WorkerChoice {
+fn worker_choice() -> CheckedWorker {
     use crate::worker_manifest::tests::{manifest, named, parsed};
     let profile = serde_json::json!({
         "shared_async": {"kind": "NO_CHILDREN"},
@@ -1051,7 +1068,7 @@ fn worker_choice() -> WorkerChoice {
         "parent_cpu": "SHARED"
     });
     let document = manifest(&serde_json::json!({ "only": profile }), &named("only"));
-    WorkerChoice::Worker(Box::new(parsed(&document)))
+    CheckedWorker::Worker(Box::new(parsed(&document)))
 }
 
 #[tokio::test]
@@ -1088,6 +1105,33 @@ async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_start
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerAfterServeStarted);
     assert!(client.take_notice_handlers().is_none());
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect() {
+    let database = TestDatabase::create().await;
+    let client = ClientCore::create(checked_on(
+        small_config(database.url()),
+        SendsAndStarts::Allowed,
+        worker_choice(),
+    ));
+    for position in 0..MAX_EVENT_HANDLERS {
+        let registered = client.register_notice_handler(|set| {
+            set.add_blocking::<crate::events::FeedNotice>(format!("handler_{position}"), |_event| {
+                Ok(())
+            })
+        });
+        assert_eq!(registered, Ok(()));
+    }
+
+    let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
+        .await
+        .expect("the registration raises");
+
+    assert_eq!(defect.cause, DefectCause::NoticeHandlerLimitReached);
+    let taken = client.take_notice_handlers().expect("the set is open");
+    assert_eq!(taken.len(), MAX_EVENT_HANDLERS);
     database.drop().await;
 }
 

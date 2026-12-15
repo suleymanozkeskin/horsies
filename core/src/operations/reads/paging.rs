@@ -16,10 +16,9 @@
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::broker::workflow_history::{HistoryPosition, HistorySource};
 use crate::catalog::InvalidCallCode;
-use crate::core::history::reads::{validate_page_size, PageRequestError};
 use crate::operations::reads::answers::Page;
 use crate::operations::reads::context::invalid_call;
-use crate::operations::reads::convert::page_failure;
+use crate::operations::wire::families::reads::PageSize;
 use crate::refusal::{CallField, Failure};
 
 /// The version of the payload of a cursor of these lists.
@@ -46,7 +45,7 @@ const HISTORY_CURSOR_TAG: u8 = 7;
 /// The page that a call asks for: 1 to `PAGE_MAXIMUM` items, after a cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageAsked {
-    pub size: usize,
+    pub size: PageSize,
     pub after: Option<PageCursorText>,
 }
 
@@ -174,16 +173,15 @@ pub(super) struct HistoryWindow {
 
 /// The window that `asked` names in a history.
 ///
-/// Errors: `InvalidCall` for a size outside `1..=PAGE_MAXIMUM` or a cursor
-/// that does not read as a history cursor.
+/// Errors: `InvalidCall` for a cursor that does not read as a history
+/// cursor. The size is in its bound by its type.
 pub(super) fn history_window(asked: &PageAsked) -> Result<HistoryWindow, Failure> {
-    validate_page_size(asked.size).map_err(|error: PageRequestError| page_failure(&error))?;
     let after = match &asked.after {
         Some(cursor) => Some(history_position_of(cursor)?),
         None => None,
     };
     Ok(HistoryWindow {
-        size: asked.size,
+        size: asked.size.get(),
         after,
     })
 }
@@ -199,16 +197,15 @@ pub(super) struct PageWindow {
 
 /// The window that `asked` names in the list `kind`.
 ///
-/// Errors: `InvalidCall` for a size outside `1..=PAGE_MAXIMUM` or a cursor
-/// that does not read as a cursor of `kind`.
+/// Errors: `InvalidCall` for a cursor that does not read as a cursor of
+/// `kind`. The size is in its bound by its type.
 pub(super) fn window_of(kind: ListKind, asked: &PageAsked) -> Result<PageWindow, Failure> {
-    validate_page_size(asked.size).map_err(|error: PageRequestError| page_failure(&error))?;
     let after = match &asked.after {
         Some(cursor) => Some(position_of(kind, cursor)?),
         None => None,
     };
     Ok(PageWindow {
-        size: asked.size,
+        size: asked.size.get(),
         after,
     })
 }

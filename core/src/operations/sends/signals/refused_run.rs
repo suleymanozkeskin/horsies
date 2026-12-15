@@ -25,7 +25,7 @@ use crate::broker::workflow_reads::{
     locate_workflow_run, WorkflowReadOutcome, WorkflowRunLocation,
 };
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::refusal::{KeyText, KeyTextRefused, RunKey};
@@ -172,7 +172,8 @@ pub(crate) async fn read_refused_run_facts(
     })
 }
 
-/// The key of a run from its stored key text (`None`: the run has no key).
+/// The key of a run from its stored key text (`None`: the run has no key). A
+/// key that the erasure of its run tree destroyed is [`RunKey::Erased`].
 fn decode_run_key(
     codec: Option<&dyn ValueCodec>,
     workflow_run_id: Uuid,
@@ -181,13 +182,17 @@ fn decode_run_key(
     let Some(stored) = stored else {
         return Ok(RunKey::Unkeyed);
     };
-    let context = CodecContext::new(CodecRole::KeyText, workflow_run_id);
-    let plain = decode_stored_bytes(codec, &stored, &context).map_err(|cause| {
-        RefusedRunReadError::KeyTextUndecodable {
-            workflow_run_id,
-            cause,
+    let context = CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(workflow_run_id));
+    let plain = match decode_stored_bytes(codec, &stored, &context) {
+        Ok(plain) => plain,
+        Err(ValueCodecError::Erased(_)) => return Ok(RunKey::Erased),
+        Err(cause) => {
+            return Err(RefusedRunReadError::KeyTextUndecodable {
+                workflow_run_id,
+                cause,
+            })
         }
-    })?;
+    };
     let text = String::from_utf8(plain).map_err(|_| RefusedRunReadError::KeyTextInvalid {
         workflow_run_id,
         cause: KeyTextRefused::Empty,

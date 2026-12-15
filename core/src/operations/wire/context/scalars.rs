@@ -20,7 +20,9 @@
 use serde_json::{json, Value};
 
 use crate::catalog::InvalidCallCode;
+use crate::core::workflow::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
+use crate::operations::wire::scalars::BytesAboveBound;
 use crate::operations::wire::shape::{ValueSlot, WireShape, WireType, JSON_INTEGER_MAXIMUM};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{BoundedText, CallField, HOST_TEXT_MAXIMUM_BYTES};
@@ -119,6 +121,42 @@ impl ReadWire for Small {
 }
 
 impl WriteWire for Small {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        json!(self.0)
+    }
+}
+
+/// The priority of a task step or a child run: a JSON integer in
+/// `MIN_WAKE_UP_PRIORITY..=MAX_WAKE_UP_PRIORITY` (1 to 100, 1 is the highest).
+/// A value outside is refused with `CountOutOfRange`; the core never clamps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepPriority(pub i16);
+
+impl WireShape for StepPriority {
+    const SHAPE: WireType = WireType::Integer {
+        min: MIN_WAKE_UP_PRIORITY as i64,
+        max: MAX_WAKE_UP_PRIORITY as i64,
+    };
+}
+
+impl ReadWire for StepPriority {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let number = from.integer()?;
+        match i16::try_from(number) {
+            Ok(priority) if (MIN_WAKE_UP_PRIORITY..=MAX_WAKE_UP_PRIORITY).contains(&priority) => {
+                Ok(Self(priority))
+            }
+            Ok(_) | Err(_) => Err(outside(
+                from,
+                number,
+                MIN_WAKE_UP_PRIORITY.into(),
+                MAX_WAKE_UP_PRIORITY.into(),
+            )),
+        }
+    }
+}
+
+impl WriteWire for StepPriority {
     fn write(&self, _out: &mut WireOut) -> Value {
         json!(self.0)
     }
@@ -280,9 +318,31 @@ impl WriteWire for SlotNumber {
 
 /// A text that is not user data in a raw slot (SQL, a statement parameter, a
 /// run-limit key text, the stored options of a task): at most `MAX` bytes of
-/// UTF-8, never parsed as JSON.
+/// UTF-8, never parsed as JSON. Only [`TextSlot::new`] and the reader of the
+/// wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextSlot<const MAX: usize>(pub String);
+pub struct TextSlot<const MAX: usize>(pub(crate) String);
+
+impl<const MAX: usize> TextSlot<MAX> {
+    /// The text `text`.
+    ///
+    /// Errors: [`BytesAboveBound`] for a text above `MAX` bytes (the reader
+    /// refuses a longer slot with `BYTE_SIZE_OUT_OF_RANGE`).
+    pub fn new(text: String) -> Result<Self, BytesAboveBound> {
+        match text.len() > MAX {
+            true => Err(BytesAboveBound {
+                bytes: text.len(),
+                maximum: MAX,
+            }),
+            false => Ok(Self(text)),
+        }
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 impl<const MAX: usize> WireShape for TextSlot<MAX> {
     const SHAPE: WireType = WireType::Slot {

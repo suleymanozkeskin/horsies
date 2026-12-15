@@ -39,6 +39,7 @@ fn task_body() -> Value {
         ],
         "run_limit_key_field": "tenant",
         "static_limit_key_text": null,
+        "deadline": {"AFTER_DUE": {"micros": 12000000, "scope": "BEFORE_EVERY_ATTEMPT"}},
     }})
 }
 
@@ -49,21 +50,22 @@ fn child_body() -> Value {
         "priority_override": null,
         "static_input_json": null,
         "input_bindings": [
-            {"NODE_VALUE": {"field": "rows", "source_step_seq": 0}},
-            {"VALUES_OF": {"field": "all", "source_step_seqs": [0]}},
+            {"NODE_VALUE": {"field": "rows", "source_step_seq": 1}},
+            {"VALUES_OF": {"field": "all", "source_step_seqs": [1]}},
         ],
         "publish_as": null,
         "end_hooks": [],
         "when_parent_ends": "KEEP_RUNNING",
         "run_limit_key_field": null,
         "static_limit_key_text": null,
+        "deadline": {"AFTER_DUE": {"micros": 60000000}},
     }})
 }
 
 fn signal_wait_body() -> Value {
     json!({"SIGNAL_WAIT": {
         "signal_name": "approved",
-        "match_key_digest": "00000000-0000-0000-0000-0000000000aa",
+        "match_key": "order-7",
         "until": {"UNTIL": {"instant": "2030-01-02T03:04:05Z"}},
         "publish_as": "approval",
     }})
@@ -73,47 +75,47 @@ fn every_kind() -> Value {
     json!({
         "data_version": 1,
         "nodes": [
-            node(0, "fetch", json!([]), json!("ALL_OF"), task_body()),
+            node(1, "fetch", json!([]), json!("ALL_OF"), task_body()),
             node(
-                1,
+                2,
                 "nap",
-                json!([{"from_step_seq": 0, "allow_failure": false}]),
+                json!([{"from_step_seq": 1, "allow_failure": false}]),
                 json!("ALL_OF"),
                 json!({"SLEEP": {"target": {"AFTER_DURATION": {"duration_micros": 1500000}}}}),
             ),
             node(
-                2,
+                3,
                 "wait",
-                json!([{"from_step_seq": 1, "allow_failure": true}]),
+                json!([{"from_step_seq": 2, "allow_failure": true}]),
                 json!("ANY_OF"),
                 signal_wait_body(),
             ),
             node(
-                3,
+                4,
                 "report",
                 json!([
-                    {"from_step_seq": 0, "allow_failure": false},
-                    {"from_step_seq": 2, "allow_failure": true},
+                    {"from_step_seq": 1, "allow_failure": false},
+                    {"from_step_seq": 3, "allow_failure": true},
                 ]),
                 json!("ALL_OF"),
                 child_body(),
             ),
             node(
-                4,
+                5,
                 "done",
                 json!([
+                    {"from_step_seq": 4, "allow_failure": false},
                     {"from_step_seq": 3, "allow_failure": false},
-                    {"from_step_seq": 2, "allow_failure": false},
                 ]),
                 json!({"QUORUM_OF": {"min_met": 1}}),
                 json!("JOIN"),
             ),
         ],
         "end": {
-            "output_step_seq": 3,
+            "output_step_seq": 4,
             "completes_when_members": [
-                {"from_step_seq": 3, "allow_failure": false},
                 {"from_step_seq": 4, "allow_failure": false},
+                {"from_step_seq": 5, "allow_failure": false},
             ],
             "completes_when_rule": "ALL_OF",
         },
@@ -186,20 +188,25 @@ fn every_node_kind_parses_to_its_blueprint() {
     );
     assert_eq!(
         blueprint.nodes[1].dependencies,
-        vec![GraphEdge::succeeded(0)]
+        vec![GraphEdge::succeeded(1)]
     );
 
     let GraphNodeKind::SignalWait(wait) = &blueprint.nodes[2].kind else {
         panic!("node 2 is a signal wait");
     };
     assert_eq!(wait.signal_name, "approved");
-    assert_eq!(wait.match_key_digest, Some(Uuid::from_u128(0xaa)));
+    assert_eq!(
+        wait.match_key_digest,
+        Some(crate::workflow_engine::signals::signal_match_key_digest(
+            "order-7"
+        ))
+    );
     assert_eq!(
         wait.until,
         GraphTimerTarget::Until(Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap())
     );
     assert_eq!(blueprint.nodes[2].join_rule, GraphJoinRule::AnyOf);
-    assert_eq!(blueprint.nodes[2].dependencies, vec![GraphEdge::ended(1)]);
+    assert_eq!(blueprint.nodes[2].dependencies, vec![GraphEdge::ended(2)]);
 
     let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
         panic!("node 3 is a child workflow");
@@ -212,11 +219,11 @@ fn every_node_kind_parses_to_its_blueprint() {
         vec![
             NodeInputBinding::NodeValue {
                 field: "rows".to_owned(),
-                source_step_seq: 0
+                source_step_seq: 1
             },
             NodeInputBinding::ValuesOf {
                 field: "all".to_owned(),
-                source_step_seqs: vec![0]
+                source_step_seqs: vec![1]
             },
         ]
     );
@@ -229,8 +236,8 @@ fn every_node_kind_parses_to_its_blueprint() {
     assert_eq!(
         blueprint.end,
         GraphEndRule::all_of(
-            Some(3),
-            vec![GraphEdge::succeeded(3), GraphEdge::succeeded(4)]
+            Some(4),
+            vec![GraphEdge::succeeded(4), GraphEdge::succeeded(5)]
         )
     );
     assert_eq!(validate_graph_blueprint(&blueprint), Ok(()));
@@ -241,9 +248,9 @@ fn every_node_kind_parses_to_its_blueprint() {
 fn the_outcome_bindings_parse() {
     let mut text = every_kind();
     text["nodes"][3]["body"]["CHILD_WORKFLOW"]["input_bindings"] = json!([
-        {"NODE_OUTCOME": {"field": "a", "source_step_seq": 0}},
-        {"OUTCOMES_OF": {"field": "b", "source_step_seqs": [0]}},
-        {"JOIN_OUTCOMES_OF": {"field": "c", "source_step_seqs": [2]}},
+        {"NODE_OUTCOME": {"field": "a", "source_step_seq": 1}},
+        {"OUTCOMES_OF": {"field": "b", "source_step_seqs": [1]}},
+        {"JOIN_OUTCOMES_OF": {"field": "c", "source_step_seqs": [3]}},
     ]);
     let blueprint = parse(&text).expect("the text parses");
     let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
@@ -254,15 +261,15 @@ fn the_outcome_bindings_parse() {
         vec![
             NodeInputBinding::NodeOutcome {
                 field: "a".to_owned(),
-                source_step_seq: 0
+                source_step_seq: 1
             },
             NodeInputBinding::OutcomesOf {
                 field: "b".to_owned(),
-                source_step_seqs: vec![0]
+                source_step_seqs: vec![1]
             },
             NodeInputBinding::JoinOutcomesOf {
                 field: "c".to_owned(),
-                source_step_seqs: vec![2]
+                source_step_seqs: vec![3]
             },
         ]
     );
@@ -283,6 +290,45 @@ fn an_unknown_field_is_refused_with_its_path() {
     let mut text = every_kind();
     text["extra"] = json!(1);
     assert_eq!(refused_at(&text).0, "extra");
+}
+
+/// A signal wait names its match key by its text: the core digests it, so no
+/// host computes a digest. A wait with no key (`null`) takes a signal of any
+/// key, and the digest member of the earlier form is not part of the form.
+#[test]
+fn a_signal_wait_names_its_match_key_by_text_and_the_core_digests_it() {
+    let signal_wait_of = |body: Value| {
+        let mut text = every_kind();
+        text["nodes"][2]["body"] = body;
+        parse(&text)
+    };
+    let keyed = signal_wait_of(signal_wait_body()).expect("a keyed wait parses");
+    let GraphNodeKind::SignalWait(wait) = &keyed.nodes[2].kind else {
+        panic!("node 2 is a signal wait");
+    };
+    assert_eq!(
+        wait.match_key_digest,
+        Some(crate::workflow_engine::signals::signal_match_key_digest(
+            "order-7"
+        ))
+    );
+
+    let mut body = signal_wait_body();
+    body["SIGNAL_WAIT"]["match_key"] = json!(null);
+    let unkeyed = signal_wait_of(body).expect("a wait of any key parses");
+    let GraphNodeKind::SignalWait(wait) = &unkeyed.nodes[2].kind else {
+        panic!("node 2 is a signal wait");
+    };
+    assert_eq!(wait.match_key_digest, None);
+
+    let mut body = signal_wait_body();
+    body["SIGNAL_WAIT"]["match_key_digest"] = json!("00000000-0000-0000-0000-0000000000aa");
+    let mut text = every_kind();
+    text["nodes"][2]["body"] = body;
+    assert_eq!(
+        refused_at(&text).0,
+        "nodes[2].body.SIGNAL_WAIT.match_key_digest"
+    );
 }
 
 /// A missing field is refused with its path, and a field that the form
@@ -393,7 +439,7 @@ fn a_refused_blueprint_text_is_an_invalid_call_graph_build_refused_with_its_fiel
     let refused = parse_graph_blueprint_data(
         &json!({
             "data_version": 1,
-            "nodes": [node(0, "a", json!([]), json!("ALL_OF"), json!({"UNNAMED": {}}))],
+            "nodes": [node(1, "a", json!([]), json!("ALL_OF"), json!({"UNNAMED": {}}))],
         })
         .to_string(),
     )
@@ -421,4 +467,54 @@ fn a_refused_blueprint_text_is_an_invalid_call_graph_build_refused_with_its_fiel
         }
         Failure::Defect(defect) => panic!("a refused text is no defect: {defect:?}"),
     }
+}
+
+/// Task and child node deadlines parse cleanly from graph blueprint JSON, and
+/// missing or zero-duration deadlines are refused.
+#[test]
+fn task_and_child_node_deadlines_parse_and_validate() {
+    let blueprint = parse_graph_blueprint_data(&every_kind().to_string()).expect("valid blueprint");
+    let GraphNodeKind::Task(task) = &blueprint.nodes[0].kind else {
+        panic!("node 0 must be a task");
+    };
+    assert_eq!(
+        task.deadline,
+        Some(TaskSendDeadline::AfterDue {
+            duration: Duration::from_secs(12),
+            scope: DeadlineScope::BeforeEveryAttempt,
+        })
+    );
+    let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
+        panic!("node 3 must be a child workflow");
+    };
+    assert_eq!(
+        child.deadline,
+        WorkflowStartDeadline::AfterDue(Duration::from_secs(60))
+    );
+    assert!(validate_graph_blueprint(&blueprint).is_ok());
+
+    let mut zero_child = every_kind();
+    zero_child["nodes"][3]["body"]["CHILD_WORKFLOW"]["deadline"] =
+        json!({"AFTER_DUE": {"micros": 0}});
+    let parsed_zero = parse_graph_blueprint_data(&zero_child.to_string()).expect("parses");
+    let problems = validate_graph_blueprint(&parsed_zero).expect_err("zero deadline refused");
+    assert!(problems.contains(
+        &crate::workflow_engine::graph_runtime::GraphValidationProblem::InvalidDeadline {
+            step_seq: 4,
+        }
+    ));
+
+    let mut version_child = every_kind();
+    version_child["nodes"][0]["body"]["TASK"]["deadline"] = json!(null);
+    version_child["nodes"][3]["body"]["CHILD_WORKFLOW"]["deadline"] = json!("OF_VERSION");
+    let parsed_defaults =
+        parse_graph_blueprint_data(&version_child.to_string()).expect("parses defaults");
+    let GraphNodeKind::Task(task_none) = &parsed_defaults.nodes[0].kind else {
+        panic!("node 0 must be a task");
+    };
+    assert_eq!(task_none.deadline, None);
+    let GraphNodeKind::ChildWorkflow(child_ver) = &parsed_defaults.nodes[3].kind else {
+        panic!("node 3 must be a child");
+    };
+    assert_eq!(child_ver.deadline, WorkflowStartDeadline::OfVersion);
 }

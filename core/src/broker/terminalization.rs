@@ -42,7 +42,7 @@ use crate::core::lifecycle::{
     MAX_SUSPECT_COUNT,
 };
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
     STORED_VALUE_MAXIMUM, STORED_WRAPPER_MAXIMUM,
 };
 use crate::db::{
@@ -265,7 +265,7 @@ pub struct EndTaskRunItem {
     /// ([`crate::core::value_codec::value_tree_root`]) that the producer knows.
     /// `None` is for an item that writes no stored value, or for a task run
     /// that is its own root.
-    pub codec_root: Option<Uuid>,
+    pub codec_root: Option<CodecRoot>,
     pub kind: EndTaskRunKind,
 }
 
@@ -414,8 +414,8 @@ impl EndTaskRunItem {
         self
     }
 
-    /// Sets an explicit run-tree root UUID for [`ValueCodec`] framing.
-    pub fn with_codec_root(mut self, root: Option<Uuid>) -> Self {
+    /// Sets an explicit run-tree codec root for [`ValueCodec`] framing.
+    pub fn with_codec_root(mut self, root: Option<CodecRoot>) -> Self {
         self.codec_root = root;
         self
     }
@@ -701,7 +701,9 @@ fn prepare_items(
             Some(f) => (Some(f.kind.to_db_code()), f.value),
             None => (None, None),
         };
-        let codec_root = item.codec_root.unwrap_or(item.task_run_id);
+        let codec_root = item
+            .codec_root
+            .unwrap_or_else(|| CodecRoot::task_run(item.task_run_id));
 
         let mut converted_to_result_too_large = false;
         let mut dropped_oversized_error_data = false;
@@ -911,7 +913,7 @@ fn validate_error_code(task_run_id: Uuid, code: &str) -> Result<(), Terminalizat
 fn encode_optional_error_data(
     codec: Option<&dyn ValueCodec>,
     task_run_id: Uuid,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
     plain: Option<&[u8]>,
     effective_limit: usize,
     dropped_flag: &mut bool,
@@ -1768,7 +1770,10 @@ mod tests {
         let decoded = decode_stored_bytes(
             Some(&codec),
             &stored_res,
-            &CodecContext::new(CodecRole::Output, fences[0].task_run_id),
+            &CodecContext::new(
+                CodecRole::Output,
+                CodecRoot::task_run(fences[0].task_run_id),
+            ),
         )
         .unwrap();
         assert_eq!(decoded, b"ok-0".to_vec());
@@ -2545,12 +2550,12 @@ mod tests {
         h.register_builder("wf.main", 1, |_| {
             Ok(GraphBlueprint {
                 nodes: vec![GraphNodeSpec::task(
-                    0,
+                    1,
                     "only",
                     GraphTaskNodeSpec::new("t.slow"),
                     vec![],
                 )],
-                end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
             })
         });
         for code in BuiltInCode::ALL {
@@ -2661,5 +2666,305 @@ mod tests {
         ));
 
         assert_eq!(truncate_utf8_to_bytes("ééé", 3), "é");
+    }
+
+    /// Ending an attempt that held a queue permit on a capped queue owes one
+    /// route notice for its returned permit; ending an attempt on an uncapped
+    /// queue owes no route notice.
+    #[tokio::test]
+    async fn a_capped_plain_task_end_owes_one_route_notice_for_its_returned_permit() {
+        use crate::broker::claims::{
+            begin_attempt_batch, claim_attempts, BeginAttemptItem, ClaimAttemptsRequest,
+            ClaimRouteInput, SkippedTaskNameIds,
+        };
+        use crate::broker::registries::ExecutionMode;
+
+        let fx = TaskSendFixture::new().await;
+        let capped_qid = fx.ids.queues["capped"];
+        let capped_route = fx.ids.attempt_routes[&(capped_qid, ExecutionMode::Isolated)];
+        let prep = prepare_task_send(
+            &TaskSendItem::new("capped_task", fx.period_14d_class, b"{}".to_vec()),
+            &PrepareSendConfig::default(),
+        )
+        .expect("prepare capped send");
+        let capped_id = match send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send capped task")
+        .item
+        {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+
+        let claimed = claim_attempts(
+            &fx.core,
+            StatementLog::Off,
+            &ClaimAttemptsRequest {
+                worker_id: fx.ids.worker_id,
+                routes: vec![ClaimRouteInput {
+                    route_id: capped_route,
+                    queue_id: capped_qid,
+                    queue_priority: 30,
+                    execution_mode: ExecutionMode::Isolated,
+                }],
+                limit: 1,
+                lease: Duration::from_secs(60),
+                skipped_task_name_ids: SkippedTaskNameIds::none(),
+            },
+        )
+        .await
+        .expect("claim capped task");
+        assert_eq!(claimed.claimed.len(), 1);
+        let entry = &claimed.claimed[0];
+        assert_eq!(entry.task_run_id, capped_id);
+        let held_stripe: Option<i16> = sql::query_scalar(
+            "SELECT queue_stripe FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(capped_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("read held stripe");
+        assert!(
+            held_stripe.is_some(),
+            "capped claim must hold a queue permit"
+        );
+
+        let _begun = begin_attempt_batch(
+            &fx.core,
+            StatementLog::Off,
+            fx.ids.worker_id,
+            &[BeginAttemptItem::from_claimed(entry, None)],
+            NoticeDrain::LeaveInOutbox,
+        )
+        .await
+        .expect("begin capped attempt");
+
+        sql::query("DELETE FROM horsies.horsies_notice_outbox")
+            .execute(&fx.pool)
+            .await
+            .expect("clear outbox before capped end");
+
+        let fence = AttemptFence::new(capped_id, entry.claim_generation, fx.ids.worker_id, 1)
+            .expect("fence");
+        let ended = end_task_run_batch(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &[EndTaskRunItem::worker_completed(
+                fence,
+                fx.period_14d_class,
+                Some(b"ok".to_vec()),
+            )],
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("end capped attempt");
+        assert!(matches!(
+            ended.results[0].1,
+            EndTaskRunItemOutcome::Applied { .. }
+        ));
+
+        let notices: Vec<(String, String)> =
+            sql::query_as("SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id")
+                .fetch_all(&fx.pool)
+                .await
+                .expect("read outbox after capped end");
+        let expected_channel = format!("horsies_route_{capped_route}");
+        let route_notices: Vec<&(String, String)> = notices
+            .iter()
+            .filter(|(ch, _)| ch == &expected_channel)
+            .collect();
+        assert_eq!(
+            route_notices.len(),
+            1,
+            "capped end must owe one route notice for its returned permit: {notices:?}"
+        );
+        assert_eq!(route_notices[0].1, capped_route.to_string());
+
+        // Uncapped plain task end owes no route notice.
+        let uncapped_fence = send_and_begin(&fx, "uncapped", 1, None, None).await;
+        sql::query("DELETE FROM horsies.horsies_notice_outbox")
+            .execute(&fx.pool)
+            .await
+            .expect("clear outbox before uncapped end");
+        let uncapped_end = end_task_run_batch(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &[EndTaskRunItem::worker_completed(
+                uncapped_fence,
+                fx.period_14d_class,
+                Some(b"ok".to_vec()),
+            )],
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("end uncapped attempt");
+        assert!(matches!(
+            uncapped_end.results[0].1,
+            EndTaskRunItemOutcome::Applied { .. }
+        ));
+        let uncapped_routes: Vec<(String, String)> = sql::query_as(
+            "SELECT channel, payload FROM horsies.horsies_notice_outbox \
+             WHERE channel LIKE 'horsies_route_%'",
+        )
+        .fetch_all(&fx.pool)
+        .await
+        .expect("read outbox after uncapped end");
+        assert!(
+            uncapped_routes.is_empty(),
+            "uncapped end must owe no route notice: {uncapped_routes:?}"
+        );
+    }
+
+    /// Ending a workflow step task on a capped queue owes both the task route
+    /// notice (for the returned permit) and the wake-up route notice (from
+    /// arming the owning workflow run).
+    #[tokio::test]
+    async fn a_capped_workflow_step_end_owes_its_task_route_and_wake_up_route_notices() {
+        use crate::workflow_engine::graph_runtime::{
+            GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+        };
+        use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+        let mut h = GraphTestHarness::default_harness().await;
+        h.register_builder("wf.main", 1, |_| {
+            Ok(GraphBlueprint {
+                nodes: vec![GraphNodeSpec::task(
+                    1,
+                    "only",
+                    GraphTaskNodeSpec::new("t.echo"),
+                    vec![],
+                )],
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            })
+        });
+        let client = crate::test_support::connect(h.db.url()).await;
+        let qid = h.default_queue_id();
+        client
+            .execute(
+                "INSERT INTO horsies.horsies_queue_permit_pools \
+                 (pool_id, permit_limit, queue_id, kind, stripe_count) VALUES (1, 2, $1, 1, 1)",
+                &[&qid],
+            )
+            .await
+            .expect("insert permit pool");
+        client
+            .execute(
+                "INSERT INTO horsies.horsies_queue_permit_stripes \
+                 (pool_id, stripe, capacity, free) VALUES (1, 0, 2, 2)",
+                &[],
+            )
+            .await
+            .expect("insert permit stripe");
+
+        let wf_id = h.start_graph("wf.main", 1, b"{}").await;
+        let _dispatched = h.pump_one_wake_up(None).await;
+        let running = h
+            .claim_and_begin_one_task()
+            .await
+            .expect("claim and begin step task");
+        let task_route_id: i32 = client
+            .query_one(
+                "SELECT route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                &[&running.claimed.task_run_id],
+            )
+            .await
+            .expect("step task route")
+            .get(0);
+        let held_stripe: Option<i16> = client
+            .query_one(
+                "SELECT queue_stripe FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                &[&running.claimed.task_run_id],
+            )
+            .await
+            .expect("step task stripe")
+            .get(0);
+        assert!(
+            held_stripe.is_some(),
+            "capped workflow step claim must hold a queue permit"
+        );
+        let wf_version_id = h.ids.workflow_versions[&("wf.main".to_owned(), 1)];
+        let wake_up_route_id: i32 = client
+            .query_one(
+                "SELECT r.route_id \
+                 FROM horsies.horsies_claim_routes r \
+                 JOIN horsies.horsies_workflow_versions v \
+                   ON v.workflow_version_id = r.workflow_version_id \
+                  AND v.wake_up_queue_id = r.queue_id \
+                  AND v.execution_mode = r.execution_mode \
+                 WHERE r.kind = 2 AND r.workflow_version_id = $1",
+                &[&wf_version_id],
+            )
+            .await
+            .expect("wake-up route")
+            .get(0);
+        assert_ne!(task_route_id, wake_up_route_id);
+
+        client
+            .execute("DELETE FROM horsies.horsies_notice_outbox", &[])
+            .await
+            .expect("clear outbox");
+
+        let fence = AttemptFence::new(
+            running.claimed.task_run_id,
+            running.claimed.claim_generation,
+            h.ids.worker_id,
+            running.claimed.attempt,
+        )
+        .expect("fence");
+        let ended = end_task_run_batch(
+            &h.pool,
+            StatementLog::Off,
+            None,
+            &[EndTaskRunItem::worker_completed(
+                fence,
+                running.claimed.retention_class_id,
+                Some(br#"{"ok":true}"#.to_vec()),
+            )],
+            EndBatchOptions::default(),
+            None,
+        )
+        .await
+        .expect("end capped step task");
+        assert!(matches!(
+            ended.results[0].1,
+            EndTaskRunItemOutcome::Applied { .. }
+        ));
+
+        let notices: Vec<(String, String)> = client
+            .query(
+                "SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id",
+                &[],
+            )
+            .await
+            .expect("read outbox")
+            .into_iter()
+            .map(|row| (row.get(0), row.get(1)))
+            .collect();
+        let task_channel = format!("horsies_route_{task_route_id}");
+        let wake_up_channel = format!("horsies_route_{wake_up_route_id}");
+        assert!(
+            notices
+                .iter()
+                .any(|(ch, pl)| ch == &task_channel && pl == &task_route_id.to_string()),
+            "capped step end must owe task route notice {task_channel}: {notices:?}"
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|(ch, _)| ch == &wake_up_channel),
+            "capped step end must also owe wake-up route notice {wake_up_channel} for {wf_id}: {notices:?}"
+        );
+        drop(client);
+        h.teardown().await;
     }
 }

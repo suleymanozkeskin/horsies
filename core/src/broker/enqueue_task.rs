@@ -37,6 +37,7 @@ pub(crate) use caller_tx::{
     apply_send_in_caller, load_class_kinds, read_clock, resolve_period_ranges,
 };
 
+use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, one_row, query_in, query_on, roll_back, RowDecodeError,
     StatementLog,
@@ -260,7 +261,7 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              options_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, \
              skipped_before, priority, max_attempts, retention_class_id, origin, \
              hook_index, fired_by, deadline_scope, invocation, input, \
-             trace_carrier, key_text \
+             trace_carrier, key_text, rerun_epoch \
          ) \
          SELECT \
              u.id, NULL, u.sent_by_workflow_run_id, u.limit_key_digest, u.request_digest, \
@@ -269,7 +270,8 @@ static INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              u.options_id, NULL, u.sent_by_step_seq, u.run_limit_id, u.schedule_name_id, \
              u.skipped_before, u.priority, u.max_attempts, u.retention_class_id, u.origin, \
              NULL, u.fired_by, u.deadline_scope, 1::smallint, u.input, \
-             u.trace_carrier, u.key_text \
+             u.trace_carrier, u.key_text, \
+             CASE WHEN u.origin = 3 THEN nextval('horsies.horsies_rerun_epoch')::integer END \
          FROM unnest( \
              $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
              $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], $9::integer[], $10::integer[], \
@@ -460,6 +462,7 @@ pub enum SendTaskLineage {
     Rerun(RerunLineage),
     ScheduleFire(ScheduleFireLineage),
     SentByDurableRun(DurableSendLineage),
+    SentByTaskRun { task_run_id: Uuid },
 }
 
 /// Outcome returned by [`apply_send_items_on_tx`] before the caller commits.
@@ -735,7 +738,29 @@ pub async fn send_task(
     item: &PreparedTaskSend,
     mode: SendMode,
 ) -> Result<SendTaskAnswer, SendTaskError> {
-    let answer = send_items_in_tx(pool, log, drain, std::slice::from_ref(item), mode).await?;
+    send_task_with_lineage(pool, log, drain, item, None, mode).await
+}
+
+/// Sends a single prepared task run with explicit lineage in one synchronous
+/// transaction.
+pub async fn send_task_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedTaskSend,
+    lineage: Option<SendTaskLineage>,
+    mode: SendMode,
+) -> Result<SendTaskAnswer, SendTaskError> {
+    let lineages = [lineage];
+    let answer = send_items_in_tx_with_lineage(
+        pool,
+        log,
+        drain,
+        std::slice::from_ref(item),
+        Some(&lineages),
+        mode,
+    )
+    .await?;
     let outcome = answer.items.into_iter().next().ok_or_else(|| {
         BrokerError::RowDecode(RowDecodeError::Shape {
             statement: "send_task",
@@ -755,7 +780,21 @@ pub async fn send_task_batch(
     batch: &PreparedTaskSendBatch,
     mode: SendMode,
 ) -> Result<SendTaskBatchAnswer, SendTaskError> {
-    send_items_in_tx(pool, log, drain, &batch.items, mode).await
+    send_task_batch_with_lineage(pool, log, drain, batch, None, mode).await
+}
+
+/// Atomically sends a prepared batch of `1..=1,000` task runs with a shared
+/// lineage in one synchronous transaction.
+pub async fn send_task_batch_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedTaskSendBatch,
+    lineage: Option<SendTaskLineage>,
+    mode: SendMode,
+) -> Result<SendTaskBatchAnswer, SendTaskError> {
+    let lineages = lineage.map(|value| vec![Some(value); batch.items.len()]);
+    send_items_in_tx_with_lineage(pool, log, drain, &batch.items, lineages.as_deref(), mode).await
 }
 
 struct PreparedInsertRow {
@@ -784,17 +823,7 @@ async fn wait_for_replication_autocommit(
     Ok(())
 }
 
-/// Pre-inserts `(route_id, priority)` pairs into `horsies_route_priorities` in
-/// autocommit on `pool` BEFORE a caller transaction runs inline sends/batches,
-/// so the caller's transaction never inserts into shared route-priority rows.
-///
-/// Missing tasks, non-queued tasks, unknown queues, or unserved routes are
-/// validated cleanly here before the caller transaction touches any row.
-pub(crate) async fn ensure_route_priorities_for_items(
-    pool: &CorePool,
-    log: StatementLog,
-    items: &[PreparedTaskSend],
-) -> Result<Vec<(i32, i16)>, SendTaskError> {
+fn validate_route_priority_batch(items: &[PreparedTaskSend]) -> Result<(), SendTaskError> {
     if items.is_empty() {
         return Err(SendValidationError::BatchEmpty.into());
     }
@@ -805,29 +834,14 @@ pub(crate) async fn ensure_route_priorities_for_items(
         }
         .into());
     }
+    Ok(())
+}
 
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LOAD_TASK_REGISTRATIONS, deadline).await?;
-
-    let unique_task_names: Vec<String> = items
-        .iter()
-        .map(|item| item.task_name.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let task_rows = query_on(
-        &mut conn,
-        log,
-        &LOAD_TASK_REGISTRATIONS
-            .bind()
-            .value(&unique_task_names)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
+fn decode_task_registrations(
+    task_rows: &[crate::db::Row],
+) -> Result<HashMap<String, RegisteredTaskMeta>, SendTaskError> {
     let mut task_map: HashMap<String, RegisteredTaskMeta> = HashMap::with_capacity(task_rows.len());
-    for row in &task_rows {
+    for row in task_rows {
         let name: String =
             column(row, &LOAD_TASK_REGISTRATIONS, "name").map_err(BrokerError::from)?;
         let task_name_id: i32 =
@@ -859,35 +873,28 @@ pub(crate) async fn ensure_route_priorities_for_items(
             },
         );
     }
+    Ok(task_map)
+}
 
-    let unique_override_queues: Vec<String> = items
-        .iter()
-        .filter_map(|item| item.queue_override.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut queue_by_name: HashMap<String, i16> = HashMap::new();
-    if !unique_override_queues.is_empty() {
-        let queue_rows = query_on(
-            &mut conn,
-            log,
-            &LOAD_QUEUES_BY_NAME
-                .bind()
-                .value(&unique_override_queues)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        for row in &queue_rows {
-            let qname: String =
-                column(row, &LOAD_QUEUES_BY_NAME, "name").map_err(BrokerError::from)?;
-            let qid: i16 =
-                column(row, &LOAD_QUEUES_BY_NAME, "queue_id").map_err(BrokerError::from)?;
-            queue_by_name.insert(qname, qid);
-        }
+fn decode_override_queues(
+    queue_rows: &[crate::db::Row],
+) -> Result<HashMap<String, i16>, SendTaskError> {
+    let mut queue_by_name: HashMap<String, i16> = HashMap::with_capacity(queue_rows.len());
+    for row in queue_rows {
+        let qname: String = column(row, &LOAD_QUEUES_BY_NAME, "name").map_err(BrokerError::from)?;
+        let qid: i16 = column(row, &LOAD_QUEUES_BY_NAME, "queue_id").map_err(BrokerError::from)?;
+        queue_by_name.insert(qname, qid);
     }
+    Ok(queue_by_name)
+}
 
+type RoutePriorityKeys = (BTreeSet<(i16, i16)>, Vec<(i16, i16, i16)>);
+
+fn resolve_route_keys(
+    items: &[PreparedTaskSend],
+    task_map: &HashMap<String, RegisteredTaskMeta>,
+    queue_by_name: &HashMap<String, i16>,
+) -> Result<RoutePriorityKeys, SendTaskError> {
     let mut needed_route_pairs: BTreeSet<(i16, i16)> = BTreeSet::new();
     let mut item_route_keys: Vec<(i16, i16, i16)> = Vec::with_capacity(items.len());
     for (idx, item) in items.iter().enumerate() {
@@ -925,7 +932,93 @@ pub(crate) async fn ensure_route_priorities_for_items(
         needed_route_pairs.insert((effective_queue_id, execution_mode));
         item_route_keys.push((effective_queue_id, execution_mode, item.priority));
     }
+    Ok((needed_route_pairs, item_route_keys))
+}
 
+fn decode_route_pairs(
+    route_rows: &[crate::db::Row],
+    item_route_keys: Vec<(i16, i16, i16)>,
+    items: &[PreparedTaskSend],
+) -> Result<BTreeSet<(i32, i16)>, SendTaskError> {
+    let mut route_map: HashMap<(i16, i16), i32> = HashMap::with_capacity(route_rows.len());
+    for row in route_rows {
+        let qid: i16 = column(row, &LOAD_ATTEMPT_ROUTES, "queue_id").map_err(BrokerError::from)?;
+        let mode_code: i16 =
+            column(row, &LOAD_ATTEMPT_ROUTES, "execution_mode").map_err(BrokerError::from)?;
+        let rid: i32 = column(row, &LOAD_ATTEMPT_ROUTES, "route_id").map_err(BrokerError::from)?;
+        route_map.insert((qid, mode_code), rid);
+    }
+    let mut pairs: BTreeSet<(i32, i16)> = BTreeSet::new();
+    for (idx, (qid, mode_code, priority)) in item_route_keys.into_iter().enumerate() {
+        let Some(route_id) = route_map.get(&(qid, mode_code)).copied() else {
+            return Err(SendTaskError::QueueNotServedForTaskMode {
+                item_index: idx,
+                task_name: items[idx].task_name.clone(),
+                queue_id: qid,
+                execution_mode: mode_code,
+            });
+        };
+        pairs.insert((route_id, priority));
+    }
+    Ok(pairs)
+}
+
+/// Pre-inserts `(route_id, priority)` pairs into `horsies_route_priorities` in
+/// autocommit on `pool` BEFORE a caller transaction runs inline sends/batches,
+/// so the caller's transaction never inserts into shared route-priority rows.
+///
+/// Missing tasks, non-queued tasks, unknown queues, or unserved routes are
+/// validated cleanly here before the caller transaction touches any row.
+pub(crate) async fn ensure_route_priorities_for_items(
+    pool: &CorePool,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+) -> Result<Vec<(i32, i16)>, SendTaskError> {
+    validate_route_priority_batch(items)?;
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &LOAD_TASK_REGISTRATIONS, deadline).await?;
+    let unique_task_names: Vec<String> = items
+        .iter()
+        .map(|item| item.task_name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let task_rows = query_on(
+        &mut conn,
+        log,
+        &LOAD_TASK_REGISTRATIONS
+            .bind()
+            .value(&unique_task_names)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let task_map = decode_task_registrations(&task_rows)?;
+    let unique_override_queues: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.queue_override.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let queue_by_name = if unique_override_queues.is_empty() {
+        HashMap::new()
+    } else {
+        let queue_rows = query_on(
+            &mut conn,
+            log,
+            &LOAD_QUEUES_BY_NAME
+                .bind()
+                .value(&unique_override_queues)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        decode_override_queues(&queue_rows)?
+    };
+    let (needed_route_pairs, item_route_keys) =
+        resolve_route_keys(items, &task_map, &queue_by_name)?;
     let pair_queues: Vec<i16> = needed_route_pairs.iter().map(|(q, _)| *q).collect();
     let pair_modes: Vec<i16> = needed_route_pairs.iter().map(|(_, m)| *m).collect();
     let route_rows = query_on(
@@ -940,28 +1033,7 @@ pub(crate) async fn ensure_route_priorities_for_items(
     )
     .await
     .map_err(BrokerError::from)?;
-    let mut route_map: HashMap<(i16, i16), i32> = HashMap::with_capacity(route_rows.len());
-    for row in &route_rows {
-        let qid: i16 = column(row, &LOAD_ATTEMPT_ROUTES, "queue_id").map_err(BrokerError::from)?;
-        let mode_code: i16 =
-            column(row, &LOAD_ATTEMPT_ROUTES, "execution_mode").map_err(BrokerError::from)?;
-        let rid: i32 = column(row, &LOAD_ATTEMPT_ROUTES, "route_id").map_err(BrokerError::from)?;
-        route_map.insert((qid, mode_code), rid);
-    }
-
-    let mut pairs: BTreeSet<(i32, i16)> = BTreeSet::new();
-    for (idx, (qid, mode_code, priority)) in item_route_keys.into_iter().enumerate() {
-        let Some(route_id) = route_map.get(&(qid, mode_code)).copied() else {
-            return Err(SendTaskError::QueueNotServedForTaskMode {
-                item_index: idx,
-                task_name: items[idx].task_name.clone(),
-                queue_id: qid,
-                execution_mode: mode_code,
-            });
-        };
-        pairs.insert((route_id, priority));
-    }
-
+    let pairs = decode_route_pairs(&route_rows, item_route_keys, items)?;
     let rp_routes: Vec<i32> = pairs.iter().map(|(r, _)| *r).collect();
     let rp_priorities: Vec<i16> = pairs.iter().map(|(_, p)| *p).collect();
     let bound = UPSERT_ROUTE_PRIORITIES
@@ -974,15 +1046,96 @@ pub(crate) async fn ensure_route_priorities_for_items(
         .execute(&bound, deadline)
         .await
         .map_err(BrokerError::from)?;
-
     Ok(pairs.into_iter().collect())
 }
 
-async fn send_items_in_tx(
+/// Ensures `(route_id, priority)` pairs in `horsies_route_priorities` directly
+/// inside the open transaction `tx` (used by database-step caller operations
+/// so an isolated child with a single-connection pool never checks out a
+/// second connection).
+pub(crate) async fn ensure_route_priorities_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+    deadline: WorkDeadline,
+) -> Result<Vec<(i32, i16)>, SendTaskError> {
+    validate_route_priority_batch(items)?;
+    let unique_task_names: Vec<String> = items
+        .iter()
+        .map(|item| item.task_name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let task_rows = query_in(
+        tx,
+        log,
+        &LOAD_TASK_REGISTRATIONS
+            .bind()
+            .value(&unique_task_names)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let task_map = decode_task_registrations(&task_rows)?;
+    let unique_override_queues: Vec<String> = items
+        .iter()
+        .filter_map(|item| item.queue_override.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let queue_by_name = if unique_override_queues.is_empty() {
+        HashMap::new()
+    } else {
+        let queue_rows = query_in(
+            tx,
+            log,
+            &LOAD_QUEUES_BY_NAME
+                .bind()
+                .value(&unique_override_queues)
+                .finish(),
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        decode_override_queues(&queue_rows)?
+    };
+    let (needed_route_pairs, item_route_keys) =
+        resolve_route_keys(items, &task_map, &queue_by_name)?;
+    let pair_queues: Vec<i16> = needed_route_pairs.iter().map(|(q, _)| *q).collect();
+    let pair_modes: Vec<i16> = needed_route_pairs.iter().map(|(_, m)| *m).collect();
+    let route_rows = query_in(
+        tx,
+        log,
+        &LOAD_ATTEMPT_ROUTES
+            .bind()
+            .value(&pair_queues)
+            .value(&pair_modes)
+            .finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+    let pairs = decode_route_pairs(&route_rows, item_route_keys, items)?;
+    let rp_routes: Vec<i32> = pairs.iter().map(|(r, _)| *r).collect();
+    let rp_priorities: Vec<i16> = pairs.iter().map(|(_, p)| *p).collect();
+    let bound = UPSERT_ROUTE_PRIORITIES
+        .bind()
+        .value(&rp_routes)
+        .value(&rp_priorities)
+        .finish();
+    let _ = execute_in(tx, log, &bound, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(pairs.into_iter().collect())
+}
+
+async fn send_items_in_tx_with_lineage(
     pool: &CorePool,
     log: StatementLog,
     drain: NoticeDrain<'_>,
     items: &[PreparedTaskSend],
+    lineages: Option<&[Option<SendTaskLineage>]>,
     mode: SendMode,
 ) -> Result<SendTaskBatchAnswer, SendTaskError> {
     if items.is_empty() {
@@ -1003,17 +1156,20 @@ async fn send_items_in_tx(
         .await
         .map_err(BrokerError::from)?;
 
-    let applied = match apply_send_items_on_tx(&mut tx, log, items, mode, deadline).await {
-        Ok(applied) => applied,
-        Err(err) => {
-            let needs_replication_wait = matches!(err, SendTaskError::KeyConflict { .. });
-            let _ = roll_back(tx, deadline).await;
-            if needs_replication_wait {
-                wait_for_replication_autocommit(&mut conn, log, deadline).await?;
+    let applied =
+        match apply_send_items_with_lineage_on_tx(&mut tx, log, items, lineages, mode, deadline)
+            .await
+        {
+            Ok(applied) => applied,
+            Err(err) => {
+                let needs_replication_wait = matches!(err, SendTaskError::KeyConflict { .. });
+                let _ = roll_back(tx, deadline).await;
+                if needs_replication_wait {
+                    wait_for_replication_autocommit(&mut conn, log, deadline).await?;
+                }
+                return Err(err);
             }
-            return Err(err);
-        }
-    };
+        };
 
     commit_send_tx(tx, deadline).await?;
 
@@ -1144,26 +1300,11 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let class_rows = query_in(
-        tx,
-        log,
-        &LOAD_RETENTION_CLASSES
-            .bind()
-            .value(&unique_classes)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    let mut class_kinds: HashMap<i16, (i16, i16)> = HashMap::with_capacity(class_rows.len());
-    for row in &class_rows {
-        let cid: i16 = column(row, &LOAD_RETENTION_CLASSES, "retention_class_id")
-            .map_err(BrokerError::from)?;
-        let family: i16 =
-            column(row, &LOAD_RETENTION_CLASSES, "family").map_err(BrokerError::from)?;
-        let kind: i16 = column(row, &LOAD_RETENTION_CLASSES, "kind").map_err(BrokerError::from)?;
-        class_kinds.insert(cid, (family, kind));
-    }
+    let classes = load_classes_in(tx, log, &unique_classes, deadline).await?;
+    let class_kinds: HashMap<i16, (i16, i16)> = classes
+        .iter()
+        .map(|(&id, class)| (id, (class.family.as_i16(), class.meta.kind_code())))
+        .collect();
 
     let PeriodRequests {
         indexes: period_indexes,
@@ -1784,12 +1925,16 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             Some(SendTaskLineage::SentByDurableRun(_)) => {
                 (7_i16, None, None, None, None, None, None)
             }
+            Some(SendTaskLineage::SentByTaskRun { .. }) => {
+                (8_i16, None, None, None, None, None, None)
+            }
         };
         let (sent_by_run, sent_by_step) = match lineage {
             Some(SendTaskLineage::SentByDurableRun(sent_by)) => (
                 Some(sent_by.sent_by_workflow_run_id),
                 Some(sent_by.sent_by_step_seq),
             ),
+            Some(SendTaskLineage::SentByTaskRun { task_run_id }) => (Some(task_run_id), None),
             Some(SendTaskLineage::Rerun(_) | SendTaskLineage::ScheduleFire(_)) | None => {
                 (None, None)
             }
@@ -1800,12 +1945,15 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         tr_ids.push(item.task_run_id);
         tr_limit_keys.push(meta.limit_key_digest);
         // Origin 7 (a durable run's recorded send) keeps its request digest on
-        // its key row only: the run row holds it for origins 1 to 3.
+        // its key row only: the run row holds it for origins 1, 2, 3 and 8.
         tr_req_digests.push(match lineage {
             Some(SendTaskLineage::SentByDurableRun(_)) => None,
-            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::ScheduleFire(_)) | None => {
-                Some(item.request_digest)
-            }
+            Some(
+                SendTaskLineage::Rerun(_)
+                | SendTaskLineage::ScheduleFire(_)
+                | SendTaskLineage::SentByTaskRun { .. },
+            )
+            | None => Some(item.request_digest),
         });
         tr_key_digests.push(item.once.as_ref().map(|k| k.key_digest));
         tr_trace_ids.push(item.trace.as_ref().map(|t| t.trace_id));
@@ -1832,7 +1980,12 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         tr_skipped_befores.push(skipped_before);
         tr_fire_times.push(match lineage {
             Some(SendTaskLineage::ScheduleFire(sf)) => Some(sf.fire_time),
-            Some(SendTaskLineage::Rerun(_) | SendTaskLineage::SentByDurableRun(_)) | None => None,
+            Some(
+                SendTaskLineage::Rerun(_)
+                | SendTaskLineage::SentByDurableRun(_)
+                | SendTaskLineage::SentByTaskRun { .. },
+            )
+            | None => None,
         });
 
         aq_ids.push(item.task_run_id);

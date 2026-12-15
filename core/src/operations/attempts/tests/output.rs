@@ -301,11 +301,14 @@ async fn a_gap_in_the_chunk_numbers_raises_the_defect_of_the_gap() {
 }
 
 #[tokio::test]
-async fn an_inline_step_that_writes_output_raises_the_inline_step_defect() {
+async fn an_inline_step_that_writes_output_is_refused_inline_step_has_no_output() {
     let attempt = started_attempt("out-inline", plain_codec()).await;
     let handle = attempt.inline_step_handle();
-    let defect = raised_defect(handle.run(write(&attempt, 1, b"no stream"))).await;
-    assert_eq!(defect.cause, DefectCause::AttemptOutputInInlineStep);
+    let refusal = handle
+        .run(write(&attempt, 1, b"no stream"))
+        .await
+        .expect_err("an inline step has no output");
+    assert_eq!(refusal.kind, RefusalKind::InlineStepHasNoOutput);
     assert!(stored_chunks(&attempt).await.is_empty());
 }
 

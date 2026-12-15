@@ -22,6 +22,8 @@ use crate::broker::pools::open_pools_for_test_url;
 use crate::broker::registries::ClusterSettingsDeclaration;
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
+use crate::client::config::CheckedWorker;
+use crate::client::SchedulerSettings;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::value_codec::NoValueCodec;
 use crate::core::{PostgresConfig, PostgresConfigError};
@@ -31,7 +33,6 @@ use crate::refusal::NameKind;
 use crate::refusal::RefusalKind;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::SchedulerChoice;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -103,8 +104,8 @@ fn the_database_defaults_match_the_config_that_the_pools_are_built_from() {
     let config = PostgresConfig::from_database_url("postgresql://u@h/d");
     assert_eq!(config.pool_size, CLIENT_DEFAULTS.database.pool_size);
     assert_eq!(
-        u64::from(config.pool_timeout_seconds),
-        CLIENT_DEFAULTS.database.acquire_timeout.as_secs()
+        config.pool_timeout.as_duration(),
+        CLIENT_DEFAULTS.database.acquire_timeout
     );
 }
 
@@ -299,7 +300,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
@@ -307,6 +308,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         },
         codec: AppCodec::PlainValues,
         sends_and_starts,
+        process_exit: crate::process_exit::ProcessExit::default(),
     }
 }
 
@@ -315,7 +317,7 @@ fn checked_inputs_give_back_the_config_the_family_and_the_code() {
     let data = config_data(SendsAndStarts::TurnedOff);
     let connect =
         ConnectInputs::parse(&data.database, PoolProfile::Producer).expect("a plain URL parses");
-    let config = ClientConfig::of_checked(data, connect);
+    let config = ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker);
     let code = AppCode::new(AppCodeParts {
         tasks: crate::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
@@ -330,7 +332,7 @@ fn checked_inputs_give_back_the_config_the_family_and_the_code() {
         checked.config().sends_and_starts(),
         SendsAndStarts::TurnedOff
     );
-    assert!(matches!(checked.config().worker(), WorkerChoice::NoWorker));
+    assert!(matches!(checked.config().worker(), CheckedWorker::NoWorker));
     assert_eq!(
         checked.config().connect().config().database_url,
         "postgresql://u@h/d"
@@ -345,7 +347,7 @@ fn unconnected_client() -> ClientCore {
     ClientCore::create(crate::client::client_core::tests::checked_on(
         crate::client::client_core::tests::small_config("postgresql://u@127.0.0.1:1/none"),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ))
 }
 
@@ -355,18 +357,17 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
         SendTaskRequest, TaskItem, TaskTarget,
     };
     use crate::operations::wire::families::sends::values::{DueWire, RetentionWire, TaskSendDue};
-    use crate::operations::wire::scalars::{Int, UserJson};
+    use crate::operations::wire::scalars::{Int, SmallInt, UserJson};
     SendTaskRequest {
         task: TaskTarget {
             name: crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
-            queue: None,
-            max_attempts: Int(1),
         },
         trace: None,
         item: TaskItem {
             input: UserJson(b"{}".to_vec()),
-            priority: Int(priority),
-            retention: RetentionWire::Days(14),
+            priority: Some(Int(priority)),
+            queue: None,
+            retention: RetentionWire::Days(SmallInt(14)),
             due: DueWire(TaskSendDue::Immediate),
             deadline: None,
             key: None,
@@ -449,7 +450,10 @@ fn the_v9_database_settings_give_the_pool_config_of_their_values() {
         ConnectInputs::parse(&settings, PoolProfile::Producer).expect("the settings parse");
     let config = inputs.config();
     assert_eq!(config.pool_size, 7);
-    assert_eq!(config.pool_timeout_seconds, 12);
+    assert_eq!(
+        config.pool_timeout,
+        crate::manifest::WholeMilliseconds::from_secs(12)
+    );
     assert_eq!(
         config.pool_recycle,
         crate::manifest::PoolRecycle::after_seconds(600)
@@ -470,13 +474,40 @@ fn the_v9_database_settings_give_the_pool_config_of_their_values() {
 }
 
 #[test]
+fn subsecond_database_durations_keep_their_milliseconds_end_to_end() {
+    let settings = DatabaseSettings {
+        acquire_timeout: Duration::from_millis(500),
+        recycle_after: Duration::from_millis(1_500),
+        tcp_user_timeout: Duration::from_millis(250),
+        ..v9_database()
+    };
+    let inputs = ConnectInputs::parse(&settings, PoolProfile::Producer).expect("500 ms is valid");
+    let config = inputs.config();
+    assert_eq!(
+        config.pool_timeout.as_duration(),
+        Duration::from_millis(500)
+    );
+    assert_eq!(
+        config.pool_recycle,
+        crate::manifest::PoolRecycle::after_millis(1_500)
+    );
+    let plan = crate::broker::pools::main_pool_plan(config, PoolProfile::Producer)
+        .expect("pool plan builds");
+    assert_eq!(plan.checkout_wait, Duration::from_millis(500));
+    assert_eq!(
+        plan.max_age,
+        crate::db::ConnectionAge::ReplaceAfter(Duration::from_millis(1_500))
+    );
+}
+
+#[test]
 fn a_database_length_with_a_part_below_its_unit_is_refused_with_its_field() {
     let settings = DatabaseSettings {
-        acquire_timeout: Duration::from_millis(1_500),
+        acquire_timeout: Duration::from_micros(500),
         ..v9_database()
     };
     let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
-        .expect_err("a fraction of a second is refused");
+        .expect_err("a fraction of a millisecond is refused");
     assert!(matches!(
         refused,
         ConnectInputsRefused::Duration {
@@ -498,7 +529,7 @@ fn a_database_length_above_32_bits_of_its_unit_is_refused_with_its_field() {
         refused,
         ConnectInputsRefused::Duration {
             field: DatabaseDurationField::TcpUserTimeout,
-            cause: DurationSettingRefused::AboveMaximum { maximum: u32::MAX },
-        }
+            cause: DurationSettingRefused::AboveMaximum { maximum },
+        } if maximum == u64::from(u32::MAX)
     ));
 }

@@ -353,7 +353,9 @@ async fn the_other_stored_refusals_have_their_classes() {
             RefusalKind::RunNotFoundMayStillCommit,
         ),
         (
-            CallRefusedAtApply::ValueErased { root: id },
+            CallRefusedAtApply::ValueErased {
+                root: crate::core::value_codec::CodecRoot::HeldCall(id),
+            },
             RefusalKind::ValueErased,
         ),
     ];

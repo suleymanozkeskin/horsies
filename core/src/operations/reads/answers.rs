@@ -130,6 +130,9 @@ pub enum WorkflowPublishedWaitAnswer {
 pub enum OutputWaitAnswer {
     /// The chunks after the position that the call gave, in order.
     Chunks {
+        /// The attempt that the chunks belong to: chunk numbers restart at 1 in
+        /// every attempt.
+        attempt: i16,
         /// The chunks only, in order: the end marker is not one of them.
         chunks: Vec<OutputChunkRow>,
         /// The number of the end marker row when the output reached its bound

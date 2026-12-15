@@ -99,6 +99,29 @@ pub struct SignalOrStartWorkflowInCaller {
 }
 
 impl SignalOrStartWorkflowInCaller {
+    pub(crate) async fn apply_with_codec<T: CallerTransaction>(
+        self,
+        codec: &dyn crate::core::value_codec::ValueCodec,
+        caller: &mut T,
+    ) -> Result<HeldCallAnswer, crate::refusal::Failure> {
+        let site = transaction_site(CallName::SignalOrStart);
+        let mut run = CallerRun::new(caller);
+        match &self.storage {
+            Storage::Horsies { app_database } => {
+                hold_signal_or_start_on_horsies(
+                    &mut run,
+                    Some(codec),
+                    &self.prepared,
+                    app_database.clone(),
+                )
+                .await
+            }
+            Storage::Outbox(outbox) => {
+                hold_signal_or_start_in_outbox(&mut run, Some(codec), &self.prepared, outbox).await
+            }
+        }
+        .map_err(|error| error.into_failure(&site))
+    }
     /// The call of `request`, held on the horsies database of the caller's
     /// connection. Pure.
     ///
@@ -230,26 +253,7 @@ impl CallerOperation for SignalOrStartWorkflowInCaller {
         on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, HeldCallAnswer> {
-        Box::pin(async move {
-            let site = transaction_site(CallName::SignalOrStart);
-            let codec = Some(on.codec().as_ref());
-            let mut run = CallerRun::new(caller);
-            match &self.storage {
-                Storage::Horsies { app_database } => {
-                    hold_signal_or_start_on_horsies(
-                        &mut run,
-                        codec,
-                        &self.prepared,
-                        app_database.clone(),
-                    )
-                    .await
-                }
-                Storage::Outbox(outbox) => {
-                    hold_signal_or_start_in_outbox(&mut run, codec, &self.prepared, outbox).await
-                }
-            }
-            .map_err(|error| error.into_failure(&site))
-        })
+        Box::pin(self.apply_with_codec(on.codec().as_ref(), caller))
     }
 }
 

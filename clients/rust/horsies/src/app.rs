@@ -776,6 +776,38 @@ pub enum TaskWaitError<E> {
     Refused(ReadRefusal),
 }
 
+impl<E: std::fmt::Debug> std::fmt::Display for TaskWaitError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TaskWaitError::Failed(error) => write!(f, "task failed: {error:?}"),
+            TaskWaitError::SystemFailure(failure) => {
+                write!(
+                    f,
+                    "task system failure ({:?}): {}",
+                    failure.code, failure.detail
+                )
+            }
+            TaskWaitError::Cancelled(cancelled) => {
+                write!(f, "task cancelled ({:?})", cancelled.cause)
+            }
+            TaskWaitError::DeadlinePassed(passed) => {
+                write!(
+                    f,
+                    "task deadline passed ({:?}) at {}",
+                    passed.cause, passed.ended_at
+                )
+            }
+            TaskWaitError::WaitTimedOut(timed_out) => {
+                write!(f, "wait timed out in state {:?}", timed_out.state)
+            }
+            TaskWaitError::ValueErased(erased) => write!(f, "{erased}"),
+            TaskWaitError::Refused(refusal) => write!(f, "{refusal}"),
+        }
+    }
+}
+
+impl<E: std::fmt::Debug> std::error::Error for TaskWaitError<E> {}
+
 /// How a wait of a workflow run did not give its value.
 #[derive(Debug, Clone)]
 pub enum WorkflowWaitError<E> {
@@ -789,12 +821,64 @@ pub enum WorkflowWaitError<E> {
     Refused(ReadRefusal),
 }
 
+impl<E: std::fmt::Debug> std::fmt::Display for WorkflowWaitError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorkflowWaitError::Failed(error) => write!(f, "workflow failed: {error:?}"),
+            WorkflowWaitError::SystemFailure(failure) => {
+                write!(
+                    f,
+                    "workflow system failure ({:?}): {}",
+                    failure.code, failure.detail
+                )
+            }
+            WorkflowWaitError::Cancelled(cancelled) => {
+                write!(f, "workflow cancelled ({:?})", cancelled.cause)
+            }
+            WorkflowWaitError::DeadlinePassed(passed) => {
+                write!(
+                    f,
+                    "workflow deadline passed ({:?}) at {}",
+                    passed.cause, passed.ended_at
+                )
+            }
+            WorkflowWaitError::EndJoinNotMet(not_met) => {
+                write!(
+                    f,
+                    "workflow end join not met ({} node(s) not completed)",
+                    not_met.total
+                )
+            }
+            WorkflowWaitError::WaitTimedOut(timed_out) => {
+                write!(f, "wait timed out in state {:?}", timed_out.state)
+            }
+            WorkflowWaitError::ValueErased(erased) => write!(f, "{erased}"),
+            WorkflowWaitError::Refused(refusal) => write!(f, "{refusal}"),
+        }
+    }
+}
+
+impl<E: std::fmt::Debug> std::error::Error for WorkflowWaitError<E> {}
+
 /// How `wait_change` (no prior token, no stored value) gave no change.
 #[derive(Debug, Clone)]
 pub enum StateWaitError<S = RunStateCode> {
     WaitTimedOut(WaitTimedOut<S>),
     Refused(ReadRefusal),
 }
+
+impl<S: std::fmt::Debug> std::fmt::Display for StateWaitError<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StateWaitError::WaitTimedOut(timed_out) => {
+                write!(f, "state wait timed out in state {:?}", timed_out.state)
+            }
+            StateWaitError::Refused(refusal) => write!(f, "{refusal}"),
+        }
+    }
+}
+
+impl<S: std::fmt::Debug> std::error::Error for StateWaitError<S> {}
 
 /// How `wait_output` or `wait_published` (no prior token) gave no value.
 #[derive(Debug, Clone)]
@@ -804,12 +888,45 @@ pub enum OutputWaitError<S = TaskRunStateCode> {
     Refused(ReadRefusal),
 }
 
+impl<S: std::fmt::Debug> std::fmt::Display for OutputWaitError<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OutputWaitError::WaitTimedOut(timed_out) => {
+                write!(f, "output wait timed out in state {:?}", timed_out.state)
+            }
+            OutputWaitError::ValueErased(erased) => write!(f, "{erased}"),
+            OutputWaitError::Refused(refusal) => write!(f, "{refusal}"),
+        }
+    }
+}
+
+impl<S: std::fmt::Debug> std::error::Error for OutputWaitError<S> {}
+
 /// How `wait_change_after` or `wait_published_after` gave no change (`R`: `ReadRefusal` for state; `ValueReadError` for published).
 #[derive(Debug, Clone)]
 pub enum ChangeWaitError<S = RunStateCode, R = ReadRefusal> {
     WaitTimedOut(WaitTimedOut<S>),
     TokenOfAnotherRun(TokenOfAnotherRun),
     Refused(R),
+}
+
+impl<S: std::fmt::Debug, R: std::fmt::Display + std::fmt::Debug> std::fmt::Display
+    for ChangeWaitError<S, R>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ChangeWaitError::WaitTimedOut(timed_out) => {
+                write!(f, "change wait timed out in state {:?}", timed_out.state)
+            }
+            ChangeWaitError::TokenOfAnotherRun(refusal) => write!(f, "{refusal}"),
+            ChangeWaitError::Refused(refusal) => write!(f, "{refusal}"),
+        }
+    }
+}
+
+impl<S: std::fmt::Debug, R: std::fmt::Display + std::fmt::Debug> std::error::Error
+    for ChangeWaitError<S, R>
+{
 }
 
 /// How `wait_reply` gave no reply: none can come, the bound, an erased value, or a refusal.
@@ -820,6 +937,23 @@ pub enum ReplyWaitError {
     ValueErased(ValueErased),
     Refused(ReplyWaitRefusal),
 }
+
+impl std::fmt::Display for ReplyWaitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReplyWaitError::ReplyNotComing(not_coming) => {
+                write!(f, "reply not coming ({:?})", not_coming.cause)
+            }
+            ReplyWaitError::WaitTimedOut(timed_out) => {
+                write!(f, "reply wait timed out in state {:?}", timed_out.state)
+            }
+            ReplyWaitError::ValueErased(erased) => write!(f, "{erased}"),
+            ReplyWaitError::Refused(refusal) => write!(f, "{refusal}"),
+        }
+    }
+}
+
+impl std::error::Error for ReplyWaitError {}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Run refs as call targets
@@ -1030,6 +1164,7 @@ impl PageRequest {
 /// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
 /// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct Database {
     pub(crate) url: String,
     pub(crate) pool_size: Option<u32>,
@@ -1075,8 +1210,10 @@ impl Database {
 }
 
 /// A separate app database for caller transactions (`transaction_in`); every call there is deferred in its outbox.
-/// horsies uses `url` to relay outbox rows and run live checks (never logged).
+/// horsies uses `url` to relay outbox rows and run live checks (never logged). The name is `[a-z][a-z0-9_]{0,62}`; an
+/// app declares at most 64 app databases.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct AppDatabase {
     pub(crate) name: String,
     pub(crate) url: String,
@@ -1119,8 +1256,11 @@ pub enum RelayWake {
 
 /// Settings of the whole cluster; each worker registers them. Defaults: `stored_value_limit_bytes` 8,388,608;
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4 (sizes the
-/// lock-table live check); `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`.
+/// lock-table live check); `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds:
+/// `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots` and `incident_records` are whole
+/// days, 1 to 1,825 (`horsies check` refuses a part of a day); `batches_at_once` 0 to 10,000.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct Cluster {
     pub(crate) stored_value_limit_bytes: u64,
     pub(crate) repeat_records: Duration,
@@ -1182,8 +1322,10 @@ impl Default for Cluster {
 
 /// The settings of a worker of an app with workflows. `wake_up_crash_limit` has no built-in value. Defaults:
 /// `wake_up_time_limit` 60 s (max wall time of one wake-up); `wake_up_time_slice` 10 s (commit interval);
-/// `linger` 2 s (wait for fast step completions before yielding seat).
+/// `linger` 2 s (wait for fast step completions before yielding seat). Bounds: `wake_up_crash_limit` 1 to 1,000 (also in
+/// `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct WorkflowPolicy {
     pub(crate) wake_up_crash_limit: u32,
     pub(crate) wake_up_time_limit: Duration,
@@ -1228,6 +1370,7 @@ pub struct SharedProcessSpec {
 /// The shared child processes of a worker with async seats (`async fn` bodies). Defaults:
 /// `database_step_connections` 0; no recycle.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct SharedAsyncProcesses {
     pub(crate) spec: SharedProcessSpec,
     pub(crate) database_step_connections: u32,
@@ -1261,6 +1404,7 @@ impl SharedAsyncProcesses {
 /// The shared child processes of a worker with thread seats (blocking `fn` bodies). Defaults:
 /// `database_step_connections` 0; no recycle.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct SharedThreadProcesses {
     pub(crate) spec: SharedProcessSpec,
     pub(crate) database_step_connections: u32,
@@ -1291,8 +1435,9 @@ impl SharedThreadProcesses {
     }
 }
 
-/// The isolated child processes of a worker: one child process per attempt or wake-up. Default: no recycle.
+/// The isolated child processes of a worker: one child process per attempt or wake-up (`count`: 1 to 1,024). Default: no recycle.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct IsolatedProcesses {
     pub(crate) count: u32,
     pub(crate) recycle_after_count: Option<u32>,
@@ -1348,8 +1493,11 @@ impl std::fmt::Debug for ChildProcessStart {
 /// A worker profile: what this process runs when `serve` is called. Defaults: [`Cluster`] defaults; `claim_lease` 60 s;
 /// `beat_interval` 30 s; `self_stop_after` 120 s (stop if DB beats fail this long); `liveness_margin` 30 s (extra
 /// margin before peers declare dead); `shutdown_wait_limit` 300 s; no prefetch; no child process start. A worker needs
-/// at least one group of child processes; an app with workflows gives `workflows` (`WorkflowPolicyMissing`).
+/// at least one group of child processes; an app with workflows gives `workflows` (`WorkflowPolicyMissing`). Bounds:
+/// `claim_lease` 1 s to 1 h; `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min.
+/// `parent_cpu` defaults to [`ParentCpu::Shared`]; [`ParentCpu::OwnCore`] gives the parent process a CPU core of its own on Linux.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct Worker {
     pub(crate) name: String,
     pub(crate) shared_async: Option<SharedAsyncProcesses>,
@@ -1364,6 +1512,7 @@ pub struct Worker {
     pub(crate) self_stop_after: Duration,
     pub(crate) liveness_margin: Duration,
     pub(crate) shutdown_wait_limit: Duration,
+    pub(crate) parent_cpu: ParentCpu,
 }
 
 impl Worker {
@@ -1382,6 +1531,7 @@ impl Worker {
             self_stop_after: Duration::from_secs(120),
             liveness_margin: Duration::from_secs(30),
             shutdown_wait_limit: Duration::from_secs(300),
+            parent_cpu: ParentCpu::Shared,
         }
     }
     pub fn shared_async(mut self, processes: SharedAsyncProcesses) -> Worker {
@@ -1433,10 +1583,26 @@ impl Worker {
         self.shutdown_wait_limit = limit;
         self
     }
+    pub fn parent_cpu(mut self, placement: ParentCpu) -> Worker {
+        self.parent_cpu = placement;
+        self
+    }
 }
 
-/// The scheduler of this process. Several schedulers never fire a fire time twice. Default: `check_interval` 1 s.
+/// Where the worker's parent process runs. `Shared` (default): the operating system places it on any CPU. `OwnCore`: on
+/// Linux, the parent process gets a CPU core of its own, so its beats and claims stay on time while task bodies use the
+/// other cores. Refusals at deploy (`DeployError`): `WorkerPlacementNotOnLinux`, `WorkerAllowedCpusUnreadable`,
+/// `WorkerTooFewCoresForOwnCore`, `WorkerCpuTopologyUnreadable`,
+/// `WorkerThreadsUnlisted`, `WorkerThreadsAboveMaximum`, `WorkerThreadCpusRefused`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParentCpu {
+    Shared,
+    OwnCore,
+}
+
+/// The scheduler of this process. Several schedulers never fire a fire time twice. `check_interval`: whole seconds, 1 to 60 (default 1 s).
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct Scheduler {
     pub(crate) check_interval: Duration,
 }
@@ -1517,16 +1683,41 @@ pub enum CodecRole {
     MatchKeyText,
 }
 
-/// What the codec knows of one value: its role and the root of its run tree (one key per tree: erasure of a tree is one
-/// key destroyed). Three values use a synthetic root id instead: a `StoredScheduleInput` (the schedule's id, before any
-/// run exists), and the `SignalPayload` and `MatchKeyText` of a signal or signal-or-start held in a caller transaction
-/// (the call's id, until the relay delivers it and encodes it again for the receiving run's tree; a destroyed key at that
-/// decode answers the call `ValueErased`).
+/// The root of the tree whose key protects a value. `to_text` is one text form for a codec that derives one key id and
+/// does not branch on the kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodecRoot {
+    TaskRun(TaskRunId),
+    WorkflowRun(WorkflowRunId),
+    /// The root of a `StoredScheduleInput`: the schedule's id, before any run exists.
+    Schedule(uuid::Uuid),
+    /// The root of the `SignalPayload` and `MatchKeyText` of a signal or signal-or-start held in a caller transaction:
+    /// the call's id, until the relay delivers it and encodes it again for the receiving run's tree (a destroyed key at
+    /// that decode answers the call `ValueErased`).
+    HeldCall(uuid::Uuid),
+}
+
+impl CodecRoot {
+    pub fn to_text(&self) -> String {
+        let core = match self {
+            CodecRoot::TaskRun(id) => horsies_core::values::CodecRoot::TaskRun(id.to_core()),
+            CodecRoot::WorkflowRun(id) => {
+                horsies_core::values::CodecRoot::WorkflowRun(id.to_core())
+            }
+            CodecRoot::Schedule(id) => horsies_core::values::CodecRoot::Schedule(*id),
+            CodecRoot::HeldCall(id) => horsies_core::values::CodecRoot::HeldCall(*id),
+        };
+        core.to_text()
+    }
+}
+
+/// What the codec knows of one value: its role and the root of its tree (one key per tree: erasure of a tree is one
+/// key destroyed).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct CodecContext {
     pub role: CodecRole,
-    pub root: RunId,
+    pub root: CodecRoot,
 }
 
 /// A value codec (encryption, compression). `decode` returns `None` for a value whose key was destroyed (`ValueErased`);
@@ -1538,6 +1729,7 @@ pub trait ValueCodec: Send + Sync + 'static {
 
 /// The configuration of a client: the database, and what `serve` runs (no worker: a sender-only process). Defaults:
 /// no scheduler, no app database, the [`Telemetry`] defaults, no value codec, sends and starts allowed.
+#[must_use]
 pub struct Config {
     pub(crate) database: Database,
     pub(crate) worker: Option<Worker>,
@@ -1650,6 +1842,8 @@ pub enum CheckProblemCode {
     WorkflowVersionListedTwice,
     QueueNameRepeated,
     SignalNameRepeated,
+    /// Two versions of one workflow declare the same signal name with different `buffer_limit` values.
+    SignalBufferLimitConflict,
     PublishedValueNameRepeated,
     RunLimitNameRepeated,
     ScheduleNameRepeated,
@@ -1683,10 +1877,17 @@ pub enum CheckProblemCode {
     DurationNotAboveZero,
     ExecutionModeBodyKindMismatch,
     CertainCrashRetryWithoutLossCodes,
+    /// A `Retry::exponential` or `Retry::fixed` names no code. Use `Retry::none()` for no retry.
+    RetryPolicyHasNoCodes,
     DefinitionNotListed,
     InlineStepTimeoutNotBelowWakeUpTimeLimit,
     InlineStepOfLimitedTask,
-    DatabaseStepConnectionsAbovePoolSize,
+    /// An inline step call sets a `deadline`. `InlineStepCall` has no such method; the check finds a call that a macro or a
+    /// generated source builds anyway.
+    InlineStepHasDeadline,
+    /// An inline step call sets a `priority`. `InlineStepCall` has no such method; the check finds a call that a macro or a
+    /// generated source builds anyway.
+    InlineStepHasPriority,
     DurableBodyReadsEnvironment,
     DurableBodyReadsFile,
     DurableBodyUnorderedIteration,
@@ -1780,6 +1981,28 @@ pub struct ConfigProblem {
 pub struct InvalidConfig {
     pub problems: Vec<ConfigProblem>,
 }
+
+impl std::fmt::Display for InvalidConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "invalid horsies config ({} problem(s))",
+            self.problems.len()
+        )?;
+        for problem in &self.problems {
+            write!(
+                f,
+                "; {} [{}]: {}",
+                problem.code.as_text(),
+                problem.subject,
+                problem.detail
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for InvalidConfig {}
 
 /// `check` passed: the definitions checked and the graph builders run on their check inputs.
 #[derive(Debug, Clone)]
@@ -2077,6 +2300,7 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
 
 /// A filter of `ops().list_runs`: one named list, narrowed by its optional builders.
 #[derive(Debug, Clone)]
+#[must_use]
 pub struct RunFilter {
     pub(crate) list: crate::registry::ListKind,
     pub(crate) name: Option<String>,
@@ -2186,7 +2410,7 @@ pub struct Schedules {
 }
 
 impl Schedules {
-    /// Creates a runtime-managed schedule. `catch_up`: >= 1. `deadline_after` (> 0, no maximum) and `priority` (1 to 100) apply to task targets only.
+    /// Creates a runtime-managed schedule. `catch_up`: 1 to 2,147,483,647. `retention`: `None` uses the target's retention. `deadline_after` (> 0, no maximum) and `priority` (1 to 100) apply to task targets only.
     pub async fn create(
         &self,
         name: &str,
@@ -2194,13 +2418,14 @@ impl Schedules {
         pattern: SchedulePattern,
         timezone: Tz,
         catch_up: u32,
-        retention: Retention,
+        retention: Option<Retention>,
         deadline_after: Option<Duration>,
         priority: Option<u8>,
         reason: &str,
     ) -> Result<ScheduleCreated, ScheduleCreateError> {
         crate::calls_schedules::create(
             &self.shared.link,
+            &self.shared.registry,
             name,
             target,
             pattern,
@@ -2221,13 +2446,14 @@ impl Schedules {
         pattern: SchedulePattern,
         timezone: Tz,
         catch_up: u32,
-        retention: Retention,
+        retention: Option<Retention>,
         deadline_after: Option<Duration>,
         priority: Option<u8>,
         reason: &str,
     ) -> Result<CommandApplied, ScheduleChangeError> {
         crate::calls_schedules::change(
             &self.shared.link,
+            &self.shared.registry,
             name,
             target,
             pattern,
@@ -2427,6 +2653,21 @@ pub enum ReplayCouldNotTestReason {
     NoBodyInThisBuild,
     /// Reading the run's recorded steps failed.
     ReadFailed,
+    /// The run ended while the replay ran.
+    RunEndedDuringTest,
+    /// A call of the body was refused during the replay.
+    BodyCallRefused,
+    /// A recorded step of the run could not be decoded.
+    RecordUnreadable,
+}
+
+/// The step at which a replay stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayStopStep {
+    /// The replay stopped before it reached any step.
+    NoStepReached,
+    /// The replay stopped at this 1-based step.
+    Step(u32),
 }
 
 /// Live runs of one version that stopped at the same 1-based `step` for the same `reason`.
@@ -2435,7 +2676,7 @@ pub enum ReplayCouldNotTestReason {
 pub struct ReplayCouldNotTestGroup {
     pub workflow_name: String,
     pub workflow_version: u16,
-    pub step: u32,
+    pub step: ReplayStopStep,
     pub reason: ReplayCouldNotTestReason,
     /// Sample of affected run ids (at most 100); `total` counts all affected runs.
     pub runs: Vec<WorkflowRunId>,
@@ -2545,6 +2786,30 @@ pub struct Client {
     ops: Ops,
 }
 
+impl Clone for Client {
+    fn clone(&self) -> Self {
+        let shared = std::sync::Arc::clone(&self.shared);
+        Client {
+            schedules: Schedules {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            queues: Queues {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            limits: Limits {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            feed: Feed {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            ops: Ops {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            shared,
+        }
+    }
+}
+
 /// What a client and its sub-surfaces share: the link to the core and the definitions of the app.
 pub(crate) struct ClientShared {
     pub(crate) link: crate::link::Link,
@@ -2611,8 +2876,7 @@ impl Client {
         }
     }
     pub async fn close(self) {
-        let closed = crate::link::with_v9_defects(self.shared.link.core().close()).await;
-        drop(closed);
+        let _ = crate::link::with_v9_defects(self.shared.link.core().close()).await;
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
@@ -2813,12 +3077,12 @@ impl Client {
     ) -> Result<R, ReplyWaitError> {
         todo!()
     }
-    /// Waits for live output chunks after 1-based chunk number `after` (`0`: from the start). Chunk numbers continue
-    /// increasing across retries of the task run.
+    /// Waits for live output chunks after the position `after` (`None`: chunk 1 of the newest attempt). Chunk numbers
+    /// restart at 1 in every attempt. A position of an earlier attempt than the newest starts the newest attempt at chunk 1.
     pub async fn wait_output<In, T, E>(
         &self,
         run: &TaskRunRef<In, T, E>,
-        after: u32,
+        after: Option<OutputPosition>,
         max_wait: Duration,
     ) -> Result<OutputRead, OutputWaitError> {
         todo!()

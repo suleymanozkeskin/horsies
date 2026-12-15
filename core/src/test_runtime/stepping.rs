@@ -326,6 +326,9 @@ impl Stepper<'_> {
             cancel: tokio_util::sync::CancellationToken::new(),
             notice_pump: Arc::clone(&self.worker.pools),
             hook_targets: Arc::new(HookTargetCache::new()),
+            registry_cache: Arc::new(
+                crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
+            ),
             linger: crate::workflow_engine::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
         }

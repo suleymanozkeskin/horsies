@@ -81,7 +81,7 @@ fn the_leftover_backstop_keeps_its_time() {
 /// killed, and the task ends with what its body returned first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_return_report_kills_the_child_and_keeps_the_first_return() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let returned = |value| {
         ChildFrame::BodyReturned(BodyReturnedFrame {
             task_id: first.task_id,

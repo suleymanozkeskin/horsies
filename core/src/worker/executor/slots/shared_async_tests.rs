@@ -51,7 +51,7 @@ fn short_work() -> SharedWork {
 }
 
 fn shared_task(number: u128) -> ClaimedTask {
-    task(number, ExecutionClass::SharedAsync)
+    task(number, ExecutionMode::SharedAsync)
 }
 
 /// A shared async pool of `children` children with `seats` seats each.
@@ -177,7 +177,6 @@ fn a_shared_child_with_no_limit_never_closes() {
         shared_recycle(
             TaskLimit::Off,
             MemoryLimit::Off,
-            NonZeroUsize::new(4).unwrap(),
             1_000_000_000,
             RssReading::Mb(RssMb::new(1_000_000.0).unwrap()),
         ),
@@ -313,7 +312,7 @@ async fn tasks_spread_over_the_open_children_by_their_runs() {
 
 /// Python `TestRecycle::test_a_child_closes_after_its_tasks_per_seat`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shared_child_closes_after_its_tasks_per_seat() {
+async fn a_shared_child_closes_after_its_tasks_per_child() {
     let dir = TestDir::new();
     let tasks: Vec<ClaimedTask> = (1..=4).map(shared_task).collect();
     let actions: Vec<(&ClaimedTask, String)> = tasks
@@ -327,7 +326,7 @@ async fn a_shared_child_closes_after_its_tasks_per_seat() {
     let script = children(&dir, 2, &actions, 2);
     let spawner = Spawner::start().unwrap();
     let config = SharedPoolConfig {
-        tasks_per_seat: TaskLimit::After(NonZeroU64::MIN),
+        tasks_per_child: TaskLimit::After(NonZeroU64::new(2).unwrap()),
         ..shared_config(shell(&script), shared_async_init(2))
     };
     let (pool, board) = async_pool(&spawner, 1, config);
@@ -372,7 +371,7 @@ async fn a_closing_child_finishes_its_runs_before_it_retires() {
     let script = children(&dir, 2, &actions, 3);
     let spawner = Spawner::start().unwrap();
     let config = SharedPoolConfig {
-        tasks_per_seat: TaskLimit::After(NonZeroU64::MIN),
+        tasks_per_child: TaskLimit::After(NonZeroU64::new(2).unwrap()),
         ..shared_config(shell(&script), shared_async_init(2))
     };
     let (pool, board) = async_pool(&spawner, 1, config);
@@ -468,7 +467,7 @@ async fn a_shared_child_above_its_memory_limit_is_replaced() {
     let script = children(&dir, 2, &actions, 1);
     let spawner = Spawner::start().unwrap();
     let config = SharedPoolConfig {
-        memory_per_child: MemoryLimit::AtMb(NonZeroU64::MIN),
+        memory_per_child: MemoryLimit::AtBytes(NonZeroU64::new(1_048_576).unwrap()),
         ..shared_config(shell(&script), shared_async_init(2))
     };
     let (pool, _board) = async_pool(&spawner, 1, config);
@@ -520,7 +519,7 @@ async fn the_rss_of_each_result_frame_is_the_last_reading_of_its_slot() {
     let slot_reading = |rss: RssReading| {
         vec![ChildRss {
             slot: 0,
-            class: ExecutionClass::SharedAsync,
+            class: ExecutionMode::SharedAsync,
             pid: child,
             rss,
         }]

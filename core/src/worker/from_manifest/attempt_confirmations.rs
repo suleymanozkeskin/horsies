@@ -241,6 +241,7 @@ async fn settle_confirmation(
         ),
     }
     drop(placement);
+    paths.freed.notify_one();
     paths.coordinator.release_held_claim(id);
     paths.dispatched.attempts.forget(id);
 }

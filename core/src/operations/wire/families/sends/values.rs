@@ -24,12 +24,15 @@ pub use crate::core::history::enqueue::{DeclaredRunLimit, TaskSendDeadline, Task
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 pub use crate::core::task::{DeadlineScope, SendOnce, SendOnceError};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
-use crate::operations::wire::scalars::{Int, RawBytes, Span, Text, UserJson};
+use crate::operations::wire::scalars::{
+    RawBytes, SmallInt, Span, Text, TextAboveBound, UserJson, UserJsonRefused,
+};
 use crate::operations::wire::shape::{
     WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
 };
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::RegisteredName;
+use crate::values::STORED_VALUE_MAXIMUM;
 pub use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 
 /// The member that names the variant of a tagged union.
@@ -39,8 +42,6 @@ pub(crate) const TAG: &str = "kind";
 /// holds no more (about 285 years). A protocol bound: v9 states no maximum
 /// for a delay, a deadline or a key window.
 pub(crate) const WIRE_DURATION_MAXIMUM_MICROS: i64 = JSON_INTEGER_MAXIMUM;
-
-const MICROS_PER_SECOND: u128 = 1_000_000;
 
 /// A member `name` of the wire type `T`.
 pub(crate) const fn member<T: WireShape>(name: &'static str) -> WireField {
@@ -99,14 +100,14 @@ fn unknown_variant(from: &Reader<'_>) -> ReadFailure {
 }
 
 /// The days of a period retention: 1 to [`RETENTION_PERIOD_MAXIMUM`].
-type RetentionDays = Int<1, { RETENTION_PERIOD_MAXIMUM as i64 }>;
+pub type RetentionDays = SmallInt<1, RETENTION_PERIOD_MAXIMUM>;
 
 /// How long the record of an ended run is kept, as v9 `Retention` states it:
 /// `{"kind": "days", "days": n}` or `{"kind": "forever"}`. The build reads
 /// the id of its class from the registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RetentionWire {
-    Days(i16),
+    Days(RetentionDays),
     Forever,
 }
 
@@ -129,12 +130,7 @@ impl WireShape for RetentionWire {
 impl ReadWire for RetentionWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         match union_tag(from, Self::SHAPE)? {
-            "days" => {
-                let days: RetentionDays = inner(from, "days")?;
-                i16::try_from(days.0)
-                    .map(Self::Days)
-                    .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
-            }
+            "days" => inner::<RetentionDays>(from, "days").map(Self::Days),
             "forever" => Ok(Self::Forever),
             _ => Err(unknown_variant(from)),
         }
@@ -144,23 +140,17 @@ impl ReadWire for RetentionWire {
 impl WriteWire for RetentionWire {
     fn write(&self, out: &mut WireOut) -> Value {
         match self {
-            Self::Days(days) => tagged_json(
-                "days",
-                vec![(
-                    "days",
-                    Int::<1, { RETENTION_PERIOD_MAXIMUM as i64 }>(i64::from(*days)).write(out),
-                )],
-            ),
+            Self::Days(days) => tagged_json("days", vec![("days", days.write(out))]),
             Self::Forever => tagged_json("forever", Vec::new()),
         }
     }
 }
 
 /// The keep window of a key: `{"kind": "window", "keep": micros}` (whole
-/// seconds, the unit of the stored key window) or `{"kind": "forever"}`.
+/// microseconds) or `{"kind": "forever"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepWire {
-    Seconds(u64),
+    Micros(u64),
     Forever,
 }
 
@@ -185,16 +175,9 @@ impl ReadWire for KeepWire {
         match union_tag(from, Self::SHAPE)? {
             "window" => {
                 let keep: Span<WIRE_DURATION_MAXIMUM_MICROS> = inner(from, "keep")?;
-                let micros = keep.0.as_micros();
-                match micros % MICROS_PER_SECOND {
-                    0 => u64::try_from(micros / MICROS_PER_SECOND)
-                        .map(Self::Seconds)
-                        .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange)),
-                    _ => Err(from.refuse(
-                        InvalidCallCode::DurationOutOfRange,
-                        "a key window is a whole number of seconds",
-                    )),
-                }
+                u64::try_from(keep.0.as_micros())
+                    .map(Self::Micros)
+                    .map_err(|_| from.shape(ShapeCause::IntegerOutsideWireRange))
             }
             "forever" => Ok(Self::Forever),
             _ => Err(unknown_variant(from)),
@@ -205,11 +188,9 @@ impl ReadWire for KeepWire {
 impl WriteWire for KeepWire {
     fn write(&self, out: &mut WireOut) -> Value {
         match self {
-            Self::Seconds(seconds) => {
-                let micros = u128::from(*seconds).saturating_mul(MICROS_PER_SECOND);
-                let keep = Span::<WIRE_DURATION_MAXIMUM_MICROS>(std::time::Duration::from_micros(
-                    u64::try_from(micros).unwrap_or(u64::MAX),
-                ));
+            Self::Micros(micros) => {
+                let keep =
+                    Span::<WIRE_DURATION_MAXIMUM_MICROS>(std::time::Duration::from_micros(*micros));
                 tagged_json("window", vec![("keep", keep.write(out))])
             }
             Self::Forever => tagged_json("forever", Vec::new()),
@@ -235,7 +216,7 @@ impl ReadWire for OnceWire {
         let keep: KeepWire = inner(from, "keep")
             .map_err(|failure| failure.in_field(crate::refusal::CallField::KeyKeep))?;
         let once = match keep {
-            KeepWire::Seconds(seconds) => SendOnce::new(key.0, seconds),
+            KeepWire::Micros(micros) => SendOnce::from_micros(key.0, micros),
             KeepWire::Forever => SendOnce::forever(key.0),
         };
         once.map(Self).map_err(|error| match error {
@@ -251,8 +232,8 @@ impl ReadWire for OnceWire {
 
 impl WriteWire for OnceWire {
     fn write(&self, out: &mut WireOut) -> Value {
-        let keep = match self.0.keep_secs {
-            Some(seconds) => KeepWire::Seconds(seconds),
+        let keep = match self.0.keep_micros {
+            Some(micros) => KeepWire::Micros(micros),
             None => KeepWire::Forever,
         };
         let mut object = Map::new();
@@ -478,8 +459,9 @@ impl WriteWire for WorkflowDeadlineWire {
 /// `{"kind": "whole", "limit": name}`,
 /// `{"kind": "input_field", "limit": name, "field": name, "value": slot}`
 /// (the plain canonical JSON of the input member that keys the limit), or
-/// `{"kind": "creating_run", "limit": name, "creating_run": uuid | null}`
-/// (`null`: a call of the app, which no run makes).
+/// `{"kind": "creating_run", "limit": name}`. The key of a creating-run limit
+/// is the run that makes the call, which the core takes from the origin of the
+/// call; the request does not name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunLimitWire {
     /// The whole limit of the name `limit`.
@@ -491,16 +473,14 @@ pub enum RunLimitWire {
         field: Text<REGISTRY_NAME_MAX_BYTES>,
         value: UserJson,
     },
-    /// The limit `limit` keyed by the creating run (none: a call of the app).
-    CreatingRun {
-        limit: RegisteredName,
-        creating_run: Option<Uuid>,
-    },
+    /// The limit `limit` keyed by the creating run.
+    CreatingRun { limit: RegisteredName },
 }
 
 impl RunLimitWire {
-    /// The binding that the send or start carries.
-    pub fn declared(&self) -> DeclaredRunLimit {
+    /// The binding that the send or start carries. `creating_run` is the run
+    /// that makes the call (none: the app).
+    pub fn declared(&self, creating_run: Option<Uuid>) -> DeclaredRunLimit {
         match self {
             Self::Whole { limit } => DeclaredRunLimit::whole(limit.as_str()),
             Self::InputField {
@@ -508,10 +488,9 @@ impl RunLimitWire {
                 field,
                 value,
             } => DeclaredRunLimit::input_field(limit.as_str(), &field.0, &value.0),
-            Self::CreatingRun {
-                limit,
-                creating_run,
-            } => DeclaredRunLimit::creating_run(limit.as_str(), *creating_run),
+            Self::CreatingRun { limit } => {
+                DeclaredRunLimit::creating_run(limit.as_str(), creating_run)
+            }
         }
     }
 }
@@ -534,10 +513,7 @@ impl WireShape for RunLimitWire {
             },
             WireVariant {
                 tag: "creating_run",
-                fields: &[
-                    member::<RegisteredName>("limit"),
-                    member::<Option<Uuid>>("creating_run"),
-                ],
+                fields: &[member::<RegisteredName>("limit")],
             },
         ],
     };
@@ -554,10 +530,7 @@ impl ReadWire for RunLimitWire {
                 field: inner(from, "field")?,
                 value: inner(from, "value")?,
             }),
-            "creating_run" => Ok(Self::CreatingRun {
-                limit,
-                creating_run: inner(from, "creating_run")?,
-            }),
+            "creating_run" => Ok(Self::CreatingRun { limit }),
             _ => Err(unknown_variant(from)),
         }
     }
@@ -579,27 +552,47 @@ impl WriteWire for RunLimitWire {
                     ("value", value.write(out)),
                 ],
             ),
-            Self::CreatingRun {
-                limit,
-                creating_run,
-            } => tagged_json(
-                "creating_run",
-                vec![
-                    ("limit", limit.write(out)),
-                    ("creating_run", creating_run.write(out)),
-                ],
-            ),
+            Self::CreatingRun { limit } => {
+                tagged_json("creating_run", vec![("limit", limit.write(out))])
+            }
         }
     }
 }
 
 /// The trace of the caller's span: `{"trace_id": uuid, "carrier": slot}`.
 /// The carrier is UTF-8 text of at most [`TRACE_CARRIER_MAXIMUM`] bytes in a
-/// raw value slot, so the metadata bound stays small.
+/// raw value slot, so the metadata bound stays small. Only [`TraceWire::new`]
+/// and the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceWire {
-    pub trace_id: Uuid,
-    pub carrier: String,
+    pub(crate) trace_id: Uuid,
+    pub(crate) carrier: String,
+}
+
+impl TraceWire {
+    /// The trace `trace_id` with the carrier text `carrier`.
+    ///
+    /// Errors: [`TextAboveBound`] for a carrier above
+    /// [`TRACE_CARRIER_MAXIMUM`] bytes.
+    pub fn new(trace_id: Uuid, carrier: String) -> Result<Self, TextAboveBound> {
+        match carrier.len() > TRACE_CARRIER_MAXIMUM {
+            true => Err(TextAboveBound {
+                bytes: carrier.len(),
+                maximum: TRACE_CARRIER_MAXIMUM,
+            }),
+            false => Ok(Self { trace_id, carrier }),
+        }
+    }
+
+    /// The trace id.
+    pub const fn trace_id(&self) -> Uuid {
+        self.trace_id
+    }
+
+    /// The carrier text.
+    pub fn carrier(&self) -> &str {
+        &self.carrier
+    }
 }
 
 impl WireShape for TraceWire {
@@ -614,18 +607,13 @@ impl ReadWire for TraceWire {
         from.only_members(&["trace_id", "carrier"])?;
         let trace_id: Uuid = inner(from, "trace_id")?;
         let slot = from.member("carrier")?;
-        let bytes = slot
-            .slot(TRACE_CARRIER_MAXIMUM)
-            .map_err(|failure| match failure {
-                ReadFailure::Value(_) => slot.refuse(
-                    InvalidCallCode::TextSizeOutOfRange,
-                    format!("a trace carrier is at most {TRACE_CARRIER_MAXIMUM} bytes"),
-                ),
-                ReadFailure::Shape(shape) => ReadFailure::Shape(shape),
-            })?;
+        // The slot is read at the wire maximum, so the carrier bound is the
+        // one refusal of a long carrier (`TEXT_SIZE_OUT_OF_RANGE`).
+        let bytes = slot.slot(usize::MAX)?;
         let carrier =
             String::from_utf8(bytes.to_vec()).map_err(|_| slot.shape(ShapeCause::SlotNotUtf8))?;
-        Ok(Self { trace_id, carrier })
+        Self::new(trace_id, carrier)
+            .map_err(|refused| slot.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 
@@ -639,9 +627,46 @@ impl WriteWire for TraceWire {
 }
 
 /// The payload of a signal: a user value in a slot, as [`UserJson`], refused
-/// with the code of a payload (`PAYLOAD_REFUSED`).
+/// with the code of a payload (`PAYLOAD_REFUSED`). Only [`PayloadWire::new`]
+/// and the reader of the wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PayloadWire(pub Vec<u8>);
+pub struct PayloadWire(pub(crate) Vec<u8>);
+
+/// Why a text is not the payload of a signal: the refusal of a user value,
+/// with the code of a payload.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(transparent)]
+pub struct PayloadRefused(pub UserJsonRefused);
+
+impl PayloadRefused {
+    /// The `InvalidCall` code of the refusal: `PAYLOAD_REFUSED` for a text
+    /// that is not a user value, `BYTE_SIZE_OUT_OF_RANGE` for a text above
+    /// the bound.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match &self.0 {
+            UserJsonRefused::AboveBound(above) => above.invalid_call(),
+            UserJsonRefused::NotJson(_) | UserJsonRefused::NotUserValue(_) => {
+                InvalidCallCode::PayloadRefused
+            }
+        }
+    }
+}
+
+impl PayloadWire {
+    /// The payload of the JSON text `text`.
+    ///
+    /// Errors: [`PayloadRefused`] for a text that [`UserJson::new`] refuses.
+    pub fn new(text: String) -> Result<Self, PayloadRefused> {
+        UserJson::new(text)
+            .map(|value| Self(value.into_bytes()))
+            .map_err(PayloadRefused)
+    }
+
+    /// The checked JSON text, as bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 impl WireShape for PayloadWire {
     const SHAPE: WireType = UserJson::SHAPE;
@@ -649,20 +674,10 @@ impl WireShape for PayloadWire {
 
 impl ReadWire for PayloadWire {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        match UserJson::read(from) {
-            Ok(value) => Ok(Self(value.0)),
-            Err(ReadFailure::Value(refused)) => {
-                let code = if refused.code == InvalidCallCode::InputRefused {
-                    InvalidCallCode::PayloadRefused
-                } else {
-                    refused.code
-                };
-                Err(ReadFailure::Value(
-                    crate::operations::wire::read::ValueRefused { code, ..refused },
-                ))
-            }
-            Err(ReadFailure::Shape(shape)) => Err(ReadFailure::Shape(shape)),
-        }
+        let bytes = from.slot(STORED_VALUE_MAXIMUM)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| from.shape(ShapeCause::SlotNotUtf8))?;
+        Self::new(text.to_owned())
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 

@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use horsies::{
-    CallName, CrashPoint, DurableFunction, Refusal, SendError, TestRuntime, TestRuntimeError, WorkflowWaitError,
+    CallName, CrashPoint, DurableFunction, Refusal, SendError, TestRuntime, TestRuntimeError,
+    WorkflowWaitError,
 };
 
 use crate::app::definitions;
@@ -21,7 +22,9 @@ async fn open_runtime() -> TestRuntime {
     };
     match TestRuntime::create(definitions(), &url).await {
         Ok(runtime) => runtime,
-        Err(TestRuntimeError::InvalidConfig(invalid)) => panic!("invalid config: {:?}", invalid.problems),
+        Err(TestRuntimeError::InvalidConfig(invalid)) => {
+            panic!("invalid config: {:?}", invalid.problems)
+        }
         Err(other) => panic!("test runtime refused: {other:?}"),
     }
 }
@@ -46,7 +49,11 @@ pub async fn high_value_invoice_expires_after_24h() {
     let rt = open_runtime().await;
     rt.crash_at(CrashPoint::AfterClaimCommit);
     rt.lose_next_reply(CallName::Start);
-    let run = match rt.app().start(InvoiceLifecycle::call(invoice("inv-100", 250_000))).await {
+    let run = match rt
+        .app()
+        .start(InvoiceLifecycle::call(invoice("inv-100", 250_000)))
+        .await
+    {
         Ok(started) => started.run,
         Err(SendError::OutcomeUnknown(lost)) => match rt.app().repeat(lost).await {
             Ok(repaired) => repaired.answer.run,
@@ -69,13 +76,25 @@ pub async fn high_value_invoice_expires_after_24h() {
 
 pub async fn high_value_invoice_approved_and_charged() {
     let rt = open_runtime().await;
-    let run = match rt.app().start(InvoiceLifecycle::call(invoice("inv-200", 150_000))).await {
+    let run = match rt
+        .app()
+        .start(InvoiceLifecycle::call(invoice("inv-200", 150_000)))
+        .await
+    {
         Ok(started) => started.run,
         Err(refusal) => panic!("start refused: {}", refusal.code().as_text()),
     };
     run_until_idle(&rt).await;
-    let approval = FinanceApproval { approved: true, reviewer: "alice".to_string(), note: String::new() };
-    let sent = match rt.app().signal(&run, FINANCE_APPROVAL.with(approval).match_key("inv-200")).await {
+    let approval = FinanceApproval {
+        approved: true,
+        reviewer: "alice".to_string(),
+        note: String::new(),
+    };
+    let sent = match rt
+        .app()
+        .signal(&run, FINANCE_APPROVAL.with(approval).match_key("inv-200"))
+        .await
+    {
         Ok(sent) => sent,
         Err(refusal) => panic!("signal refused: {}", refusal.code().as_text()),
     };

@@ -41,6 +41,8 @@ pub enum RunStateCode {
 pub enum RunKey {
     Keyed(KeyText),
     Unkeyed,
+    /// The run has a key, and the key of its run tree is erased.
+    Erased,
 }
 
 /// The quarantine that a run holds now.
@@ -120,8 +122,10 @@ pub enum RefusalKind {
     AttemptLostClaim,
     /// The output of the attempt is past its limit.
     OutputAfterLimit,
-    /// The signal was replied to.
-    SignalAlreadyReplied,
+    /// The task body runs as an inline step, which has no live output.
+    InlineStepHasNoOutput,
+    /// The signal was replied to, first at `replied_at`.
+    SignalAlreadyReplied { replied_at: DateTime<Utc> },
     /// The schedule was removed.
     ScheduleWasRemoved,
     /// The first call of the repeat did not commit and its id window closed.
@@ -244,7 +248,8 @@ impl RefusalKind {
             }
             Self::AttemptLostClaim => RefusalCode::AttemptLostClaim,
             Self::OutputAfterLimit => RefusalCode::OutputAfterLimit,
-            Self::SignalAlreadyReplied => RefusalCode::SignalAlreadyReplied,
+            Self::InlineStepHasNoOutput => RefusalCode::InlineStepHasNoOutput,
+            Self::SignalAlreadyReplied { .. } => RefusalCode::SignalAlreadyReplied,
             Self::ScheduleWasRemoved => RefusalCode::ScheduleWasRemoved,
             Self::RepeatRefusedFirstCallNotCommitted => {
                 RefusalCode::RepeatRefusedFirstCallNotCommitted
@@ -328,7 +333,8 @@ impl RefusalKind {
             | Self::SignalRefusedWorkflowRunEnded { .. }
             | Self::AttemptLostClaim
             | Self::OutputAfterLimit
-            | Self::SignalAlreadyReplied
+            | Self::InlineStepHasNoOutput
+            | Self::SignalAlreadyReplied { .. }
             | Self::ScheduleWasRemoved
             | Self::RepeatRefusedFirstCallNotCommitted
             | Self::NotQuarantined

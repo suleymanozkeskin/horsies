@@ -60,7 +60,7 @@ pub(super) async fn fixture() -> GraphTestHarness {
     h.register_builder("wf.sig", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::signal_wait(
-                0,
+                1,
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
@@ -70,7 +70,7 @@ pub(super) async fn fixture() -> GraphTestHarness {
                 },
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h
@@ -203,6 +203,7 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
         SignalSendAnswer::AlreadyApplied {
             signal_seq,
             delivery: SignalDelivery::Buffered,
+            buffered: Some(1),
             sent,
         }
     );
@@ -221,7 +222,7 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::SignalAccepted {
-                    signal: crate::feed::event::FeedField::Known(name),
+                    signal: name,
                     delivery: crate::feed::event::SignalDelivery::Buffered,
                     ..
                 }
@@ -352,12 +353,7 @@ async fn a_graph_signal_wait_is_delivered_a_sent_signal_and_a_graph_run_refuses_
             matches!(
                 event,
                 crate::feed::event::FeedEvent::WorkflowRun(
-                    crate::feed::event::WorkflowRunEvent::SignalConsumed {
-                        signal: crate::feed::event::FeedField::Known(_),
-                        signal_seq: crate::feed::event::FeedField::Known(_),
-                        step: crate::feed::event::FeedField::Known(_),
-                        ..
-                    }
+                    crate::feed::event::WorkflowRunEvent::SignalConsumed { .. }
                 )
             )
         })
@@ -420,7 +416,7 @@ async fn request_end_sets_the_window_once_a_repeat_answers_already_applied_and_a
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::EndRequested {
-                    window_ends_at: crate::feed::event::FeedField::Known(packed),
+                    window_ends_at: packed,
                     ..
                 }
             ) if *packed == window_ends_at
@@ -571,8 +567,7 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::SignalConsumed {
-                    signal: crate::feed::event::FeedField::Known(name),
-                    step: crate::feed::event::FeedField::Known(_),
+                    signal: name,
                     ..
                 }
             ) if name == "approval"

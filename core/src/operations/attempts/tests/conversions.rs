@@ -18,7 +18,7 @@ use crate::broker::output_chunks::{AppendOutputOutcome, OutputChunkError, Output
 use crate::broker::published_values::{PublishTaskValueOutcome, PublishedValueError};
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::value_codec::{
-    CodecOperation, CodecRole, ValueCodecError, ValueErased, STORED_VALUE_MAXIMUM,
+    CodecOperation, CodecRole, CodecRoot, ValueCodecError, ValueErased, STORED_VALUE_MAXIMUM,
 };
 use crate::operations::attempts::convert::{output_answer, publish_answer};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
@@ -170,7 +170,7 @@ fn a_chunk_too_large_for_its_stored_bound_is_a_byte_size_out_of_range() {
 fn a_failed_codec_of_a_chunk_is_a_deploy_refusal_of_the_codec() {
     let error = OutputChunkError::Codec(ValueCodecError::CodecPanicked {
         role: CodecRole::OutputChunk,
-        root: Uuid::nil(),
+        root: CodecRoot::task_run(Uuid::nil()),
         operation: CodecOperation::Encode,
     });
     assert_eq!(
@@ -232,7 +232,7 @@ fn a_value_over_the_registered_limit_is_a_deploy_refusal_and_over_the_schema_cei
 fn a_codec_failure_that_a_published_value_cannot_make_is_a_defect() {
     let erased = PublishedValueError::Codec(ValueCodecError::Erased(ValueErased {
         role: CodecRole::PublishedValue,
-        root: Uuid::nil(),
+        root: CodecRoot::task_run(Uuid::nil()),
     }));
     assert_eq!(
         defect_cause(erased.failure(&SITE)),

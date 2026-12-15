@@ -3,11 +3,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::catalog::{AttemptEndedBy, ChildProcessExitKind, RunEndKind, SeatEndCode};
-use crate::core::task::execution::ExecutionClass;
+use crate::core::task::execution::ReportedExecution;
 use crate::core::types::status::TaskAttemptOutcome;
 use crate::core::types::TaskStatus;
 
-/// How a task run was created (`horsies_task_runs.origin`, `1..=7`).
+/// How a task run was created (`horsies_task_runs.origin`, `1..=8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TaskRunOrigin {
@@ -18,10 +18,11 @@ pub enum TaskRunOrigin {
     StepHook,
     RunHook,
     SentByDurableFunction,
+    SentByTaskRun,
 }
 
 impl TaskRunOrigin {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Send,
         Self::ScheduleFire,
         Self::Rerun,
@@ -29,6 +30,7 @@ impl TaskRunOrigin {
         Self::StepHook,
         Self::RunHook,
         Self::SentByDurableFunction,
+        Self::SentByTaskRun,
     ];
 
     pub const fn to_db_code(self) -> i16 {
@@ -40,6 +42,7 @@ impl TaskRunOrigin {
             Self::StepHook => 5,
             Self::RunHook => 6,
             Self::SentByDurableFunction => 7,
+            Self::SentByTaskRun => 8,
         }
     }
 
@@ -52,6 +55,7 @@ impl TaskRunOrigin {
             5 => Some(Self::StepHook),
             6 => Some(Self::RunHook),
             7 => Some(Self::SentByDurableFunction),
+            8 => Some(Self::SentByTaskRun),
             _ => None,
         }
     }
@@ -65,18 +69,23 @@ impl TaskRunOrigin {
             Self::StepHook => "STEP_HOOK",
             Self::RunHook => "RUN_HOOK",
             Self::SentByDurableFunction => "SENT_BY_DURABLE_FUNCTION",
+            Self::SentByTaskRun => "SENT_BY_TASK_RUN",
         }
     }
 
     /// Origins owned by a workflow run (`workflow_run_id IS NOT NULL`: 4, 5, 6).
-    /// Origin 7 (`SentByDurableFunction`) has lineage only and no workflow owner.
+    /// Origins 7 (`SentByDurableFunction`) and 8 (`SentByTaskRun`) have lineage
+    /// only and no workflow owner.
     pub const fn has_workflow_owner(self) -> bool {
         matches!(self, Self::WorkflowStep | Self::StepHook | Self::RunHook)
     }
 
-    /// Origins permitted to carry an idempotency key (`1, 3, 7`).
+    /// Origins permitted to carry an idempotency key (`1, 3, 7, 8`).
     pub const fn allows_idempotency_key(self) -> bool {
-        matches!(self, Self::Send | Self::Rerun | Self::SentByDurableFunction)
+        matches!(
+            self,
+            Self::Send | Self::Rerun | Self::SentByDurableFunction | Self::SentByTaskRun
+        )
     }
 }
 
@@ -302,8 +311,8 @@ pub struct TaskInfo<R> {
     pub attempts: Option<Vec<TaskAttemptInfo>>,
 
     /// How a worker runs the task: the stored class of a live task, or
-    /// [`ExecutionClass::NotKeptInHistory`] for a task read from history.
-    pub execution: ExecutionClass,
+    /// [`ReportedExecution::NotKeptInHistory`] for a task read from history.
+    pub execution: ReportedExecution,
 }
 
 impl<R> TaskInfo<R> {
@@ -373,7 +382,7 @@ pub struct TaskAttemptInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::task::execution::Execution;
+    use crate::core::task::execution::ExecutionMode;
     use crate::core::task::result::TaskResult;
 
     /// A task info with its result read as a task result.
@@ -403,7 +412,7 @@ mod tests {
             failed_reason: None,
             result,
             attempts: None,
-            execution: ExecutionClass::Live(Execution::Isolated),
+            execution: ReportedExecution::Live(ExecutionMode::Isolated),
         }
     }
 
@@ -510,8 +519,8 @@ mod tests {
     #[test]
     fn round_trip_preserves_execution_class() {
         for execution in [
-            ExecutionClass::Live(Execution::SharedThread),
-            ExecutionClass::NotKeptInHistory,
+            ReportedExecution::Live(ExecutionMode::SharedThread),
+            ReportedExecution::NotKeptInHistory,
         ] {
             let mut info: ReadInfo = make_task_info(ResultSlot::NotRequested);
             info.execution = execution;
@@ -541,14 +550,14 @@ mod tests {
     #[test]
     fn try_map_result_reads_the_stored_result_and_keeps_the_other_fields() {
         let mut info = make_task_info(ResultSlot::Stored("7".to_owned()));
-        info.execution = ExecutionClass::NotKeptInHistory;
+        info.execution = ReportedExecution::NotKeptInHistory;
         let read = info
             .try_map_result(|text| text.parse::<u8>())
             .expect("the result reads");
         assert_eq!(read.result, ResultSlot::Stored(7));
         assert_eq!(read.task_name, "my_task");
         assert_eq!(read.max_retries, 3);
-        assert_eq!(read.execution, ExecutionClass::NotKeptInHistory);
+        assert_eq!(read.execution, ReportedExecution::NotKeptInHistory);
     }
 
     #[test]

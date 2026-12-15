@@ -20,17 +20,17 @@ use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    send_task_batch, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendLimitDisposition, SendMode,
-    SendTaskAnswer, SendTaskBatchAnswer, SendTaskError,
+    send_task_batch_with_lineage, NoticeDrain, ReplayedRunEnd, SendItemOutcome,
+    SendLimitDisposition, SendMode, SendTaskAnswer, SendTaskBatchAnswer, SendTaskError,
+    SendTaskLineage,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_start::{
-    start_workflow_batch, PreparedWorkflowStart, PreparedWorkflowStartBatch, StartLimitDisposition,
-    StartMode, StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError,
-    StartWorkflowItemOutcome, WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace,
-    WorkflowStartValidationError,
+    PreparedWorkflowStart, PreparedWorkflowStartBatch, StartLimitDisposition, StartMode,
+    StartWorkflowAnswer, StartWorkflowBatchAnswer, StartWorkflowError, StartWorkflowItemOutcome,
+    WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace, WorkflowStartValidationError,
 };
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
@@ -53,9 +53,16 @@ use crate::db::{
     WorkDeadline,
 };
 use crate::text_forms::LostCallSubtag;
+use crate::workflow_engine::start_statement::{start_workflow_batch_with_lineage, StartLineage};
 
-/// Current binary envelope version for all 9 opaque text forms.
+/// Current binary envelope version for opaque text forms other than lost-call
+/// (`ou_`) tokens.
 pub const TEXT_FORM_FORMAT_VERSION: u8 = 1;
+
+/// Current binary envelope version for lost-call (`ou_`, `OutcomeUnknown`)
+/// text forms. Older versions (e.g. version 1, which stored `Once` keep in
+/// whole seconds) are refused as malformed.
+pub const OUTCOME_UNKNOWN_FORMAT_VERSION: u8 = 2;
 
 const CHECKSUM_DOMAIN: &[u8] = b"horsies.text_form.v1\0";
 const CHECKSUM_LEN: usize = 4;
@@ -273,6 +280,21 @@ impl TextFormKind {
         }
     }
 
+    /// Current binary envelope format version for this text form kind.
+    pub const fn format_version(self) -> u8 {
+        match self {
+            Self::OutcomeUnknown => OUTCOME_UNKNOWN_FORMAT_VERSION,
+            Self::TaskRunId
+            | Self::WorkflowRunId
+            | Self::QuarantineId
+            | Self::WorkerId
+            | Self::FeedPosition
+            | Self::ChangeToken
+            | Self::PageCursor
+            | Self::DeferredCall => TEXT_FORM_FORMAT_VERSION,
+        }
+    }
+
     /// Lookup a [`TextFormKind`] by its envelope discriminant byte.
     pub const fn from_kind_byte(byte: u8) -> Option<Self> {
         match byte {
@@ -308,7 +330,8 @@ pub enum TextFormError {
     },
     #[error(
         "{expected:?} text form uses newer format version {version} (max supported \
-         {TEXT_FORM_FORMAT_VERSION})"
+         {})",
+        expected.format_version()
     )]
     NewerFormat { expected: TextFormKind, version: u8 },
     #[error("malformed {expected:?} text form: {reason}")]
@@ -355,7 +378,7 @@ pub fn encode_text_form(kind: TextFormKind, payload: &[u8]) -> Result<String, Te
     }
 
     let mut raw = Vec::with_capacity(raw_len);
-    raw.push(TEXT_FORM_FORMAT_VERSION);
+    raw.push(kind.format_version());
     raw.push(kind.kind_byte());
     raw.extend_from_slice(payload);
     let checksum = compute_text_form_checksum(&raw);
@@ -411,8 +434,15 @@ pub fn decode_text_form(expected: TextFormKind, text: &str) -> Result<Vec<u8>, T
             reason: "format version must be >= 1",
         });
     }
-    if version > TEXT_FORM_FORMAT_VERSION {
+    let expected_version = expected.format_version();
+    if version > expected_version {
         return Err(TextFormError::NewerFormat { expected, version });
+    }
+    if version < expected_version {
+        return Err(TextFormError::Malformed {
+            expected,
+            reason: "unsupported older format version",
+        });
     }
 
     // 5. Inner kind discriminant check.
@@ -1622,11 +1652,23 @@ pub async fn repeat_task_send(
     drain: NoticeDrain<'_>,
     item: &PreparedTaskSend,
 ) -> Result<RepeatOutcome<SendTaskAnswer>, SendTaskError> {
+    repeat_task_send_with_lineage(pool, log, drain, item, None).await
+}
+
+/// Repeats a single prepared task send with explicit lineage after an
+/// `OutcomeUnknown` failure.
+pub async fn repeat_task_send_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedTaskSend,
+    lineage: Option<SendTaskLineage>,
+) -> Result<RepeatOutcome<SendTaskAnswer>, SendTaskError> {
     let batch = PreparedTaskSendBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
     };
-    match repeat_task_send_batch(pool, log, drain, &batch).await? {
+    match repeat_task_send_batch_with_lineage(pool, log, drain, &batch, lineage).await? {
         RepeatOutcome::Repaired {
             first_call_committed,
             answer,
@@ -1679,6 +1721,18 @@ pub async fn repeat_task_send_batch(
     drain: NoticeDrain<'_>,
     batch: &PreparedTaskSendBatch,
 ) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
+    repeat_task_send_batch_with_lineage(pool, log, drain, batch, None).await
+}
+
+/// Repeats a prepared task send batch with explicit lineage after an
+/// `OutcomeUnknown` failure.
+pub async fn repeat_task_send_batch_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedTaskSendBatch,
+    lineage: Option<SendTaskLineage>,
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
     if batch.items.is_empty() {
         return Err(SendValidationError::BatchEmpty.into());
     }
@@ -1726,8 +1780,8 @@ pub async fn repeat_task_send_batch(
     // not hold two connections from a tight pool.
     drop(conn);
 
-    // 3. Open range(s): execute send_task_batch with SendMode::Repeat.
-    match send_task_batch(pool, log, drain, batch, SendMode::Repeat).await {
+    // 3. Open range(s): execute send_task_batch_with_lineage with SendMode::Repeat.
+    match send_task_batch_with_lineage(pool, log, drain, batch, lineage, SendMode::Repeat).await {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,
@@ -2372,11 +2426,23 @@ pub async fn repeat_workflow_start(
     drain: NoticeDrain<'_>,
     item: &PreparedWorkflowStart,
 ) -> Result<RepeatOutcome<StartWorkflowAnswer>, StartWorkflowError> {
+    repeat_workflow_start_with_lineage(pool, log, drain, item, StartLineage::Caller).await
+}
+
+/// Repeats a single prepared root workflow start with explicit lineage after
+/// an `OutcomeUnknown` failure.
+pub async fn repeat_workflow_start_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedWorkflowStart,
+    lineage: StartLineage,
+) -> Result<RepeatOutcome<StartWorkflowAnswer>, StartWorkflowError> {
     let batch = PreparedWorkflowStartBatch {
         total_stored_bytes: item.stored_bytes(),
         items: vec![item.clone()],
     };
-    match repeat_workflow_start_batch(pool, log, drain, &batch).await? {
+    match repeat_workflow_start_batch_with_lineage(pool, log, drain, &batch, lineage).await? {
         RepeatOutcome::Repaired {
             first_call_committed,
             answer,
@@ -2428,6 +2494,18 @@ pub async fn repeat_workflow_start_batch(
     drain: NoticeDrain<'_>,
     batch: &PreparedWorkflowStartBatch,
 ) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
+    repeat_workflow_start_batch_with_lineage(pool, log, drain, batch, StartLineage::Caller).await
+}
+
+/// Repeats a prepared root workflow start batch with explicit lineage after an
+/// `OutcomeUnknown` failure.
+pub async fn repeat_workflow_start_batch_with_lineage(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    batch: &PreparedWorkflowStartBatch,
+    lineage: StartLineage,
+) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
     if batch.items.is_empty() {
         return Err(WorkflowStartValidationError::BatchEmpty.into());
     }
@@ -2473,7 +2551,9 @@ pub async fn repeat_workflow_start_batch(
 
     drop(conn);
 
-    match start_workflow_batch(pool, log, drain, batch, StartMode::Repeat).await {
+    match start_workflow_batch_with_lineage(pool, log, drain, batch, lineage, StartMode::Repeat)
+        .await
+    {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,
@@ -3246,6 +3326,46 @@ mod tests {
         assert_eq!(
             chk_err.invalid_call_code(),
             InvalidCallCode::TextFormMalformed
+        );
+
+        // Older OutcomeUnknown format version (v1) -> Malformed (TextFormMalformed).
+        let mut old_ou_raw = vec![1_u8, TextFormKind::OutcomeUnknown.kind_byte(), 1, 2, 3];
+        let old_ou_chk = compute_text_form_checksum(&old_ou_raw);
+        old_ou_raw.extend_from_slice(&old_ou_chk);
+        let old_ou_text = format!("ou_{}", encode_base64url_nopad(&old_ou_raw));
+        let old_ou_err = decode_text_form(TextFormKind::OutcomeUnknown, &old_ou_text).unwrap_err();
+        assert!(
+            matches!(
+                old_ou_err,
+                TextFormError::Malformed {
+                    expected: TextFormKind::OutcomeUnknown,
+                    reason: "unsupported older format version",
+                }
+            ),
+            "expected Malformed for v1 ou_ text, got {old_ou_err:?}"
+        );
+        assert_eq!(
+            old_ou_err.invalid_call_code(),
+            InvalidCallCode::TextFormMalformed
+        );
+
+        // Newer OutcomeUnknown format version (v3) -> NewerFormat (TextFromNewerFormat).
+        let mut newer_ou_raw = vec![
+            OUTCOME_UNKNOWN_FORMAT_VERSION + 1,
+            TextFormKind::OutcomeUnknown.kind_byte(),
+            1,
+        ];
+        let newer_ou_chk = compute_text_form_checksum(&newer_ou_raw);
+        newer_ou_raw.extend_from_slice(&newer_ou_chk);
+        let newer_ou_text = format!("ou_{}", encode_base64url_nopad(&newer_ou_raw));
+        let newer_ou_err =
+            decode_text_form(TextFormKind::OutcomeUnknown, &newer_ou_text).unwrap_err();
+        assert_eq!(
+            newer_ou_err,
+            TextFormError::NewerFormat {
+                expected: TextFormKind::OutcomeUnknown,
+                version: OUTCOME_UNKNOWN_FORMAT_VERSION + 1,
+            }
         );
 
         // 2) Padding '=' rejected.

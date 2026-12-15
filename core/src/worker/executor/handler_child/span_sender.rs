@@ -25,7 +25,7 @@ use chrono::{DateTime, Utc};
 
 use super::spans::{SpanLink, SpanOffer};
 use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::events::{QueueName, TaskName, WorkerIdText};
 use crate::worker::executor::protocol::WorkerEndedSpanFrame;
 use crate::worker::executor::slots::ClaimedTask;
@@ -68,7 +68,7 @@ pub struct WorkerDecidedEnd {
     /// The code that the attempt row records.
     pub error_code: BuiltInCode,
     /// The execution class of the child that ran the attempt.
-    pub child_execution: Execution,
+    pub child_execution: ExecutionMode,
     /// When the child took the task, on the wall clock of the worker.
     pub started_at: DateTime<Utc>,
     /// When the end reached the worker, on the wall clock of the worker.

@@ -33,9 +33,7 @@ fn invalid<R: FromAnyRefusal>(invalid: InvalidCall) -> R {
 }
 
 fn applied_of(answer: CoreCommandApplied) -> CommandApplied {
-    CommandApplied {
-        applied_at: answer.applied_at,
-    }
+    convert::command_applied_of(answer)
 }
 
 /// The request record of `call` or the refusal of its first value outside its bound.
@@ -124,7 +122,7 @@ pub(crate) async fn limit_set_max_open(
     match link.run::<SetMaxOpen>(request).await {
         Ok(changed) => Ok(MaxOpenChanged {
             max_open: changed.max_open.get(),
-            holders_above: wire::count_u32(call, "holders_above", changed.holders_above),
+            holders_above: changed.holders_above,
         }),
         Err(refusal) => Err(refusal_of_repairable(
             refusal,

@@ -138,7 +138,10 @@ pub struct Reply {
 
 impl Reply {
     pub fn new<const N: usize>(status: u16, fields: [(&str, String); N]) -> Reply {
-        let body = fields.into_iter().map(|(name, text)| (name.to_string(), text)).collect();
+        let body = fields
+            .into_iter()
+            .map(|(name, text)| (name.to_string(), text))
+            .collect();
         Reply { status, body }
     }
 }

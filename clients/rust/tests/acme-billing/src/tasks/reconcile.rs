@@ -1,9 +1,11 @@
 //! Tasks that the nodes of the nightly_reconcile graph run.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{Attempt, Execution, NodeOutcome, Retention, Retry, Task, TaskDefinitionSpec, PROCESS_LOSS_CODES};
+use horsies::{
+    Attempt, Execution, NoError, NodeOutcome, Retention, Retry, Task, TaskDefinitionSpec,
+    PROCESS_LOSS_CODES,
+};
 
 use crate::clients::LEDGER;
 use crate::domain::{LedgerRowInput, LedgerRowResult, ReconcileSummary};
@@ -22,15 +24,27 @@ impl Task for VerifyLedgerRow {
             .on_error(LedgerError::LEDGER_API_UNAVAILABLE)
             .on_built_in(PROCESS_LOSS_CODES);
         let execution = Execution::shared_async(PAYMENTS, Duration::from_secs(1));
-        TaskDefinitionSpec::new(execution, Duration::from_secs(20), retry, Retention::days(14))
+        TaskDefinitionSpec::new(
+            execution,
+            Duration::from_secs(20),
+            retry,
+            Retention::days(14),
+        )
     }
 
     async fn run(_attempt: Attempt, input: LedgerRowInput) -> Result<LedgerRowResult, LedgerError> {
-        let row = LEDGER.compare_account(&input.tenant_id, &input.account_id).await;
+        let row = LEDGER
+            .compare_account(&input.tenant_id, &input.account_id)
+            .await;
         if row.api_down {
-            return Err(LedgerError::LedgerApiUnavailable { account_id: input.account_id });
+            return Err(LedgerError::LedgerApiUnavailable {
+                account_id: input.account_id,
+            });
         }
-        Ok(LedgerRowResult { account_id: input.account_id, discrepancy_cents: row.diff_cents })
+        Ok(LedgerRowResult {
+            account_id: input.account_id,
+            discrepancy_cents: row.diff_cents,
+        })
     }
 }
 
@@ -40,15 +54,23 @@ impl Task for FinalizeReconciliation {
     const NAME: &'static str = "finalize_reconciliation";
     type Input = FinalizeReconcileInput;
     type Output = ReconcileSummary;
-    type Error = Infallible;
+    type Error = NoError;
 
     fn spec() -> TaskDefinitionSpec<Self> {
         let retry = Retry::fixed(2, Duration::from_secs(5)).on_built_in(PROCESS_LOSS_CODES);
         let execution = Execution::shared_async(PAYMENTS, Duration::from_secs(1));
-        TaskDefinitionSpec::new(execution, Duration::from_secs(30), retry, Retention::days(30))
+        TaskDefinitionSpec::new(
+            execution,
+            Duration::from_secs(30),
+            retry,
+            Retention::days(30),
+        )
     }
 
-    async fn run(attempt: Attempt, input: FinalizeReconcileInput) -> Result<ReconcileSummary, Infallible> {
+    async fn run(
+        attempt: Attempt,
+        input: FinalizeReconcileInput,
+    ) -> Result<ReconcileSummary, NoError> {
         let mut checked = 0;
         let mut failed = 0;
         let mut total_discrepancy = 0;
@@ -66,7 +88,20 @@ impl Task for FinalizeReconciliation {
             }
         }
         // The ledger store compares fencing tokens, so an older attempt never overwrites a newer summary.
-        LEDGER.save_summary(&input.tenant_id, checked, failed, total_discrepancy, attempt.fencing_token()).await;
-        Ok(ReconcileSummary { tenant_id: input.tenant_id, checked, failed, total_discrepancy_cents: total_discrepancy })
+        LEDGER
+            .save_summary(
+                &input.tenant_id,
+                checked,
+                failed,
+                total_discrepancy,
+                attempt.fencing_token(),
+            )
+            .await;
+        Ok(ReconcileSummary {
+            tenant_id: input.tenant_id,
+            checked,
+            failed,
+            total_discrepancy_cents: total_discrepancy,
+        })
     }
 }

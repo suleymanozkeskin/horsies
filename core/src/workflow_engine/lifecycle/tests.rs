@@ -33,12 +33,12 @@ const FINISH: EndingTaskPolicy = EndingTaskPolicy::WaitingOrClaimedOnly;
 fn one_task_graph() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only",
             GraphTaskNodeSpec::new("t.a"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -304,9 +304,7 @@ async fn a_pause_writes_its_typed_event_and_command_row_and_a_repeat_or_a_second
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::StateChanged {
-                    state: crate::feed::event::FeedField::Known(
-                        crate::catalog::WorkflowRunStateCode::Paused
-                    ),
+                    state: crate::catalog::WorkflowRunStateCode::Paused,
                     command: Some(_),
                     ..
                 }
@@ -1170,7 +1168,7 @@ fn by_a_run() -> CommandIssuer {
 #[tokio::test]
 async fn an_operator_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quarantine_and_the_run_ends_failed_with_the_fail_cause(
 ) {
-    use crate::catalog::RunEndKind;
+    use crate::catalog::{RunEndKind, WorkflowFailureCause};
     use crate::feed::event::WorkflowRunEndCause;
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
@@ -1192,7 +1190,7 @@ async fn an_operator_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_
         end,
         (
             RunEndKind::Failed,
-            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorFail)
+            WorkflowRunEndCause::WorkflowFailure(WorkflowFailureCause::FailedByOperator)
         )
     );
     h.teardown().await;
@@ -1201,7 +1199,7 @@ async fn an_operator_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_
 #[tokio::test]
 async fn a_run_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quarantine_with_the_run_cause_and_the_run_ends_failed_with_the_fail_cause(
 ) {
-    use crate::catalog::RunEndKind;
+    use crate::catalog::{RunEndKind, WorkflowFailureCause};
     use crate::feed::event::WorkflowRunEndCause;
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
@@ -1222,7 +1220,7 @@ async fn a_run_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quaran
         end,
         (
             RunEndKind::Failed,
-            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorFail)
+            WorkflowRunEndCause::WorkflowFailure(WorkflowFailureCause::FailedByOperator)
         )
     );
     h.teardown().await;
@@ -1231,7 +1229,7 @@ async fn a_run_cancel_of_a_failing_run_quarantined_while_ending_lifts_the_quaran
 #[tokio::test]
 async fn a_cancel_of_a_cancelling_run_quarantined_while_ending_keeps_the_cause_that_entered_its_ending(
 ) {
-    use crate::catalog::RunEndKind;
+    use crate::catalog::{CancelCause, RunEndKind};
     use crate::feed::event::WorkflowRunEndCause;
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
@@ -1251,7 +1249,7 @@ async fn a_cancel_of_a_cancelling_run_quarantined_while_ending_keeps_the_cause_t
         end,
         (
             RunEndKind::Cancelled,
-            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorCancel)
+            WorkflowRunEndCause::Cancel(CancelCause::CancelledByOperator)
         )
     );
     h.teardown().await;
@@ -1260,7 +1258,7 @@ async fn a_cancel_of_a_cancelling_run_quarantined_while_ending_keeps_the_cause_t
 #[tokio::test]
 async fn a_cancel_by_a_run_of_a_run_that_an_operator_cancel_sent_to_ending_ends_it_with_the_operator_cause(
 ) {
-    use crate::catalog::RunEndKind;
+    use crate::catalog::{CancelCause, RunEndKind};
     use crate::feed::event::WorkflowRunEndCause;
     let h = harness().await;
     let (codes, row_cause, state, end) = lift_the_quarantine_of_an_ending_run(
@@ -1280,7 +1278,7 @@ async fn a_cancel_by_a_run_of_a_run_that_an_operator_cancel_sent_to_ending_ends_
         end,
         (
             RunEndKind::Cancelled,
-            WorkflowRunEndCause::Stored(WorkflowStateChangeCause::EndingByOperatorCancel)
+            WorkflowRunEndCause::Cancel(CancelCause::CancelledByOperator)
         )
     );
     h.teardown().await;

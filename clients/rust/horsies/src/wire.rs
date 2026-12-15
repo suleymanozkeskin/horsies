@@ -7,17 +7,18 @@
 
 use std::any::Any;
 
+use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    SendTaskRequest, TaskItem, TaskTarget,
+    SendTaskRequest, TaskItem, TaskPriority, TaskTarget,
 };
 use horsies_core::operations::wire::families::sends::values::{
-    DeadlineScope, DueWire, OnceWire, RetentionWire, RunLimitWire, SendOnce, TaskDeadlineWire,
-    TaskSendDeadline, TaskSendDue,
+    DeadlineScope, DueWire, OnceWire, RetentionDays, RetentionWire, RunLimitWire, SendOnce,
+    TaskDeadlineWire, TaskSendDeadline, TaskSendDue,
 };
-use horsies_core::operations::wire::scalars::{Int, Text, UserJson};
+use horsies_core::operations::wire::scalars::{Int, Items, Text, UserJson};
 use horsies_core::refusal::RegisteredName;
 
-use crate::definitions::{Deadline, Once, Queue, TaskCall};
+use crate::definitions::{Deadline, Once, TaskCall};
 use crate::registry::{Bound, KeyFn, Registry, ScopeData, TaskEntry};
 use crate::results::{CallName, InvalidCall, InvalidCallCode, RefusalSubject};
 
@@ -25,16 +26,96 @@ use crate::results::{CallName, InvalidCall, InvalidCallCode, RefusalSubject};
 // The scalars of the core, in one place
 // ---------------------------------------------------------------------------------------------------------------------
 
-pub(crate) fn int<const MIN: i64, const MAX: i64>(value: i64) -> Int<MIN, MAX> {
-    Int(value)
+pub(crate) fn int<const MIN: i64, const MAX: i64>(
+    call: CallName,
+    field: &str,
+    value: i64,
+) -> Result<Int<MIN, MAX>, InvalidCall> {
+    Int::new(value).map_err(|refused| {
+        invalid_call(
+            call,
+            crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+            field,
+            refused.to_string(),
+        )
+    })
 }
 
-pub(crate) fn text<const MAX: usize>(value: &str) -> Text<MAX> {
-    Text(value.to_owned())
+pub(crate) fn text<const MAX: usize>(
+    call: CallName,
+    field: &str,
+    value: &str,
+) -> Result<Text<MAX>, InvalidCall> {
+    Text::new(value.to_owned()).map_err(|refused| {
+        invalid_call(
+            call,
+            crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+            field,
+            refused.to_string(),
+        )
+    })
 }
 
-pub(crate) fn user_json(bytes: Vec<u8>) -> UserJson {
-    UserJson(bytes)
+pub(crate) fn user_json(
+    call: CallName,
+    field: &str,
+    bytes: Vec<u8>,
+) -> Result<UserJson, InvalidCall> {
+    let text = String::from_utf8(bytes).map_err(|cause| {
+        invalid_call(
+            call,
+            InvalidCallCode::InputRefused,
+            field,
+            cause.to_string(),
+        )
+    })?;
+    UserJson::new(text).map_err(|refused| {
+        invalid_call(
+            call,
+            crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+            field,
+            refused.to_string(),
+        )
+    })
+}
+
+pub(crate) fn max_wait(call: CallName, wait: std::time::Duration) -> Result<MaxWait, InvalidCall> {
+    MaxWait::new(wait).map_err(|refused| {
+        invalid_call(
+            call,
+            crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+            "max_wait",
+            refused.to_string(),
+        )
+    })
+}
+
+pub(crate) fn retention_wire(
+    call: CallName,
+    retention: crate::definitions::Retention,
+) -> Result<RetentionWire, InvalidCall> {
+    match retention.period_days() {
+        None => Ok(RetentionWire::Forever),
+        Some(days) => {
+            let days_i16 = i16::try_from(days).map_err(|_| {
+                invalid_call(
+                    call,
+                    InvalidCallCode::CountOutOfRange,
+                    "retention",
+                    format!("{days} days is outside the retention bound"),
+                )
+            })?;
+            let checked = RetentionDays::new(days_i16).map_err(|refused| {
+                invalid_call(
+                    call,
+                    crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+                    "retention",
+                    refused.to_string(),
+                )
+            })?;
+            Ok(RetentionWire::Days(checked))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -128,16 +209,29 @@ impl Args {
     }
 }
 
-/// An integer of a request, in the bound that its type names. The core checks the bound when it builds the operation.
-pub(crate) fn int_of<const MIN: i64, const MAX: i64>(value: i64) -> Int<MIN, MAX> {
-    int(value)
+/// An integer of a request, in the bound that its type names.
+pub(crate) fn int_of<const MIN: i64, const MAX: i64>(
+    call: CallName,
+    field: &str,
+    value: i64,
+) -> Result<Int<MIN, MAX>, InvalidCall> {
+    int(call, field, value)
 }
 
-/// The items of a batch request, in the bound of the wire. The core checks the count when it builds the operation.
+/// The items of a batch request, in the bound of the wire.
 pub(crate) fn items<T, const MAX: usize>(
+    call: CallName,
+    field: &str,
     items: Vec<T>,
-) -> horsies_core::operations::wire::scalars::Items<T, MAX> {
-    horsies_core::operations::wire::scalars::Items(items)
+) -> Result<Items<T, MAX>, InvalidCall> {
+    Items::new(items).map_err(|refused| {
+        invalid_call(
+            call,
+            crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+            field,
+            refused.to_string(),
+        )
+    })
 }
 
 /// The member `expected` of a command: the name of the definition that the ref of the call names, or `null` for a ref
@@ -234,18 +328,38 @@ pub(crate) fn registered_name(
 fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidCall> {
     let once = match key.keep() {
         None => SendOnce::forever(key.key()),
-        Some(keep) if keep.subsec_nanos() == 0 => SendOnce::new(key.key(), keep.as_secs()),
-        Some(_) => {
-            return Err(invalid_call(
-                call,
-                InvalidCallCode::DurationOutOfRange,
-                "key.keep",
-                "a key window is a whole number of seconds",
-            ))
+        Some(keep) => {
+            if keep.subsec_nanos() % 1_000 != 0 {
+                return Err(invalid_call(
+                    call,
+                    InvalidCallCode::DurationOutOfRange,
+                    "key.keep",
+                    "a key window has a part below one microsecond",
+                ));
+            }
+            let micros = u64::try_from(keep.as_micros()).map_err(|_| {
+                invalid_call(
+                    call,
+                    InvalidCallCode::DurationOutOfRange,
+                    "key.keep",
+                    "key window is above the maximum",
+                )
+            })?;
+            SendOnce::from_micros(key.key(), micros)
         }
     };
     match once {
         Ok(once) => Ok(OnceWire(once)),
+        Err(
+            horsies_core::operations::wire::families::sends::values::SendOnceError::KeepOverflow {
+                ..
+            },
+        ) => Err(invalid_call(
+            call,
+            InvalidCallCode::DurationOutOfRange,
+            "key.keep",
+            "key window is above the maximum",
+        )),
         Err(refused) => Err(invalid_call(
             call,
             InvalidCallCode::TextSizeOutOfRange,
@@ -283,12 +397,9 @@ fn run_limit_wire(
         return Ok(None);
     };
     let name = registered_name(call, "task", limit.name)?;
-    Ok(Some(match limit.scope {
+    Ok(Some(match &limit.scope {
         ScopeData::WholeLimit => RunLimitWire::Whole { limit: name },
-        ScopeData::CreatingRun => RunLimitWire::CreatingRun {
-            limit: name,
-            creating_run: None,
-        },
+        ScopeData::CreatingRun => RunLimitWire::CreatingRun { limit: name },
         ScopeData::InputField { field, key } => {
             let value = match key {
                 KeyFn::Text(key) => key(input).map(|text| serde_json::to_vec(&text)),
@@ -315,22 +426,17 @@ fn run_limit_wire(
             };
             RunLimitWire::InputField {
                 limit: name,
-                field: text(field),
-                value: user_json(bytes),
+                field: text(call, "input", field)?,
+                value: user_json(call, "input", bytes)?,
             }
         }
     }))
 }
 
-/// The priority of a run that sets none: the priority of its queue.
-fn queue_priority(call_queue: Option<Queue>, entry: &TaskEntry) -> i64 {
-    i64::from(call_queue.unwrap_or(entry.spec.execution.queue).priority())
-}
-
 /// The target and the item of the send of `call`, with the idempotency key `key` when it has one.
 ///
-/// Errors: `InvalidCall` for an input that does not encode, a key window that is not whole seconds, or a name that
-/// the core refuses. The other bounds are checked by the core when it builds the operation.
+/// Errors: `InvalidCall` for an input that does not encode, a key window outside bounds, or a name that
+/// the core refuses.
 pub(crate) fn task_target_and_item<In: 'static, T, E>(
     registry: &Registry,
     call: &TaskCall<In, T, E>,
@@ -340,7 +446,7 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
     let entry = registry.task(call.task_name());
     let options = call.options();
     let input = match call.encoded_input() {
-        Ok(bytes) => user_json(bytes.clone()),
+        Ok(bytes) => user_json(name_of_call, "input", bytes.clone())?,
         Err(cause) => {
             return Err(invalid_call(
                 name_of_call,
@@ -350,36 +456,34 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
             ))
         }
     };
-    let (max_attempts, priority, retention, run_limit) = match entry {
+    let (retention, run_limit) = match entry {
         Some(entry) => (
-            i64::from(entry.spec.retry.max_attempts()),
-            options
-                .priority
-                .map_or_else(|| queue_priority(options.queue, entry), i64::from),
             options.retention.unwrap_or(entry.spec.retention),
             run_limit_wire(name_of_call, entry, call.input() as &dyn Any)?,
         ),
         None => (
-            1,
-            options.priority.map_or(50, i64::from),
             options
                 .retention
                 .unwrap_or(crate::definitions::Retention::forever()),
             None,
         ),
     };
-    let retention = match retention.period_days() {
-        None => RetentionWire::Forever,
-        Some(days) => RetentionWire::Days(i16::try_from(days).unwrap_or(i16::MAX)),
-    };
+    let priority: Option<TaskPriority> = options
+        .priority
+        .map(|priority| int(name_of_call, "priority", i64::from(priority)))
+        .transpose()?;
+    let queue = options
+        .queue
+        .map(|queue| text(name_of_call, "queue", queue.name()))
+        .transpose()?;
+    let retention = retention_wire(name_of_call, retention)?;
     let target = TaskTarget {
         name: registered_name(name_of_call, "task", call.task_name())?,
-        queue: options.queue.map(|queue| text(queue.name())),
-        max_attempts: int(max_attempts),
     };
     let item = TaskItem {
         input,
-        priority: int(priority),
+        priority,
+        queue,
         retention,
         due: due_wire(options.delay),
         deadline: options.deadline.as_ref().map(deadline_wire),
@@ -441,7 +545,7 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
             horsies_core::operations::wire::families::sends::requests::SendTaskBatchRequest {
                 task,
                 trace: None,
-                items: crate::wire::items(items),
+                items: crate::wire::items(call_name, "items", items)?,
             },
         ),
         None => Err(invalid_call(

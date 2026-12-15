@@ -33,7 +33,7 @@ use crate::core::defaults::{
     QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
 use crate::core::task::execution::{
-    check_shared_timeout, stored_execution, Execution, InvalidExecution,
+    check_shared_timeout, stored_execution, ExecutionMode, InvalidExecution,
 };
 use crate::core::task::{DeadlineScope, SendOnce};
 use crate::core::value_codec::{
@@ -52,7 +52,7 @@ pub enum TaskSendDue {
 }
 
 /// Optional expiration deadline for a task run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TaskSendDeadline {
     /// Absolute UTC instant (`must be strictly after effective due_at`).
     At {
@@ -313,8 +313,8 @@ pub enum SendValidationError {
          1..={KEY_TEXT_STORED_MAXIMUM} stored bytes"
     )]
     InvalidKey { actual_bytes: usize },
-    #[error("idempotency keep window of {keep_secs}s overflows representable interval")]
-    KeyWindowOutOfRange { keep_secs: u64 },
+    #[error("idempotency keep window of {keep_micros}us overflows representable interval")]
+    KeyWindowOutOfRange { keep_micros: u64 },
     #[error("delay of {delay_secs}s overflows representable timestamp duration")]
     DueTimeOverMaximum { delay_secs: u64 },
     #[error("deadline must be strictly after due time")]
@@ -506,7 +506,7 @@ fn prepare_single_item(
                 KeyKeepWindowError::MicrosOverflow
                 | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
                     SendValidationError::KeyWindowOutOfRange {
-                        keep_secs: once.keep_secs.unwrap_or(u64::MAX),
+                        keep_micros: once.keep_micros.unwrap_or(u64::MAX),
                     }
                 }
             })?;
@@ -657,7 +657,7 @@ pub struct PreparedEnqueueFacts {
     pub retention_class_key: String,
     pub idempotency_key_digest: Option<[u8; 32]>,
     pub retain_rerun_input: bool,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
 }
 
 /// Facts of a task node that workflow start stores on the node row, and that the
@@ -668,7 +668,7 @@ pub struct PreparedEnqueueFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowTaskFacts {
     pub retention_class_key: String,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
 }
 
 /// The part of a send that a refusal names (Python's `INVALID_INPUT` and
@@ -980,7 +980,7 @@ mod tests {
     #[test]
     fn the_options_integer_range_is_i64_min_to_u64_max() {
         let accepted = [
-            r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"max_delay_seconds":18446744073709551615,"retry_for":["X"]}}"#,
+            r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"max_delay_micros":18446744073709551615,"retry_for":["X"]}}"#,
             r#"{"a":[-9223372036854775808,18446744073709551615,-0]}"#,
             r#"{"a":1.8446744073709551616e19,"b":-1e300,"c":0.5}"#,
             r#"{"123456789012345678901234567890":"123456789012345678901234567890"}"#,
@@ -991,7 +991,7 @@ mod tests {
         }
         let long = "9".repeat(400);
         let refused = [
-            r#"{"retry_policy":{"max_retries":1,"intervals_seconds":[1],"max_delay_seconds":18446744073709551616,"retry_for":["X"]}}"#.to_owned(),
+            r#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"max_delay_micros":18446744073709551616,"retry_for":["X"]}}"#.to_owned(),
             r#"{"a":[1,{"b":-9223372036854775809}]}"#.to_owned(),
             format!(r#"{{"k":{long}}}"#),
             "18446744073709551616".to_owned(),
@@ -1041,7 +1041,7 @@ mod tests {
         assert_eq!(keyed.command_fingerprint.len(), 32);
         assert!(keyed.idempotency_key_digest.is_some());
         assert!(keyed.retain_rerun_input);
-        assert_eq!(keyed.execution, Execution::Isolated);
+        assert_eq!(keyed.execution, ExecutionMode::Isolated);
 
         let forever = prepare_enqueue_facts(
             "task", "default", 50, "null", None, None, None, None, false, None,
@@ -1150,7 +1150,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(facts.retention_class_key, "standard_7d");
-        assert_eq!(facts.execution, Execution::SharedThread);
+        assert_eq!(facts.execution, ExecutionMode::SharedThread);
     }
 
     #[test]
@@ -1180,7 +1180,7 @@ mod tests {
     fn a_workflow_node_of_the_isolated_class_without_a_timeout_is_accepted() {
         for options in [None, Some("{}"), Some("{\"execution\":\"ISOLATED\"}")] {
             let facts = prepare_workflow_task_facts("[1]", options, None).unwrap();
-            assert_eq!(facts.execution, Execution::Isolated);
+            assert_eq!(facts.execution, ExecutionMode::Isolated);
         }
     }
 
@@ -1337,7 +1337,7 @@ mod tests {
         let mut empty_key = base.clone();
         empty_key.once = Some(SendOnce {
             key: String::new(),
-            keep_secs: Some(0),
+            keep_micros: Some(0),
         });
         assert!(matches!(
             prepare_task_send(&empty_key, &cfg),
@@ -1347,7 +1347,7 @@ mod tests {
         let mut bad_window = base.clone();
         bad_window.once = Some(SendOnce {
             key: "ok".to_owned(),
-            keep_secs: Some(u64::MAX),
+            keep_micros: Some(u64::MAX),
         });
         assert!(matches!(
             prepare_task_send(&bad_window, &cfg),

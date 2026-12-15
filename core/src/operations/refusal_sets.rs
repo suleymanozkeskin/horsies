@@ -141,6 +141,7 @@ pub const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::RunLimitKeyOnEndHookTarget,
     RefusalCode::WaitNeedsUntil,
     RefusalCode::WaitAllSignalNotEarly,
+    RefusalCode::TimeBeforeMinimum,
 ];
 
 /// The number of codes in the parts of a union.

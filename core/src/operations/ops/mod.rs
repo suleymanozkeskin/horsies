@@ -33,12 +33,11 @@ pub use crate::broker::ops::list_runs::{
 };
 pub use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
 pub use crate::broker::ops::worker_facts::{
-    ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerFacts, WorkerFactsRead,
-    WorkerStateOfRow,
+    ChildProcessFacts, SeatFacts, SnapshotFacts, UnreportedWorker, WorkerEntry, WorkerFacts,
+    WorkerFactsRead, WorkerStateOfRow,
 };
 pub use crate::worker::worker_state::{
-    ChildMode as ChildProcessMode, ChildState, HandlerChildSnapshotState, TelemetryState,
-    WorkerStateError,
+    ChildState, HandlerChildSnapshotState, TelemetryState, WorkerStateError,
 };
 
 #[cfg(test)]
@@ -196,7 +195,7 @@ impl CoreOperation for DrainWorker {
                     (requested_at, CommandEffect::AlreadyInTargetState)
                 }
             };
-            Ok(CommandApplied { applied_at, effect })
+            Ok(CommandApplied::of_effect(effect, applied_at))
         })
     }
 }

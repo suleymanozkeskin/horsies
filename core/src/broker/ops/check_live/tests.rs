@@ -36,8 +36,7 @@ use crate::core::config::worker_profile::{
 };
 use crate::core::config::AppConfig;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::task::Execution;
-use crate::core::value_codec::{CodecContext, ValueCodec};
+use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{TestDatabase, TEST_KEY_HORIZON};
@@ -190,12 +189,12 @@ fn depends_on_the_server(finding: &LiveFinding) -> bool {
 fn one_task_graph() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only",
             GraphTaskNodeSpec::new("t.echo"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -333,7 +332,7 @@ async fn check_live_removed_awaited_signal() {
     harness.register_builder("wf.sig", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::signal_wait(
-                0,
+                1,
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
@@ -343,7 +342,7 @@ async fn check_live_removed_awaited_signal() {
                 },
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     harness.start_graph("wf.sig", 1, b"{}").await;
@@ -553,7 +552,7 @@ async fn check_live_bounded_decode_and_codec_check() {
 }
 
 /// A codec that decodes a value with one root of its context, and fails with any other.
-struct RootCodec(uuid::Uuid);
+struct RootCodec(CodecRoot);
 
 impl ValueCodec for RootCodec {
     fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
@@ -593,7 +592,7 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
     let marked = connection
         .execute(
             "UPDATE horsies.horsies_task_runs \
-             SET origin = 3, rerun_of_task_run_id = $1, rerun_root_task_run_id = $1 \
+             SET origin = 3, rerun_of_task_run_id = $1, rerun_root_task_run_id = $1, rerun_epoch = 1 \
              WHERE id = $2",
             &[&chain_root, &task_run_id],
         )
@@ -609,13 +608,13 @@ async fn the_codec_sample_decodes_a_rerun_result_with_the_root_of_its_chain() {
         .await
         .expect("store a custom-encoded result");
     assert_eq!(stored, 1);
-    let own_root = RootCodec(chain_root);
+    let own_root = RootCodec(CodecRoot::task_run(chain_root));
     assert_eq!(
         codec_findings_of(&fixture, Some(&own_root), 10).await,
         0,
         "the result of a rerun decodes with the root of its chain"
     );
-    let other_root = RootCodec(task_run_id);
+    let other_root = RootCodec(CodecRoot::task_run(task_run_id));
     assert_eq!(
         codec_findings_of(&fixture, Some(&other_root), 10).await,
         1,
@@ -815,7 +814,7 @@ async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
     insert_serving_worker(&client, fx.ids.worker_id, queue_id).await;
     let served = route_findings_of(&fx, &inputs).await;
 
-    assert_eq!(unserved, [("default".to_owned(), Execution::Isolated)]);
+    assert_eq!(unserved, [("default".to_owned(), ExecutionMode::Isolated)]);
     assert!(served.is_empty(), "{served:?}");
 }
 
@@ -823,7 +822,7 @@ async fn check_live_waiting_work_on_a_route_that_no_live_worker_serves() {
 async fn route_findings_of(
     fx: &TaskSendFixture,
     inputs: &LiveCheckInputs<'_>,
-) -> Vec<(String, Execution)> {
+) -> Vec<(String, ExecutionMode)> {
     match check_live(&fx.core, StatementLog::Off, inputs)
         .await
         .expect("the live check runs")
@@ -1176,13 +1175,12 @@ fn code_schedule(name: &str, retention: RetentionClassDeclaration) -> CodeSchedu
             deadline_after: None,
             retention: retention.kind,
         },
-        pattern: "every 60s".to_owned(),
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: std::time::Duration::from_secs(60),
+        }),
         time_zone: "UTC".to_owned(),
         catch_up: 1,
-        input: vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'{', b'}'],
-        request_digest: uuid::Uuid::from_u128(7),
-        next_fire_at: chrono::Utc::now() + chrono::Duration::hours(1),
-        config_hash: [3; 32],
+        input: b"{}".to_vec(),
     }
 }
 
@@ -1574,12 +1572,12 @@ fn child_graph(task: &str) -> GraphBlueprint {
     let _ = task;
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::child(
-            0,
+            1,
             "call",
             GraphChildNodeSpec::new("wf.child"),
             vec![],
         )],
-        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
     }
 }
 

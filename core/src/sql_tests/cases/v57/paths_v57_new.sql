@@ -547,9 +547,9 @@ BEGIN
     PERFORM pg_sleep(p_hold);
     v_seq := nextval('horsies_workflow_run_signal_seq');
     INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq,
-        arrived_at, signal_name_id, retention_class_id, accept_answer, payload)
+        arrived_at, signal_name_id, retention_class_id, accept_answer, buffered_count, payload)
     VALUES (p_run, md5('request id|' || v_seq)::uuid, uuidv7(), md5('\x01')::uuid, v_seq, v_at, p_name, 3,
-            CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END, '\x01');
+            CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END, CASE WHEN v_wait IS NULL THEN 1 ELSE NULL END, '\x01');
     INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, signal_seq, kind)
     VALUES (p_run, nextval('horsies_workflow_run_inbox_seq'), v_seq, 2);
     PERFORM z57_feed1(5::smallint, p_run, NULL, CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END::smallint, v_seq);
@@ -606,9 +606,9 @@ BEGIN
     v_answer := CASE WHEN v_wait IS NULL THEN 2 ELSE 1 END;
     v_seq := nextval('horsies_workflow_run_signal_seq');
     INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq,
-        arrived_at, signal_name_id, retention_class_id, accept_answer, payload)
+        arrived_at, signal_name_id, retention_class_id, accept_answer, buffered_count, payload)
     VALUES (p_run, v_dedup, p_command, md5('EndRequest|' || p_command::text)::uuid, v_seq, horsies_clock_timestamp(),
-            v_name, 3, v_answer, convert_to('EndRequest ' || p_command::text, 'UTF8'));
+            v_name, 3, v_answer, CASE WHEN v_answer = 2 THEN 1 ELSE NULL END, convert_to('EndRequest ' || p_command::text, 'UTF8'));
     INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, signal_seq, kind)
     VALUES (p_run, nextval('horsies_workflow_run_inbox_seq'), v_seq, 2);
     PERFORM z57_feed1(5::smallint, p_run, NULL, v_answer, v_seq, 'demo reason');

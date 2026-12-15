@@ -19,6 +19,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::{
     HOOKS_PER_SUBJECT_MAXIMUM, QUEUE_NAME_MAX_BYTES, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM,
 };
@@ -35,8 +36,11 @@ use crate::operations::wire::context::request_members::{
     SignalArrivalWire, SignalNameText, StartDeadlineWire, StepDatumWire, TaskDeadlineWire,
     TraceWire, WaitMemberWire, WaitUntilWire,
 };
-use crate::operations::wire::context::scalars::{Count, EngineList, SlotNumber, Small};
+use crate::operations::wire::context::scalars::{
+    Count, EngineList, SlotNumber, Small, StepPriority,
+};
 use crate::operations::wire::context::STEP_STATEMENT_PARAMS_MAXIMUM;
+use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::scalars::{Decimal, Items, Text, UserJson};
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::recorded_calls::DurableSignalOrStartRequest;
@@ -44,7 +48,7 @@ use crate::workflow_engine::durable::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, InlineStepConfig,
 };
 use crate::workflow_engine::signals::SignalSendRequest;
-use crate::workflow_engine::start::WorkflowStartItem;
+use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartItem};
 
 /// The name of a queue.
 pub type QueueText = Text<QUEUE_NAME_MAX_BYTES>;
@@ -67,7 +71,7 @@ context_record! {
         task_name: NameText => Task,
         plain_input: UserJson => Input,
         queue_override: Option<QueueText>,
-        priority_override: Option<Small> => Priority,
+        priority_override: Option<StepPriority> => Priority,
         max_attempts: Small,
         limit_key_text: Option<PlainTextSlot>,
         end_hooks: EndHooks => EndHooks,
@@ -210,10 +214,11 @@ context_record! {
         workflow_name: NameText => Workflow,
         version: Option<Small>,
         plain_input: UserJson => Input,
-        priority_override: Option<Small> => Priority,
+        priority_override: Option<StepPriority> => Priority,
         when_parent_ends: ChildAtParentEndWire => WhenParentEnds,
         limit_key_text: Option<PlainTextSlot>,
         end_hooks: EndHooks => EndHooks,
+        deadline: Option<StartDeadlineWire> => Deadline,
     }
 }
 
@@ -227,6 +232,9 @@ impl From<ChildCall> for DurableChildRequest {
             when_parent_ends: call.when_parent_ends.into(),
             limit_key_text: call.limit_key_text.map(|text| text.0),
             end_hooks: hook_specs(call.end_hooks),
+            deadline: call
+                .deadline
+                .map_or(WorkflowStartDeadline::OfVersion, Into::into),
         }
     }
 }
@@ -285,7 +293,7 @@ context_record! {
         queue_override: Option<QueueText>,
         priority: Small => Priority,
         max_attempts: Small,
-        retention_class_id: Small => Retention,
+        retention: RetentionWire => Retention,
         plain_input: UserJson => Input,
         due: DueWire => Delay,
         deadline: Option<TaskDeadlineWire> => Deadline,
@@ -296,22 +304,24 @@ context_record! {
     }
 }
 
-impl From<SendCall> for TaskSendItem {
-    fn from(call: SendCall) -> Self {
-        Self {
-            task_run_id: call.task_run_id,
-            task_name: call.task_name.0,
-            queue_override: call.queue_override.map(String::from),
-            priority: call.priority.0,
-            max_attempts: call.max_attempts.0,
-            retention_class_id: call.retention_class_id.0,
-            plain_input: call.plain_input.0,
-            due: call.due.into(),
-            deadline: call.deadline.map(Into::into),
-            once: call.once.map(Into::into),
-            declared_run_limit: call.declared_run_limit.map(Into::into),
-            trace: call.trace.map(Into::into),
-            sent_at: call.sent_at,
+impl SendCall {
+    /// Converts this call into a [`TaskSendItem`] with its resolved retention
+    /// class id.
+    pub fn into_item(self, retention_class_id: i16) -> TaskSendItem {
+        TaskSendItem {
+            task_run_id: self.task_run_id,
+            task_name: self.task_name.0,
+            queue_override: self.queue_override.map(String::from),
+            priority: self.priority.0,
+            max_attempts: self.max_attempts.0,
+            retention_class_id,
+            plain_input: self.plain_input.0,
+            due: self.due.into(),
+            deadline: self.deadline.map(Into::into),
+            once: self.once.map(Into::into),
+            declared_run_limit: self.declared_run_limit.map(Into::into),
+            trace: self.trace.map(Into::into),
+            sent_at: self.sent_at,
         }
     }
 }
@@ -322,8 +332,8 @@ context_record! {
         workflow_run_id: Option<Uuid>,
         workflow_name: NameText => Workflow,
         version: Option<Small>,
-        priority_override: Option<Small> => Priority,
-        retention_class_id: Small => Retention,
+        priority_override: Option<StepPriority> => Priority,
+        retention: RetentionWire => Retention,
         plain_input: UserJson => Input,
         due: DueWire => Delay,
         deadline: StartDeadlineWire => Deadline,
@@ -334,21 +344,23 @@ context_record! {
     }
 }
 
-impl From<StartCall> for WorkflowStartItem {
-    fn from(call: StartCall) -> Self {
-        Self {
-            workflow_run_id: call.workflow_run_id,
-            workflow_name: call.workflow_name.0,
-            version: call.version.map(|version| version.0),
-            priority_override: call.priority_override.map(|priority| priority.0),
-            retention_class_id: call.retention_class_id.0,
-            plain_input: call.plain_input.0,
-            due: call.due.into(),
-            deadline: call.deadline.into(),
-            once: call.once.map(Into::into),
-            declared_run_limit: call.declared_run_limit.map(Into::into),
-            trace: call.trace.map(Into::into),
-            started_at: call.started_at,
+impl StartCall {
+    /// Converts this call into a [`WorkflowStartItem`] with its resolved
+    /// retention class id.
+    pub fn into_item(self, retention_class_id: i16) -> WorkflowStartItem {
+        WorkflowStartItem {
+            workflow_run_id: self.workflow_run_id,
+            workflow_name: self.workflow_name.0,
+            version: self.version.map(|version| version.0),
+            priority_override: self.priority_override.map(|priority| priority.0),
+            retention_class_id,
+            plain_input: self.plain_input.0,
+            due: self.due.into(),
+            deadline: self.deadline.into(),
+            once: self.once.map(Into::into),
+            declared_run_limit: self.declared_run_limit.map(Into::into),
+            trace: self.trace.map(Into::into),
+            started_at: self.started_at,
         }
     }
 }
@@ -366,16 +378,18 @@ context_record! {
     }
 }
 
-impl From<SignalCall> for SignalSendRequest {
-    fn from(call: SignalCall) -> Self {
-        Self {
-            target: call.target.into(),
-            expected_workflow_name: call.expected_workflow_name.0,
-            signal_name: call.signal_name.0,
-            payload: call.payload.0,
-            match_key: call.match_key.into(),
-            dedup: call.dedup.into(),
-            request_id: call.request_id,
+impl SignalCall {
+    /// Converts this call into a [`SignalSendRequest`] with its resolved
+    /// target location.
+    pub fn into_request(self, target: WorkflowRunLocation) -> SignalSendRequest {
+        SignalSendRequest {
+            target,
+            expected_workflow_name: self.expected_workflow_name.0,
+            signal_name: self.signal_name.0,
+            payload: self.payload.0,
+            match_key: self.match_key.into(),
+            dedup: self.dedup.into(),
+            request_id: self.request_id,
         }
     }
 }
@@ -392,14 +406,16 @@ context_record! {
     }
 }
 
-impl From<SignalOrStartCall> for DurableSignalOrStartRequest {
-    fn from(call: SignalOrStartCall) -> Self {
-        Self {
-            start: call.start.into(),
-            signal_name: call.signal_name.0,
-            payload: call.payload.0,
-            match_key: call.match_key.into(),
-            dedup: call.dedup.into(),
+impl SignalOrStartCall {
+    /// Converts this call into a [`DurableSignalOrStartRequest`] with the
+    /// resolved retention class id for its start.
+    pub fn into_request(self, start_retention_class_id: i16) -> DurableSignalOrStartRequest {
+        DurableSignalOrStartRequest {
+            start: self.start.into_item(start_retention_class_id),
+            signal_name: self.signal_name.0,
+            payload: self.payload.0,
+            match_key: self.match_key.into(),
+            dedup: self.dedup.into(),
         }
     }
 }

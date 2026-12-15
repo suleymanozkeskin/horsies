@@ -1,0 +1,1014 @@
+//! The claim passes of attempts and of wake-ups: one take statement that
+//! locks the live worker row, claims the due entries and decrements the permit
+//! stripes that they use ([`super::take_sql`]).
+//!
+//! A pass takes one of two paths:
+//! - Autocommit, one round trip: the statement runs asked to claim only
+//!   when no permit pool exists for the served queues and the cluster. When a
+//!   pool exists the statement claims nothing and says so.
+//! - A transaction, when a pool exists: the stripes of each pool are locked
+//!   with `SKIP LOCKED` (the pass never waits for a stripe), then the take
+//!   statement claims with the stripes that it holds and consumes them, then
+//!   `COMMIT`.
+//!
+//! A pass that finds the cluster or every served queue without a free permit
+//! reads the worker row once, so that a dead worker still answers
+//! `worker_live = false` before any exhaustion.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeSet, HashMap};
+
+use uuid::Uuid;
+
+use super::take_sql::{
+    CLAIM_ATTEMPTS_CAPPED, CLAIM_ATTEMPTS_SIMPLE, CLAIM_WAKE_UPS_CAPPED, CLAIM_WAKE_UPS_SIMPLE,
+};
+use super::{
+    commit_or_error, duration_to_micros_i64, release_attempt_without_drain, ClaimAttemptsOutcome,
+    ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsOutcome, ClaimWakeUpsRequest,
+    ClaimedAttempt, ClaimedWakeUp, WakeUpClaimRouteInput,
+};
+use crate::broker::core_rows::{
+    checkout_batch, column, query_in, query_on, roll_back, RowDecodeError, StatementLog,
+};
+use crate::broker::error::BrokerError;
+use crate::broker::registries::ExecutionMode;
+use crate::db::{
+    BoundStatement, CorePool, IsolationLevel, ParameterType, PooledConnection, Row, Transaction,
+    TypedStatement, WorkDeadline,
+};
+use crate::workflow_engine::wake_up::release_wake_up_unhosted;
+
+/// The most stripes that one statement of more stripes locks.
+const MORE_STRIPES_PER_STATEMENT: usize = 64;
+
+pub(super) static LOCK_LIVE_WORKER_FOR_SHARE: TypedStatement = TypedStatement::new(
+    "claims_lock_live_worker_for_share",
+    "SELECT worker_id \
+     FROM horsies.horsies_workers \
+     WHERE worker_id = $1 \
+       AND dead_at IS NULL \
+     FOR SHARE",
+    &[ParameterType::Int4],
+);
+
+/// The permit pools of the cluster and of the served queues, in ascending
+/// pool order, each with its first stripe that has a free permit (locked,
+/// `SKIP LOCKED`).
+static LOCK_PERMIT_POOLS_WITH_FIRST_STRIPE: TypedStatement = TypedStatement::new(
+    "claims_lock_permit_pools_first_stripes",
+    "SELECT p.pool_id, p.kind, p.queue_id, s.stripe, s.free \
+     FROM ( \
+         SELECT pool_id, kind, queue_id \
+         FROM horsies.horsies_queue_permit_pools \
+         WHERE kind = 2 \
+            OR (kind = 1 AND queue_id = ANY($1::int2[])) \
+         ORDER BY pool_id \
+     ) p \
+     LEFT JOIN LATERAL ( \
+         SELECT stripe, free \
+         FROM horsies.horsies_queue_permit_stripes \
+         WHERE pool_id = p.pool_id \
+           AND free > 0 \
+         ORDER BY stripe \
+         LIMIT 1 \
+         FOR UPDATE SKIP LOCKED \
+     ) s ON true \
+     ORDER BY p.pool_id",
+    &[ParameterType::Int2Array],
+);
+
+static LOCK_MORE_FREE_STRIPES: TypedStatement = TypedStatement::new(
+    "claims_lock_more_free_stripes",
+    "SELECT stripe, free \
+     FROM horsies.horsies_queue_permit_stripes \
+     WHERE pool_id = $1 \
+       AND stripe > $2 \
+       AND free > 0 \
+     ORDER BY stripe \
+     LIMIT $3 \
+     FOR UPDATE SKIP LOCKED",
+    &[
+        ParameterType::Int2,
+        ParameterType::Int2,
+        ParameterType::Int4,
+    ],
+);
+
+/// What the pools of a pass locked in one pool.
+#[derive(Debug, Default)]
+struct LockedPoolStripes {
+    stripes: Vec<(i16, i32)>,
+    total_free: usize,
+}
+
+impl LockedPoolStripes {
+    fn add(&mut self, stripe: i16, free: i32) {
+        if free > 0 {
+            self.stripes.push((stripe, free));
+            self.total_free = self
+                .total_free
+                .saturating_add(usize::try_from(free).unwrap_or(0));
+        }
+    }
+}
+
+/// The kind of a permit pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PermitPoolKind {
+    /// The pool of one queue.
+    Queue { queue_id: i16 },
+    /// The pool of the cluster.
+    Cluster,
+}
+
+/// One route of a pass: the three facts of a route that the take reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PassRoute {
+    pub(super) route_id: i32,
+    pub(super) queue_id: i16,
+    pub(super) queue_priority: i16,
+}
+
+/// The values that one take statement binds.
+#[derive(Debug, Default)]
+pub(super) struct TakeBindings {
+    route_ids: Vec<i32>,
+    queue_ids: Vec<i16>,
+    queue_priorities: Vec<i16>,
+    queue_limits: Vec<i32>,
+    needs_per_queue_cap: bool,
+    effective_limit: i32,
+    queue_slot_queues: Vec<i16>,
+    queue_slot_ords: Vec<i32>,
+    queue_slot_stripes: Vec<i16>,
+    cluster_slot_ords: Vec<i32>,
+    cluster_slot_stripes: Vec<i16>,
+    queue_pool_queues: Vec<i16>,
+    queue_pool_ids: Vec<i16>,
+    cluster_pool_id: Option<i16>,
+    only_without_permit_pools: bool,
+    exhausted_queue_ids: Vec<i16>,
+}
+
+impl TakeBindings {
+    /// The bindings of a pass that holds no stripe: every route claims up to
+    /// `limit`, and the statement claims only when no pool exists.
+    fn without_permits(routes: &[PassRoute], limit: usize) -> Self {
+        Self {
+            route_ids: routes.iter().map(|route| route.route_id).collect(),
+            queue_ids: routes.iter().map(|route| route.queue_id).collect(),
+            queue_priorities: routes.iter().map(|route| route.queue_priority).collect(),
+            effective_limit: i32::try_from(limit).unwrap_or(i32::MAX),
+            only_without_permit_pools: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// What the rows of one take statement hold.
+pub(super) struct TakeRows<C> {
+    worker_found: bool,
+    pools_exist: bool,
+    claimed: Vec<C>,
+}
+
+/// What a claim pass found, before it is put in the outcome of its kind.
+pub(super) struct PassParts<C> {
+    claimed: Vec<C>,
+    worker_live: bool,
+    cluster_permits_exhausted: bool,
+    exhausted_queue_ids: Vec<i16>,
+}
+
+impl<C> PassParts<C> {
+    fn worker_gone() -> Self {
+        Self {
+            claimed: Vec::new(),
+            worker_live: false,
+            cluster_permits_exhausted: false,
+            exhausted_queue_ids: Vec::new(),
+        }
+    }
+
+    fn idle(worker_live: bool) -> Self {
+        Self {
+            claimed: Vec::new(),
+            worker_live,
+            cluster_permits_exhausted: false,
+            exhausted_queue_ids: Vec::new(),
+        }
+    }
+}
+
+/// One kind of claim pass: attempts or wake-ups.
+pub(super) trait ClaimKind {
+    type Claimed;
+
+    fn worker_id(&self) -> i32;
+    fn limit(&self) -> usize;
+    fn routes(&self) -> Vec<PassRoute>;
+    /// The take statement of `bindings`, bound.
+    fn bound<'a>(
+        &'a self,
+        bindings: &'a TakeBindings,
+    ) -> (&'static TypedStatement, BoundStatement<'a>);
+    /// Decodes the rows of the take statement `statement`.
+    fn decode(
+        &self,
+        statement: &'static TypedStatement,
+        rows: &[Row],
+    ) -> Result<TakeRows<Self::Claimed>, BrokerError>;
+    /// Gives back the entries that the rows of an autocommit take claimed and
+    /// that the pass refuses to hand out (a row outside its contract): each
+    /// returns to waiting with its permits. An entry that cannot be given
+    /// back is logged and stays claimed until its lease runs out.
+    async fn give_back(&self, pool: &CorePool, log: StatementLog, rows: &[Row]);
+}
+
+/// The two flags of the first row of a take.
+fn take_flags(
+    statement: &'static TypedStatement,
+    rows: &[Row],
+) -> Result<(bool, bool), BrokerError> {
+    let first = rows.first().ok_or_else(|| RowDecodeError::Shape {
+        statement: statement.name(),
+        reason: "a take statement answers at least one row".to_owned(),
+    })?;
+    let worker_found: bool = column(first, statement, "worker_found")?;
+    let pools_exist: bool = column(first, statement, "pools_exist")?;
+    Ok((worker_found, pools_exist))
+}
+
+fn execution_mode_of(
+    statement: &'static TypedStatement,
+    row: &Row,
+) -> Result<ExecutionMode, BrokerError> {
+    let code: i16 = column(row, statement, "execution_mode")?;
+    ExecutionMode::from_db_code(code).ok_or_else(|| {
+        RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("unknown execution_mode code {code}"),
+        }
+        .into()
+    })
+}
+
+/// The attempts claim pass.
+pub(super) struct AttemptsPass<'a> {
+    request: &'a ClaimAttemptsRequest,
+    lease_us: i64,
+    skipped_task_name_ids: Vec<i32>,
+}
+
+impl<'a> AttemptsPass<'a> {
+    fn new(request: &'a ClaimAttemptsRequest, lease_us: i64) -> Self {
+        Self {
+            request,
+            lease_us,
+            skipped_task_name_ids: request.skipped_task_name_ids.as_slice().to_vec(),
+        }
+    }
+}
+
+impl ClaimKind for AttemptsPass<'_> {
+    type Claimed = ClaimedAttempt;
+
+    fn worker_id(&self) -> i32 {
+        self.request.worker_id
+    }
+
+    fn limit(&self) -> usize {
+        self.request.limit
+    }
+
+    fn routes(&self) -> Vec<PassRoute> {
+        self.request
+            .routes
+            .iter()
+            .map(|route: &ClaimRouteInput| PassRoute {
+                route_id: route.route_id,
+                queue_id: route.queue_id,
+                queue_priority: route.queue_priority,
+            })
+            .collect()
+    }
+
+    fn bound<'a>(&'a self, b: &'a TakeBindings) -> (&'static TypedStatement, BoundStatement<'a>) {
+        let request = self.request;
+        match b.needs_per_queue_cap {
+            true => (
+                &CLAIM_ATTEMPTS_CAPPED,
+                CLAIM_ATTEMPTS_CAPPED
+                    .bind()
+                    .value(&b.route_ids)
+                    .value(&b.queue_ids)
+                    .value(&b.queue_priorities)
+                    .value(&b.queue_limits)
+                    .value(&self.skipped_task_name_ids)
+                    .value(&b.effective_limit)
+                    .value(&request.worker_id)
+                    .value(&self.lease_us)
+                    .value(&b.queue_slot_queues)
+                    .value(&b.queue_slot_ords)
+                    .value(&b.queue_slot_stripes)
+                    .value(&b.cluster_slot_ords)
+                    .value(&b.cluster_slot_stripes)
+                    .value(&b.queue_pool_queues)
+                    .value(&b.queue_pool_ids)
+                    .value(&b.cluster_pool_id)
+                    .value(&b.only_without_permit_pools)
+                    .finish(),
+            ),
+            false => (
+                &CLAIM_ATTEMPTS_SIMPLE,
+                CLAIM_ATTEMPTS_SIMPLE
+                    .bind()
+                    .value(&b.route_ids)
+                    .value(&b.queue_ids)
+                    .value(&b.queue_priorities)
+                    .value(&self.skipped_task_name_ids)
+                    .value(&b.effective_limit)
+                    .value(&request.worker_id)
+                    .value(&self.lease_us)
+                    .value(&b.queue_slot_queues)
+                    .value(&b.queue_slot_ords)
+                    .value(&b.queue_slot_stripes)
+                    .value(&b.cluster_slot_ords)
+                    .value(&b.cluster_slot_stripes)
+                    .value(&b.queue_pool_queues)
+                    .value(&b.queue_pool_ids)
+                    .value(&b.cluster_pool_id)
+                    .value(&b.only_without_permit_pools)
+                    .finish(),
+            ),
+        }
+    }
+
+    fn decode(
+        &self,
+        statement: &'static TypedStatement,
+        rows: &[Row],
+    ) -> Result<TakeRows<ClaimedAttempt>, BrokerError> {
+        let (worker_found, pools_exist) = take_flags(statement, rows)?;
+        let mut claimed = Vec::new();
+        for row in rows {
+            let task_run_id: Option<Uuid> = column(row, statement, "task_run_id")?;
+            let Some(task_run_id) = task_run_id else {
+                continue;
+            };
+            claimed.push(ClaimedAttempt {
+                task_run_id,
+                workflow_run_id: column(row, statement, "workflow_run_id")?,
+                limit_key_digest: column(row, statement, "limit_key_digest")?,
+                due_at: column(row, statement, "due_at")?,
+                claimed_at: column(row, statement, "claimed_at")?,
+                lease_until: column(row, statement, "lease_until")?,
+                claim_generation: column(row, statement, "claim_generation")?,
+                deadline: column(row, statement, "deadline")?,
+                route_id: column(row, statement, "route_id")?,
+                queue_id: column(row, statement, "queue_id")?,
+                execution_mode: execution_mode_of(statement, row)?,
+                task_name_id: column(row, statement, "task_name_id")?,
+                task_name: column(row, statement, "task_name")?,
+                run_limit_id: column(row, statement, "run_limit_id")?,
+                priority: column(row, statement, "priority")?,
+                attempt: column(row, statement, "attempt")?,
+                claims: column(row, statement, "claims")?,
+                origin: column(row, statement, "origin")?,
+                suspect_count: column(row, statement, "suspect_count")?,
+                retention_class_id: column(row, statement, "retention_class_id")?,
+                queue_stripe: column(row, statement, "queue_stripe")?,
+                cluster_stripe: column(row, statement, "cluster_stripe")?,
+            });
+        }
+        Ok(TakeRows {
+            worker_found,
+            pools_exist,
+            claimed,
+        })
+    }
+
+    async fn give_back(&self, pool: &CorePool, log: StatementLog, rows: &[Row]) {
+        let statement = &CLAIM_ATTEMPTS_SIMPLE;
+        for row in rows {
+            let key: Option<(Option<Uuid>, i64)> = column(row, statement, "task_run_id")
+                .and_then(|id| Ok((id, column(row, statement, "claim_generation")?)))
+                .ok();
+            let Some((Some(task_run_id), claim_generation)) = key else {
+                continue;
+            };
+            let released = release_attempt_without_drain(
+                pool,
+                log,
+                task_run_id,
+                self.request.worker_id,
+                claim_generation,
+                None,
+            )
+            .await;
+            if let Err(error) = released {
+                tracing::warn!(
+                    %task_run_id,
+                    %error,
+                    "a claimed attempt that a refused claim pass read could not be given back: {error}"
+                );
+            }
+        }
+    }
+}
+
+/// The wake-ups claim pass.
+pub(super) struct WakeUpsPass<'a> {
+    request: &'a ClaimWakeUpsRequest,
+}
+
+impl ClaimKind for WakeUpsPass<'_> {
+    type Claimed = ClaimedWakeUp;
+
+    fn worker_id(&self) -> i32 {
+        self.request.worker_id
+    }
+
+    fn limit(&self) -> usize {
+        self.request.limit
+    }
+
+    fn routes(&self) -> Vec<PassRoute> {
+        self.request
+            .routes
+            .iter()
+            .map(|route: &WakeUpClaimRouteInput| PassRoute {
+                route_id: route.route_id,
+                queue_id: route.queue_id,
+                queue_priority: route.queue_priority,
+            })
+            .collect()
+    }
+
+    fn bound<'a>(&'a self, b: &'a TakeBindings) -> (&'static TypedStatement, BoundStatement<'a>) {
+        let worker_id = &self.request.worker_id;
+        match b.needs_per_queue_cap {
+            true => (
+                &CLAIM_WAKE_UPS_CAPPED,
+                CLAIM_WAKE_UPS_CAPPED
+                    .bind()
+                    .value(&b.route_ids)
+                    .value(&b.queue_ids)
+                    .value(&b.queue_priorities)
+                    .value(&b.queue_limits)
+                    .value(&b.effective_limit)
+                    .value(worker_id)
+                    .value(&b.queue_slot_queues)
+                    .value(&b.queue_slot_ords)
+                    .value(&b.queue_slot_stripes)
+                    .value(&b.cluster_slot_ords)
+                    .value(&b.cluster_slot_stripes)
+                    .value(&b.queue_pool_queues)
+                    .value(&b.queue_pool_ids)
+                    .value(&b.cluster_pool_id)
+                    .value(&b.only_without_permit_pools)
+                    .finish(),
+            ),
+            false => (
+                &CLAIM_WAKE_UPS_SIMPLE,
+                CLAIM_WAKE_UPS_SIMPLE
+                    .bind()
+                    .value(&b.route_ids)
+                    .value(&b.queue_ids)
+                    .value(&b.queue_priorities)
+                    .value(&b.effective_limit)
+                    .value(worker_id)
+                    .value(&b.queue_slot_queues)
+                    .value(&b.queue_slot_ords)
+                    .value(&b.queue_slot_stripes)
+                    .value(&b.cluster_slot_ords)
+                    .value(&b.cluster_slot_stripes)
+                    .value(&b.queue_pool_queues)
+                    .value(&b.queue_pool_ids)
+                    .value(&b.cluster_pool_id)
+                    .value(&b.only_without_permit_pools)
+                    .finish(),
+            ),
+        }
+    }
+
+    fn decode(
+        &self,
+        statement: &'static TypedStatement,
+        rows: &[Row],
+    ) -> Result<TakeRows<ClaimedWakeUp>, BrokerError> {
+        let (worker_found, pools_exist) = take_flags(statement, rows)?;
+        let mut claimed = Vec::new();
+        for row in rows {
+            let workflow_run_id: Option<Uuid> = column(row, statement, "workflow_run_id")?;
+            let Some(workflow_run_id) = workflow_run_id else {
+                continue;
+            };
+            claimed.push(ClaimedWakeUp {
+                workflow_run_id,
+                limit_key_digest: column(row, statement, "limit_key_digest")?,
+                due_at: column(row, statement, "due_at")?,
+                claimed_at: column(row, statement, "claimed_at")?,
+                claim_generation: column(row, statement, "claim_generation")?,
+                route_id: column(row, statement, "route_id")?,
+                queue_id: column(row, statement, "queue_id")?,
+                execution_mode: execution_mode_of(statement, row)?,
+                workflow_version_id: column(row, statement, "workflow_version_id")?,
+                workflow_name: column(row, statement, "workflow_name")?,
+                workflow_version: column(row, statement, "workflow_version")?,
+                run_limit_id: column(row, statement, "run_limit_id")?,
+                priority: column(row, statement, "priority")?,
+                retention_class_id: column(row, statement, "retention_class_id")?,
+                queue_stripe: column(row, statement, "queue_stripe")?,
+                cluster_stripe: column(row, statement, "cluster_stripe")?,
+            });
+        }
+        Ok(TakeRows {
+            worker_found,
+            pools_exist,
+            claimed,
+        })
+    }
+
+    async fn give_back(&self, pool: &CorePool, log: StatementLog, rows: &[Row]) {
+        let statement = &CLAIM_WAKE_UPS_SIMPLE;
+        for row in rows {
+            let key = column::<Option<Uuid>>(row, statement, "workflow_run_id")
+                .and_then(|id| {
+                    Ok((
+                        id,
+                        column::<i16>(row, statement, "retention_class_id")?,
+                        column::<i64>(row, statement, "claim_generation")?,
+                    ))
+                })
+                .ok();
+            let Some((Some(workflow_run_id), retention_class_id, claim_generation)) = key else {
+                continue;
+            };
+            let released = release_wake_up_unhosted(
+                pool,
+                log,
+                workflow_run_id,
+                retention_class_id,
+                self.request.worker_id,
+                claim_generation,
+                None,
+                None,
+            )
+            .await;
+            if let Err(error) = released {
+                tracing::warn!(
+                    %workflow_run_id,
+                    %error,
+                    "a claimed wake-up that a refused claim pass read could not be given back: {error}"
+                );
+            }
+        }
+    }
+}
+
+/// Claims for `kind`. Never `COMMIT`s more than one transaction and never
+/// waits for a permit stripe.
+///
+/// Errors: the failure of a statement, or a row that breaks the contract of
+/// its statement. After an error nothing is claimed or the transaction rolls
+/// back with the connection.
+pub(super) async fn run_claim_pass<K: ClaimKind>(
+    pool: &CorePool,
+    log: StatementLog,
+    kind: &K,
+) -> Result<PassParts<K::Claimed>, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &LOCK_LIVE_WORKER_FOR_SHARE, deadline).await?;
+    let routes = kind.routes();
+    let first = TakeBindings::without_permits(&routes, kind.limit());
+    let (statement, bound) = kind.bound(&first);
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let taken = match kind.decode(statement, &rows) {
+        Ok(taken) => taken,
+        Err(refused) => {
+            kind.give_back(pool, log, &rows).await;
+            return Err(refused);
+        }
+    };
+    match (taken.worker_found, taken.pools_exist) {
+        (false, _) => Ok(PassParts::worker_gone()),
+        (true, false) => Ok(PassParts {
+            claimed: taken.claimed,
+            worker_live: true,
+            cluster_permits_exhausted: false,
+            exhausted_queue_ids: Vec::new(),
+        }),
+        (true, true) => claim_under_permits(&mut conn, log, kind, &routes, deadline).await,
+    }
+}
+
+/// The pass of a cluster or a served queue with a permit pool: one
+/// transaction that locks the stripes, takes and commits.
+async fn claim_under_permits<K: ClaimKind>(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    kind: &K,
+    routes: &[PassRoute],
+    deadline: WorkDeadline,
+) -> Result<PassParts<K::Claimed>, BrokerError> {
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let plan = plan_permits(&mut tx, log, routes, kind.limit(), deadline).await?;
+    let bindings = match plan {
+        PermitPlan::NothingToClaim {
+            cluster_permits_exhausted,
+            exhausted_queue_ids,
+        } => {
+            let live = worker_is_live(&mut tx, log, kind.worker_id(), deadline).await?;
+            roll_back(tx, deadline).await?;
+            return Ok(match live {
+                false => PassParts::worker_gone(),
+                true => PassParts {
+                    cluster_permits_exhausted,
+                    exhausted_queue_ids,
+                    ..PassParts::idle(true)
+                },
+            });
+        }
+        PermitPlan::Claim(bindings) => bindings,
+    };
+    let (statement, bound) = kind.bound(&bindings);
+    let rows = query_in(&mut tx, log, &bound, deadline).await?;
+    let taken = kind.decode(statement, &rows)?;
+    if !taken.worker_found {
+        roll_back(tx, deadline).await?;
+        return Ok(PassParts::worker_gone());
+    }
+    commit_or_error(tx, deadline).await?;
+    Ok(PassParts {
+        claimed: taken.claimed,
+        worker_live: true,
+        cluster_permits_exhausted: false,
+        exhausted_queue_ids: bindings.exhausted_queue_ids,
+    })
+}
+
+/// Locks the live worker row of `worker_id` for share: whether it is live.
+async fn worker_is_live(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    worker_id: i32,
+    deadline: WorkDeadline,
+) -> Result<bool, BrokerError> {
+    let rows = query_in(
+        tx,
+        log,
+        &LOCK_LIVE_WORKER_FOR_SHARE.bind().value(&worker_id).finish(),
+        deadline,
+    )
+    .await?;
+    Ok(!rows.is_empty())
+}
+
+/// What the stripes of a pass allow.
+enum PermitPlan {
+    /// The cluster has no free permit, or no served queue has one.
+    NothingToClaim {
+        cluster_permits_exhausted: bool,
+        exhausted_queue_ids: Vec<i16>,
+    },
+    Claim(Box<TakeBindings>),
+}
+
+/// What the pools of a pass locked.
+#[derive(Default)]
+struct LockedPermits {
+    cluster_pool_id: Option<i16>,
+    cluster: Option<LockedPoolStripes>,
+    queue_pool_ids: HashMap<i16, i16>,
+    queues: HashMap<i16, LockedPoolStripes>,
+}
+
+/// Locks the stripes of the pools in `routes`, then plans the take.
+async fn plan_permits(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    routes: &[PassRoute],
+    limit: usize,
+    deadline: WorkDeadline,
+) -> Result<PermitPlan, BrokerError> {
+    let locked = lock_permits(tx, log, routes, limit, deadline).await?;
+    let effective_limit = match &locked.cluster {
+        Some(cluster) if cluster.total_free == 0 => {
+            return Ok(PermitPlan::NothingToClaim {
+                cluster_permits_exhausted: true,
+                exhausted_queue_ids: Vec::new(),
+            });
+        }
+        Some(cluster) => limit.min(cluster.total_free),
+        None => limit,
+    };
+    let (eligible, exhausted_queue_ids) = eligible_routes(routes, &locked, effective_limit);
+    if eligible.is_empty() {
+        return Ok(PermitPlan::NothingToClaim {
+            cluster_permits_exhausted: false,
+            exhausted_queue_ids,
+        });
+    }
+    Ok(PermitPlan::Claim(Box::new(bindings_of(
+        &eligible,
+        &locked,
+        effective_limit,
+        exhausted_queue_ids,
+    ))))
+}
+
+/// The pools of `routes` and their locked stripes: the first stripe of each
+/// pool in one statement, more stripes of a pool while it holds fewer free
+/// permits than `want`.
+async fn lock_permits(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    routes: &[PassRoute],
+    want: usize,
+    deadline: WorkDeadline,
+) -> Result<LockedPermits, BrokerError> {
+    let distinct_queues: Vec<i16> = routes
+        .iter()
+        .map(|route| route.queue_id)
+        .collect::<BTreeSet<i16>>()
+        .into_iter()
+        .collect();
+    let statement = &LOCK_PERMIT_POOLS_WITH_FIRST_STRIPE;
+    let rows = query_in(
+        tx,
+        log,
+        &statement.bind().value(&distinct_queues).finish(),
+        deadline,
+    )
+    .await?;
+    let mut locked = LockedPermits::default();
+    let mut last_stripes: Vec<(PermitPoolKind, i16, i16)> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let pool_id: i16 = column(row, statement, "pool_id")?;
+        let kind = pool_kind_of(statement, row)?;
+        let mut stripes = LockedPoolStripes::default();
+        let first_stripe: Option<i16> = column(row, statement, "stripe")?;
+        let first_free: Option<i32> = column(row, statement, "free")?;
+        if let (Some(stripe), Some(free)) = (first_stripe, first_free) {
+            stripes.add(stripe, free);
+            last_stripes.push((kind, pool_id, stripe));
+        }
+        record_pool(&mut locked, kind, pool_id, stripes);
+    }
+    for (kind, pool_id, first_stripe) in last_stripes {
+        let slot = pool_slot(&mut locked, kind);
+        lock_more_stripes(tx, log, pool_id, first_stripe, want, slot, deadline).await?;
+    }
+    Ok(locked)
+}
+
+fn pool_kind_of(
+    statement: &'static TypedStatement,
+    row: &Row,
+) -> Result<PermitPoolKind, BrokerError> {
+    let kind: i16 = column(row, statement, "kind")?;
+    let queue_id: Option<i16> = column(row, statement, "queue_id")?;
+    match (kind, queue_id) {
+        (2, _) => Ok(PermitPoolKind::Cluster),
+        (1, Some(queue_id)) => Ok(PermitPoolKind::Queue { queue_id }),
+        (other, _) => Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("unknown permit pool kind {other}, or a queue pool with no queue"),
+        }
+        .into()),
+    }
+}
+
+fn record_pool(
+    locked: &mut LockedPermits,
+    kind: PermitPoolKind,
+    pool_id: i16,
+    stripes: LockedPoolStripes,
+) {
+    match kind {
+        PermitPoolKind::Cluster => {
+            locked.cluster_pool_id = Some(pool_id);
+            locked.cluster = Some(stripes);
+        }
+        PermitPoolKind::Queue { queue_id } => {
+            locked.queue_pool_ids.insert(queue_id, pool_id);
+            locked.queues.insert(queue_id, stripes);
+        }
+    }
+}
+
+/// The locked stripes that `kind` names. A pool that the statement listed is
+/// always recorded before its stripes grow.
+fn pool_slot(locked: &mut LockedPermits, kind: PermitPoolKind) -> &mut LockedPoolStripes {
+    match kind {
+        PermitPoolKind::Cluster => locked
+            .cluster
+            .get_or_insert_with(LockedPoolStripes::default),
+        PermitPoolKind::Queue { queue_id } => locked.queues.entry(queue_id).or_default(),
+    }
+}
+
+/// Locks more stripes of `pool_id` after `after_stripe`, in ascending order,
+/// until the pool holds `want` free permits or has no more.
+async fn lock_more_stripes(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    pool_id: i16,
+    after_stripe: i16,
+    want: usize,
+    stripes: &mut LockedPoolStripes,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let mut last_stripe = after_stripe;
+    while stripes.total_free < want {
+        let remaining = want.saturating_sub(stripes.total_free);
+        let fetch_limit =
+            i32::try_from(remaining.min(MORE_STRIPES_PER_STATEMENT)).unwrap_or(i32::MAX);
+        let statement = &LOCK_MORE_FREE_STRIPES;
+        let rows = query_in(
+            tx,
+            log,
+            &statement
+                .bind()
+                .value(&pool_id)
+                .value(&last_stripe)
+                .value(&fetch_limit)
+                .finish(),
+            deadline,
+        )
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in &rows {
+            let stripe: i16 = column(row, statement, "stripe")?;
+            let free: i32 = column(row, statement, "free")?;
+            last_stripe = stripe;
+            stripes.add(stripe, free);
+            if stripes.total_free >= want {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The routes that can claim, each with its limit, and the served queues
+/// without a free permit. Pure.
+fn eligible_routes(
+    routes: &[PassRoute],
+    locked: &LockedPermits,
+    effective_limit: usize,
+) -> (Vec<(PassRoute, usize)>, Vec<i16>) {
+    let mut exhausted_queue_ids = Vec::new();
+    let mut eligible = Vec::with_capacity(routes.len());
+    let mut seen_exhausted = BTreeSet::new();
+    for &route in routes {
+        match locked.queues.get(&route.queue_id) {
+            Some(stripes) if stripes.total_free == 0 => {
+                if seen_exhausted.insert(route.queue_id) {
+                    exhausted_queue_ids.push(route.queue_id);
+                }
+            }
+            Some(stripes) => eligible.push((route, stripes.total_free.min(effective_limit))),
+            None => eligible.push((route, effective_limit)),
+        }
+    }
+    eligible.sort_by_key(|(route, _)| (route.queue_priority, route.route_id));
+    (eligible, exhausted_queue_ids)
+}
+
+/// The slots of the locked stripes: one slot for each free permit, up to
+/// `cap`, numbered from 1 in ascending stripe order. Pure.
+fn slots_of(stripes: &LockedPoolStripes, cap: usize) -> Vec<(i32, i16)> {
+    let mut slots = Vec::new();
+    let mut ord: i32 = 1;
+    for &(stripe, free) in &stripes.stripes {
+        for _ in 0..free {
+            if usize::try_from(ord).unwrap_or(usize::MAX) > cap {
+                return slots;
+            }
+            slots.push((ord, stripe));
+            ord += 1;
+        }
+    }
+    slots
+}
+
+/// The bindings of the take of `eligible` with the stripes in `locked`. Pure.
+fn bindings_of(
+    eligible: &[(PassRoute, usize)],
+    locked: &LockedPermits,
+    effective_limit: usize,
+    exhausted_queue_ids: Vec<i16>,
+) -> TakeBindings {
+    let mut bindings = TakeBindings {
+        route_ids: eligible.iter().map(|(route, _)| route.route_id).collect(),
+        queue_ids: eligible.iter().map(|(route, _)| route.queue_id).collect(),
+        queue_priorities: eligible
+            .iter()
+            .map(|(route, _)| route.queue_priority)
+            .collect(),
+        queue_limits: eligible
+            .iter()
+            .map(|(_, limit)| i32::try_from(*limit).unwrap_or(i32::MAX))
+            .collect(),
+        needs_per_queue_cap: eligible.iter().any(|(_, limit)| *limit < effective_limit),
+        effective_limit: i32::try_from(effective_limit).unwrap_or(i32::MAX),
+        cluster_pool_id: locked.cluster_pool_id,
+        exhausted_queue_ids,
+        ..TakeBindings::default()
+    };
+    if let Some(cluster) = &locked.cluster {
+        for (ord, stripe) in slots_of(cluster, effective_limit) {
+            bindings.cluster_slot_ords.push(ord);
+            bindings.cluster_slot_stripes.push(stripe);
+        }
+    }
+    for (&queue_id, stripes) in &locked.queues {
+        let cap = stripes.total_free.min(effective_limit);
+        for (ord, stripe) in slots_of(stripes, cap) {
+            bindings.queue_slot_queues.push(queue_id);
+            bindings.queue_slot_ords.push(ord);
+            bindings.queue_slot_stripes.push(stripe);
+        }
+    }
+    for (&queue_id, &pool_id) in &locked.queue_pool_ids {
+        bindings.queue_pool_queues.push(queue_id);
+        bindings.queue_pool_ids.push(pool_id);
+    }
+    bindings
+}
+
+impl From<PassParts<ClaimedAttempt>> for ClaimAttemptsOutcome {
+    fn from(parts: PassParts<ClaimedAttempt>) -> Self {
+        Self {
+            claimed: parts.claimed,
+            worker_live: parts.worker_live,
+            cluster_permits_exhausted: parts.cluster_permits_exhausted,
+            exhausted_queue_ids: parts.exhausted_queue_ids,
+        }
+    }
+}
+
+impl From<PassParts<ClaimedWakeUp>> for ClaimWakeUpsOutcome {
+    fn from(parts: PassParts<ClaimedWakeUp>) -> Self {
+        Self {
+            claimed: parts.claimed,
+            worker_live: parts.worker_live,
+            cluster_permits_exhausted: parts.cluster_permits_exhausted,
+            exhausted_queue_ids: parts.exhausted_queue_ids,
+        }
+    }
+}
+
+/// Claims up to `request.limit` due waiting attempts for `request.worker_id`.
+///
+/// Enforces:
+/// - the live worker (`horsies_workers ... dead_at IS NULL FOR SHARE`),
+///   locked inside the take statement before any queue row
+/// - queue pauses (`horsies_queue_pauses`)
+/// - queue and cluster permit stripes (`horsies_queue_permit_pools` /
+///   `horsies_queue_permit_stripes`), locked with `SKIP LOCKED`
+/// - skipped task names (`NOT coalesce(e.task_name_id = ANY($skipped), false)`)
+/// - route priority ordering `(queue_priority, priority, due_at, task_run_id)`
+///   with `FOR UPDATE SKIP LOCKED`
+///
+/// Round trips: 1 when no served queue and no cluster has a permit pool; with
+/// a pool, that one, `BEGIN`, the pool statement, the take and `COMMIT`.
+pub(crate) async fn claim_attempts(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &ClaimAttemptsRequest,
+) -> Result<ClaimAttemptsOutcome, BrokerError> {
+    if request.limit == 0 || request.routes.is_empty() {
+        return Ok(PassParts::idle(true).into());
+    }
+    let lease_us = duration_to_micros_i64(request.lease, "claim lease")?;
+    let pass = AttemptsPass::new(request, lease_us);
+    Ok(run_claim_pass(pool, log, &pass).await?.into())
+}
+
+/// Claims up to `request.limit` due waiting wake-ups for `request.worker_id`,
+/// as [`claim_attempts`] claims attempts.
+pub async fn claim_wake_ups(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &ClaimWakeUpsRequest,
+) -> Result<ClaimWakeUpsOutcome, BrokerError> {
+    if request.limit == 0 || request.routes.is_empty() {
+        return Ok(PassParts::idle(true).into());
+    }
+    let pass = WakeUpsPass { request };
+    Ok(run_claim_pass(pool, log, &pass).await?.into())
+}

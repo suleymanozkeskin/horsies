@@ -28,6 +28,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::core::task::ExecutionMode;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -37,7 +38,6 @@ use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{
     read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow,
 };
-use crate::broker::registries::ExecutionMode;
 use crate::catalog::{TaskRunStateCode, WorkflowRunState};
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{CorePool, ParameterType, TypedStatement};
@@ -53,8 +53,7 @@ use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry, RegistryLabels,
     RegistryRefused,
 };
-use crate::worker::worker_state::{ChildMode, TelemetryState};
-use crate::Execution;
+use crate::worker::worker_state::TelemetryState;
 
 const LOG: StatementLog = StatementLog::Off;
 
@@ -70,7 +69,7 @@ pub const FLEET_READ_INTERVAL: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClassKey {
     pub queue: String,
-    pub execution: Execution,
+    pub execution: ExecutionMode,
 }
 
 /// How many entries wait in a class: the exact count, or a count that
@@ -213,7 +212,7 @@ static READ_CODE_SCHEDULE_NAMES: TypedStatement = TypedStatement::new(
 
 /// The waiting task entries (state 1) of each attempt route, by the claim
 /// index, each count stopped at the limit plus one.
-static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
+pub(crate) static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
     "fleet_read_waiting_tasks",
     "SELECT q.name AS queue, r.execution_mode AS mode, c.n AS counted \
      FROM horsies.horsies_claim_routes r \
@@ -242,7 +241,7 @@ static READ_OTHER_TASKS: TypedStatement = TypedStatement::new(
 
 /// The age of the oldest due waiting task entry of each class: one probe of
 /// the claim index per route priority.
-static READ_OLDEST_WAITING_TASK: TypedStatement = TypedStatement::new(
+pub(crate) static READ_OLDEST_WAITING_TASK: TypedStatement = TypedStatement::new(
     "fleet_read_oldest_waiting_task",
     "SELECT q.name AS queue, r.execution_mode AS mode, \
             extract(epoch FROM (clock_timestamp() - min(o.due_at)))::float8 AS age_seconds \
@@ -322,16 +321,11 @@ enum QueryFailed {
     },
 }
 
-fn execution_of(statement: &'static str, code: i16) -> Result<Execution, QueryFailed> {
-    match ExecutionMode::from_i16(code) {
-        Ok(ExecutionMode::Isolated) => Ok(Execution::Isolated),
-        Ok(ExecutionMode::SharedAsync) => Ok(Execution::SharedAsync),
-        Ok(ExecutionMode::SharedThread) => Ok(Execution::SharedThread),
-        Err(error) => Err(QueryFailed::Stored {
-            statement,
-            reason: error.to_string(),
-        }),
-    }
+fn execution_of(statement: &'static str, code: i16) -> Result<ExecutionMode, QueryFailed> {
+    crate::broker::registries::stored_execution_mode(code).map_err(|error| QueryFailed::Stored {
+        statement,
+        reason: error.to_string(),
+    })
 }
 
 /// The status of a stored attempt queue state, as the fleet shows it.
@@ -596,16 +590,16 @@ type ScheduleLabel = DeclaredValue<ScheduleName>;
 
 /// The handles of every metric of the fleet collector.
 struct FleetHandles {
-    queue_tasks: Gauge<(QueueLabel, Execution, LiveTaskStatus)>,
-    waiting_more_than: Gauge<(QueueLabel, Execution)>,
-    oldest_waiting: Gauge<(QueueLabel, Execution)>,
-    wake_ups_waiting: Gauge<(QueueLabel, Execution)>,
-    wake_ups_oldest: Gauge<(QueueLabel, Execution)>,
+    queue_tasks: Gauge<(QueueLabel, ExecutionMode, LiveTaskStatus)>,
+    waiting_more_than: Gauge<(QueueLabel, ExecutionMode)>,
+    oldest_waiting: Gauge<(QueueLabel, ExecutionMode)>,
+    wake_ups_waiting: Gauge<(QueueLabel, ExecutionMode)>,
+    wake_ups_oldest: Gauge<(QueueLabel, ExecutionMode)>,
     workers: Gauge<(FleetWorkerState,)>,
     telemetry_down: Gauge<()>,
-    seats: Gauge<(Execution,)>,
-    seats_in_use: Gauge<(Execution,)>,
-    unserved: Gauge<(QueueLabel, Execution)>,
+    seats: Gauge<(ExecutionMode,)>,
+    seats_in_use: Gauge<(ExecutionMode,)>,
+    unserved: Gauge<(QueueLabel, ExecutionMode)>,
     workflows: Gauge<(LiveWorkflowStatus,)>,
     schedule_age: Gauge<(ScheduleLabel,)>,
     query_duration: Histogram<(FleetQuery,)>,
@@ -821,9 +815,9 @@ impl WorkerTotals {
         }
         for child in &facts.snapshot.child_processes {
             let index = match child.mode {
-                ChildMode::Isolated => 0,
-                ChildMode::SharedAsync => 1,
-                ChildMode::SharedThread => 2,
+                ExecutionMode::Isolated => 0,
+                ExecutionMode::SharedAsync => 1,
+                ExecutionMode::SharedThread => 2,
             };
             self.in_use[index] += u64::try_from(child.occupants).unwrap_or(0);
         }
@@ -832,7 +826,7 @@ impl WorkerTotals {
                 if count > 0 {
                     self.served.push(ClassKey {
                         queue: queue.clone(),
-                        execution: Execution::ALL[index],
+                        execution: ExecutionMode::ALL[index],
                     });
                 }
             }
@@ -845,10 +839,10 @@ fn record_workers(handles: &FleetHandles, registry: &Registry, reading: &FleetRe
         return;
     };
     let mut totals = WorkerTotals::default();
-    for worker in &read.reported {
+    for worker in read.reported() {
         totals.add_worker(worker);
     }
-    for not_reported in &read.not_yet_reported {
+    for not_reported in read.not_yet_reported() {
         if let Some(state) = worker_state_of(not_reported.state, 0) {
             totals.count_state(state);
         }
@@ -857,7 +851,7 @@ fn record_workers(handles: &FleetHandles, registry: &Registry, reading: &FleetRe
         let _set = handles.workers.set((*state,), *count);
     }
     let _down = handles.telemetry_down.set((), totals.telemetry_down);
-    for (index, execution) in Execution::ALL.into_iter().enumerate() {
+    for (index, execution) in ExecutionMode::ALL.into_iter().enumerate() {
         let _seats = handles.seats.set((execution,), totals.seats[index] as f64);
         let _in_use = handles
             .seats_in_use
@@ -926,7 +920,7 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::broker::ops::worker_facts::{SeatFacts, SnapshotFacts, WorkerFacts};
+    use crate::broker::ops::worker_facts::{SeatFacts, SnapshotFacts, WorkerEntry, WorkerFacts};
     use crate::worker::worker_state::HandlerChildSnapshotState;
 
     fn answered<T>(value: T) -> QueryOutcome<T> {
@@ -936,7 +930,7 @@ mod tests {
         }
     }
 
-    fn class(queue: &str, execution: Execution) -> ClassKey {
+    fn class(queue: &str, execution: ExecutionMode) -> ClassKey {
         ClassKey {
             queue: queue.to_owned(),
             execution,
@@ -984,27 +978,27 @@ mod tests {
             queue_tasks: answered(QueueTasksRead {
                 waiting: vec![
                     (
-                        class("default", Execution::Isolated),
+                        class("default", ExecutionMode::Isolated),
                         WaitingCount::Exactly(7),
                     ),
                     (
-                        class("reports", Execution::Isolated),
+                        class("reports", ExecutionMode::Isolated),
                         WaitingCount::PastLimit,
                     ),
                 ],
                 other: vec![(
-                    class("default", Execution::Isolated),
+                    class("default", ExecutionMode::Isolated),
                     LiveTaskStatus::Running,
                     2,
                 )],
             }),
             oldest_waiting: answered(vec![ClassAge {
-                class: class("default", Execution::Isolated),
+                class: class("default", ExecutionMode::Isolated),
                 age: Duration::from_secs(90),
             }]),
             wake_up_backlog: answered(WakeUpBacklogRead::default()),
             workers: answered(WorkerFactsRead {
-                reported: vec![
+                workers: vec![
                     worker(WorkerStateOfRow::Live, 0, &["default"]),
                     worker(WorkerStateOfRow::Live, 1, &["default"]),
                     worker(
@@ -1021,8 +1015,10 @@ mod tests {
                         0,
                         &["default"],
                     ),
-                ],
-                not_yet_reported: Vec::new(),
+                ]
+                .into_iter()
+                .map(WorkerEntry::Reported)
+                .collect(),
             }),
             workflows: answered(vec![
                 (LiveWorkflowStatus::Active, 3),
@@ -1173,5 +1169,73 @@ mod tests {
         );
         assert_eq!(age_of(-3.0), Duration::ZERO);
         assert_eq!(age_of(2.5), Duration::from_millis(2_500));
+    }
+
+    #[test]
+    fn a_failed_workers_query_emits_no_telemetry_down_or_seat_series() {
+        let mut failed = reading();
+        failed.workers = QueryOutcome::Failed {
+            cause: "time limit".to_owned(),
+            took: Duration::from_secs(1),
+        };
+
+        let text = text_of(&failed);
+
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.starts_with("horsies_fleet_workers_telemetry_down ")),
+            "{text}"
+        );
+        assert!(!text.contains("horsies_fleet_seats{"));
+        assert!(!text.contains("horsies_fleet_seats_in_use{"));
+    }
+
+    #[test]
+    fn an_unknown_task_status_or_execution_mode_is_refused() {
+        let bad_status = task_status_of("test_stmt", 99)
+            .expect_err("an attempt queue state outside 1..=7 is refused");
+        assert!(bad_status.to_string().contains("99"), "{bad_status}");
+
+        let bad_mode =
+            execution_of("test_stmt", 99).expect_err("an execution mode outside 1..=3 is refused");
+        assert!(bad_mode.to_string().contains("99"), "{bad_mode}");
+    }
+
+    #[test]
+    fn the_telemetry_down_gauge_counts_live_and_draining_workers_with_telemetry_down() {
+        let mut live_down = worker(WorkerStateOfRow::Live, 0, &["default"]);
+        live_down.snapshot.telemetry = TelemetryState::Down;
+        let mut draining_down = worker(
+            WorkerStateOfRow::DrainRequested {
+                requested_at: Utc::now(),
+            },
+            0,
+            &["default"],
+        );
+        draining_down.snapshot.telemetry = TelemetryState::Down;
+        let mut dead_down = worker(
+            WorkerStateOfRow::DeclaredDead {
+                dead_at: Utc::now(),
+            },
+            0,
+            &["default"],
+        );
+        dead_down.snapshot.telemetry = TelemetryState::Down;
+        let serving_up = worker(WorkerStateOfRow::Live, 0, &["default"]);
+        let mut sample = reading();
+        sample.workers = answered(WorkerFactsRead {
+            workers: [live_down, draining_down, dead_down, serving_up]
+                .into_iter()
+                .map(crate::broker::ops::worker_facts::WorkerEntry::Reported)
+                .collect(),
+        });
+
+        let text = text_of(&sample);
+
+        assert!(
+            text.contains("horsies_fleet_workers_telemetry_down 2\n"),
+            "{text}"
+        );
     }
 }

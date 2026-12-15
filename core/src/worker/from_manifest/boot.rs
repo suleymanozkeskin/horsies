@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::claimed::{execution_of, QueueNames};
+use super::claimed::QueueNames;
 use super::handler_child_boot::{
     HandlerChildParts, HandlerChildStart, NoticePipeline, NoticeStart,
 };
@@ -47,7 +47,8 @@ use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
-    register_worker, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind, WorkerIdentity,
+    register_worker_with_codec, ExecutionMode, RegisteredIds, RegistrationRequest, TaskKind,
+    WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::PoolProfile;
@@ -364,7 +365,7 @@ pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
     ]
     .into_iter()
     .filter(|(children, _)| *children > 0)
-    .map(|(_, mode)| u8::try_from(mode.as_i16()).unwrap_or(u8::MAX))
+    .map(|(_, mode)| u8::try_from(mode.to_db_code()).unwrap_or(u8::MAX))
     .collect()
 }
 
@@ -375,13 +376,19 @@ pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
 async fn register(
     main: &CorePool,
     request: &RegistrationRequest,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
 ) -> Result<RegisteredIds, RegistrationRefused> {
     let bound = main.caller_work_bound();
     let mut connection = main
         .checkout(CheckoutClass::Batch)
         .await
         .map_err(RegistrationRefused::Checkout)?;
-    match tokio::time::timeout(bound, register_worker(connection.client_mut(), request)).await {
+    match tokio::time::timeout(
+        bound,
+        register_worker_with_codec(connection.client_mut(), request, codec),
+    )
+    .await
+    {
         Ok(Ok(ids)) => Ok(ids),
         Ok(Err(error)) => Err(RegistrationRefused::Refused(error)),
         Err(_elapsed) => {
@@ -453,10 +460,9 @@ pub(super) fn claim_setup_of(
                 .isolated_routes_by_name
                 .insert(name.to_owned(), route_id);
         }
-        if let (true, Some(&queue_priority)) = (
-            served_classes.contains(&execution_of(mode)),
-            priorities.get(name),
-        ) {
+        if let (true, Some(&queue_priority)) =
+            (served_classes.contains(&mode), priorities.get(name))
+        {
             setup.routes.push(ClaimRouteInput {
                 route_id,
                 queue_id,
@@ -769,9 +775,17 @@ async fn boot_connected(
     )
     .await;
     log_boot_step(BootStep::Registration);
-    let ids = register(pools.main(), &registration_of(&start.definitions, plan))
-        .await
-        .map_err(WorkerStartRefused::Registration)?;
+    let codec = match &start.codec {
+        crate::worker::from_manifest::AppCodec::PlainValues => None,
+        crate::worker::from_manifest::AppCodec::Codec(codec) => Some(codec.as_ref()),
+    };
+    let ids = register(
+        pools.main(),
+        &registration_of(&start.definitions, plan),
+        codec,
+    )
+    .await
+    .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
     let beats = StartedBeats::start(plan, ids.worker_id, &start.self_stop, log)?;
     let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id);

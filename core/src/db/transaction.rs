@@ -32,6 +32,7 @@ use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
 use super::pool::PooledConnection;
 use super::statement::{BoundStatement, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
+use crate::broker::retention_class_cache::RetentionClassCache;
 
 /// The isolation level of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +177,11 @@ impl PooledConnection {
 }
 
 impl Transaction<'_> {
+    /// The retention classes that the connections of the pool read.
+    pub(crate) fn retention_class_cache(&self) -> &RetentionClassCache {
+        self.connection.retention_class_cache()
+    }
+
     /// Runs one statement in the transaction and reads every row.
     ///
     /// A failure aborts the transaction (`StatementRefused`) or breaks it

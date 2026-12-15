@@ -13,14 +13,13 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Duration;
-
 use crate::client::Connected;
 use crate::operations::reads::answers::{PlainValue, ReplyAnswer};
 use crate::operations::reads::context::{
     codec_of, listener_of, read_contract_broken, read_failure, until_closed, ReadContext,
 };
 use crate::operations::reads::refusals::{join_codes, refusal_set, DEPLOY_CODES, TRANSIENT_CODES};
+use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -31,7 +30,7 @@ use crate::workflow_engine::signals::{wait_for_reply_listening, ReplyWaitAnswer,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaitReply {
     pub sent: SentSignalRef,
-    pub max_wait: Duration,
+    pub max_wait: MaxWait,
 }
 
 /// The refusals of `wait_reply`: the receiver was dropped by retention, the
@@ -56,7 +55,7 @@ async fn wait_reply(on: &Connected, op: WaitReply) -> Result<ReplyAnswer, Failur
         ctx.log(),
         codec_of(on),
         op.sent,
-        op.max_wait,
+        op.max_wait.get(),
     )
     .await
     .map_err(|error| read_failure(call, error))?;

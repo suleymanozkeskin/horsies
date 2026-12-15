@@ -12,9 +12,9 @@ use horsies_core::check::{
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration, DeclaredMaxDelay,
-    DeclaredMilliseconds, DeclaredRetry, DeclaredTaskOptions, Execution as CoreExecution,
-    ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope,
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement,
+    DeclaredMilliseconds, DeclaredRetry, DeclaredTaskOptions, ExecutionMode,
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope, TaskDeclaration,
+    TaskOptionsSpec, TaskPlacement,
 };
 use horsies_core::host::{AppCodeParts, AppCodec, ChildStartHook, TaskRegistry, WorkflowCode};
 
@@ -34,38 +34,12 @@ fn problem(code: CoreCheckCode, subject: &str, detail: impl AsRef<str>) -> Check
     CheckProblem::new(code, CoreSeverity::Problem, subject, detail.as_ref())
 }
 
-fn execution_of(kind: ExecutionKind) -> (CoreExecution, ExecutionMode) {
+fn execution_mode_of(kind: ExecutionKind) -> ExecutionMode {
     match kind {
-        ExecutionKind::Isolated => (CoreExecution::Isolated, ExecutionMode::Isolated),
-        ExecutionKind::SharedAsync => (CoreExecution::SharedAsync, ExecutionMode::SharedAsync),
-        ExecutionKind::SharedThread => (CoreExecution::SharedThread, ExecutionMode::SharedThread),
+        ExecutionKind::Isolated => ExecutionMode::Isolated,
+        ExecutionKind::SharedAsync => ExecutionMode::SharedAsync,
+        ExecutionKind::SharedThread => ExecutionMode::SharedThread,
     }
-}
-
-/// The whole seconds of `duration`; a part below a second is a problem.
-fn whole_seconds(
-    subject: &str,
-    field: &str,
-    duration: Duration,
-    problems: &mut Vec<CheckProblem>,
-) -> u32 {
-    if duration.subsec_nanos() != 0 {
-        problems.push(problem(
-            CoreCheckCode::ValueOutOfBound,
-            subject,
-            format!(
-                "{field} has a part below a second; the stored retry rule counts whole seconds"
-            ),
-        ));
-    }
-    u32::try_from(duration.as_secs()).unwrap_or_else(|_| {
-        problems.push(problem(
-            CoreCheckCode::ValueOutOfBound,
-            subject,
-            format!("{field} is above 32 bits of seconds"),
-        ));
-        u32::MAX
-    })
 }
 
 fn milliseconds(
@@ -73,14 +47,21 @@ fn milliseconds(
     field: &str,
     duration: Duration,
     problems: &mut Vec<CheckProblem>,
-) -> u32 {
-    u32::try_from(duration.as_millis()).unwrap_or_else(|_| {
+) -> u64 {
+    if duration.subsec_nanos() % 1_000_000 != 0 {
         problems.push(problem(
             CoreCheckCode::ValueOutOfBound,
             subject,
-            format!("{field} is above 32 bits of milliseconds"),
+            format!("{field} has a part below one millisecond"),
         ));
-        u32::MAX
+    }
+    u64::try_from(duration.as_millis()).unwrap_or_else(|_| {
+        problems.push(problem(
+            CoreCheckCode::ValueOutOfBound,
+            subject,
+            format!("{field} is above 64 bits of milliseconds"),
+        ));
+        u64::MAX
     })
 }
 
@@ -100,40 +81,28 @@ fn retry_texts(retry: &RetryData) -> Vec<String> {
     texts
 }
 
-fn declared_retry(
-    subject: &str,
-    retry: &RetryData,
-    problems: &mut Vec<CheckProblem>,
-) -> DeclaredRetry {
+fn declared_retry(retry: &RetryData) -> DeclaredRetry {
     match &retry.policy {
         RetryPolicy::NoRetry => DeclaredRetry::NoRetry,
         RetryPolicy::Fixed {
             max_attempts,
             delay,
-        } => {
-            let seconds = whole_seconds(subject, "the retry delay", *delay, problems);
-            let retries = max_attempts.saturating_sub(1);
-            DeclaredRetry::Fixed {
-                intervals_seconds: vec![seconds; usize::try_from(retries).unwrap_or(usize::MAX)],
-                jitter: false,
-                retry_for: retry_texts(retry),
-            }
-        }
+        } => DeclaredRetry::Fixed {
+            intervals: vec![*delay],
+            max_retries: max_attempts.saturating_sub(1),
+            jitter_percent: 0,
+            retry_for: retry_texts(retry),
+        },
         RetryPolicy::Exponential {
             max_attempts,
             base,
             max_delay,
             jitter_pct,
         } => DeclaredRetry::Exponential {
-            base_seconds: whole_seconds(subject, "the retry base delay", *base, problems),
+            base: *base,
             max_retries: max_attempts.saturating_sub(1),
-            jitter: *jitter_pct > 0,
-            max_delay: DeclaredMaxDelay::Seconds(whole_seconds(
-                subject,
-                "the retry maximum delay",
-                *max_delay,
-                problems,
-            )),
+            jitter_percent: u8::try_from(*jitter_pct).unwrap_or(u8::MAX),
+            max_delay: DeclaredMaxDelay::Duration(*max_delay),
             retry_for: retry_texts(retry),
         },
     }
@@ -184,24 +153,24 @@ fn task_declaration(
     problems: &mut Vec<CheckProblem>,
 ) -> Option<TaskDeclaration> {
     let spec = &entry.spec;
-    let (execution, execution_mode) = execution_of(spec.execution.kind);
+    let execution_mode = execution_mode_of(spec.execution.kind);
     let timeout = milliseconds(entry.name, "the timeout", spec.timeout, problems);
-    let cancel_grace = match spec.execution.kind {
-        ExecutionKind::SharedAsync => DeclaredMilliseconds::Set(milliseconds(
+    let cancel_grace = match spec.execution.cancel_grace {
+        Some(grace) => DeclaredMilliseconds::Set(milliseconds(
             entry.name,
             "the cancel grace",
-            spec.execution.cancel_grace,
+            grace,
             problems,
         )),
-        ExecutionKind::Isolated | ExecutionKind::SharedThread => DeclaredMilliseconds::NotSet,
+        None => DeclaredMilliseconds::NotSet,
     };
     let options = DeclaredTaskOptions {
         task_name: entry.name.to_owned(),
         queue: spec.execution.queue.name().to_owned(),
-        execution,
+        execution: execution_mode,
         timeout_ms: DeclaredMilliseconds::Set(timeout),
         cancel_grace_ms: cancel_grace,
-        retry: declared_retry(entry.name, &spec.retry, problems),
+        retry: declared_retry(&spec.retry),
         retry_codes: RetryCodeScope::Declared(
             entry
                 .error_codes

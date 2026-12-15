@@ -64,6 +64,7 @@ use crate::core::history::enqueue::{
 use crate::core::history::reads::{TaskEndRead, TaskReadOutcome};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::task::{DeadlineScope, SendOnce};
+use crate::core::value_codec::CodecRoot;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
     ConnectionEnvironment, CorePool, IdlePing, IsolationLevel, PoolPlan, PoolRole, PoolSizing,
@@ -80,7 +81,7 @@ use crate::worker::scheduler::service::{run_scheduler_tick, SchedulerConfig};
 
 async fn route_id_for(fx: &TaskSendFixture, queue_name: &str, mode: ExecutionMode) -> i32 {
     let queue_id = fx.ids.queues[queue_name];
-    let mode_code = mode.as_i16();
+    let mode_code = mode.to_db_code();
     sql::query_scalar(
         "SELECT route_id FROM horsies.horsies_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
@@ -1674,7 +1675,7 @@ async fn wait_task_run_published_wakes_on_publish_and_end_holding_zero_pooled_co
                 retention_class_id: class_id,
                 value_name_id,
                 value: b"{\"pct\":50}".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
                 stored_value_limit: None,
             },
             None,
@@ -1810,7 +1811,7 @@ async fn wait_task_run_output_streams_ordered_chunks_and_end_holding_zero_pooled
                 retention_class_id: class_id,
                 seq: 1,
                 data: b"chunk-one".to_vec(),
-                codec_root: fence.task_run_id,
+                codec_root: CodecRoot::task_run(fence.task_run_id),
             },
             None,
         )

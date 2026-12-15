@@ -66,7 +66,7 @@ use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
     dispatch_route, start_children, AttemptConfirmationRun, AttemptEnd, BaselineLimits,
     BeginOnReady, ChildLayout, ChildOfRun, ChildrenStart, ChildrenStartFailed, Claimed,
-    DispatchRoute, ExecutionClass, FreeCapacity, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,
+    DispatchRoute, ExecutionMode, FreeCapacity, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,
     MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool,
     SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
@@ -76,7 +76,7 @@ use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
 use crate::worker::held_ends::HeldEndsCapacity;
-use crate::worker::worker_state::{ChildMode, ChildProcessFact, ChildState, ClassCounts};
+use crate::worker::worker_state::{ChildProcessFact, ChildState, ClassCounts};
 
 #[cfg(test)]
 mod tests;
@@ -242,9 +242,7 @@ fn task_limit(setting: TaskLimitSetting) -> TaskLimit {
 /// mode, in whole MB. Pure.
 fn memory_limit(setting: MemoryLimitSetting) -> MemoryLimit {
     match setting {
-        MemoryLimitSetting::MemoryLimit { mb } => {
-            MemoryLimit::AtMb(NonZeroU64::from(NonZeroU32::from(mb)))
-        }
+        MemoryLimitSetting::MemoryLimit { bytes } => MemoryLimit::AtBytes(NonZeroU64::from(bytes)),
         MemoryLimitSetting::NoMemoryLimit {} => MemoryLimit::Off,
     }
 }
@@ -449,20 +447,20 @@ fn isolated_pool_config(
 }
 
 /// The config of a shared pool of children of `kind` with the recycle
-/// limits `tasks_per_seat` and `memory_per_child`. Pure.
+/// limits `tasks_per_child` and `memory_per_child`. Pure.
 fn shared_pool_config(
     kind: ChildKind,
     recycle: (TaskLimitSetting, MemoryLimitSetting),
     launch: &ChildLaunch,
     facts: &PoolFacts,
 ) -> SharedPoolConfig {
-    let (tasks_per_seat, memory_per_child) = recycle;
+    let (tasks_per_child, memory_per_child) = recycle;
     SharedPoolConfig {
         command: launch.command.clone(),
         init: init_frame(launch, kind, facts),
         worker_id: facts.worker_id,
         pending_limit: facts.pending_limit,
-        tasks_per_seat: task_limit(tasks_per_seat),
+        tasks_per_child: task_limit(tasks_per_child),
         memory_per_child: memory_limit(memory_per_child),
         child_cpus: facts.placement.child_cpus(),
         kill_wait: CHILD_KILL_WAIT,
@@ -480,7 +478,7 @@ fn shared_async_pool_config(
         return None;
     };
     let kind = shared_async_kind(profile)?;
-    let recycle = (children.recycle.after_per_seat, children.recycle.above);
+    let recycle = (children.recycle.after, children.recycle.above);
     Some(shared_pool_config(kind, recycle, launch, facts))
 }
 
@@ -495,7 +493,7 @@ fn shared_thread_pool_config(
         return None;
     };
     let kind = shared_thread_kind(profile)?;
-    let recycle = (children.recycle.after_per_seat, children.recycle.above);
+    let recycle = (children.recycle.after, children.recycle.above);
     Some(shared_pool_config(kind, recycle, launch, facts))
 }
 
@@ -539,7 +537,7 @@ impl ChildrenView {
     /// runs of a closing child, nothing when down, and the runs of the child
     /// that drains beside its child.
     pub fn service(&self) -> PoolService {
-        let shared = |class: ExecutionClass, seats: u32| -> Vec<SharedSlotService> {
+        let shared = |class: ExecutionMode, seats: u32| -> Vec<SharedSlotService> {
             self.board
                 .shared_slots_of(class)
                 .iter()
@@ -553,12 +551,12 @@ impl ChildrenView {
         PoolService {
             isolated: self
                 .board
-                .phases_of(ExecutionClass::Isolated)
+                .phases_of(ExecutionMode::Isolated)
                 .iter()
                 .map(SlotPhase::service)
                 .collect(),
-            shared_async: shared(ExecutionClass::SharedAsync, self.seats.shared_async),
-            shared_thread: shared(ExecutionClass::SharedThread, self.seats.shared_thread),
+            shared_async: shared(ExecutionMode::SharedAsync, self.seats.shared_async),
+            shared_thread: shared(ExecutionMode::SharedThread, self.seats.shared_thread),
         }
     }
 
@@ -578,7 +576,7 @@ impl ChildrenView {
     #[cfg(test)]
     /// The kind of the children of the slot at board index `slot`, an index
     /// of [`ChildrenView::down_slots`].
-    pub fn kind_of(&self, slot: usize) -> ExecutionClass {
+    pub fn kind_of(&self, slot: usize) -> ExecutionMode {
         self.board.class_of(slot)
     }
 
@@ -589,14 +587,13 @@ impl ChildrenView {
     /// the held attempts apart.
     pub fn board_facts(&self) -> BoardFacts {
         let mut facts = BoardFacts::default();
-        for class in ExecutionClass::ALL {
-            let seats_per_child = match class {
-                ExecutionClass::Isolated => 1,
-                ExecutionClass::SharedAsync => self.seats.shared_async,
-                ExecutionClass::SharedThread => self.seats.shared_thread,
+        for mode in ExecutionMode::ALL {
+            let seats_per_child = match mode {
+                ExecutionMode::Isolated => 1,
+                ExecutionMode::SharedAsync => self.seats.shared_async,
+                ExecutionMode::SharedThread => self.seats.shared_thread,
             };
-            let mode = child_mode_of(class);
-            for slot in self.board.shared_slots_of(class) {
+            for slot in self.board.shared_slots_of(mode) {
                 match slot.phase {
                     SlotPhase::Down(_) => facts.seats_down = facts.seats_down.plus(mode, 1),
                     SlotPhase::Booting | SlotPhase::Retiring => {
@@ -623,15 +620,6 @@ impl ChildrenView {
     }
 }
 
-/// The child mode of the execution class `class`. Pure.
-fn child_mode_of(class: ExecutionClass) -> ChildMode {
-    match class {
-        ExecutionClass::Isolated => ChildMode::Isolated,
-        ExecutionClass::SharedAsync => ChildMode::SharedAsync,
-        ExecutionClass::SharedThread => ChildMode::SharedThread,
-    }
-}
-
 /// What the worker snapshot reads from the slots ([`ChildrenView::board_facts`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BoardFacts {
@@ -644,7 +632,7 @@ pub struct BoardFacts {
 }
 
 impl BoardFacts {
-    fn push_child(&mut self, pid: ProcessId, mode: ChildMode, state: ChildState, runs: u32) {
+    fn push_child(&mut self, pid: ProcessId, mode: ExecutionMode, state: ChildState, runs: u32) {
         self.children.push(ChildProcessFact {
             pid: i32::try_from(pid.get()).unwrap_or(i32::MAX),
             mode,
@@ -692,23 +680,23 @@ impl WakeUpSeats {
     /// does not have takes none: `NotDispatched(NoChildOfItsKind)`.
     pub fn submit(
         &self,
-        budget: ExecutionClass,
+        budget: ExecutionMode,
         frame: WakeUpFrame,
         child: ChildOfRun,
     ) -> SubmittedWakeUp {
         let not_served = SubmittedWakeUp::NotDispatched(NotRunCause::NoChildOfItsKind);
         match (child, budget) {
-            (ChildOfRun::FreshChild, _) | (ChildOfRun::AnyChild, ExecutionClass::Isolated) => {
+            (ChildOfRun::FreshChild, _) | (ChildOfRun::AnyChild, ExecutionMode::Isolated) => {
                 match &self.isolated {
                     Some(seats) => seats.submit(frame, child),
                     None => not_served,
                 }
             }
-            (ChildOfRun::AnyChild, ExecutionClass::SharedAsync) => match &self.shared_async {
+            (ChildOfRun::AnyChild, ExecutionMode::SharedAsync) => match &self.shared_async {
                 Some(seats) => seats.submit(frame),
                 None => not_served,
             },
-            (ChildOfRun::AnyChild, ExecutionClass::SharedThread) => match &self.shared_thread {
+            (ChildOfRun::AnyChild, ExecutionMode::SharedThread) => match &self.shared_thread {
                 Some(seats) => seats.submit(frame),
                 None => not_served,
             },
@@ -855,17 +843,17 @@ impl WorkerChildren {
 
     /// The occupants that wait in the pool of `budget` with no free seat
     /// for them; 0 for a budget with no pool.
-    pub fn waiting_past_free_of(&self, budget: ExecutionClass) -> u32 {
+    pub fn waiting_past_free_of(&self, budget: ExecutionMode) -> u32 {
         match budget {
-            ExecutionClass::Isolated => self
+            ExecutionMode::Isolated => self
                 .isolated
                 .as_ref()
                 .map_or(0, IsolatedPool::waiting_past_free_slots),
-            ExecutionClass::SharedAsync => self
+            ExecutionMode::SharedAsync => self
                 .shared_async
                 .as_ref()
                 .map_or(0, SharedPool::waiting_past_free_seats),
-            ExecutionClass::SharedThread => self
+            ExecutionMode::SharedThread => self
                 .shared_thread
                 .as_ref()
                 .map_or(0, SharedPool::waiting_past_free_seats),
@@ -890,7 +878,7 @@ impl WorkerChildren {
         let Claimed { task, input } = claimed;
         let class = match child {
             ChildOfRun::AnyChild => task.execution,
-            ChildOfRun::FreshChild => ExecutionClass::Isolated,
+            ChildOfRun::FreshChild => ExecutionMode::Isolated,
         };
         let route = match dispatch_route(class, self.view.service().plan(), &task.options) {
             Ok(route) => route,
@@ -959,7 +947,7 @@ impl WorkerChildren {
         watch: PlacementWatch,
     ) -> Submitted {
         let route = dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             self.view.service().plan(),
             &run.options,
         );

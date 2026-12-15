@@ -23,8 +23,8 @@ use crate::host::step_statements::{
     STEP_STATEMENT_ROWS_MAXIMUM,
 };
 use crate::operations::wire::context::members::{
-    AbsenceWire, LongText, MessageText, RunEndKindWire, SentSignalWire, SignalDeliveryWire,
-    StepOutcomeWire,
+    AbsenceWire, LongText, MessageText, RunEndKindWire, RunLocationWire, SentSignalWire,
+    SignalDeliveryWire, StepOutcomeWire,
 };
 use crate::operations::wire::context::request_members::StepDatumWire;
 use crate::operations::wire::context::scalars::{
@@ -33,6 +33,7 @@ use crate::operations::wire::context::scalars::{
 use crate::operations::wire::context::{
     POSTGRES_NAME_BYTES_MAXIMUM, SQLSTATE_TEXT_BYTES, STEP_ROW_COLUMNS_MAXIMUM,
 };
+use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::scalars::{Decimal, Items, Text};
 use crate::workflow_engine::durable::recorded_calls::{
     KeptUntil, RecordedLimit, RecordedReply, RecordedRunRefusal, RecordedSend, RecordedSignal,
@@ -363,7 +364,11 @@ context_union! {
             delivery: SignalDeliveryWire,
             buffered: Unsigned32,
         },
-        AlreadyApplied = "already_applied" { signal_seq: LongText, delivery: SignalDeliveryWire },
+        AlreadyApplied = "already_applied" {
+            signal_seq: LongText,
+            delivery: SignalDeliveryWire,
+            buffered: Option<Unsigned32>,
+        },
         Duplicate = "duplicate" { signal_seq: LongText },
     }
 }
@@ -384,10 +389,12 @@ impl From<SignalSendAnswer> for SignalAnswerWire {
             SignalSendAnswer::AlreadyApplied {
                 signal_seq,
                 delivery,
+                buffered,
                 ..
             } => Self::AlreadyApplied {
                 signal_seq: Decimal(signal_seq),
                 delivery: delivery.into(),
+                buffered: buffered.map(Unsigned32),
             },
             SignalSendAnswer::Duplicate { signal_seq, .. } => Self::Duplicate {
                 signal_seq: Decimal(signal_seq),
@@ -462,12 +469,20 @@ context_union! {
     }
 }
 
-impl From<RecordedSignal> for RecordedSignalWire {
-    fn from(signal: RecordedSignal) -> Self {
+impl RecordedSignalWire {
+    /// Encodes a recorded signal answer, replacing the receiver's internal
+    /// retention class id with its resolved [`RetentionWire`].
+    pub fn from_with_retention(signal: RecordedSignal, retention: RetentionWire) -> Self {
         match signal {
             RecordedSignal::Accepted { answer, sent } => Self::Accepted {
                 answer: answer.into(),
-                sent: sent.into(),
+                sent: SentSignalWire {
+                    receiver: RunLocationWire {
+                        workflow_run_id: sent.receiver.workflow_run_id,
+                        retention,
+                    },
+                    dedup_digest: sent.dedup_digest,
+                },
             },
             RecordedSignal::Refused(refusal) => Self::Refused {
                 refusal: refusal.into(),
@@ -518,6 +533,8 @@ context_union! {
         StartedWithSignal = "started_with_signal" {
             workflow_run_id: Uuid,
             signal_seq: LongText,
+            delivery: SignalDeliveryWire,
+            buffered: Unsigned32,
             limit: RecordedLimitWire,
             sent: SentSignalWire,
         },
@@ -530,19 +547,31 @@ context_union! {
     }
 }
 
-impl From<RecordedSignalOrStart> for RecordedSignalOrStartWire {
-    fn from(answer: RecordedSignalOrStart) -> Self {
+impl RecordedSignalOrStartWire {
+    /// Encodes a recorded signal-or-start answer, replacing the receiver's
+    /// internal retention class id with its resolved [`RetentionWire`].
+    pub fn from_with_retention(answer: RecordedSignalOrStart, retention: RetentionWire) -> Self {
         match answer {
             RecordedSignalOrStart::StartedWithSignal {
                 workflow_run_id,
                 signal_seq,
+                delivery,
+                buffered,
                 limit,
                 sent,
             } => Self::StartedWithSignal {
                 workflow_run_id,
                 signal_seq: Decimal(signal_seq),
+                delivery: delivery.into(),
+                buffered: Unsigned32(buffered),
                 limit: limit.into(),
-                sent: sent.into(),
+                sent: SentSignalWire {
+                    receiver: RunLocationWire {
+                        workflow_run_id: sent.receiver.workflow_run_id,
+                        retention,
+                    },
+                    dedup_digest: sent.dedup_digest,
+                },
             },
             RecordedSignalOrStart::SignaledOpenRun {
                 workflow_run_id,
@@ -551,7 +580,13 @@ impl From<RecordedSignalOrStart> for RecordedSignalOrStartWire {
             } => Self::SignaledOpenRun {
                 workflow_run_id,
                 answer: answer.into(),
-                sent: sent.into(),
+                sent: SentSignalWire {
+                    receiver: RunLocationWire {
+                        workflow_run_id: sent.receiver.workflow_run_id,
+                        retention,
+                    },
+                    dedup_digest: sent.dedup_digest,
+                },
             },
             RecordedSignalOrStart::Refused(refusal) => Self::Refused {
                 refusal: refusal.into(),

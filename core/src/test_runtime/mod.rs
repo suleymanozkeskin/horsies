@@ -81,11 +81,13 @@ use crate::check::{
     check_client, BuiltBlueprint, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
     InvalidConfig, TaskCheckDeclaration,
 };
+use crate::client::SchedulerSettings;
 use crate::client::{
     CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
 use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, LoopWork, HORSIES_SCHEMA};
 use crate::host::{
@@ -96,7 +98,6 @@ use crate::operations::ops::replay_test::{ReplayReport, ReplayTest};
 use crate::refusal::{Refusal, RegisteredName};
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
-use crate::worker_manifest::SchedulerChoice;
 
 /// The wake-up crash limit of a test runtime that does not set one: a test
 /// value, not a production default.
@@ -183,8 +184,9 @@ pub enum TestRuntimeError {
     /// A declared durable function version has no body.
     #[error("the durable function `{name}` version {version} has no body")]
     WorkflowBodyMissing { name: String, version: i16 },
-    /// The wake-up crash limit is outside `1..=32767`.
-    #[error("the wake-up crash limit {limit} is outside 1..=32767")]
+    /// The wake-up crash limit is outside `1..=1000`
+    /// ([`WAKE_UP_CRASH_LIMIT_MIN`]..=[`WAKE_UP_CRASH_LIMIT_MAX`]).
+    #[error("the wake-up crash limit {limit} is outside 1..=1000")]
     WakeUpCrashLimitOutOfRange { limit: u32 },
 }
 
@@ -231,7 +233,8 @@ pub struct CreateTestRuntime {
 }
 
 impl CreateTestRuntime {
-    /// Sets the wake-up crash limit of the in-process worker (`1..=32767`).
+    /// Sets the wake-up crash limit of the in-process worker (`1..=1000`, the
+    /// bound of the workflow policy of a worker).
     pub fn wake_up_crash_limit(mut self, limit: u32) -> CreateTestRuntime {
         self.wake_up_crash_limit = limit;
         self
@@ -310,7 +313,7 @@ fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .unwrap_or_else(|_| panic!("no app database is a valid set")),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
@@ -318,6 +321,7 @@ fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
         },
         codec,
         sends_and_starts: SendsAndStarts::Allowed,
+        process_exit: crate::process_exit::ProcessExit::default(),
     }
 }
 
@@ -362,7 +366,9 @@ impl TestRuntime {
         } = request;
         let limit = i16::try_from(wake_up_crash_limit)
             .ok()
-            .filter(|limit| *limit >= 1)
+            .filter(|_| {
+                (WAKE_UP_CRASH_LIMIT_MIN..=WAKE_UP_CRASH_LIMIT_MAX).contains(&wake_up_crash_limit)
+            })
             .ok_or(TestRuntimeError::WakeUpCrashLimitOutOfRange {
                 limit: wake_up_crash_limit,
             })?;

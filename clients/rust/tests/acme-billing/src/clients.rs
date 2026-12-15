@@ -40,11 +40,21 @@ pub enum InvoiceEnd {
 pub struct StripeClient;
 
 impl StripeClient {
-    pub async fn charge(&self, customer_id: &str, amount_cents: i64, idempotency_key: &str) -> StripeChargeOutcome {
+    pub async fn charge(
+        &self,
+        customer_id: &str,
+        amount_cents: i64,
+        idempotency_key: &str,
+    ) -> StripeChargeOutcome {
         let _ = (customer_id, amount_cents, idempotency_key);
         todo!("outside client")
     }
-    pub async fn refund(&self, charge_id: &str, reason: &str, idempotency_key: &str) -> StripeRefundOutcome {
+    pub async fn refund(
+        &self,
+        charge_id: &str,
+        reason: &str,
+        idempotency_key: &str,
+    ) -> StripeRefundOutcome {
         let _ = (charge_id, reason, idempotency_key);
         todo!("outside client")
     }
@@ -89,7 +99,13 @@ impl LedgerClient {
         total_discrepancy_cents: i64,
         fencing_token: u64,
     ) {
-        let _ = (tenant_id, checked, failed, total_discrepancy_cents, fencing_token);
+        let _ = (
+            tenant_id,
+            checked,
+            failed,
+            total_discrepancy_cents,
+            fencing_token,
+        );
         todo!("outside client")
     }
 }
@@ -105,11 +121,19 @@ pub struct DbError {
 pub struct AppConnection;
 
 impl AppConnection {
-    pub async fn run_statement(&mut self, statement: &str, params: &[&str]) -> Result<u64, DbError> {
+    pub async fn run_statement(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<u64, DbError> {
         let _ = (statement, params);
         todo!("outside client")
     }
-    pub async fn run_query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, DbError> {
+    pub async fn run_query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, DbError> {
         let _ = (statement, params);
         todo!("outside client")
     }

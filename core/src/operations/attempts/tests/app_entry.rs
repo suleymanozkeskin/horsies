@@ -16,7 +16,8 @@ use std::sync::Arc;
 use super::support::{raised_defect, started_attempt, StartedAttempt, XorCodec};
 use crate::catalog::InvalidCallCode;
 use crate::client::client_core::tests::{checked_on, small_config};
-use crate::client::{AttemptApp, ClientCore, SendsAndStarts, WorkerChoice};
+use crate::client::config::CheckedWorker;
+use crate::client::{AttemptApp, ClientCore, SendsAndStarts};
 use crate::operations::attempts::{PublishFromAttempt, PublishedBytes, PublishedValueName};
 use crate::operations::reads::{
     ExpectedDefinition, PublicTaskRunLifecycle, PublishedRead, ReadTaskPublished, ReadTaskState,
@@ -37,7 +38,7 @@ fn client_of(attempt: &StartedAttempt) -> ClientCore {
     ClientCore::create(checked_on(
         small_config(attempt.fixture.pool.url()),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ))
 }
 

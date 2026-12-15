@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use horsies::{blocking, Attempt, CallName, CrashPoint, RunUntilIdleError, ServiceRefusal, TestRuntime, TestRuntimeError};
+use horsies::{
+    blocking, Attempt, CallName, CrashPoint, RunUntilIdleError, ServiceRefusal, TestRuntime,
+    TestRuntimeError,
+};
 
 use crate::definition_calls::registry;
 use crate::fixtures::*;
@@ -16,7 +19,10 @@ fn fake_resize(attempt: blocking::Attempt, input: Order) -> Result<Receipt, Char
 }
 
 pub async fn runtime(url: &str) {
-    let order = Order { account: "a".to_string(), cents: 1 };
+    let order = Order {
+        account: "a".to_string(),
+        cents: 1,
+    };
     let rt = match TestRuntime::create(registry(order.clone()), url).await {
         Ok(rt) => rt,
         Err(TestRuntimeError::InvalidConfig(invalid)) => return,
@@ -24,7 +30,10 @@ pub async fn runtime(url: &str) {
         Err(TestRuntimeError::DeployError(refusal)) => return,
         Err(TestRuntimeError::TransientError(refusal)) => return,
     };
-    if let Ok(other) = TestRuntime::create(registry(order), url).wake_up_crash_limit(5).await {
+    if let Ok(other) = TestRuntime::create(registry(order), url)
+        .wake_up_crash_limit(5)
+        .await
+    {
         other.close().await;
     }
     rt.crash_at(CrashPoint::AfterClaimCommit);
@@ -35,13 +44,19 @@ pub async fn runtime(url: &str) {
     rt.with_blocking_database_step_body::<BlockingLedger, _>(|_tx, _input| Ok(1));
     match rt.run_until_idle(500).await {
         Ok(steps) => {}
-        Err(refusal) => refusals!(refusal, RunUntilIdleError::{StepLimitReached, DeployError, TransientError}),
+        Err(refusal) => {
+            refusals!(refusal, RunUntilIdleError::{StepLimitReached, DeployError, TransientError})
+        }
     }
     match rt.step().await {
         Ok(ran) => {}
         Err(refusal) => refusals!(refusal, ServiceRefusal::{DeployError, TransientError}),
     }
-    let _ = (rt.lose_worker().await, rt.clock().advance(Duration::from_secs(3_600)).await, rt.clock().now().await);
+    let _ = (
+        rt.lose_worker().await,
+        rt.clock().advance(Duration::from_secs(3_600)).await,
+        rt.clock().now().await,
+    );
     let _ = rt.app();
     rt.close().await;
 }

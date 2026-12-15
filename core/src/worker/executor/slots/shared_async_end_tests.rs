@@ -47,7 +47,7 @@ fn short_work() -> SharedWork {
 }
 
 fn shared_task(number: u128) -> ClaimedTask {
-    task(number, ExecutionClass::SharedAsync)
+    task(number, ExecutionMode::SharedAsync)
 }
 
 fn async_pool(
@@ -491,7 +491,7 @@ async fn a_task_after_the_stop_began_is_not_sent_to_a_shared_child() {
 /// Python `TestStartAndStop::test_isolated_and_shared_slots_serve_side_by_side`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn isolated_and_shared_slots_serve_side_by_side() {
-    let isolated_task = task(1, ExecutionClass::Isolated);
+    let isolated_task = task(1, ExecutionMode::Isolated);
     let shared = shared_task(2);
     let spawner = Spawner::start().unwrap();
     let board = Arc::new(PoolBoard::new(layout(1, 1, 0)));

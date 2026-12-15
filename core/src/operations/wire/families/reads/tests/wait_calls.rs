@@ -51,9 +51,10 @@ async fn a_workflow_wait_of_an_ended_run_crosses_its_detail_and_its_result_in_a_
     let detail = &answer["detail"];
     assert_eq!(detail["run"]["state"], "COMPLETED");
     assert_eq!(detail["run"]["end_kind"], "COMPLETED");
-    assert_eq!(detail["result_or_error"]["kind"], "decoded");
+    assert_eq!(detail["end"]["kind"], "completed");
+    assert_eq!(detail["end"]["value"]["kind"], "decoded");
     assert_eq!(
-        slot_bytes(&detail["result_or_error"]["value"], &values),
+        slot_bytes(&detail["end"]["value"]["value"], &values),
         b"\"done\""
     );
     world.teardown().await;
@@ -190,7 +191,7 @@ fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
         ("wait_reply", json!({"sent": sent, "max_wait": max_wait})),
         (
             "wait_output",
-            json!({"run": run, "expected": null, "after": 0, "max_wait": max_wait}),
+            json!({"run": run, "expected": null, "after": null, "max_wait": max_wait}),
         ),
     ]
 }

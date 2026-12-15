@@ -24,7 +24,6 @@ use crate::broker::task_run_cancel::CancelScope;
 use crate::catalog::{EndingTaskPolicy, InvalidCallCode};
 use crate::client::{Connected, IdClock};
 use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, PAGE_MAXIMUM, RUN_LIMIT_MAXIMUM};
-use crate::core::history::reads::validate_page_size;
 use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::commands::types::{
     CommandId, EndWindow, EndWindowRefused, MaxOpen, MaxOpenRefused, OperatorReason, VersionNumber,
@@ -146,18 +145,14 @@ impl WriteWire for MaxOpen {
 /// The microseconds at `from` as a length of time, or the count when it is
 /// below zero.
 fn micros_at(from: &Reader<'_>) -> Result<Result<Duration, i64>, ReadFailure> {
-    let micros = from.integer()?;
-    Ok(u64::try_from(micros)
-        .map(Duration::from_micros)
-        .map_err(|_| micros))
+    Ok(from.length_micros()?.map(Duration::from_micros))
 }
 
-/// The wire integer of `duration`: whole microseconds, at most the wire
-/// maximum. Pure.
+/// The wire integer of `duration`: whole microseconds. A length above the wire
+/// maximum is written as it is (above `i64::MAX` as `i64::MAX`), and the reader
+/// refuses it: no length is changed into one inside the bound. Pure.
 pub fn micros_json(duration: Duration) -> Value {
-    json!(i64::try_from(duration.as_micros())
-        .unwrap_or(DURATION_MICROS_MAXIMUM)
-        .min(DURATION_MICROS_MAXIMUM))
+    json!(i64::try_from(duration.as_micros()).unwrap_or(i64::MAX))
 }
 
 impl WireShape for EndWindow {
@@ -236,75 +231,10 @@ impl WriteWire for ScheduleFireTime {
     }
 }
 
-/// The size of a page: 1 to [`PAGE_SIZE_MAXIMUM`] items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PageSize(pub usize);
-
-impl WireShape for PageSize {
-    const SHAPE: WireType = WireType::Integer {
-        min: 1,
-        max: PAGE_SIZE_MAXIMUM,
-    };
-}
-
-impl ReadWire for PageSize {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let number = from.integer()?;
-        // A size below zero is refused as a size of zero is.
-        let size = usize::try_from(number).unwrap_or(0);
-        validate_page_size(size)
-            .map(|()| Self(size))
-            .map_err(|refused| {
-                refused_as(
-                    from,
-                    (refused.invalid_call_code(), CallField::PageSize),
-                    format!("page size {number} is outside 1..={PAGE_SIZE_MAXIMUM}"),
-                )
-            })
-    }
-}
-
-impl WriteWire for PageSize {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        json!(self.0)
-    }
-}
-
-/// An integer of a `smallint` column inside `MIN..=MAX` (a priority, a count
-/// of retention days). A value outside is refused with `COUNT_OUT_OF_RANGE`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SmallInt<const MIN: i16, const MAX: i16>(pub i16);
-
-impl<const MIN: i16, const MAX: i16> WireShape for SmallInt<MIN, MAX> {
-    const SHAPE: WireType = WireType::Integer {
-        min: MIN as i64,
-        max: MAX as i64,
-    };
-}
-
-impl<const MIN: i16, const MAX: i16> ReadWire for SmallInt<MIN, MAX> {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let number = from.integer()?;
-        match i16::try_from(number) {
-            Ok(value) if (MIN..=MAX).contains(&value) => Ok(Self(value)),
-            Ok(_) | Err(_) => Err(from.refuse(
-                InvalidCallCode::CountOutOfRange,
-                format!("{number} is outside {MIN}..={MAX}"),
-            )),
-        }
-    }
-}
-
-impl<const MIN: i16, const MAX: i16> WriteWire for SmallInt<MIN, MAX> {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        json!(self.0)
-    }
-}
-
 /// The newest missed fire times that a catch-up fires: 1 to the largest
 /// `integer` (the stored column; v9 states no maximum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CatchUp(pub i32);
+pub struct CatchUp(pub(crate) i32);
 
 /// The largest catch-up: the stored column is an `integer`.
 const CATCH_UP_MAXIMUM: i64 = i32::MAX as i64;

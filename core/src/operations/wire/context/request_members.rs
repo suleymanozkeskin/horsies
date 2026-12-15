@@ -32,13 +32,8 @@ use crate::operations::wire::context::scalars::{FloatText, HostText, Int32, Smal
 use crate::operations::wire::context::CONTEXT_SLOT_BYTES_MAXIMUM;
 use crate::operations::wire::scalars::{Decimal, RawBytes, Span, Text, UserJson};
 use crate::operations::wire::shape::JSON_INTEGER_MAXIMUM;
-use crate::workflow_engine::change_waiters::{
-    SeenToken, TaskRunFact, WatchedFact, WorkflowRunFact,
-};
-use crate::workflow_engine::durable::recorded_calls::{RecordedReadTarget, RecordedReadWhat};
-use crate::workflow_engine::durable::waits::{
-    ChangeOfMember, SignalArrival, WaitMember, WaitUntil,
-};
+use crate::workflow_engine::change_waiters::SeenToken;
+use crate::workflow_engine::durable::waits::{SignalArrival, WaitUntil};
 use crate::workflow_engine::durable::{RecordComputed, StepRetry};
 use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::signals::{SignalDedup, SIGNAL_NAME_MAXIMUM};
@@ -285,11 +280,11 @@ impl From<StartDeadlineWire> for WorkflowStartDeadline {
 
 context_union! {
     /// How long an idempotency key stays after its run ends: forever, or a
-    /// number of whole seconds (the unit of the core field, whose range passes
-    /// the JSON integer range, so it crosses as decimal text).
+    /// number of whole microseconds (whose range passes the JSON integer
+    /// range, so it crosses as decimal text).
     pub enum KeepWire, tag "kind" {
         Forever = "forever" {},
-        AfterEnd = "after_end" { seconds: Decimal<0, { i64::MAX }> },
+        AfterEnd = "after_end" { micros: Decimal<0, { i64::MAX }> },
     }
 }
 
@@ -305,9 +300,9 @@ impl From<OnceWire> for SendOnce {
     fn from(wire: OnceWire) -> Self {
         Self {
             key: wire.key.0,
-            keep_secs: match wire.keep {
+            keep_micros: match wire.keep {
                 KeepWire::Forever {} => None,
-                KeepWire::AfterEnd { seconds } => Some(seconds.0.unsigned_abs()),
+                KeepWire::AfterEnd { micros } => Some(micros.0.unsigned_abs()),
             },
         }
     }
@@ -417,37 +412,11 @@ context_union! {
     }
 }
 
-impl From<ReadTargetWire> for RecordedReadTarget {
-    fn from(wire: ReadTargetWire) -> Self {
-        match wire {
-            ReadTargetWire::WorkflowRun { run, workflow_name } => Self::WorkflowRun {
-                run: run.into(),
-                workflow_name: workflow_name.0,
-            },
-            ReadTargetWire::TaskRun { run, task_name } => Self::TaskRun {
-                run: run.into(),
-                task_name: task_name.0,
-            },
-        }
-    }
-}
-
 context_union! {
-    /// What a recorded read reads: the state, or one published value.
+    /// What a recorded read reads: the state, or one published value by name.
     pub enum ReadWhatWire, tag "kind" {
         State = "state" {},
-        PublishedValue = "published_value" { value_name_id: Int32 },
-    }
-}
-
-impl From<ReadWhatWire> for RecordedReadWhat {
-    fn from(wire: ReadWhatWire) -> Self {
-        match wire {
-            ReadWhatWire::State {} => Self::State,
-            ReadWhatWire::PublishedValue { value_name_id } => Self::PublishedValue {
-                value_name_id: value_name_id.0,
-            },
-        }
+        PublishedValue = "published_value" { value_name: NameText },
     }
 }
 
@@ -477,7 +446,7 @@ context_union! {
     pub enum WorkflowFactWire, tag "kind" {
         End = "end" {},
         State = "state" {},
-        PublishedValue = "published_value" { value_name_id: Int32 },
+        PublishedValue = "published_value" { workflow_name: NameText, value_name: NameText },
     }
 }
 
@@ -485,7 +454,7 @@ context_union! {
     /// The fact of a task run that a member waits on.
     pub enum TaskFactWire, tag "kind" {
         End = "end" {},
-        PublishedValue = "published_value" { value_name_id: Int32 },
+        PublishedValue = "published_value" { task_name: NameText, value_name: NameText },
     }
 }
 
@@ -494,34 +463,6 @@ context_union! {
     pub enum WatchedFactWire, tag "kind" {
         WorkflowRun = "workflow_run" { run: RunLocationWire, fact: WorkflowFactWire },
         TaskRun = "task_run" { run: TaskLocationWire, fact: TaskFactWire },
-    }
-}
-
-impl From<WatchedFactWire> for WatchedFact {
-    fn from(wire: WatchedFactWire) -> Self {
-        match wire {
-            WatchedFactWire::WorkflowRun { run, fact } => Self::WorkflowRun {
-                run: run.into(),
-                fact: match fact {
-                    WorkflowFactWire::End {} => WorkflowRunFact::End,
-                    WorkflowFactWire::State {} => WorkflowRunFact::State,
-                    WorkflowFactWire::PublishedValue { value_name_id } => {
-                        WorkflowRunFact::PublishedValue {
-                            value_name_id: value_name_id.0,
-                        }
-                    }
-                },
-            },
-            WatchedFactWire::TaskRun { run, fact } => Self::TaskRun {
-                run: run.into(),
-                fact: match fact {
-                    TaskFactWire::End {} => TaskRunFact::End,
-                    TaskFactWire::PublishedValue { value_name_id } => TaskRunFact::PublishedValue {
-                        value_name_id: value_name_id.0,
-                    },
-                },
-            },
-        }
     }
 }
 
@@ -552,34 +493,12 @@ context_union! {
     }
 }
 
-impl From<ChangeOfWire> for ChangeOfMember {
-    fn from(wire: ChangeOfWire) -> Self {
-        match wire {
-            ChangeOfWire::Observe { watched, after } => Self::Observe {
-                watched: watched.into(),
-                after: after.into(),
-            },
-            ChangeOfWire::Reply { sent } => Self::Reply(sent.into()),
-        }
-    }
-}
-
 context_union! {
     /// One member of a durable wait.
     pub enum WaitMemberWire, tag "kind" {
         Step = "step" { handle: HandleWire },
         Signal = "signal" { arrival: SignalArrivalWire },
         Change = "change" { member: ChangeOfWire },
-    }
-}
-
-impl From<WaitMemberWire> for WaitMember {
-    fn from(wire: WaitMemberWire) -> Self {
-        match wire {
-            WaitMemberWire::Step { handle } => Self::Step(handle.into()),
-            WaitMemberWire::Signal { arrival } => Self::Signal(arrival.into()),
-            WaitMemberWire::Change { member } => Self::Change(member.into()),
-        }
     }
 }
 

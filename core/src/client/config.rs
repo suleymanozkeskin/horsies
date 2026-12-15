@@ -19,14 +19,16 @@ use std::time::Duration;
 use crate::broker::pools::main_pool_plan;
 use crate::broker::PoolProfile;
 use crate::client::defaults::CLIENT_DEFAULTS;
+use crate::client::worker_settings::{SchedulerSettings, WorkerSettings};
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
 use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizingError, UrlError};
-use crate::manifest::{DatabaseUrl, PoolRecycle};
+use crate::manifest::{DatabaseUrl, PoolRecycle, WholeMilliseconds};
+use crate::process_exit::ProcessExit;
 use crate::worker::from_manifest::AppCodec;
-use crate::worker_manifest::{SchedulerChoice, WorkerManifest};
+use crate::worker_manifest::WorkerManifest;
 
 /// The most bytes of the OTLP trace endpoint of the telemetry settings.
 pub const OTLP_ENDPOINT_MAXIMUM_BYTES: usize = 2_048;
@@ -40,12 +42,22 @@ pub enum SendsAndStarts {
     TurnedOff,
 }
 
-/// Whether the client has a worker.
+/// Whether the client has a worker (v9 `Config.worker`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerChoice {
     /// `serve` answers `InvalidCall(WORKER_CONFIG_MISSING)`.
     NoWorker,
-    /// The worker profile that `serve` runs.
+    /// The worker that `serve` runs. The check builds its manifest.
+    Worker(Box<WorkerSettings>),
+}
+
+/// The worker of a checked client: the manifest that the check built of
+/// its settings, once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CheckedWorker {
+    /// `serve` answers `InvalidCall(WORKER_CONFIG_MISSING)`.
+    NoWorker,
+    /// The manifest of the worker that `serve` runs.
     Worker(Box<WorkerManifest>),
 }
 
@@ -79,7 +91,8 @@ pub enum OtlpEndpointRefused {
 }
 
 /// The OTLP trace endpoint: 1 to [`OTLP_ENDPOINT_MAXIMUM_BYTES`] bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct OtlpEndpointText(String);
 
 impl OtlpEndpointText {
@@ -101,6 +114,24 @@ impl OtlpEndpointText {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+impl TryFrom<String> for OtlpEndpointText {
+    type Error = OtlpEndpointRefused;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(text)
+    }
+}
+
+impl From<OtlpEndpointText> for String {
+    fn from(endpoint: OtlpEndpointText) -> Self {
+        endpoint.0
+    }
+}
+
+impl crate::manifest_schema::ManifestValue for OtlpEndpointText {
+    const VALUE_TYPE: crate::manifest_schema::ValueType = crate::manifest_schema::ValueType::Str;
 }
 
 /// Where traces go.
@@ -143,10 +174,10 @@ pub struct DatabaseSettings {
     pub session: SessionConnection,
     /// The connections that the pool of the client keeps.
     pub pool_size: u32,
-    /// The longest a call waits for a free connection: whole seconds.
+    /// The longest a call waits for a free connection: whole milliseconds.
     pub acquire_timeout: Duration,
     /// The age after which a connection is replaced at its next checkout:
-    /// whole seconds.
+    /// whole milliseconds.
     pub recycle_after: Duration,
     /// How long sent data may stay unacknowledged before the kernel closes
     /// the connection: whole milliseconds.
@@ -192,13 +223,12 @@ impl DatabaseDurationField {
 /// of the pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DurationSettingRefused {
-    /// The length has a part below its unit (a second, or a millisecond for
-    /// the user timeout).
-    #[error("it has a part below its unit")]
+    /// The length has a part below a millisecond.
+    #[error("it has a part below a millisecond")]
     NotWholeUnits,
-    /// The length in its unit does not fit 32 bits.
-    #[error("it is above {maximum} of its unit")]
-    AboveMaximum { maximum: u32 },
+    /// The length in milliseconds is above its bound.
+    #[error("it is above {maximum} milliseconds")]
+    AboveMaximum { maximum: u64 },
 }
 
 /// The v9 `Config` of a client, as boundary data. A client builds it; the
@@ -207,10 +237,15 @@ pub struct ClientConfigData {
     pub database: DatabaseSettings,
     pub app_databases: AppDatabasesManifest,
     pub worker: WorkerChoice,
-    pub scheduler: SchedulerChoice,
+    /// Read when the config has a worker: a process with no worker runs no
+    /// scheduler.
+    pub scheduler: SchedulerSettings,
     pub telemetry: TelemetrySettings,
     pub codec: AppCodec,
     pub sends_and_starts: SendsAndStarts,
+    /// How a self-stopping worker of this client ends its process. Default:
+    /// [`ProcessExit::Standard`].
+    pub process_exit: ProcessExit,
 }
 
 /// Why the database settings are refused. The same settings are refused
@@ -237,19 +272,31 @@ pub enum ConnectInputsRefused {
     },
 }
 
-/// `duration` in whole units of `unit`, as 32 bits. Pure.
-fn whole_units(
+/// `duration` in whole milliseconds, as 64 bits. Pure.
+fn whole_millis_u64(
     duration: Duration,
-    unit: Duration,
     field: DatabaseDurationField,
-) -> Result<u32, ConnectInputsRefused> {
+) -> Result<u64, ConnectInputsRefused> {
     let refuse = |cause| ConnectInputsRefused::Duration { field, cause };
-    let units = duration.as_nanos() / unit.as_nanos();
-    if units * unit.as_nanos() != duration.as_nanos() {
+    if !duration.subsec_nanos().is_multiple_of(1_000_000) {
         return Err(refuse(DurationSettingRefused::NotWholeUnits));
     }
-    u32::try_from(units)
-        .map_err(|_above| refuse(DurationSettingRefused::AboveMaximum { maximum: u32::MAX }))
+    u64::try_from(duration.as_millis())
+        .map_err(|_above| refuse(DurationSettingRefused::AboveMaximum { maximum: u64::MAX }))
+}
+
+/// `duration` in whole milliseconds, as 32 bits. Pure.
+fn whole_millis_u32(
+    duration: Duration,
+    field: DatabaseDurationField,
+) -> Result<u32, ConnectInputsRefused> {
+    let millis = whole_millis_u64(duration, field)?;
+    u32::try_from(millis).map_err(|_above| ConnectInputsRefused::Duration {
+        field,
+        cause: DurationSettingRefused::AboveMaximum {
+            maximum: u64::from(u32::MAX),
+        },
+    })
 }
 
 /// The broker config of `settings`: the values of v9 `Database` on the
@@ -265,22 +312,18 @@ fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, Con
             PostgresConfig::from_pgbouncer_urls(url, session.expose().to_owned())
         }
     };
-    let second = Duration::from_secs(1);
     config.pool_size = settings.pool_size;
-    config.pool_timeout_seconds = whole_units(
+    config.pool_timeout = WholeMilliseconds::from_millis(whole_millis_u64(
         settings.acquire_timeout,
-        second,
         DatabaseDurationField::AcquireTimeout,
-    )?;
-    config.pool_recycle = PoolRecycle::after_seconds(whole_units(
+    )?);
+    config.pool_recycle = PoolRecycle::after_millis(whole_millis_u64(
         settings.recycle_after,
-        second,
         DatabaseDurationField::RecycleAfter,
     )?);
     config.tcp_user_timeout = TcpUserTimeoutConfig::After {
-        milliseconds: whole_units(
+        milliseconds: whole_millis_u32(
             settings.tcp_user_timeout,
-            Duration::from_millis(1),
             DatabaseDurationField::TcpUserTimeout,
         )?,
     };
@@ -354,25 +397,29 @@ impl ConnectInputs {
 pub struct ClientConfig {
     pub(crate) connect: ConnectInputs,
     pub(crate) app_databases: AppDatabasesManifest,
-    pub(crate) worker: WorkerChoice,
-    pub(crate) scheduler: SchedulerChoice,
+    pub(crate) worker: CheckedWorker,
     pub(crate) telemetry: TelemetrySettings,
     pub(crate) codec: AppCodec,
     pub(crate) sends_and_starts: SendsAndStarts,
+    pub(crate) process_exit: ProcessExit,
 }
 
 impl ClientConfig {
     /// The configuration of `data` with its database settings parsed as
-    /// `connect`.
-    pub(crate) fn of_checked(data: ClientConfigData, connect: ConnectInputs) -> ClientConfig {
+    /// `connect` and its worker built as `worker`.
+    pub(crate) fn of_checked(
+        data: ClientConfigData,
+        connect: ConnectInputs,
+        worker: CheckedWorker,
+    ) -> ClientConfig {
         ClientConfig {
             connect,
             app_databases: data.app_databases,
-            worker: data.worker,
-            scheduler: data.scheduler,
+            worker,
             telemetry: data.telemetry,
             codec: data.codec,
             sends_and_starts: data.sends_and_starts,
+            process_exit: data.process_exit,
         }
     }
 
@@ -386,8 +433,13 @@ impl ClientConfig {
         self.sends_and_starts
     }
 
-    /// Whether the client has a worker.
-    pub fn worker(&self) -> &WorkerChoice {
+    /// How a self-stopping worker of this client ends its process.
+    pub fn process_exit(&self) -> &ProcessExit {
+        &self.process_exit
+    }
+
+    /// Whether the client has a worker, with the manifest of its worker.
+    pub(crate) fn worker(&self) -> &CheckedWorker {
         &self.worker
     }
 }

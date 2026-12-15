@@ -124,8 +124,82 @@ async fn a_signal_is_accepted_and_its_repeat_finds_the_first_copy() {
         Ok(SignalSendAnswer::AlreadyApplied {
             signal_seq,
             delivery,
+            buffered: Some(1),
             sent,
         })
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_buffered_signal_answers_its_stored_buffered_count() {
+    let h = fixture().await;
+    let on = connected(&h).await;
+    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let first_req = request(&h, run_id, "dur.sig", "approval", b"1");
+    let second_req = request(&h, run_id, "dur.sig", "approval", b"2");
+    let first = run(&on, prepared(first_req), CallCopy::First)
+        .await
+        .expect("first signal");
+    assert!(matches!(
+        first,
+        SignalSendAnswer::Accepted {
+            delivery: SignalDelivery::Buffered,
+            buffered: 1,
+            ..
+        }
+    ));
+    let second = run(&on, prepared(second_req.clone()), CallCopy::First)
+        .await
+        .expect("second signal");
+    let SignalSendAnswer::Accepted {
+        signal_seq,
+        delivery: SignalDelivery::Buffered,
+        buffered: 2,
+        sent,
+    } = second
+    else {
+        panic!("expected second signal buffered=2, got {second:?}");
+    };
+    let repeated = run(&on, prepared(second_req), CallCopy::Repeat)
+        .await
+        .expect("repeat second signal");
+    assert_eq!(
+        repeated,
+        SignalSendAnswer::AlreadyApplied {
+            signal_seq,
+            delivery: SignalDelivery::Buffered,
+            buffered: Some(2),
+            sent,
+        }
+    );
+    let client = crate::test_support::connect(h.db.url()).await;
+    let stored_count: Option<i16> = client
+        .query_one(
+            "SELECT buffered_count FROM horsies.horsies_workflow_run_signals \
+             WHERE workflow_run_id = $1 AND signal_seq = $2",
+            &[&run_id, &signal_seq],
+        )
+        .await
+        .expect("read buffered_count")
+        .get(0);
+    assert_eq!(stored_count, Some(2));
+    let (code, bytes) = crate::broker::outbox::encode_signal_sent_answer(sent.receiver, &repeated)
+        .expect("encode held signal answer");
+    let decoded = crate::broker::outbox::decode_command_answer(
+        crate::broker::outbox::CallerCommandKind::Signal,
+        code.to_db_code(),
+        Some(&bytes),
+    )
+    .expect("decode held signal answer");
+    assert_eq!(
+        decoded,
+        crate::broker::outbox::CallAnswerOutcome::Applied(
+            crate::broker::outbox::AppliedCommandOutcome::SignalSent {
+                receiver: sent.receiver,
+                answer: repeated,
+            }
+        )
     );
     h.teardown().await;
 }
@@ -221,6 +295,59 @@ async fn the_key_of_an_ended_run_is_read_from_its_stored_key_text() {
         panic!("the run has a key");
     };
     assert_eq!(key.as_str(), "order-7");
+    h.teardown().await;
+}
+
+/// A codec whose key is destroyed: it reads no value.
+struct ErasedKeyCodec;
+
+impl crate::core::value_codec::ValueCodec for ErasedKeyCodec {
+    fn encode(&self, data: &[u8], _context: &crate::core::value_codec::CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(
+        &self,
+        _data: &[u8],
+        _context: &crate::core::value_codec::CodecContext,
+    ) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn the_key_of_an_ended_run_whose_key_is_erased_reads_as_erased_and_not_as_no_key() {
+    let h = fixture().await;
+    let run_id = h.start_graph("dur.sig", 1, b"{}").await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let updated = client
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET key_digest = $2, key_text = $3 WHERE id = $1",
+            &[&run_id, &Uuid::from_u128(9), &b"\x01sealed".to_vec()],
+        )
+        .await
+        .expect("set the key");
+    assert_eq!(updated, 1);
+    let codec = ErasedKeyCodec;
+    let facts = read_refused_run_facts(
+        &h.pool,
+        StatementLog::Off,
+        Some(&codec),
+        location(&h, run_id),
+    )
+    .await
+    .expect("an erased key is a state of the key, not a failure of the read");
+    assert_eq!(facts.run_key, RunKey::Erased);
+    let unkeyed = h.start_graph("dur.sig", 1, b"{}").await;
+    let facts = read_refused_run_facts(
+        &h.pool,
+        StatementLog::Off,
+        Some(&codec),
+        location(&h, unkeyed),
+    )
+    .await
+    .expect("facts");
+    assert_eq!(facts.run_key, RunKey::Unkeyed);
     h.teardown().await;
 }
 

@@ -54,7 +54,8 @@ pub use attempt_scope::{
     current_attempt, with_async_attempt, with_blocking_attempt, NoAttemptInScope,
 };
 pub use hosted_steps::{
-    DatabaseStepCall, HostedCode, InlineStepCall, StepConnection, StepConnectionOpened, StepTxToken,
+    DatabaseStepCall, HostedCode, InlineStepCall, StepCallerOutcome, StepConnection,
+    StepConnectionOpened, StepTxHandle, StepTxToken,
 };
 pub use step_statements::{
     transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,
@@ -78,17 +79,18 @@ pub use crate::worker::from_manifest::AppCodec;
 
 // The child entries: the program of a worker child checks child mode first
 // and serves the worker with the app's code.
+pub use crate::telemetry::otlp::{OtlpEndedSpanMaker, OtlpTraceError};
 pub use crate::worker::executor::child_host::{
     child_command, child_mode, current_run, run_cancel_signal, run_cancel_state, run_child_host,
-    run_fencing_token, spawn_in_run, BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope,
-    BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError, ChildHookFailure, ChildHostExit,
-    ChildHostFacts, ChildLogSetup, ChildMode, ChildStartFacts, ChildStartFuture, ChildStartHook,
-    EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow, EventHandlerRefused,
-    EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HostCoreRead, HostCoreState,
-    HostCoreStop, HostCoreWatch, HostLoop, HostStopState, HostWork, HostWorkRefused,
-    NamedChildStartHook, RunCancelSignal, RunCancelState, RunHandle, RunHandleRefused,
-    RunSignalRefused, RunSpawnRefused, RunWorkflow, WorkStopCause, WorkflowNodeIndex,
-    CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
+    run_fencing_token, run_stop_request, run_task_attempt, spawn_in_run, BodyCarrier, BodyOutcome,
+    BodyRun, BodyRunKey, BodyScope, BodySpans, CancelCause, ChildApp, ChildArgs, ChildArgsError,
+    ChildHookFailure, ChildHostExit, ChildHostFacts, ChildLogSetup, ChildMode, ChildStartFacts,
+    ChildStartFuture, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EndedWorkflow,
+    EventHandlerRefused, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError,
+    HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostStopState, HostWork,
+    HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState, RunHandle,
+    RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
+    WorkStopCause, WorkflowNodeIndex, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND,
 };
 pub use crate::worker::executor::child_host::{
     EndPathEntry, EndPathStep, LoopSpanDefect, NegativeWorkflowNodeIndex,
@@ -96,7 +98,10 @@ pub use crate::worker::executor::child_host::{
 pub use crate::worker::executor::supervisor::ChildCommand;
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.
-pub use crate::core::task::{FencingToken, FencingTokenRefused, SubWorkflowFailure};
+pub use crate::core::task::{
+    AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused,
+    RerunEpoch, RootOrigin, SubWorkflowFailure, TaskAttempt, TaskAttemptRefused,
+};
 
 // The version of a workflow in the code registry.
 pub use crate::core::workflow::{WorkflowDefinitionError, WorkflowVersionNumber};
@@ -148,7 +153,10 @@ pub use crate::workflow_engine::durable::{
     DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,
     InlineStepConfig,
 };
-pub use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
+pub use crate::workflow_engine::graph_blueprint_data::{
+    parse_graph_blueprint_data, GraphBlueprintDataRefused, GraphTextBuilder, GraphTextFuture,
+    TextGraphBuilder, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM, GRAPH_BLUEPRINT_DATA_VERSION,
+};
 pub use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandRefusal, WorkflowRunCommandAction,
 };

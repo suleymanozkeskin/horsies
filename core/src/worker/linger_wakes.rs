@@ -202,7 +202,7 @@ async fn next_event(subscriptions: &[PayloadSubscription]) -> PayloadEvent {
 mod tests {
     use super::*;
     use crate::worker::cancel_router::{CancelBell, WakeUpFenceKey, WakeUpSignal};
-    use crate::worker::executor::slots::ExecutionClass;
+    use crate::worker::executor::slots::ExecutionMode;
 
     /// A payload that names a held run wakes its wake-up; one that names
     /// another run, or no run, is counted and changes nothing.
@@ -212,7 +212,7 @@ mod tests {
         let run = Uuid::from_u128(9);
         let held = live
             .hold(
-                ExecutionClass::Isolated,
+                ExecutionMode::Isolated,
                 WakeUpFenceKey::new(run, 4),
                 CancelBell::default(),
                 None,

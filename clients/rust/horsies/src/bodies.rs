@@ -27,10 +27,7 @@ pub(crate) fn task_error_of<E: HorsiesError>(error: &E) -> TaskError {
             )
         }
     };
-    match error
-        .encode_error()
-        .map(|text| horsies_core::values::JsonText::parse(&text))
-    {
+    match serde_json::to_string(error).map(|text| horsies_core::values::JsonText::parse(&text)) {
         Ok(Ok(data)) => TaskError {
             data: Some(data),
             ..stored
@@ -119,17 +116,5 @@ pub(crate) fn blocking_task_body<D: BlockingTask>() -> RegisteredTask {
     RegisteredTask::Blocking {
         task: Arc::new(BlockingBodyOf::<D>(PhantomData)),
         metadata: TaskMetadata::in_module(module_path!()),
-    }
-}
-
-/// Items that the code of `#[derive(HorsiesError)]` calls. Not part of the API.
-#[doc(hidden)]
-pub mod private {
-    pub fn encode_error<E: serde::Serialize>(error: &E) -> Result<String, String> {
-        serde_json::to_string(error).map_err(|cause| cause.to_string())
-    }
-
-    pub fn decode_error<E: serde::de::DeserializeOwned>(text: &str) -> Result<E, String> {
-        serde_json::from_str(text).map_err(|cause| cause.to_string())
     }
 }

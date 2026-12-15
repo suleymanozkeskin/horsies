@@ -483,7 +483,8 @@ async fn peek_entry(
         | TaskRunOrigin::Rerun
         | TaskRunOrigin::StepHook
         | TaskRunOrigin::RunHook
-        | TaskRunOrigin::SentByDurableFunction => Ok(EntryPeek::Cancellable {
+        | TaskRunOrigin::SentByDurableFunction
+        | TaskRunOrigin::SentByTaskRun => Ok(EntryPeek::Cancellable {
             limit_lock_key: column(row, &PEEK_CANCEL_LOCKS, "limit_lock_key")?,
         }),
     }

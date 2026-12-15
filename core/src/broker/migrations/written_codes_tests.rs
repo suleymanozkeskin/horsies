@@ -62,7 +62,7 @@ const PINNED_SIZES: &[(i64, &[EnumSize])] = &[(
         ("ChildProcessExitKind", 5),
         ("WorkflowRunState", 10),
         ("PauseReason", 3),
-        ("WorkflowOrigin", 6),
+        ("WorkflowOrigin", 7),
         ("WakeUpQueueState", 4),
         ("GraphBuildStage", 2),
         ("EndingTaskPolicy", 2),

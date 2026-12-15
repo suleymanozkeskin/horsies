@@ -57,9 +57,7 @@ pub(crate) fn applied(call: CallName) -> Repair<CommandApplied> {
         | RepeatedAnswer::RemoveSchedule(applied)
         | RepeatedAnswer::PauseSchedule(applied)
         | RepeatedAnswer::ResumeSchedule(applied)
-        | RepeatedAnswer::DrainWorker(applied) => CommandApplied {
-            applied_at: applied.applied_at,
-        },
+        | RepeatedAnswer::DrainWorker(applied) => crate::convert::command_applied_of(applied),
         other => unexpected(call, &other),
     })
 }
@@ -87,7 +85,7 @@ pub(crate) fn max_open_changed(call: CallName) -> Repair<MaxOpenChanged> {
     Repair::new(move |answer| match answer {
         RepeatedAnswer::SetMaxOpen(changed) => MaxOpenChanged {
             max_open: changed.max_open.get(),
-            holders_above: crate::wire::count_u32(call, "holders_above", changed.holders_above),
+            holders_above: changed.holders_above,
         },
         other => unexpected(call, &other),
     })

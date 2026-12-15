@@ -189,11 +189,12 @@ use crate::worker::executor::slots::{
 use crate::worker::recovery::ReaperPassReport;
 
 /// A plain task of `execution` at attempt 3, on queue `default`.
-fn claimed_task(execution: Execution) -> ClaimedTask {
+fn claimed_task(execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: uuid::Uuid::from_u128(7),
-        tree_root: uuid::Uuid::from_u128(7),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::from_u128(7)),
         operation_chain_root: uuid::Uuid::from_u128(7),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.send_email".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc::now(),
@@ -250,7 +251,7 @@ fn begun_wake_up(
 fn placed_after(read: ClaimRead, after: Duration) -> Placed {
     Placed {
         child_pid: ProcessId::new(4242).unwrap(),
-        child_execution: Execution::Isolated,
+        child_execution: ExecutionMode::Isolated,
         at: read.at + after,
         wall: read.wall + chrono::Duration::from_std(after).unwrap(),
     }
@@ -309,7 +310,7 @@ fn texts(values: &[&str]) -> Vec<String> {
 #[test]
 fn a_placed_task_gives_one_slot_wait_and_a_task_that_no_child_took_gives_none() {
     let watched = WatchedTelemetry::new();
-    let task = claimed_task(Execution::SharedAsync);
+    let task = claimed_task(ExecutionMode::SharedAsync);
     let read = ClaimRead::now();
     let placed = placed_after(read, Duration::from_secs(1));
 
@@ -336,7 +337,7 @@ fn a_claimed_row_gives_its_queue_wait_and_a_due_time_after_the_claim_gives_no_wa
     let now = Utc::now();
     let facts = |due_at| QueueWaitFacts {
         queue_name: "default",
-        execution: Execution::Isolated,
+        execution: ExecutionMode::Isolated,
         due_at,
         claimed_at: now,
     };
@@ -388,7 +389,7 @@ fn a_release_and_a_claim_pass_count_by_their_reason_and_result() {
 #[test]
 fn each_end_of_a_run_counts_one_attempt_with_its_outcome_and_its_error_code() {
     let watched = declaring_telemetry();
-    let task = claimed_task(Execution::Isolated);
+    let task = claimed_task(ExecutionMode::Isolated);
     let read = ClaimRead::now();
     let placement = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
     let ends = [
@@ -464,7 +465,7 @@ fn each_end_of_a_run_counts_one_attempt_with_its_outcome_and_its_error_code() {
 #[test]
 fn the_error_code_label_holds_the_built_in_codes_of_the_closed_catalog() {
     let watched = declaring_telemetry();
-    let task = claimed_task(Execution::Isolated);
+    let task = claimed_task(ExecutionMode::Isolated);
     let read = ClaimRead::now();
     let placement = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
     for code in BuiltInCode::ALL {
@@ -494,7 +495,7 @@ fn the_error_code_label_holds_the_built_in_codes_of_the_closed_catalog() {
 #[test]
 fn an_end_with_no_child_an_unknown_end_and_a_lost_claim_count_apart_from_the_outcomes() {
     let watched = declaring_telemetry();
-    let task = claimed_task(Execution::Isolated);
+    let task = claimed_task(ExecutionMode::Isolated);
     let read = ClaimRead::now();
     let placed = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
 
@@ -527,7 +528,7 @@ fn an_end_with_no_child_an_unknown_end_and_a_lost_claim_count_apart_from_the_out
 #[test]
 fn each_settlement_gives_a_record_time_and_only_a_scheduled_retry_counts_a_retry() {
     let watched = declaring_telemetry();
-    let task = claimed_task(Execution::Isolated);
+    let task = claimed_task(ExecutionMode::Isolated);
     let noted = EndNoted::Seen {
         seen: Instant::now(),
         error_code: watched
@@ -1003,7 +1004,7 @@ fn a_relay_pass_counts_each_result_that_handled_a_command() {
 #[test]
 fn an_attempt_with_the_outcome_cancelled_always_counts_with_the_empty_error_code() {
     let watched = declaring_telemetry();
-    let task = claimed_task(Execution::Isolated);
+    let task = claimed_task(ExecutionMode::Isolated);
     let read = ClaimRead::now();
     let placement = ChildPlacement::Placed(placed_after(read, Duration::ZERO));
 
@@ -1030,7 +1031,7 @@ fn an_attempt_with_the_outcome_cancelled_always_counts_with_the_empty_error_code
 #[test]
 fn a_retry_never_counts_with_the_empty_error_code() {
     let watched = declaring_telemetry();
-    let task = claimed_task(Execution::Isolated);
+    let task = claimed_task(ExecutionMode::Isolated);
     let retry = Settlement::Written(WrittenEnd::RetryScheduled {
         retry_count: 3,
         next_retry_at: Utc::now(),

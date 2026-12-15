@@ -1,0 +1,161 @@
+//! The retention class rows that a pool has read.
+//!
+//! A class row never changes after it is written (the width of its leaves is
+//! fixed when the class is written, and nothing updates or deletes a class),
+//! so a pool reads each class once. A pool belongs to one database, so its
+//! cache holds the classes of that database only.
+//!
+//! The cache answers a read of classes by id. It answers a read of the
+//! classes of a family only after one full read of the family; a class that
+//! is written later is not in that list, so a caller that finds nothing in
+//! the list reads the family again before it concludes that nothing exists.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
+
+use crate::broker::claims::RetentionClassMeta;
+use crate::broker::registries::RetentionFamily;
+
+/// One retention class: its family and the geometry of its leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CachedClass {
+    pub(crate) family: RetentionFamily,
+    pub(crate) meta: RetentionClassMeta,
+}
+
+#[derive(Debug, Default)]
+struct Classes {
+    by_id: BTreeMap<i16, CachedClass>,
+    /// The families (by code) that one full read listed.
+    listed_families: BTreeSet<i16>,
+}
+
+/// The classes that a pool has read.
+#[derive(Debug, Default)]
+pub(crate) struct RetentionClassCache {
+    classes: Mutex<Classes>,
+}
+
+impl RetentionClassCache {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Classes> {
+        self.classes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The classes of `ids` that the cache holds, and the ids that it does
+    /// not hold.
+    pub(crate) fn find(&self, ids: &[i16]) -> (HashMap<i16, CachedClass>, Vec<i16>) {
+        let classes = self.lock();
+        let mut found = HashMap::with_capacity(ids.len());
+        let mut missing = Vec::new();
+        for &id in ids {
+            match classes.by_id.get(&id) {
+                Some(class) => {
+                    found.insert(id, *class);
+                }
+                None => missing.push(id),
+            }
+        }
+        (found, missing)
+    }
+
+    /// Keeps `read`, classes that a read found.
+    pub(crate) fn remember(&self, read: &[(i16, CachedClass)]) {
+        let mut classes = self.lock();
+        for &(id, class) in read {
+            classes.by_id.insert(id, class);
+        }
+    }
+
+    /// Keeps `read`, every class of `family` that a read found.
+    pub(crate) fn remember_family(&self, family: RetentionFamily, read: &[(i16, CachedClass)]) {
+        let mut classes = self.lock();
+        for &(id, class) in read {
+            classes.by_id.insert(id, class);
+        }
+        classes.listed_families.insert(family.as_i16());
+    }
+
+    /// The classes of `family` in ascending id order, when one full read of
+    /// the family listed them.
+    pub(crate) fn family(&self, family: RetentionFamily) -> Option<Vec<(i16, CachedClass)>> {
+        let classes = self.lock();
+        if !classes.listed_families.contains(&family.as_i16()) {
+            return None;
+        }
+        Some(
+            classes
+                .by_id
+                .iter()
+                .filter(|(_, class)| class.family == family)
+                .map(|(&id, &class)| (id, class))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn class(family: RetentionFamily, leaf_days: u16) -> CachedClass {
+        CachedClass {
+            family,
+            meta: RetentionClassMeta::Period { leaf_days },
+        }
+    }
+
+    #[test]
+    fn a_class_is_found_by_id_after_it_is_remembered_and_not_before() {
+        let cache = RetentionClassCache::default();
+        let (found, missing) = cache.find(&[1, 2]);
+        assert!(found.is_empty());
+        assert_eq!(missing, vec![1, 2]);
+        cache.remember(&[(1, class(RetentionFamily::Task, 1))]);
+        let (found, missing) = cache.find(&[1, 2]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(missing, vec![2]);
+    }
+
+    #[test]
+    fn a_family_is_listed_only_after_one_full_read_of_the_family() {
+        let cache = RetentionClassCache::default();
+        cache.remember(&[(1, class(RetentionFamily::Task, 1))]);
+        assert_eq!(
+            cache.family(RetentionFamily::Task),
+            None,
+            "a class read by id is not a listing of its family"
+        );
+        cache.remember_family(
+            RetentionFamily::Task,
+            &[
+                (3, class(RetentionFamily::Task, 2)),
+                (1, class(RetentionFamily::Task, 1)),
+            ],
+        );
+        let listed = cache.family(RetentionFamily::Task).expect("listed");
+        let ids: Vec<i16> = listed.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, vec![1, 3], "ascending class order");
+        assert_eq!(cache.family(RetentionFamily::Workflow), None);
+    }
+
+    #[test]
+    fn the_list_of_a_family_holds_only_the_classes_of_that_family() {
+        let cache = RetentionClassCache::default();
+        cache.remember(&[(2, class(RetentionFamily::Workflow, 1))]);
+        cache.remember_family(
+            RetentionFamily::Task,
+            &[(1, class(RetentionFamily::Task, 1))],
+        );
+        let listed = cache.family(RetentionFamily::Task).expect("listed");
+        assert_eq!(listed.len(), 1);
+    }
+}

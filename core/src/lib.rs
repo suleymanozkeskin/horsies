@@ -66,27 +66,25 @@ pub(crate) use crate::core::lifecycle::{
 };
 pub(crate) use crate::core::RegisteredTask;
 pub(crate) use crate::core::{
-    check_cancel_grace_ms, check_explicit_execution_mode, check_max_attempts, error_code_label,
-    mask_database_url, AppConfigError, BackoffStrategy, BuiltInTaskCode, ByteSize,
-    CancelGraceOutOfRange, Cap, CapError, ContractCode, CronEnumTerm, CronNumericTerm, CronOrdinal,
-    CronSchedule, CustomCode, CustomCodeRefused, CustomQueueConfig, CustomQueueConfigError,
-    DailySchedule, DaySelector, DeadlineScope, DeclaredCodeRefusal, DeclaredCodesRefused,
-    DeclaredErrorCode, DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel,
-    Execution, ExecutionClass, ExplicitExecutionMode, HorsiesErrorCategory, HorsiesErrorCode,
-    HourlySchedule, IntervalSchedule, InvocationKind, JoinType, MissingExecutionMode, Month,
+    check_cancel_grace_ms, check_max_attempts, error_code_label, mask_database_url, AppConfigError,
+    BackoffStrategy, BuiltInTaskCode, ByteSize, CancelGraceOutOfRange, Cap, CapError, ContractCode,
+    CronEnumTerm, CronNumericTerm, CronOrdinal, CronSchedule, CustomCode, CustomCodeRefused,
+    CustomQueueConfig, CustomQueueConfigError, DailySchedule, DaySelector, DeadlineScope,
+    DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
+    EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel, ExecutionMode, HorsiesErrorCategory,
+    HorsiesErrorCode, HourlySchedule, IntervalSchedule, InvocationKind, JoinType, Month,
     MonthlySchedule, NodeKey, OperationalCode, OutcomeCode, PayloadPolicy, PostgresConfig,
     PostgresConfigError, ProcessLossRetryCoverage, QueueMode, RecoveryConfig, RecoveryConfigError,
     ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
-    RetrievalCode, RetryConfig, RetryConfigError, RetryPolicy, RetryPolicyError, RunState,
-    ScheduleConfig, SchedulePattern, SendOnce, SendOnceError, SentKey, SubWorkflowFailure,
-    SubWorkflowParameters, SubWorkflowSummary, SupersededAttemptFacts, TaskAttemptInfo,
-    TaskAttemptOutcome, TaskEndFacts, TaskError, TaskErrorCode, TaskErrorKind, TaskInfo,
-    TaskOptions, TaskRegistry, TaskResult, TaskRunOrigin, TaskSchedule, TaskSendError,
-    TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
-    WeeklySchedule, WorkflowContext, WorkflowMetadata, WorkflowNodeStatus, DEFAULT_CANCEL_GRACE_MS,
-    DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES,
-    UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES, WORKFLOW_NODE_TERMINAL_STATES,
-    WORKFLOW_TERMINAL_STATES,
+    RetrievalCode, RetryPolicy, RetryPolicyError, RunState, ScheduleConfig, SchedulePattern,
+    SendOnce, SendOnceError, SentKey, SubWorkflowFailure, SubWorkflowParameters,
+    SubWorkflowSummary, SupersededAttemptFacts, TaskAttemptInfo, TaskAttemptOutcome, TaskEndFacts,
+    TaskError, TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult,
+    TaskRunOrigin, TaskSchedule, TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult,
+    TaskStatus, ValidationReport, Weekday, WeeklySchedule, WorkflowContext, WorkflowMetadata,
+    WorkflowNodeStatus, DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS,
+    MIN_MAX_ATTEMPTS, TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES,
+    WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };
 pub(crate) use crate::core::{AppConfig, HorsiesError};
 // A user value kept as its stored text: a sub-workflow summary output, the `data` of a task error.
@@ -295,11 +293,11 @@ pub(crate) use crate::worker::runner_beats::{
 // The registration input of the worker entry (`AppDefinitions`).
 pub(crate) use crate::broker::registries::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
-    ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec,
-    SegmentStepLimit, SegmentStepLimitOutOfRange, SignalDeclaration, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentStepLimit,
+    SegmentStepLimitOutOfRange, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
+    WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 pub(crate) use crate::worker::probation::{
     classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,

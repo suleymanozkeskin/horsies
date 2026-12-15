@@ -79,15 +79,16 @@ fn static_input(root: i32) -> Vec<u8> {
     plain_stored(format!("{{\"root\":{root}}}").as_bytes())
 }
 
-/// `counts.tasks` task roots (steps from 0), then `counts.children` child
+/// `counts.tasks` task roots (steps from 1), then `counts.children` child
 /// roots; the run ends when each root ended.
 fn blueprint(counts: RootCounts) -> GraphBlueprint {
     let mut nodes = Vec::new();
     let mut end = Vec::new();
-    for step in 0..counts.tasks {
+    for idx in 0..counts.tasks {
+        let step = idx + 1;
         let mut spec = GraphTaskNodeSpec::new("t.a");
         spec.static_input = Some(static_input(step));
-        spec.priority_override = Some(TASK_PRIORITIES[usize::from(step % 2 == 1)]);
+        spec.priority_override = Some(TASK_PRIORITIES[usize::from(idx % 2 == 1)]);
         nodes.push(GraphNodeSpec::task(
             step,
             format!("task{step}"),
@@ -97,7 +98,7 @@ fn blueprint(counts: RootCounts) -> GraphBlueprint {
         end.push(GraphEdge::ended(step));
     }
     for child in 0..counts.children {
-        let step = counts.tasks + child;
+        let step = counts.tasks + child + 1;
         let which = usize::from(child % 2 == 1);
         let mut spec = GraphChildNodeSpec::new(CHILD_WORKFLOWS[which]);
         spec.priority_override = Some(CHILD_PRIORITY);
@@ -480,10 +481,7 @@ async fn assert_the_starts_pack_their_steps(h: &GraphTestHarness) {
         events.iter().any(|event| matches!(
             event,
             crate::feed::event::FeedEvent::TaskRun(crate::feed::event::TaskRunEvent::Sent {
-                origin: crate::feed::event::RunOrigin::SentByRun {
-                    step: crate::feed::event::FeedField::Known(Some(_)),
-                    ..
-                },
+                origin: crate::feed::event::RunOrigin::SentByRun { step: Some(_), .. },
                 ..
             })
         )),
@@ -494,10 +492,7 @@ async fn assert_the_starts_pack_their_steps(h: &GraphTestHarness) {
             event,
             crate::feed::event::FeedEvent::WorkflowRun(
                 crate::feed::event::WorkflowRunEvent::Started {
-                    origin: crate::feed::event::RunOrigin::SentByRun {
-                        step: crate::feed::event::FeedField::Known(Some(_)),
-                        ..
-                    },
+                    origin: crate::feed::event::RunOrigin::SentByRun { step: Some(_), .. },
                     ..
                 }
             )
@@ -593,5 +588,92 @@ async fn a_resume_that_unparks_step_tasks_of_one_route_owes_one_notice_on_it() {
         .expect("count the waiting step tasks")
         .get(0);
     assert_eq!(waiting, 2, "the step tasks wait to be claimed again");
+    h.teardown().await;
+}
+
+fn deadlines_blueprint() -> GraphBlueprint {
+    use std::time::Duration;
+
+    use crate::core::history::enqueue::TaskSendDeadline;
+    use crate::core::task::DeadlineScope;
+    use crate::workflow_engine::start::WorkflowStartDeadline;
+
+    let mut timed_task = GraphTaskNodeSpec::new("t.a");
+    timed_task.deadline = Some(TaskSendDeadline::AfterDue {
+        duration: Duration::from_secs(25),
+        scope: DeadlineScope::BeforeEveryAttempt,
+    });
+    let mut past_task = GraphTaskNodeSpec::new("t.a");
+    past_task.deadline = Some(TaskSendDeadline::At {
+        instant: chrono::DateTime::from_timestamp(1_000, 0).expect("a time"),
+        scope: DeadlineScope::BeforeFirstAttempt,
+    });
+    let mut timed_child = GraphChildNodeSpec::new("wf.child");
+    timed_child.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(90));
+    GraphBlueprint {
+        nodes: vec![
+            GraphNodeSpec::task(1, "timed_task", timed_task, vec![]),
+            GraphNodeSpec::task(2, "past_task", past_task, vec![]),
+            GraphNodeSpec::child(3, "timed_child", timed_child, vec![]),
+        ],
+        end: GraphEndRule::all_of(
+            None,
+            vec![
+                GraphEdge::ended(1),
+                GraphEdge::ended(2),
+                GraphEdge::ended(3),
+            ],
+        ),
+    }
+}
+
+/// Graph task and child node deadlines are written to `horsies_task_runs`,
+/// `horsies_attempt_queue`, and `horsies_workflow_runs`, and a past `At`
+/// deadline fails the step immediately with `DEADLINE_PASSED_BEFORE_ATTEMPT`.
+#[tokio::test]
+async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
+    let mut cfg = HarnessConfig::default();
+    cfg.workflows
+        .push(WorkflowSpecConfig::graph("wf.deadlines"));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.builders
+        .register_fn("wf.deadlines", 1, |_| Ok(deadlines_blueprint()));
+    let run = h.start_graph("wf.deadlines", 1, b"{}").await;
+    let _ = logged_wake_up(&h, "wf.deadlines").await;
+    let observer = h.db.connect().await;
+    let task_row = observer
+        .query_one(
+            "SELECT extract(epoch FROM t.deadline - t.due_at)::float8, t.deadline_scope, \
+                    a.deadline = t.deadline \
+             FROM horsies.horsies_task_runs t \
+             JOIN horsies.horsies_attempt_queue a ON a.task_run_id = t.id \
+             WHERE t.workflow_run_id = $1 AND t.step_seq = 1",
+            &[&run],
+        )
+        .await
+        .expect("read timed task row");
+    assert_eq!(task_row.get::<_, f64>(0), 25.0);
+    assert_eq!(task_row.get::<_, Option<i16>>(1), Some(2));
+    assert_eq!(task_row.get::<_, Option<bool>>(2), Some(true));
+    let child_row = observer
+        .query_one(
+            "SELECT extract(epoch FROM deadline - due_at)::float8 \
+             FROM horsies.horsies_workflow_runs \
+             WHERE parent_workflow_run_id = $1 AND parent_step_seq = 3",
+            &[&run],
+        )
+        .await
+        .expect("read timed child row");
+    assert_eq!(child_row.get::<_, f64>(0), 90.0);
+    let past_state: i16 = observer
+        .query_one(
+            "SELECT state FROM horsies.horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1 AND step_seq = 2",
+            &[&run],
+        )
+        .await
+        .expect("read past task step")
+        .get(0);
+    assert_eq!(past_state, 5, "past-deadline task step failed immediately");
     h.teardown().await;
 }

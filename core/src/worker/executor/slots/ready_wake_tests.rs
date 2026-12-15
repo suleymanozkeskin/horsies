@@ -45,7 +45,7 @@ fn long_work() -> SharedWork {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replacement_isolated_child_wakes_the_claim_loop_when_it_waits() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let init = isolated_init();
     let script = format!(
         "{}{}{}",
@@ -89,7 +89,7 @@ async fn a_replacement_isolated_child_wakes_the_claim_loop_when_it_waits() {
 async fn a_replacement_shared_child_wakes_the_claim_loop_when_it_opens() {
     let dir = TestDir::new();
     let tasks: Vec<ClaimedTask> = (1..=2)
-        .map(|number| task(number, ExecutionClass::SharedAsync))
+        .map(|number| task(number, ExecutionMode::SharedAsync))
         .collect();
     let actions: Vec<(&ClaimedTask, String)> = tasks
         .iter()
@@ -108,9 +108,9 @@ async fn a_replacement_shared_child_wakes_the_claim_loop_when_it_opens() {
         act_on_runs(&actions, tasks.len()),
     );
     let spawner = Spawner::start().unwrap();
-    // One task per seat: the child closes after two tasks and retires.
+    // Two tasks per child: the child closes after two tasks and retires.
     let config = SharedPoolConfig {
-        tasks_per_seat: TaskLimit::After(NonZeroU64::MIN),
+        tasks_per_child: TaskLimit::After(NonZeroU64::new(2).unwrap()),
         ..shared_config(shell(&script), shared_async_init(SEATS))
     };
     let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));

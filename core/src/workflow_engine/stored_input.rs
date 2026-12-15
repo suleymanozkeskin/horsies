@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::task::TaskRunOrigin;
-use crate::core::value_codec::{CodecContext, CodecRole};
+use crate::core::value_codec::{CodecContext, CodecRole, CodecRoot};
 
 /// The first segment of a durable function run; a graph run has none.
 const FIRST_SEGMENT: i32 = 1;
@@ -63,7 +63,10 @@ impl StoredInputOwner<'_> {
     /// Panics on a scheduled run in its first segment with no schedule name:
     /// the run table's CHECK pairs origin 2 with its schedule.
     pub(crate) fn input_form(&self) -> StoredInputForm {
-        let tree = CodecContext::new(CodecRole::Input, self.root_workflow_run_id);
+        let tree = CodecContext::new(
+            CodecRole::Input,
+            CodecRoot::workflow_run(self.root_workflow_run_id),
+        );
         let first_segment = self.segment.is_none_or(|segment| segment == FIRST_SEGMENT);
         match (self.origin, first_segment, self.schedule_name) {
             (WorkflowOrigin::ScheduleFire, true, Some(name)) => StoredInputForm::Value(
@@ -78,7 +81,8 @@ impl StoredInputOwner<'_> {
                 WorkflowOrigin::CallerStart
                 | WorkflowOrigin::ChildStart
                 | WorkflowOrigin::Rerun
-                | WorkflowOrigin::DurableStart,
+                | WorkflowOrigin::DurableStart
+                | WorkflowOrigin::StartedByTaskRun,
                 _,
                 _,
             ) => StoredInputForm::Value(tree),
@@ -94,7 +98,7 @@ pub(crate) struct StoredTaskInputOwner<'a> {
     pub origin: TaskRunOrigin,
     /// The codec root of the task run's tree, from
     /// [`crate::core::value_codec::value_tree_root`].
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
     /// The name of the schedule that fired the task run (origin 2), read by
     /// its `schedule_name_id`; no path deletes a schedule name.
     pub schedule_name: Option<&'a str>,
@@ -122,7 +126,8 @@ impl StoredTaskInputOwner<'_> {
             TaskRunOrigin::Send
             | TaskRunOrigin::Rerun
             | TaskRunOrigin::WorkflowStep
-            | TaskRunOrigin::SentByDurableFunction => {
+            | TaskRunOrigin::SentByDurableFunction
+            | TaskRunOrigin::SentByTaskRun => {
                 StoredInputForm::Value(CodecContext::new(CodecRole::Input, self.tree_root))
             }
             TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => StoredInputForm::SubjectReference,
@@ -155,7 +160,10 @@ mod pure_tests {
             CodecRole::StoredScheduleInput,
             schedule_codec_root("nightly"),
         );
-        let tree = CodecContext::new(CodecRole::Input, Uuid::from_u128(2));
+        let tree = CodecContext::new(
+            CodecRole::Input,
+            CodecRoot::workflow_run(Uuid::from_u128(2)),
+        );
         for segment in [None, Some(1)] {
             assert_eq!(
                 owner(WorkflowOrigin::ScheduleFire, segment, Some("nightly")).input_form(),
@@ -192,7 +200,10 @@ mod pure_tests {
         StoredTaskInputOwner {
             task_run_id: Uuid::from_u128(3),
             origin,
-            tree_root: workflow_run_id.unwrap_or(Uuid::from_u128(3)),
+            tree_root: workflow_run_id.map_or_else(
+                || CodecRoot::task_run(Uuid::from_u128(3)),
+                CodecRoot::workflow_run,
+            ),
             schedule_name: name,
         }
     }
@@ -213,12 +224,18 @@ mod pure_tests {
         ] {
             assert_eq!(
                 task_owner(origin, None, None).input_form(),
-                StoredInputForm::Value(CodecContext::new(CodecRole::Input, Uuid::from_u128(3)))
+                StoredInputForm::Value(CodecContext::new(
+                    CodecRole::Input,
+                    CodecRoot::task_run(Uuid::from_u128(3)),
+                ))
             );
         }
         assert_eq!(
             task_owner(TaskRunOrigin::WorkflowStep, Some(Uuid::from_u128(4)), None).input_form(),
-            StoredInputForm::Value(CodecContext::new(CodecRole::Input, Uuid::from_u128(4)))
+            StoredInputForm::Value(CodecContext::new(
+                CodecRole::Input,
+                CodecRoot::workflow_run(Uuid::from_u128(4)),
+            ))
         );
         for origin in [TaskRunOrigin::StepHook, TaskRunOrigin::RunHook] {
             assert_eq!(

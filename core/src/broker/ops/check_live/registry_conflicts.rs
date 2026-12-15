@@ -525,7 +525,7 @@ fn version_conflict(
     let declared = VersionDefinition {
         wake_up_queue_id: queue_id,
         wake_up_priority: wanted.wake_up_priority,
-        execution_mode_code: wanted.execution_mode.as_i16(),
+        execution_mode_code: wanted.execution_mode.to_db_code(),
         run_limit: binding_of(wanted.run_limit.as_ref(), limits),
         run_deadline: deadline,
         signal_name_ids: signal_ids,

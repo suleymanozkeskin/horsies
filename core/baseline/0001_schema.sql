@@ -118,6 +118,9 @@ CREATE SEQUENCE horsies_workflow_run_signal_seq AS bigint NO CYCLE CACHE 1;
 CREATE SEQUENCE horsies_workflow_run_event_seq AS bigint NO CYCLE CACHE 1;
 -- A new worker id at each process start.
 CREATE SEQUENCE horsies_worker_id AS integer NO CYCLE CACHE 1;
+-- The fencing epoch of a task rerun. Only the insert of a rerun takes a value, so a run that is not a rerun pays no
+-- call. CACHE 1: a later rerun always holds a greater epoch than an earlier one, from any session.
+CREATE SEQUENCE horsies_rerun_epoch AS integer NO CYCLE CACHE 1;
 -- One value per unexplained death of a shared child process.
 CREATE SEQUENCE horsies_child_process_incident_id AS bigint NO CYCLE CACHE 1;
 -- the arrival order of the members of a limit key. CACHE 1, taken under the limit key lock, so the numbers of one key
@@ -533,7 +536,8 @@ CREATE TABLE horsies_schedule_definitions (
     created_at timestamptz NOT NULL,
     deadline_after interval NULL,         -- task targets: the task run deadline after its fire time
     task_name_id integer NULL,            -- target_kind 1
-    workflow_id integer NULL,             -- target_kind 2: a run of its newest registered version
+    workflow_id integer NULL,             -- target_kind 2: the workflow of the runs that a fire starts
+    workflow_version smallint NULL,       -- target_kind 2: the version that every fire starts (the declared one)
     catch_up integer NOT NULL,            -- the newest missed fire times that a fire sends (>= 1)
     priority smallint NULL,               -- task targets: 1 to 100
     retention_class_id smallint NOT NULL, -- the class of every run that a fire makes
@@ -547,6 +551,7 @@ CREATE TABLE horsies_schedule_definitions (
         owner IN (1, 2) AND target_kind IN (1, 2)
         AND (owner = 2) = (command_id IS NOT NULL)
         AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
+        AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1)
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
         AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'))
         AND catch_up >= 1
@@ -786,7 +791,7 @@ CREATE TABLE horsies_attempt_queue (
     CONSTRAINT horsies_attempt_queue_stop_by_state CHECK (
         (state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL)
         AND (stop_cause IS NULL
-             OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7))
+             OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8))
              OR (stop_cause IN (4, 6) AND origin = 4))
         AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)
     ),
@@ -801,7 +806,7 @@ CREATE TABLE horsies_attempt_queue (
     ),
     -- origin 7 (sent by a durable function) has no owner
     CONSTRAINT horsies_attempt_queue_attempt_shape CHECK (
-        attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 7 AND suspect_count BETWEEN 0 AND 2
+        attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 8 AND suspect_count BETWEEN 0 AND 2
         AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1)
         AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)
     ),
@@ -1211,10 +1216,11 @@ CREATE INDEX horsies_idempotency_keys_expiry ON horsies_idempotency_keys (expire
 CREATE TABLE horsies_task_runs (
     id uuid NOT NULL,
     workflow_run_id uuid NULL,            -- origins 4, 5, 6: the owning workflow run
-    sent_by_workflow_run_id uuid NULL,    -- origin 7: the durable function run that sent it (lineage, not ownership:
-                                          -- its own family and class; a run's end never stops it)
+    sent_by_workflow_run_id uuid NULL,    -- origin 7: the durable function run that sent it; origin 8: the task run
+                                          -- whose attempt sent it (lineage, not ownership: its own family and class;
+                                          -- a run's end never stops it)
     limit_key_digest uuid NULL,           -- a limited task run: its limit key
-    request_digest uuid NULL,             -- origins 1, 2, 3: the request fingerprint (S5, S12)
+    request_digest uuid NULL,             -- origins 1, 2, 3, 8: the request fingerprint (S5, S12)
     key_digest uuid NULL,                 -- a keyed send or rerun: its idempotency key
     rerun_of_task_run_id uuid NULL,       -- E11: the source of a rerun (the lineage)
     rerun_root_task_run_id uuid NULL,     -- origin 3: the first task run of its operation chain; the operation key is
@@ -1235,11 +1241,14 @@ CREATE TABLE horsies_task_runs (
     schedule_name_id integer NULL,        -- origin 2: the schedule of the fire (horsies_schedule_names)
     skipped_before integer NULL,          -- origin 2: the fire times that the schedule skipped since its previous
                                           -- fire (the catch-up bound, a pause, a fire time before the last resume)
+    rerun_epoch integer NULL,             -- origin 3: the value of horsies_rerun_epoch taken by the insert of the rerun; the
+                                          -- fencing token of an attempt is (rerun_epoch << 16) | attempt, and
+                                          -- NULL (no rerun) gives the attempt number
     priority smallint NOT NULL,
     max_attempts smallint NOT NULL,
     retention_class_id smallint NOT NULL,
     origin smallint NOT NULL,             -- 1 send, 2 schedule fire, 3 rerun, 4 workflow step, 5 step hook, 6 run
-                                          -- hook, 7 sent by a durable function
+                                          -- hook, 7 sent by a durable function, 8 sent by a task run
     hook_index smallint NULL,             -- origins 5 and 6: which hook of its subject (1 to
                                           -- HOOKS_PER_SUBJECT_MAXIMUM)
     fired_by smallint NULL,               -- origin 2: 1 the scheduler, 2 a fire_slot command
@@ -1256,7 +1265,7 @@ CREATE TABLE horsies_task_runs (
                                           -- IdempotencyKey is 1 to 255 bytes of plain text; the stored bytes of the
                                           -- value codec (role key text), 1 to 1,024 bytes, so bytea
     CONSTRAINT horsies_task_runs_pkey PRIMARY KEY (id, retention_class_id),
-    CONSTRAINT horsies_task_runs_origin_known CHECK (origin BETWEEN 1 AND 7),
+    CONSTRAINT horsies_task_runs_origin_known CHECK (origin BETWEEN 1 AND 8),
     CONSTRAINT horsies_task_runs_invocation_known CHECK (invocation IN (1, 2, 3)),
     CONSTRAINT horsies_task_runs_route_by_invocation CHECK ((invocation = 1) = (route_id IS NOT NULL)),
     -- a step task run and a step hook name a step; a run hook names none
@@ -1274,18 +1283,20 @@ CREATE TABLE horsies_task_runs (
     ),
     CONSTRAINT horsies_task_runs_owner_by_origin CHECK ((origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)),
     CONSTRAINT horsies_task_runs_invocation_by_origin CHECK (invocation = 1 OR origin = 4),
-    CONSTRAINT horsies_task_runs_request_by_origin CHECK ((origin <= 3) = (request_digest IS NOT NULL)),
-    CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin IN (1, 3, 7)),
-    -- a task run sent by a durable function names its sender run and step
+    CONSTRAINT horsies_task_runs_request_by_origin CHECK ((origin IN (1, 2, 3, 8)) = (request_digest IS NOT NULL)),
+    CONSTRAINT horsies_task_runs_key_by_origin CHECK (key_digest IS NULL OR origin IN (1, 3, 7, 8)),
+    -- a task run sent by a durable function names its sender run and step; one sent by a task run names its sender run
     CONSTRAINT horsies_task_runs_sent_by_shape CHECK (
-        (origin = 7) = (sent_by_workflow_run_id IS NOT NULL)
-        AND (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)
+        (origin IN (7, 8)) = (sent_by_workflow_run_id IS NOT NULL)
+        AND (origin = 7) = (sent_by_step_seq IS NOT NULL)
     ),
     -- the limit facts of a member: both or neither
     CONSTRAINT horsies_task_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
     CONSTRAINT horsies_task_runs_rerun_pair CHECK (
         (origin = 3) = (rerun_of_task_run_id IS NOT NULL)
         AND (rerun_of_task_run_id IS NULL) = (rerun_root_task_run_id IS NULL)
+        AND (origin = 3) = (rerun_epoch IS NOT NULL)
+        AND (rerun_epoch IS NULL OR rerun_epoch >= 1)
     ),
     CONSTRAINT horsies_task_runs_trace_pair CHECK ((trace_carrier IS NULL) = (trace_id IS NULL)),
     -- TRACE_CARRIER_MAXIMUM; a larger carrier is not stored (the run gets NoTraceRecorded)
@@ -1368,7 +1379,7 @@ CREATE TABLE horsies_task_run_ends (
     CONSTRAINT horsies_task_run_ends_ended_by_known CHECK (ended_by BETWEEN 1 AND 8),
     -- a refusal at the arrival names no attempt (the run never began)
     CONSTRAINT horsies_task_run_ends_refused_never_began CHECK (ended_by <> 8 OR final_attempt IS NULL),
-    CONSTRAINT horsies_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 7),
+    CONSTRAINT horsies_task_run_ends_origin_known CHECK (origin BETWEEN 1 AND 8),
     CONSTRAINT horsies_task_run_ends_attempt_group CHECK (
         (final_attempt IS NULL) = (began_at IS NULL)
         AND (final_attempt IS NULL) = (claim_generation IS NULL)
@@ -1760,13 +1771,13 @@ CREATE TABLE horsies_workflow_runs (
     -- the lineage of each origin: a rerun names its source and its chain root; a start by a durable function names
     -- its run and step; an end hook names its subject run and its index (and its step for a step end hook)
     CONSTRAINT horsies_workflow_runs_origin_shape CHECK (
-        origin IN (1, 2, 3, 4, 5, 6)
+        origin IN (1, 2, 3, 4, 5, 6, 7)
         AND (origin = 3) = (parent_workflow_run_id IS NOT NULL)
         AND (origin <> 2 OR key_digest IS NULL)
         AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL)
         AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL)
-        AND (origin = 5) = (started_by_workflow_run_id IS NOT NULL)
-        AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL)
+        AND (origin IN (5, 7)) = (started_by_workflow_run_id IS NOT NULL)
+        AND (origin = 5) = (started_by_step_seq IS NOT NULL)
         AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL)
         AND (origin = 6) = (hook_index IS NOT NULL)
         AND (hook_of_step_seq IS NULL OR origin = 6)
@@ -1840,7 +1851,7 @@ CREATE TABLE horsies_workflow_run_steps (
     inline_attempt_claimed_at timestamptz NULL,  -- the claim time of the wake-up entry of the wake-up that began it
     inline_attempt_began_at timestamptz NULL,    -- greatest(horsies_now, the claim time) in the begin of the attempt
     inline_attempt_claim_generation bigint NULL, -- the wake-up generation that began it
-    step_seq integer NOT NULL,            -- graph: the node index; durable: the call order
+    step_seq integer NOT NULL,            -- 1-based step number (graph: node index + 1; durable: call order)
     ended_rank integer NULL,              -- the order in which the wake-up recorded the end (every ended step)
     input_rank_bound integer NULL,        -- a started graph task step: its input uses only dependencies with a lower
                                           -- ended rank (the next_ended_rank at the start)
@@ -1878,6 +1889,7 @@ CREATE TABLE horsies_workflow_run_steps (
     signal_match_key_digests uuid[] NULL, -- kinds 6, 13 and 14: the match key digest of each signal member, by
                                           -- position of signal_name_ids; a NULL element: the member has no match key
     CONSTRAINT horsies_workflow_run_steps_pkey PRIMARY KEY (workflow_run_id, step_seq, retention_class_id),
+    CONSTRAINT horsies_workflow_run_steps_step_seq_positive CHECK (step_seq >= 1),
     CONSTRAINT horsies_workflow_run_steps_kind_known CHECK (kind BETWEEN 1 AND 19),
     CONSTRAINT horsies_workflow_run_steps_state_known CHECK (state BETWEEN 1 AND 8),
     CONSTRAINT horsies_workflow_run_steps_released_only_children CHECK (state <> 8 OR kind = 4),
@@ -2060,6 +2072,7 @@ CREATE TABLE horsies_workflow_run_signals (
                                           -- reply frontier wakes that run (inbox kind 6)
     retention_class_id smallint NOT NULL,
     accept_answer smallint NOT NULL,      -- the first answer: 1 delivered, 2 buffered
+    buffered_count smallint NULL,         -- accept_answer 2: buffered signals of this name after this one
     payload bytea NOT NULL,               -- the canonical encoding of the signal value, passed through the value
                                           -- codec
     match_key_text bytea NULL,            -- the match key, 1 to 255 bytes of plain text; set exactly with its digest;
@@ -2067,6 +2080,10 @@ CREATE TABLE horsies_workflow_run_signals (
     CONSTRAINT horsies_workflow_run_signals_pkey PRIMARY KEY (workflow_run_id, signal_seq, retention_class_id),
     CONSTRAINT horsies_workflow_run_signals_payload_length CHECK (octet_length(payload) <= 268435456),
     CONSTRAINT horsies_workflow_run_signals_accept_answer_known CHECK (accept_answer IN (1, 2)),
+    CONSTRAINT horsies_workflow_run_signals_buffered_count_by_answer CHECK (
+        (accept_answer = 2) = (buffered_count IS NOT NULL)
+        AND (buffered_count IS NULL OR buffered_count BETWEEN 1 AND 10000)
+    ),
     CONSTRAINT horsies_workflow_run_signals_sent_by_pair CHECK (
         (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)
     ),
@@ -2424,14 +2441,14 @@ CREATE TABLE horsies_caller_commands (
     answer smallint NULL,                 -- state 2: the closed answer of the apply, by kind
     payload bytea NULL,                   -- state 1: the typed command; cleared when applied (the created rows hold
                                           -- it)
-    answer_detail bytea NULL,             -- state 2, a refusal: ids and codes only; at most 1,024 bytes
+    answer_detail bytea NULL,             -- state 2: the answer's ids and codes only; at most 32,768 bytes (a 1,000-item batch is 17,014)
     CONSTRAINT horsies_caller_commands_pkey PRIMARY KEY (command_id),
     CONSTRAINT horsies_caller_commands_kind_known CHECK (kind BETWEEN 1 AND 8),
     CONSTRAINT horsies_caller_commands_shape_by_state CHECK (
         (state = 1 AND payload IS NOT NULL AND applied_at IS NULL AND answer IS NULL AND answer_detail IS NULL)
         OR (state = 2 AND payload IS NULL AND applied_at IS NOT NULL AND answer IS NOT NULL)
     ),
-    CONSTRAINT horsies_caller_commands_detail_length CHECK (octet_length(answer_detail) <= 1024),
+    CONSTRAINT horsies_caller_commands_detail_length CHECK (octet_length(answer_detail) <= 32768),
     -- the payload wraps the call's input with its options and ids
     CONSTRAINT horsies_caller_commands_payload_length CHECK (octet_length(payload) <= 269484032)
 ) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);

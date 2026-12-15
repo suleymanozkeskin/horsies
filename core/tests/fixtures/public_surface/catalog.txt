@@ -11,6 +11,7 @@ use CancelCause
 use ChildProcessExitKind
 use DeadlineCause
 use DeployCode
+use EndedBy
 use EndingTaskPolicy
 use GraphBuildStage
 use InvalidCallCode
@@ -25,6 +26,7 @@ use TASK_CANCELLED_CODE
 use TaskRunStateCode
 use TransientCode
 use UnknownCatalogCode
+use WakeUpEndCode
 use WakeUpQueueState
 use WorkflowCommand
 use WorkflowEventKind

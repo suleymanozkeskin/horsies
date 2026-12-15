@@ -209,7 +209,6 @@ async fn an_unkeyed_wire_task_rerun_in_the_callers_transaction_is_written_with_i
     let args = on_horsies(json!({
         "source": source.to_string(),
         "reason": "rerun in the caller",
-        "retention": { "kind": "days", "days": 14 },
     }));
     let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
     let (answer, _) =

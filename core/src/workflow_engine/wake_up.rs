@@ -628,7 +628,9 @@ async fn invoke_release_wake_up(
 // Public SQL-backed wake-up operations
 // ---------------------------------------------------------------------------
 
-/// Begins a claimed wake-up in a synchronous transaction via `horsies_begin_wake_up`.
+/// Begins a claimed wake-up via `horsies_begin_wake_up`: one statement in
+/// autocommit, so one round trip. The function does all its writes in that
+/// statement, which is one transaction.
 pub async fn begin_wake_up(
     pool: &CorePool,
     log: StatementLog,
@@ -636,7 +638,6 @@ pub async fn begin_wake_up(
 ) -> Result<BeginWakeUpOutcome, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_BEGIN_WAKE_UP, deadline).await?;
-    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let stmt = CALL_BEGIN_WAKE_UP
         .bind()
         .value(&request.workflow_run_id)
@@ -646,7 +647,7 @@ pub async fn begin_wake_up(
         .value(&request.served_version_ids)
         .value(&request.crash_limit)
         .finish();
-    let rows = query_in(&mut tx, log, &stmt, deadline).await?;
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_BEGIN_WAKE_UP)?;
 
     let status: String = column(&row, &CALL_BEGIN_WAKE_UP, "begin_status")?;
@@ -667,8 +668,6 @@ pub async fn begin_wake_up(
         column(&row, &CALL_BEGIN_WAKE_UP, "end_window_ends_at")?;
     let had_older_running_defect: bool =
         column(&row, &CALL_BEGIN_WAKE_UP, "had_older_running_defect")?;
-
-    tx.commit(deadline).await?;
 
     let build_begun = || -> Result<BegunWakeUp, BrokerError> {
         let began_at = began_at.ok_or_else(|| RowDecodeError::Shape {
@@ -1413,7 +1412,7 @@ mod tests {
             .query_one(
                 "SELECT route_id FROM horsies.horsies_claim_routes \
                  WHERE kind = 2 AND workflow_version_id = $1 AND execution_mode = $2",
-                &[&vid, &mode.as_i16()],
+                &[&vid, &mode.to_db_code()],
             )
             .await
             .unwrap();

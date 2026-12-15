@@ -11,7 +11,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use super::board::{ChildBaseline, PoolBoard, PoolFailure, StartEnd};
-use super::dispatch::ExecutionClass;
+use super::dispatch::ExecutionMode;
 use super::pool::MemoryLimit;
 use crate::worker::executor::placement::{
     place_worker_threads, CpuPlacement, WorkerNotPlaced, WorkerThreads,
@@ -32,21 +32,21 @@ pub struct BaselineLimits {
 }
 
 impl BaselineLimits {
-    fn of(&self, class: ExecutionClass) -> MemoryLimit {
+    fn of(&self, class: ExecutionMode) -> MemoryLimit {
         match class {
-            ExecutionClass::Isolated => self.isolated,
-            ExecutionClass::SharedAsync => self.shared_async,
-            ExecutionClass::SharedThread => self.shared_thread,
+            ExecutionMode::Isolated => self.isolated,
+            ExecutionMode::SharedAsync => self.shared_async,
+            ExecutionMode::SharedThread => self.shared_thread,
         }
     }
 }
 
 /// The name of the memory limit of a kind, as the messages give it.
-fn limit_name(class: ExecutionClass) -> &'static str {
+fn limit_name(class: ExecutionMode) -> &'static str {
     match class {
-        ExecutionClass::Isolated => "max_memory_per_child_mb",
-        ExecutionClass::SharedAsync => "the shared async memory limit",
-        ExecutionClass::SharedThread => "the shared thread memory limit",
+        ExecutionMode::Isolated => "max_memory_per_child_mb",
+        ExecutionMode::SharedAsync => "the shared async memory limit",
+        ExecutionMode::SharedThread => "the shared thread memory limit",
     }
 }
 
@@ -55,21 +55,21 @@ fn limit_name(class: ExecutionClass) -> &'static str {
 /// follow every task.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BaselineOverLimit {
-    pub class: ExecutionClass,
-    /// The largest baseline of the kind, in MiB.
-    pub baseline_mb: f64,
-    pub limit_mb: NonZeroU64,
+    pub class: ExecutionMode,
+    /// The largest baseline of the kind, in bytes.
+    pub baseline_bytes: u64,
+    pub limit_bytes: NonZeroU64,
 }
 
 impl fmt::Display for BaselineOverLimit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "child baseline {:.0}MB >= {} {}MB; the app does not fit this per-child budget: \
+            "child baseline {} bytes >= {} {} bytes; the app does not fit this per-child budget: \
              raise the budget or the limit",
-            self.baseline_mb,
+            self.baseline_bytes,
             limit_name(self.class),
-            self.limit_mb
+            self.limit_bytes
         )
     }
 }
@@ -84,7 +84,7 @@ pub fn check_memory_baselines(
     baselines: &[ChildBaseline],
     limits: &BaselineLimits,
 ) -> Result<(), BaselineOverLimit> {
-    for class in ExecutionClass::ALL {
+    for class in ExecutionMode::ALL {
         check_kind(class, baselines, limits.of(class))?;
     }
     Ok(())
@@ -93,13 +93,13 @@ pub fn check_memory_baselines(
 /// Check the baselines of `class` against `limit` (Python
 /// `_check_baseline_against`).
 fn check_kind(
-    class: ExecutionClass,
+    class: ExecutionMode,
     baselines: &[ChildBaseline],
     limit: MemoryLimit,
 ) -> Result<(), BaselineOverLimit> {
-    let limit_mb = match limit {
+    let limit_bytes = match limit {
         MemoryLimit::Off => return Ok(()),
-        MemoryLimit::AtMb(limit_mb) => limit_mb,
+        MemoryLimit::AtBytes(limit_bytes) => limit_bytes,
     };
     let of_kind: Vec<&ChildBaseline> = baselines
         .iter()
@@ -111,36 +111,37 @@ fn check_kind(
     let largest = of_kind
         .iter()
         .filter_map(|baseline| match baseline.rss {
-            RssReading::Mb(rss) => Some(rss.get()),
+            RssReading::Mb(rss) => Some(rss.bytes()),
             RssReading::Unreadable => None,
         })
         .reduce(f64::max);
     let Some(largest) = largest else {
         tracing::warn!(
-            "{}={limit_mb}MB is set, but the baseline RSS of the children was unreadable; the \
+            "{}={limit_bytes} bytes is set, but the baseline RSS of the children was unreadable; the \
              baseline guard is skipped, and recycle by memory does not fire while the RSS stays \
              unreadable",
             limit_name(class),
         );
         return Ok(());
     };
-    // The limit is a whole number of MiB; the RSS a finite number.
-    let limit = limit_mb.get() as f64;
-    if largest >= limit {
+    let limit_f = limit_bytes.get() as f64;
+    if largest >= limit_f {
         return Err(BaselineOverLimit {
             class,
-            baseline_mb: largest,
-            limit_mb,
+            baseline_bytes: largest.round() as u64,
+            limit_bytes,
         });
     }
-    match largest >= BASELINE_WARN_SHARE * limit {
+    match largest >= BASELINE_WARN_SHARE * limit_f {
         true => tracing::warn!(
-            "the child baseline {largest:.0}MB is within 80% of {} {limit_mb}MB; little room \
+            "the child baseline {:.0} bytes is within 80% of {} {limit_bytes} bytes; little room \
              is left for the working set of a task, so children may recycle often",
+            largest,
             limit_name(class),
         ),
         false => tracing::info!(
-            "the child baseline {largest:.0}MB against {} {limit_mb}MB",
+            "the child baseline {:.0} bytes against {} {limit_bytes} bytes",
+            largest,
             limit_name(class),
         ),
     }

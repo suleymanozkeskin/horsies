@@ -23,6 +23,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::enqueue::{TaskSendBatch, TaskSendItem, TaskSendTrace};
 use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
@@ -31,7 +32,8 @@ use crate::operations::wire::families::sends::requests::{
 };
 use crate::operations::wire::families::sends::resolve::{
     build_site, holding_class_of_workflow_calls, id_source, mint_failure, retention_class_id,
-    retention_class_ids, send_config, start_config, workflow_location, IdSource,
+    retention_class_ids, send_config, start_config, task_rerun_source, task_send_defaults,
+    workflow_location, IdSource, TaskSendDefaults,
 };
 use crate::operations::wire::families::sends::values::TraceWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -67,50 +69,60 @@ impl CallContract {
     }
 }
 
-fn task_trace(trace: &TraceWire) -> TaskSendTrace {
+pub(crate) fn task_trace(trace: &TraceWire) -> TaskSendTrace {
     TaskSendTrace {
         trace_id: trace.trace_id,
         trace_carrier: trace.carrier.clone(),
     }
 }
 
-fn workflow_trace(trace: &TraceWire) -> WorkflowStartTrace {
+pub(crate) fn workflow_trace(trace: &TraceWire) -> WorkflowStartTrace {
     WorkflowStartTrace {
         trace_id: trace.trace_id,
         trace_carrier: trace.carrier.clone(),
     }
 }
 
-/// The send item of `item` of the task `task`.
-fn task_send_item(
+/// The send item of `item` of the task `task`. The priority of an item that
+/// names none and the attempts are the ones that `defaults` read from the
+/// registry.
+pub(crate) fn task_send_item(
     task: &TaskTarget,
     trace: Option<&TraceWire>,
     item: TaskItem,
+    defaults: &TaskSendDefaults,
+    creating_run: Option<Uuid>,
     retention_class_id: i16,
     task_run_id: Option<Uuid>,
 ) -> TaskSendItem {
+    let queue_override = item.queue.map(String::from);
+    let priority = defaults.priority_of(
+        queue_override.as_deref(),
+        item.priority.map(|priority| narrow(priority.0)),
+    );
     TaskSendItem {
         task_run_id,
         task_name: task.name.as_str().to_owned(),
-        queue_override: task.queue.clone().map(String::from),
-        priority: narrow(item.priority.0),
-        max_attempts: narrow(task.max_attempts.0),
+        queue_override,
+        priority,
+        max_attempts: defaults.max_attempts,
         retention_class_id,
         plain_input: item.input.0,
         due: item.due.0,
         deadline: item.deadline.map(|deadline| deadline.0),
         once: item.key.map(|key| key.0),
-        declared_run_limit: item.run_limit.map(|limit| limit.declared()),
+        declared_run_limit: item.run_limit.map(|limit| limit.declared(creating_run)),
         trace: trace.map(task_trace),
         sent_at: item.sent_at,
     }
 }
 
 /// The start item of `item` of the workflow `workflow`.
-fn workflow_start_item(
+pub(crate) fn workflow_start_item(
     workflow: &WorkflowTarget,
     trace: Option<&TraceWire>,
     item: WorkflowItem,
+    creating_run: Option<Uuid>,
     retention_class_id: i16,
     workflow_run_id: Option<Uuid>,
 ) -> WorkflowStartItem {
@@ -124,7 +136,7 @@ fn workflow_start_item(
         due: item.due.of_workflow(),
         deadline: item.deadline.0,
         once: item.key.map(|key| key.0),
-        declared_run_limit: item.run_limit.map(|limit| limit.declared()),
+        declared_run_limit: item.run_limit.map(|limit| limit.declared(creating_run)),
         trace: trace.map(workflow_trace),
         started_at: item.started_at,
     }
@@ -170,10 +182,20 @@ pub(crate) async fn task_send(
     )
     .await?;
     let run = item_id(ids, request.item.run.map(|run| run.uuid()), call)?;
+    let queues: Vec<&str> = request
+        .item
+        .queue
+        .iter()
+        .map(|queue| queue.0.as_str())
+        .collect();
+    let defaults =
+        task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
     let item = task_send_item(
         &request.task,
         request.trace.as_ref(),
         request.item,
+        &defaults,
+        context.creating_run,
         class,
         run,
     );
@@ -192,6 +214,14 @@ pub(crate) async fn task_send_batch(
     let retentions: Vec<_> = request.items.0.iter().map(|item| item.retention).collect();
     let classes =
         retention_class_ids(context.connected, call, RetentionFamily::Task, &retentions).await?;
+    let queues: Vec<&str> = request
+        .items
+        .0
+        .iter()
+        .filter_map(|item| item.queue.as_ref().map(|queue| queue.0.as_str()))
+        .collect();
+    let defaults =
+        task_send_defaults(context.connected, call, request.task.name.as_str(), &queues).await?;
     let mut items = Vec::with_capacity(classes.len());
     for (item, class) in request.items.0.into_iter().zip(classes) {
         let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
@@ -199,6 +229,8 @@ pub(crate) async fn task_send_batch(
             &request.task,
             request.trace.as_ref(),
             item,
+            &defaults,
+            context.creating_run,
             class,
             run,
         ));
@@ -243,7 +275,14 @@ async fn start_of(
     )
     .await?;
     let run = item_id(ids, item.run.map(|run| run.uuid()), call)?;
-    let item = workflow_start_item(&workflow, trace.as_ref(), item, class, run);
+    let item = workflow_start_item(
+        &workflow,
+        trace.as_ref(),
+        item,
+        context.creating_run,
+        class,
+        run,
+    );
     prepare_workflow_start(&item, &start_config(context)).map_err(|error| {
         contract.refused(SubjectTarget::NoTarget, error.failure(&build_site(call)))
     })
@@ -275,6 +314,7 @@ pub(crate) async fn workflow_start_batch(
             &request.workflow,
             trace,
             item,
+            context.creating_run,
             class,
             run,
         ));
@@ -294,17 +334,24 @@ pub(crate) async fn task_rerun(
 ) -> Result<RerunTaskRun, BuildFailure> {
     let call = CallName::Rerun;
     let ids = id_source(context, call).await?;
-    let class = retention_class_id(
-        context.connected,
-        call,
-        RetentionFamily::Task,
-        request.retention,
-    )
-    .await?;
-    let mut rerun = TaskRerunRequest::new(request.source.uuid(), class, request.reason.0);
+    let source = task_rerun_source(context.connected, call, request.source.uuid())
+        .await
+        .map_err(|failure| {
+            BuildFailure::Refused(refusal_at_prepare(
+                call,
+                SubjectTarget::Run(RunId::Task(request.source)),
+                failure,
+                RERUN_TASK_REFUSALS,
+            ))
+        })?;
+    let mut rerun = TaskRerunRequest::new(
+        request.source.uuid(),
+        source.retention_class_id,
+        request.reason.0,
+    );
     rerun.command_id = item_id(ids, request.run.map(|run| run.uuid()), call)?;
     rerun.once = request.key.map(|key| key.0);
-    rerun.declared_run_limit = request.run_limit.map(|limit| limit.declared());
+    rerun.declared_run_limit = source.run_limit;
     rerun.trace = request.trace.as_ref().map(task_trace);
     RerunTaskRun::prepare(rerun).map_err(BuildFailure::Refused)
 }
@@ -342,7 +389,7 @@ pub(crate) async fn workflow_rerun(
 }
 
 /// The match key and the dedup rule of `signal`.
-fn signal_keys(signal: &SignalWire) -> (SignalMatchKey, SignalDedup) {
+pub(crate) fn signal_keys(signal: &SignalWire) -> (SignalMatchKey, SignalDedup) {
     let match_key = match &signal.match_key {
         Some(key) => SignalMatchKey::Key(key.0.clone()),
         None => SignalMatchKey::NoKey,

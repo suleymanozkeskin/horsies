@@ -47,9 +47,6 @@ mod runs;
 mod testing;
 mod wire;
 
-#[doc(hidden)]
-pub use bodies::private as __private;
-
 pub use app::*;
 pub use context::*;
 pub use definitions::*;

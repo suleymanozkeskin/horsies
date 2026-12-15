@@ -215,11 +215,11 @@ fn a_request_of_a_schema_is_a_record_and_the_slots_of_a_request_hold_a_bound() {
 
 /// The widest call of the list today: the batch send in the caller's
 /// transaction. `17` bytes of frame (`{"op":"","args":}`), `25` bytes of its
-/// name, and `5,953,040` bytes of request (1,000 items at their widest, every
-/// text escaped at 6 bytes for each byte).
+/// name, and `7,517,381` bytes of request (1,000 items at their widest, each with its
+/// own queue, every text escaped at 6 bytes for each byte).
 const WIDEST_OPERATION: &str = "send_task_batch_in_caller";
 const WIDEST_FRAME_BYTES: usize = 17;
-const WIDEST_REQUEST_BYTES: usize = 5_953_040;
+const WIDEST_REQUEST_BYTES: usize = 7_517_381;
 
 #[test]
 fn wire_meta_maximum_is_the_widest_legal_call_of_the_operation_list() {
@@ -234,7 +234,7 @@ fn wire_meta_maximum_is_the_widest_legal_call_of_the_operation_list() {
         WIDEST_FRAME_BYTES + WIDEST_OPERATION.len() + WIDEST_REQUEST_BYTES,
         "WIRE_META_MAXIMUM is the sum of the widest call: change the pins with the bound"
     );
-    assert_eq!(WIRE_META_MAXIMUM, 5_953_082);
+    assert_eq!(WIRE_META_MAXIMUM, 7_517_423);
 }
 
 #[test]

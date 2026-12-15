@@ -47,7 +47,7 @@ async fn runtime_operations(runtime: &TestRuntime) -> Result<(), LifeFailure> {
     let flow_run = start(client, ECHO_FLOW, INPUT).await?;
     until_idle(runtime).await?;
     let output = wait_completed(client, ECHO_FLOW, flow_run).await?;
-    match output.as_slice() == INPUT {
+    match output.as_slice() == INPUT.as_bytes() {
         true => Ok(()),
         false => Err(LifeFailure::unexpected("the durable output", &output)),
     }

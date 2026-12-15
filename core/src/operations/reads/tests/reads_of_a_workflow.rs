@@ -20,6 +20,7 @@ use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::value_codec::ValueCodec;
 use crate::operations::reads::paging::{cursor_at, history_cursor_at, ListKind};
 use crate::operations::reads::*;
+use crate::operations::wire::families::reads::{PageSize, StepAddress, StepDefinition};
 use crate::refusal::{CallField, NameKind, NamedTarget, RefusalKind};
 
 fn invalid(code: InvalidCallCode, field: CallField) -> RefusalKind {
@@ -27,7 +28,10 @@ fn invalid(code: InvalidCallCode, field: CallField) -> RefusalKind {
 }
 
 fn first_page(size: usize) -> PageAsked {
-    PageAsked { size, after: None }
+    PageAsked {
+        size: PageSize::new(size).expect("a page size inside its bound"),
+        after: None,
+    }
 }
 
 #[tokio::test]
@@ -109,25 +113,78 @@ async fn a_steps_read_pages_the_steps_in_order_and_ends_with_no_cursor() {
     };
     let first = run(&on, steps(first_page(2))).await.expect("page 1");
     assert_eq!(first.items.len(), 2);
-    assert_eq!(first.items[0].step_seq, 0);
+    assert_eq!(first.items[0].step_seq, 1);
     let cursor = first.next.expect("one step remains");
     let second = run(
         &on,
         steps(PageAsked {
-            size: 2,
+            size: PageSize(2),
             after: Some(cursor),
         }),
     )
     .await
     .expect("page 2");
     assert_eq!(second.items.len(), 1);
-    assert_eq!(second.items[0].step_seq, 2);
+    assert_eq!(second.items[0].step_seq, 3);
     assert_eq!(second.next, None);
     h.teardown().await;
 }
 
 #[tokio::test]
-async fn a_steps_read_refuses_a_bad_size_a_cursor_of_another_list_and_an_unbuilt_graph() {
+async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
+    let (h, on) = world().await;
+    let id = h.start_graph("wf.main", 1, b"{}").await;
+    h.drive_until_quiescent(None, 20).await;
+    let all = run(
+        &on,
+        ReadSteps {
+            run: run_id(id),
+            expected: ExpectedDefinition::Any,
+            page: first_page(10),
+        },
+    )
+    .await
+    .expect("the graph steps");
+    let seqs: Vec<i32> = all.items.iter().map(|item| item.step_seq).collect();
+    assert_eq!(seqs, vec![1, 2, 3]);
+    let by_seq = |seq: i32| ReadStep {
+        run: run_id(id),
+        expected: ExpectedDefinition::Any,
+        step: StepAddress(StepSelector::BySeq(seq)),
+        definition: StepDefinition(NamedTarget {
+            kind: NameKind::Task,
+            name: name_of("t.a"),
+        }),
+    };
+    let first = run(&on, by_seq(1)).await.expect("step 1");
+    assert_eq!(first.step_seq, 1);
+    assert_eq!(first.node_id.as_deref(), Some("a"));
+    assert_eq!(
+        refusal_of(&on, by_seq(0)).await,
+        RefusalKind::StepNotInGraph
+    );
+    let durable = h.start_graph("dur.w", 1, b"{}").await;
+    assert_eq!(
+        refusal_of(
+            &on,
+            ReadStep {
+                run: run_id(durable),
+                expected: ExpectedDefinition::Any,
+                step: StepAddress(StepSelector::BySeq(0)),
+                definition: StepDefinition(NamedTarget {
+                    kind: NameKind::Task,
+                    name: name_of("t.a"),
+                }),
+            }
+        )
+        .await,
+        RefusalKind::StepNotRecordedYet
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_steps_read_refuses_a_cursor_of_another_list_and_an_unbuilt_graph() {
     let (h, on) = world().await;
     let id = h.start_graph("wf.main", 1, b"{}").await;
     let steps = |page| ReadSteps {
@@ -139,12 +196,8 @@ async fn a_steps_read_refuses_a_bad_size_a_cursor_of_another_list_and_an_unbuilt
         refusal_of(&on, steps(first_page(5))).await,
         RefusalKind::GraphNotBuiltYet
     );
-    assert_eq!(
-        refusal_of(&on, steps(first_page(0))).await,
-        invalid(InvalidCallCode::CountOutOfRange, CallField::PageSize)
-    );
     let events = PageAsked {
-        size: 1,
+        size: PageSize(1),
         after: Some(history_cursor_at(HistoryPosition {
             at_micros: 1,
             source: HistorySource::StoredEvent,
@@ -166,11 +219,11 @@ async fn a_step_read_answers_a_node_and_refuses_an_unknown_node_and_another_defi
     let step = |node: &str, kind: NameKind, definition: &str| ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
-        step: StepSelector::ByNodeId(node.to_owned()),
-        definition: NamedTarget {
+        step: StepAddress(StepSelector::ByNodeId(node.to_owned())),
+        definition: StepDefinition(NamedTarget {
             kind,
             name: name_of(definition),
-        },
+        }),
     };
     let record = run(&on, step("a", NameKind::Task, "t.a"))
         .await
@@ -198,11 +251,11 @@ async fn a_step_read_before_the_graph_is_built_is_graph_not_built_yet() {
     let read = ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
-        step: StepSelector::ByNodeId("a".to_owned()),
-        definition: NamedTarget {
+        step: StepAddress(StepSelector::ByNodeId("a".to_owned())),
+        definition: StepDefinition(NamedTarget {
             kind: NameKind::Task,
             name: name_of("t.a"),
-        },
+        }),
     };
     assert_eq!(refusal_of(&on, read).await, RefusalKind::GraphNotBuiltYet);
     h.teardown().await;
@@ -215,11 +268,11 @@ async fn a_step_read_of_a_durable_function_run_takes_a_number_and_refuses_a_node
     let step = |selector| ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
-        step: selector,
-        definition: NamedTarget {
+        step: StepAddress(selector),
+        definition: StepDefinition(NamedTarget {
             kind: NameKind::Task,
             name: name_of("t.a"),
-        },
+        }),
     };
     assert_eq!(
         refusal_of(&on, step(StepSelector::ByNodeId("a".to_owned()))).await,
@@ -264,7 +317,7 @@ async fn the_end_hooks_of_a_step_refuse_each_address_that_names_no_step() {
     let hooks = |run, step| ReadStepEndHooks {
         run: run_id(run),
         expected: ExpectedDefinition::Any,
-        step,
+        step: StepAddress(step),
     };
     assert_eq!(
         refusal_of(&on, hooks(graph, StepSelector::ByNodeId("a".to_owned()))).await,
@@ -313,7 +366,7 @@ async fn a_history_read_pages_the_events_and_refuses_a_cursor_of_another_list() 
     let rest = run(
         &on,
         history(PageAsked {
-            size: 1_000,
+            size: PageSize(1_000),
             after: Some(next),
         }),
     )
@@ -321,16 +374,12 @@ async fn a_history_read_pages_the_events_and_refuses_a_cursor_of_another_list() 
     .expect("the rest");
     assert_eq!(rest.items.len(), all.items.len() - 1);
     let steps_cursor = PageAsked {
-        size: 1,
+        size: PageSize(1),
         after: Some(cursor_at(ListKind::Steps, 1)),
     };
     assert_eq!(
         refusal_of(&on, history(steps_cursor)).await,
         invalid(InvalidCallCode::CursorOfAnotherList, CallField::After)
-    );
-    assert_eq!(
-        refusal_of(&on, history(first_page(1_001))).await,
-        invalid(InvalidCallCode::CountOutOfRange, CallField::PageSize)
     );
     assert_eq!(
         refusal_of(

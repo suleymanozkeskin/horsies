@@ -23,10 +23,11 @@ use crate::operations::reads::public_state::{
     PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep,
 };
 use crate::operations::reads::{
-    ExpectedDefinition, OutputWaitAnswer, Page, ReadAttempts, ReadStep, ReadSteps, ReadTaskState,
-    ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange, WaitOutput, WaitTaskRun,
-    WaitWorkflowRun, WorkflowWaitAnswer,
+    ExpectedDefinition, OutputStart, OutputWaitAnswer, Page, ReadAttempts, ReadStep, ReadSteps,
+    ReadTaskState, ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange, WaitOutput,
+    WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
 };
+use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::wire::run::encode_answer;
 use crate::operations::CoreOperation;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -190,7 +191,7 @@ async fn the_wait_for_the_end_of_a_task_run_holds_no_fact_that_exists_only_in_th
         WaitTaskRun {
             run: id,
             expected: ExpectedDefinition::Any,
-            max_wait: Duration::from_secs(5),
+            max_wait: MaxWait(Duration::from_secs(5)),
         },
     )
     .await
@@ -214,8 +215,8 @@ async fn the_output_wait_of_an_ended_run_holds_no_fact_that_exists_only_in_the_d
         WaitOutput {
             run: id,
             expected: ExpectedDefinition::Any,
-            after: 0,
-            max_wait: Duration::from_secs(5),
+            after: OutputStart::Beginning,
+            max_wait: MaxWait(Duration::from_secs(5)),
         },
     )
     .await
@@ -259,7 +260,7 @@ async fn the_waits_of_a_workflow_run_hold_no_fact_that_exists_only_in_the_databa
         WaitChange {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
-            max_wait: Duration::from_secs(5),
+            max_wait: MaxWait(Duration::from_secs(5)),
         },
     )
     .await
@@ -275,7 +276,7 @@ async fn the_waits_of_a_workflow_run_hold_no_fact_that_exists_only_in_the_databa
         WaitWorkflowRun {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
-            max_wait: Duration::from_secs(5),
+            max_wait: MaxWait(Duration::from_secs(5)),
         },
     )
     .await

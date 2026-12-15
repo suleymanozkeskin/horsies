@@ -1,9 +1,8 @@
 //! Pure gauge and summary derivations from typed worker state snapshots and
 //! child process facts.
 
-use super::ChildMode;
-#[cfg(test)]
 use super::{ChildProcessFact, ChildState, WorkerStateRow};
+use crate::core::task::ExecutionMode;
 use crate::worker::executor::protocol::ProcessId;
 
 /// Counts partitioned by the three execution modes.
@@ -16,26 +15,26 @@ pub struct ClassCounts {
 
 impl ClassCounts {
     /// Returns the count for `mode`.
-    pub const fn of(&self, mode: ChildMode) -> u32 {
+    pub const fn of(&self, mode: ExecutionMode) -> u32 {
         match mode {
-            ChildMode::Isolated => self.isolated,
-            ChildMode::SharedAsync => self.shared_async,
-            ChildMode::SharedThread => self.shared_thread,
+            ExecutionMode::Isolated => self.isolated,
+            ExecutionMode::SharedAsync => self.shared_async,
+            ExecutionMode::SharedThread => self.shared_thread,
         }
     }
 
     /// Returns counts with `count` added to `mode` (saturating at `u32::MAX`).
-    pub const fn plus(self, mode: ChildMode, count: u32) -> Self {
+    pub const fn plus(self, mode: ExecutionMode, count: u32) -> Self {
         match mode {
-            ChildMode::Isolated => Self {
+            ExecutionMode::Isolated => Self {
                 isolated: self.isolated.saturating_add(count),
                 ..self
             },
-            ChildMode::SharedAsync => Self {
+            ExecutionMode::SharedAsync => Self {
                 shared_async: self.shared_async.saturating_add(count),
                 ..self
             },
-            ChildMode::SharedThread => Self {
+            ExecutionMode::SharedThread => Self {
                 shared_thread: self.shared_thread.saturating_add(count),
                 ..self
             },
@@ -72,7 +71,7 @@ pub enum ParentRss {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnreadableChild {
     pub slot: usize,
-    pub mode: ChildMode,
+    pub mode: ExecutionMode,
     pub pid: ProcessId,
 }
 
@@ -81,7 +80,7 @@ pub struct UnreadableChild {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildRssReading {
     pub slot: usize,
-    pub mode: ChildMode,
+    pub mode: ExecutionMode,
     pub pid: ProcessId,
     /// Resident memory in bytes, or `None` when unreadable.
     pub rss_bytes: Option<u64>,
@@ -195,7 +194,7 @@ mod tests {
 
     fn child_rss(
         slot: usize,
-        mode: ChildMode,
+        mode: ExecutionMode,
         pid: u32,
         rss_bytes: Option<u64>,
     ) -> ChildRssReading {
@@ -210,9 +209,9 @@ mod tests {
     #[test]
     fn children_rss_sums_readable_and_tracks_unreadable() {
         let readings = [
-            child_rss(0, ChildMode::Isolated, 101, Some(100_000_000)),
-            child_rss(1, ChildMode::SharedAsync, 102, None),
-            child_rss(2, ChildMode::SharedThread, 103, Some(50_000_000)),
+            child_rss(0, ExecutionMode::Isolated, 101, Some(100_000_000)),
+            child_rss(1, ExecutionMode::SharedAsync, 102, None),
+            child_rss(2, ExecutionMode::SharedThread, 103, Some(50_000_000)),
         ];
 
         let summary = children_rss_of(&readings);
@@ -221,7 +220,7 @@ mod tests {
             summary.unreadable(),
             &[UnreadableChild {
                 slot: 1,
-                mode: ChildMode::SharedAsync,
+                mode: ExecutionMode::SharedAsync,
                 pid: ProcessId::new(102).unwrap(),
             }]
         );
@@ -229,7 +228,7 @@ mod tests {
 
     #[test]
     fn no_readable_children_yields_none_total() {
-        let readings = [child_rss(0, ChildMode::Isolated, 101, None)];
+        let readings = [child_rss(0, ExecutionMode::Isolated, 101, None)];
         let summary = children_rss_of(&readings);
         assert_eq!(summary.total_bytes(), None);
         assert_eq!(summary.unreadable().len(), 1);
@@ -241,21 +240,21 @@ mod tests {
         let children = [
             ChildProcessFact {
                 pid: 1001,
-                mode: ChildMode::Isolated,
+                mode: ExecutionMode::Isolated,
                 state: ChildState::Serving,
                 occupants: 1,
                 stuck: 0,
             },
             ChildProcessFact {
                 pid: 1002,
-                mode: ChildMode::SharedAsync,
+                mode: ExecutionMode::SharedAsync,
                 state: ChildState::Draining,
                 occupants: 12,
                 stuck: 2,
             },
             ChildProcessFact {
                 pid: 1003,
-                mode: ChildMode::SharedThread,
+                mode: ExecutionMode::SharedThread,
                 state: ChildState::Killed,
                 occupants: 4,
                 stuck: 4,

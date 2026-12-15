@@ -43,11 +43,12 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
-use uuid::Uuid;
 
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::catalog::InvalidCallCode;
 use crate::core::config::bounded::BoundedU32;
+use crate::core::history::enqueue::TaskSendDeadline;
+use crate::core::task::DeadlineScope;
 use crate::operations::CallSite;
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf};
 use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
@@ -57,6 +58,8 @@ use crate::workflow_engine::graph_runtime::{
     GraphNodeKind, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
     GraphTimerTarget,
 };
+use crate::workflow_engine::signals::signal_match_key_digest;
+use crate::workflow_engine::start::WorkflowStartDeadline;
 
 /// The one graph blueprint data version this core reads.
 pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 1;
@@ -201,6 +204,8 @@ struct TaskData {
     run_limit_key_field: Option<String>,
     #[serde(deserialize_with = "present")]
     static_limit_key_text: Option<String>,
+    #[serde(deserialize_with = "present")]
+    deadline: Option<TaskDeadlineData>,
 }
 
 /// The fields of a child workflow node.
@@ -223,6 +228,38 @@ struct ChildData {
     run_limit_key_field: Option<String>,
     #[serde(deserialize_with = "present")]
     static_limit_key_text: Option<String>,
+    deadline: ChildDeadlineData,
+}
+
+/// When a task node's deadline applies.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum DeadlineScopeData {
+    BeforeFirstAttempt,
+    BeforeEveryAttempt,
+}
+
+/// The deadline of a task node.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+enum TaskDeadlineData {
+    At {
+        instant: DateTime<Utc>,
+        scope: DeadlineScopeData,
+    },
+    AfterDue {
+        micros: u64,
+        scope: DeadlineScopeData,
+    },
+}
+
+/// The run deadline of a child workflow node.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+enum ChildDeadlineData {
+    OfVersion,
+    At { instant: DateTime<Utc> },
+    AfterDue { micros: u64 },
 }
 
 /// What an open child does when its parent ends.
@@ -238,8 +275,10 @@ enum ParentEndData {
 #[serde(deny_unknown_fields)]
 struct SignalWaitData {
     signal_name: String,
+    /// The match key text that the wait takes, or `null` for a wait that takes
+    /// a signal of any key. The core digests the text.
     #[serde(deserialize_with = "present")]
-    match_key_digest: Option<Uuid>,
+    match_key: Option<String>,
     until: TimerData,
     #[serde(deserialize_with = "present")]
     publish_as: Option<String>,
@@ -311,13 +350,39 @@ struct EndData {
     completes_when_rule: JoinData,
 }
 
-/// Parses the JSON text of a graph blueprint into the blueprint that the
-/// build validates.
+/// Parses the JSON text of a graph blueprint (the graph blueprint data that
+/// a builder in another language answers) into the [`GraphBlueprint`] that
+/// the build validates. A bridge registers such a builder with
+/// [`TextGraphBuilder`], and gives the check the blueprint of each check
+/// input through this parse.
 ///
-/// Pure: no I/O. Errors: [`GraphBlueprintDataRefused`] with the field path
-/// for a text above the bound, a text that is not JSON, an unknown or missing
-/// field, a value that its field cannot hold, and a kind that the form does
-/// not name.
+/// Input: at most [`GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM`] bytes of JSON, one
+/// object `{"data_version", "nodes", "end"}`:
+/// - `data_version` is [`GRAPH_BLUEPRINT_DATA_VERSION`];
+/// - no field has a default: a missing field, an unknown field, and a field
+///   that the form names with a value but the text leaves out are refused;
+///   a field that may hold no value is present with `null`;
+/// - each node kind, join rule, binding, hook target, hook deadline and timer
+///   target is its variant name in `SCREAMING_SNAKE_CASE`: a text for a
+///   variant with no fields (`"ALL_OF"`), a record with one member named by
+///   the variant for a variant with fields (`{"QUORUM_OF": {"min_met": 2}}`);
+/// - a static input is the plain JSON text of the node's input.
+///
+/// The parse checks the form and the bounds that each field type holds. The
+/// rules of the graph itself (dense step numbers, dependencies, joins,
+/// bindings, the end rule) are the rules of the build's validation, which
+/// runs after it.
+///
+/// Pure: no I/O.
+///
+/// Errors: [`GraphBlueprintDataRefused::TextTooLong`] for a text above the
+/// bound; [`GraphBlueprintDataRefused::FieldRefused`] with the field path for
+/// a text that is not JSON, an unknown or missing field, a value that its
+/// field cannot hold, and a kind that the form does not name. A refusal
+/// names the path and never a value. A builder's text that the parse refuses
+/// is a defect of the client: the run is quarantined with
+/// `GRAPH_BUILD_REFUSED`, and the check reports `GRAPH_TOO_LARGE` for a text
+/// above the bound.
 pub fn parse_graph_blueprint_data(text: &str) -> Result<GraphBlueprint, GraphBlueprintDataRefused> {
     if text.len() > GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM {
         return Err(GraphBlueprintDataRefused::TextTooLong {
@@ -463,7 +528,7 @@ impl BodyData {
             }),
             Self::SignalWait(wait) => GraphNodeKind::SignalWait(GraphSignalWaitNodeSpec {
                 signal_name: wait.signal_name,
-                match_key_digest: wait.match_key_digest,
+                match_key_digest: wait.match_key.as_deref().map(signal_match_key_digest),
                 until: wait.until.into_target(),
                 publish_as: wait.publish_as,
             }),
@@ -488,6 +553,7 @@ impl TaskData {
             end_hooks: hooks_of(self.end_hooks),
             run_limit_key_field: self.run_limit_key_field,
             static_limit_key_text: self.static_limit_key_text,
+            deadline: self.deadline.map(TaskDeadlineData::into_deadline),
         }
     }
 }
@@ -511,6 +577,43 @@ impl ChildData {
             },
             run_limit_key_field: self.run_limit_key_field,
             static_limit_key_text: self.static_limit_key_text,
+            deadline: self.deadline.into_deadline(),
+        }
+    }
+}
+
+impl DeadlineScopeData {
+    fn into_scope(self) -> DeadlineScope {
+        match self {
+            Self::BeforeFirstAttempt => DeadlineScope::BeforeFirstAttempt,
+            Self::BeforeEveryAttempt => DeadlineScope::BeforeEveryAttempt,
+        }
+    }
+}
+
+impl TaskDeadlineData {
+    fn into_deadline(self) -> TaskSendDeadline {
+        match self {
+            Self::At { instant, scope } => TaskSendDeadline::At {
+                instant,
+                scope: scope.into_scope(),
+            },
+            Self::AfterDue { micros, scope } => TaskSendDeadline::AfterDue {
+                duration: Duration::from_micros(micros),
+                scope: scope.into_scope(),
+            },
+        }
+    }
+}
+
+impl ChildDeadlineData {
+    fn into_deadline(self) -> WorkflowStartDeadline {
+        match self {
+            Self::OfVersion => WorkflowStartDeadline::OfVersion,
+            Self::At { instant } => WorkflowStartDeadline::At(instant),
+            Self::AfterDue { micros } => {
+                WorkflowStartDeadline::AfterDue(Duration::from_micros(micros))
+            }
         }
     }
 }

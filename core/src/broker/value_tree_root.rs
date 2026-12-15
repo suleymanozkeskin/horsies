@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{query_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::core::value_codec::value_tree_root;
+use crate::core::value_codec::{value_tree_root, CodecRoot};
 use crate::db::{ParameterType, PooledConnection, WorkDeadline};
 
 /// The name of the statement that reads the tree facts of a task run.
@@ -38,13 +38,16 @@ pub(crate) struct TaskRunTreeFacts {
     pub workflow_run_id: Option<Uuid>,
     /// The first task run of the rerun chain (origin 3).
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The step of the owning workflow run that the task run is the work of
+    /// (origin 4).
+    pub step_seq: Option<i32>,
 }
 
 /// The answer of [`read_task_run_tree_root_on`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TreeRootRead {
     /// The codec root of the task run.
-    Root(Uuid),
+    Root(CodecRoot),
     /// The leaf of the task run exists and holds no row of it.
     RunMissing,
     /// A leaf that the read needs does not exist.
@@ -58,7 +61,7 @@ pub(crate) enum TreeRootRead {
 /// key columns.
 pub(crate) fn task_run_tree_facts_sql(task_runs_leaf: &str) -> String {
     format!(
-        "SELECT t.workflow_run_id, t.rerun_root_task_run_id \
+        "SELECT t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq \
          FROM horsies.{task_runs_leaf} t \
          WHERE t.id = $1 AND t.retention_class_id = $2"
     )
@@ -80,7 +83,7 @@ pub(crate) fn root_of_task_run(
     task_run_id: Uuid,
     facts: TaskRunTreeFacts,
     owner_root: Option<Uuid>,
-) -> Uuid {
+) -> CodecRoot {
     value_tree_root(owner_root, facts.rerun_root_task_run_id, task_run_id)
 }
 
@@ -159,6 +162,13 @@ async fn read_tree_facts_on(
             TASK_RUN_TREE_FACTS_STATEMENT,
             "rerun_root_task_run_id",
         )?,
+        step_seq: row.try_get("step_seq").map_err(|cause| {
+            BrokerError::RowDecode(RowDecodeError::Column {
+                statement: TASK_RUN_TREE_FACTS_STATEMENT,
+                column: "step_seq",
+                cause,
+            })
+        })?,
     }))
 }
 
@@ -271,7 +281,7 @@ pub(crate) async fn read_task_run_tree_root_on(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CodecRootRead {
     /// The codec root of the task run.
-    Root(Uuid),
+    Root(CodecRoot),
     /// A leaf that the read needs does not exist: the task run is outside the
     /// covered ranges.
     LeafMissing { leaf_name: String },
@@ -289,7 +299,7 @@ pub(crate) async fn codec_root_of_task_run_on(
     log: StatementLog,
     task_run_id: Uuid,
     retention_class_id: i16,
-    supplied: Option<Uuid>,
+    supplied: Option<CodecRoot>,
     deadline: WorkDeadline,
 ) -> Result<CodecRootRead, BrokerError> {
     if let Some(root) = supplied {
@@ -309,6 +319,50 @@ pub(crate) async fn codec_root_of_task_run_on(
     }
 }
 
+/// The codec root of the task run `task_run_id` whose own row holds `facts`:
+/// no read for a run that no workflow run owns, one read of the owning
+/// workflow run otherwise.
+///
+/// Errors: an owning workflow run with no row, or with no leaf, is a defect
+/// of the stored data (`HistoryReadContract`).
+pub(crate) async fn owner_root_of_facts_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    meta: crate::broker::claims::RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+    deadline: WorkDeadline,
+) -> Result<CodecRoot, BrokerError> {
+    let Some(workflow_run_id) = facts.workflow_run_id else {
+        return Ok(root_of_task_run(task_run_id, facts, None));
+    };
+    let workflow_runs_leaf = retention_leaf_name(
+        "horsies_workflow_runs",
+        workflow_run_id,
+        retention_class_id,
+        meta,
+    )?;
+    match read_owner_root_on(
+        conn,
+        log,
+        workflow_run_id,
+        retention_class_id,
+        &workflow_runs_leaf,
+        deadline,
+    )
+    .await?
+    {
+        OwnerRootRead::Root(owner_root) => Ok(root_of_task_run(task_run_id, facts, owner_root)),
+        OwnerRootRead::OwnerMissing => Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} names workflow run {workflow_run_id}, which has no row in {workflow_runs_leaf}"
+        ))),
+        OwnerRootRead::LeafMissing { leaf_name } => Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} names workflow run {workflow_run_id}, whose leaf {leaf_name} does not exist"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,8 +376,12 @@ mod tests {
         let facts = TaskRunTreeFacts {
             workflow_run_id: Some(id(2)),
             rerun_root_task_run_id: None,
+            step_seq: None,
         };
-        assert_eq!(root_of_task_run(id(1), facts, Some(id(3))), id(3));
+        assert_eq!(
+            root_of_task_run(id(1), facts, Some(id(3))),
+            CodecRoot::workflow_run(id(3))
+        );
     }
 
     #[test]
@@ -331,8 +389,12 @@ mod tests {
         let facts = TaskRunTreeFacts {
             workflow_run_id: None,
             rerun_root_task_run_id: Some(id(4)),
+            step_seq: None,
         };
-        assert_eq!(root_of_task_run(id(1), facts, None), id(4));
+        assert_eq!(
+            root_of_task_run(id(1), facts, None),
+            CodecRoot::task_run(id(4))
+        );
     }
 
     #[test]
@@ -340,7 +402,11 @@ mod tests {
         let facts = TaskRunTreeFacts {
             workflow_run_id: None,
             rerun_root_task_run_id: None,
+            step_seq: None,
         };
-        assert_eq!(root_of_task_run(id(1), facts, None), id(1));
+        assert_eq!(
+            root_of_task_run(id(1), facts, None),
+            CodecRoot::task_run(id(1))
+        );
     }
 }

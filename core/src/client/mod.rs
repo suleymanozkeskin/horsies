@@ -20,6 +20,7 @@ pub mod defaults;
 pub mod faults;
 pub mod guards;
 pub mod serve;
+pub mod worker_settings;
 
 pub use crate::core::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
@@ -36,6 +37,14 @@ pub use config::{
     OtlpEndpointRefused, OtlpEndpointText, SendsAndStarts, SessionConnection, TelemetrySettings,
     WorkerChoice, OTLP_ENDPOINT_MAXIMUM_BYTES,
 };
+// The v9 `Worker` of a client, with the queues it serves and how its child
+// processes start: the check builds the worker manifest of it.
+pub use worker_settings::{
+    ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, PreloadImports,
+    PreloadSettings, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
+    RecycleSettings, SchedulerSettings, SharedProcessSettings, SharedProcessesSettings,
+    WorkerSettings, WorkflowPolicySettings,
+};
 // The family of a client, the pool profile of its settings and the causes
 // of a refused database config.
 pub use crate::broker::client_family::ClientFamily;
@@ -49,6 +58,8 @@ pub use crate::core::config::app_databases::{
 };
 // What the close of the pools of a client found.
 pub use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
+// The process-exit choice of a self-stopping worker on `ClientConfigData`.
+pub use crate::process_exit::{ExitDrain, ProcessExit};
 // The stop signal of `serve`.
 pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
 pub use connect_stage::ConnectWait;
@@ -84,6 +95,13 @@ pub enum CallForm {
     Async,
     /// The calling thread blocks until the call ends.
     Blocking(HostLoopOnThread),
+    /// The calling thread blocks on a runtime that the client owns, and the
+    /// call runs on that runtime. The client read the guards of the calling
+    /// thread with [`CallForm::Blocking`] before it entered its runtime
+    /// ([`check_call_guards`] with [`GuardFacts::of_calling_thread`]). Inside
+    /// the call, the thread is a thread of the client's own runtime, so the
+    /// call makes no check of the loop or of the runtime of the thread.
+    BlockingOnOwnRuntime,
 }
 
 /// What a close of a client found.

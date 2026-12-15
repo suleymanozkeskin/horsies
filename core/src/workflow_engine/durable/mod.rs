@@ -38,10 +38,11 @@ pub mod inline_step;
 pub mod invalid_call;
 pub(crate) mod linger;
 pub(crate) mod observed_definitions;
-mod origin;
+pub(crate) mod origin;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
+pub(crate) mod registry_cache;
 pub mod replay;
 #[cfg(test)]
 mod replay_test_op_tests;
@@ -52,10 +53,12 @@ pub mod segments;
 mod semantics_tests;
 #[cfg(test)]
 mod step_change_tests;
-mod step_deadline;
+pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
 mod step_retry;
+#[cfg(test)]
+mod step_run_read_tests;
 pub use step_retry::StepRetry;
 #[cfg(test)]
 pub use step_retry::StepRetryPolicy;
@@ -76,7 +79,7 @@ use crate::broker::error::BrokerError;
 use crate::catalog::{QuarantineReason, WorkflowEventKind, WorkflowRunState};
 use crate::core::task::error::ErrorCodeText;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
@@ -107,6 +110,7 @@ pub use inline_step::{
 pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
 pub(crate) use linger::{LingerWait, LingerWindow};
 pub use origin::{HookSubject, WorkflowRunOrigin};
+pub(crate) use origin::{OriginFacts, RunLineage};
 pub use replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
@@ -891,7 +895,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
         Some(write.codec),
         write.plain_value,
         &CodecContext {
-            root: write.root_workflow_run_id,
+            root: CodecRoot::workflow_run(write.root_workflow_run_id),
             role: CodecRole::PublishedValue,
         },
         Some(write.stored_value_limit),

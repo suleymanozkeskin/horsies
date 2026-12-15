@@ -14,12 +14,12 @@ use crate::app::{
     UnblockRefusal, ValueReadError, VersionMoveRefusal,
 };
 use crate::definitions::{
-    DatabaseStepCall, DurableFunction, EndHook, HorsiesError, Once, Patch, PublishedValue,
-    SignalCall, TaskCall, TimeBound, Value, WorkflowCall,
+    DatabaseStepCall, DurableFunction, EndHook, HorsiesError, InlineStepCall, Once, Patch,
+    PublishedValue, SignalCall, TaskCall, TimeBound, Value, WorkflowCall,
 };
 use crate::results::{
-    refusal_enum, AttemptLostClaim, CommandNotAllowedInState, DeployError, InvalidCall,
-    KeyConflict, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
+    refusal_enum, AttemptLostClaim, CommandNotAllowedInState, DeployError, InlineStepHasNoOutput,
+    InvalidCall, KeyConflict, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
     NewSegmentWithOpenSteps, OutcomeUnknown, OutcomeUnknownCallAgain, OutputAfterLimit,
     RunDroppedByRetention, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit,
     RunOfAnotherDefinition, SignalAlreadyReplied, SignalBufferFull, SignalDedupKeyConflict,
@@ -47,6 +47,7 @@ pub(crate) mod sealed {
 pub enum OutputWriteError {
     AttemptLostClaim(AttemptLostClaim),
     OutputAfterLimit(OutputAfterLimit),
+    InlineStepHasNoOutput(InlineStepHasNoOutput),
     InvalidCall(InvalidCall),
     DeployError(DeployError),
     TransientError(TransientError),
@@ -56,6 +57,7 @@ pub enum OutputWriteError {
 refusal_enum!(OutputWriteError {
     AttemptLostClaim,
     OutputAfterLimit,
+    InlineStepHasNoOutput,
     InvalidCall,
     DeployError,
     TransientError,
@@ -286,11 +288,11 @@ impl Attempt {
             Ok(handle) => crate::link::HeldAttempt(handle),
             Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
         };
-        let facts = match horsies_core::host::run_fencing_token() {
-            Ok(token) => ScopeFacts::InRun {
-                run: TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(token.task_id())),
-                number: token.value().get(),
-                fencing_token: u64::from(token.value().get()),
+        let facts = match horsies_core::host::run_task_attempt() {
+            Ok(attempt) => ScopeFacts::InRun {
+                run: TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(attempt.task_id())),
+                number: attempt.attempt().get(),
+                fencing_token: attempt.fencing_token().value(),
             },
             Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
         };
@@ -385,6 +387,7 @@ pub struct WaitMember<A> {
 
 /// A step or a child run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
 #[derive(Debug)]
+#[must_use]
 pub struct Pending<A> {
     step: u32,
     answer: PhantomData<fn() -> A>,
@@ -646,6 +649,33 @@ pub enum StepError<E> {
     DeadlinePassed(DeadlinePassed),
 }
 
+impl<E: std::fmt::Debug> std::fmt::Display for StepError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StepError::Failed(error) => write!(f, "step failed: {error:?}"),
+            StepError::SystemFailure(failure) => {
+                write!(
+                    f,
+                    "step system failure ({:?}): {}",
+                    failure.code, failure.detail
+                )
+            }
+            StepError::Cancelled(cancelled) => {
+                write!(f, "step cancelled ({:?})", cancelled.cause)
+            }
+            StepError::DeadlinePassed(passed) => {
+                write!(
+                    f,
+                    "step deadline passed ({:?}) at {}",
+                    passed.cause, passed.ended_at
+                )
+            }
+        }
+    }
+}
+
+impl<E: std::fmt::Debug> std::error::Error for StepError<E> {}
+
 /// The refusals of a recorded read of another run by its ref (a deployment cause quarantines the run instead).
 #[derive(Debug, Clone)]
 pub enum RecordedReadRefusal {
@@ -794,17 +824,18 @@ impl WorkflowContext {
     ) -> Pending<Result<T, StepError<E>>> {
         todo!()
     }
-    /// Runs a short task in the wake-up's own seat, with no queue round trip (isolated or limited tasks are refused by `horsies check`).
+    /// Runs a short task in the wake-up's own seat, with no queue round trip (isolated or limited tasks are refused by
+    /// `horsies check`). Its call (`Task::inline_call`) has no deadline and no priority.
     pub async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: InlineStepCall<In, T, E>,
     ) -> Result<T, StepError<E>> {
         todo!()
     }
     /// As `run_inline_step`, with 1 to 8 end hooks.
     pub async fn run_inline_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: InlineStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Result<T, StepError<E>> {
         todo!()

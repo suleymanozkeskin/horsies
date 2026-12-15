@@ -73,6 +73,10 @@ pub enum ClockError {
     /// `advance` takes a duration above zero.
     #[error("the clock advances by a duration above zero, not by zero")]
     NoAdvance,
+    /// The duration has a part below one microsecond, which the clock cannot
+    /// keep.
+    #[error("the advance of {requested:?} has a part below one microsecond")]
+    AdvanceHasPartBelowMicrosecond { requested: Duration },
     /// The duration does not fit the statement's microsecond count.
     #[error(
         "the advance of {requested:?} is over the maximum of {ADVANCE_MAXIMUM_MICROS} microseconds"
@@ -112,13 +116,17 @@ impl TestClock {
     /// that the new time needs, and answers the new time. Timers that are
     /// now due fire at the next step.
     ///
-    /// Errors: [`ClockError::NoAdvance`] and
+    /// Errors: [`ClockError::NoAdvance`],
+    /// [`ClockError::AdvanceHasPartBelowMicrosecond`] and
     /// [`ClockError::AdvanceOverMaximum`] (nothing was sent),
     /// [`ClockError::Statement`], and [`ClockError::Coverage`] (the clock
     /// did move).
     pub async fn advance(&self, by: Duration) -> Result<DateTime<Utc>, ClockError> {
         if by.is_zero() {
             return Err(ClockError::NoAdvance);
+        }
+        if !by.subsec_nanos().is_multiple_of(1_000) {
+            return Err(ClockError::AdvanceHasPartBelowMicrosecond { requested: by });
         }
         let micros = by.as_micros();
         if micros > ADVANCE_MAXIMUM_MICROS {

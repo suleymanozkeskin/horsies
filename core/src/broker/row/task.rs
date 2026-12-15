@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::core::{Execution, ExecutionClass, ResultSlot, TaskInfo, TaskStatus};
+use crate::core::{ExecutionMode, ReportedExecution, ResultSlot, TaskInfo, TaskStatus};
 
 use crate::broker::error::BrokerError;
 use crate::broker::result_types::StoredEnvelopeText;
@@ -49,7 +49,7 @@ impl TaskInfoRow {
         include_result: bool,
     ) -> Result<TaskInfo<StoredEnvelopeText>, BrokerError> {
         let status = parse_task_status(&self.status)?;
-        let execution = Execution::from_stored(&self.execution)
+        let execution = ExecutionMode::from_stored(&self.execution)
             .ok_or_else(|| BrokerError::InvalidExecutionClass(self.execution.clone()))?;
         Ok(TaskInfo {
             task_id: self.id,
@@ -78,7 +78,7 @@ impl TaskInfoRow {
                 false => ResultSlot::NotRequested,
             },
             attempts: None,
-            execution: ExecutionClass::Live(execution),
+            execution: ReportedExecution::Live(execution),
         })
     }
 }
@@ -216,12 +216,12 @@ mod tests {
     #[test]
     fn live_task_info_reports_the_stored_execution_class() {
         for (stored, execution) in [
-            ("ISOLATED", Execution::Isolated),
-            ("SHARED_ASYNC", Execution::SharedAsync),
-            ("SHARED_THREAD", Execution::SharedThread),
+            ("ISOLATED", ExecutionMode::Isolated),
+            ("SHARED_ASYNC", ExecutionMode::SharedAsync),
+            ("SHARED_THREAD", ExecutionMode::SharedThread),
         ] {
             let info = task_info_row(stored).into_task_info(false).unwrap();
-            assert_eq!(info.execution, ExecutionClass::Live(execution));
+            assert_eq!(info.execution, ReportedExecution::Live(execution));
         }
     }
 

@@ -24,7 +24,7 @@ use super::board::SlotPhase;
 use super::budgets::PoolTaken;
 #[cfg(test)]
 use super::budgets::SharedSlotService;
-use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
+use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionMode, NotRunCause};
 use super::pool::{
     not_run_cause, stop_slots, Answer, DrainKills, MemoryLimit, PlacementWatch, PoolStopReport,
     Submitted, TaskLimit,
@@ -53,9 +53,9 @@ pub struct SharedPoolConfig {
     pub worker_id: i32,
     /// Tasks that wait for a seat, at most.
     pub pending_limit: NonZeroUsize,
-    /// A child closes when the tasks that ended on it reach this many per
-    /// seat.
-    pub tasks_per_seat: TaskLimit,
+    /// A child closes when the tasks that ended on this child process reach
+    /// this many.
+    pub tasks_per_child: TaskLimit,
     pub memory_per_child: MemoryLimit,
     /// The CPUs of each child, set before its init frame.
     pub child_cpus: ChildCpus,
@@ -69,16 +69,16 @@ pub struct SharedPoolConfig {
 /// The kind of the shared children of an init frame. An isolated or a
 /// handler init frame for a shared pool is a defect of the caller: it
 /// crashes loud.
-fn shared_kind_of(init: &InitFrame) -> (SharedChildKind, ExecutionClass, NonZeroUsize) {
+fn shared_kind_of(init: &InitFrame) -> (SharedChildKind, ExecutionMode, NonZeroUsize) {
     let (kind, class, seats) = match init.child_kind {
         ChildKind::SharedAsync(child) => (
             SharedChildKind::Async,
-            ExecutionClass::SharedAsync,
+            ExecutionMode::SharedAsync,
             child.seats.get(),
         ),
         ChildKind::SharedThread(child) => (
             SharedChildKind::Thread,
-            ExecutionClass::SharedThread,
+            ExecutionMode::SharedThread,
             child.seats.get(),
         ),
         ChildKind::Isolated(_) => panic!("a shared pool was given an isolated init frame"),
@@ -295,7 +295,7 @@ impl Placer {
 pub(super) struct SharedPoolShared {
     pub(super) config: SharedPoolConfig,
     pub(super) kind: SharedChildKind,
-    pub(super) class: ExecutionClass,
+    pub(super) class: ExecutionMode,
     pub(super) seats: NonZeroUsize,
     /// Where the children come from: the spawner in a worker.
     pub(super) source: Arc<dyn ChildSource>,
@@ -729,8 +729,9 @@ impl SharedPool {
                         claim_generation: task.claim_generation,
                         begun_at: task.begun_at,
                         retention_class_id: task.retention_class_id,
-                        tree_root: task.tree_root,
+                        tree_root: task.tree_root.uuid(),
                         operation_chain_root: task.operation_chain_root,
+                        lineage: task.lineage.clone(),
                         origin: task.origin,
                         work,
                         trace: task.trace.clone(),

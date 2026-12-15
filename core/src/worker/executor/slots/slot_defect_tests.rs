@@ -19,7 +19,7 @@ use crate::worker::executor::supervisor::Spawner;
 fn unsendable(number: u128) -> ClaimedTask {
     ClaimedTask {
         task_name: "x".repeat(2 << 20),
-        ..task(number, ExecutionClass::SharedAsync)
+        ..task(number, ExecutionMode::SharedAsync)
     }
 }
 
@@ -65,7 +65,7 @@ async fn a_shared_frame_that_cannot_be_encoded_costs_the_runs_of_its_child() {
 
     let neighbour = submit_shared(
         &pool,
-        &task(1, ExecutionClass::SharedAsync),
+        &task(1, ExecutionMode::SharedAsync),
         async_work(60_000, 1_000),
     );
     let defect = submit_shared(&pool, &unsendable(2), async_work(60_000, 1_000));

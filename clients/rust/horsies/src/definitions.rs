@@ -15,7 +15,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::app::{CallerConnection, CallerTransaction};
 use crate::blocking;
@@ -166,19 +166,19 @@ pub const SUPPORTED_EXECUTION_KINDS: &[ExecutionKind] = &[
 pub struct Execution<B> {
     queue: Queue,
     kind: ExecutionKind,
-    cancel_grace: Duration,
+    cancel_grace: Option<Duration>,
     on_stop_request: OnStopRequest,
     body: PhantomData<fn(B)>,
 }
 
 impl Execution<AsyncBody> {
-    /// An async seat of a shared child process. `cancel_grace`: after a stop request, how long the body has to reach a
+    /// An async seat of a shared child process. `cancel_grace` (> 0, no maximum): after a stop request, how long the body has to reach a
     /// cancel point before its child process drains.
     pub fn shared_async(queue: Queue, cancel_grace: Duration) -> Execution<AsyncBody> {
         Execution {
             queue,
             kind: ExecutionKind::SharedAsync,
-            cancel_grace,
+            cancel_grace: Some(cancel_grace),
             on_stop_request: OnStopRequest::KillAfterGrace,
             body: PhantomData,
         }
@@ -186,13 +186,13 @@ impl Execution<AsyncBody> {
 }
 
 impl Execution<BlockingBody> {
-    /// A thread seat of a shared child process. `cancel_grace`: after a stop request, how long the body has to stop
-    /// before its child process drains.
-    pub fn shared_thread(queue: Queue, cancel_grace: Duration) -> Execution<BlockingBody> {
+    /// A thread seat of a shared child process. A thread cannot be cancelled: it takes no `cancel_grace`;
+    /// `SharedThreadProcesses::max_drain_time` bounds the drain.
+    pub fn shared_thread(queue: Queue) -> Execution<BlockingBody> {
         Execution {
             queue,
             kind: ExecutionKind::SharedThread,
-            cancel_grace,
+            cancel_grace: None,
             on_stop_request: OnStopRequest::KillAfterGrace,
             body: PhantomData,
         }
@@ -200,8 +200,8 @@ impl Execution<BlockingBody> {
 }
 
 impl Execution<AnyBody> {
-    /// A child process of its own for each attempt or wake-up. `cancel_grace`: grace before kill when
-    /// `OnStopRequest::KillAfterGrace` applies (ignored under `LeaveToBody`; workflow wake-ups ignore `on_stop_request`).
+    /// A child process of its own for each attempt. `cancel_grace` (> 0, no maximum): grace before kill when
+    /// `OnStopRequest::KillAfterGrace` applies (ignored under `LeaveToBody`).
     pub fn isolated(
         queue: Queue,
         cancel_grace: Duration,
@@ -210,7 +210,7 @@ impl Execution<AnyBody> {
         Execution {
             queue,
             kind: ExecutionKind::Isolated,
-            cancel_grace,
+            cancel_grace: Some(cancel_grace),
             on_stop_request,
             body: PhantomData,
         }
@@ -232,6 +232,75 @@ impl<B> Execution<B> {
     }
     pub fn kind(&self) -> ExecutionKind {
         self.kind
+    }
+}
+
+/// Where the wake-ups of a workflow (durable function or graph) run: their queue and the mode of the seat. It has no
+/// `cancel_grace` and no `OnStopRequest`: the cleanup time of a body belongs on the tasks that do the work. A wake-up in
+/// progress is cut after the fixed wake-up stop wait, or at the worker's drain time. Every workflow declares it.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkflowExecution<B> {
+    queue: Queue,
+    kind: ExecutionKind,
+    body: PhantomData<fn(B)>,
+}
+
+impl WorkflowExecution<AsyncBody> {
+    pub fn shared_async(queue: Queue) -> WorkflowExecution<AsyncBody> {
+        WorkflowExecution {
+            queue,
+            kind: ExecutionKind::SharedAsync,
+            body: PhantomData,
+        }
+    }
+}
+
+impl WorkflowExecution<BlockingBody> {
+    pub fn shared_thread(queue: Queue) -> WorkflowExecution<BlockingBody> {
+        WorkflowExecution {
+            queue,
+            kind: ExecutionKind::SharedThread,
+            body: PhantomData,
+        }
+    }
+}
+
+impl WorkflowExecution<AnyBody> {
+    pub fn isolated(queue: Queue) -> WorkflowExecution<AnyBody> {
+        WorkflowExecution {
+            queue,
+            kind: ExecutionKind::Isolated,
+            body: PhantomData,
+        }
+    }
+}
+
+impl<B> WorkflowExecution<B> {
+    pub fn queue(&self) -> Queue {
+        self.queue
+    }
+    pub fn kind(&self) -> ExecutionKind {
+        self.kind
+    }
+}
+
+impl From<WorkflowExecution<AnyBody>> for WorkflowExecution<AsyncBody> {
+    fn from(execution: WorkflowExecution<AnyBody>) -> WorkflowExecution<AsyncBody> {
+        WorkflowExecution {
+            queue: execution.queue,
+            kind: execution.kind,
+            body: PhantomData,
+        }
+    }
+}
+
+impl From<WorkflowExecution<AnyBody>> for WorkflowExecution<BlockingBody> {
+    fn from(execution: WorkflowExecution<AnyBody>) -> WorkflowExecution<BlockingBody> {
+        WorkflowExecution {
+            queue: execution.queue,
+            kind: execution.kind,
+            body: PhantomData,
+        }
     }
 }
 
@@ -260,31 +329,23 @@ impl From<Execution<AnyBody>> for Execution<BlockingBody> {
 }
 
 /// The closed error enum of a task or a durable function: `#[derive(HorsiesError)]` with `#[horsies(code = "CODE")]`
-/// on each variant (the enum also derives `Serialize` and `Deserialize`). No declared error: `Infallible`.
-pub trait HorsiesError: Send + Sync + 'static {
+/// on each variant (the enum also derives `Serialize` and `Deserialize`; the trait requires both). No declared error:
+/// [`NoError`].
+pub trait HorsiesError: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// Every code of the enum, in variant order.
     const CODES: &'static [&'static str];
     fn code(&self) -> &'static str;
-    /// The JSON text of the error value (written by the derive from `Serialize`).
-    #[doc(hidden)]
-    fn encode_error(&self) -> Result<String, String>;
-    /// The error value of its JSON text (written by the derive from `Deserialize`).
-    #[doc(hidden)]
-    fn decode_error(text: &str) -> Result<Self, String>
-    where
-        Self: Sized;
 }
 
-impl HorsiesError for Infallible {
+/// The error type of a definition that declares no error. An enum with no variants: no value of it exists, so a
+/// `Result<T, NoError>` is always `Ok`. It has no codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoError {}
+
+impl HorsiesError for NoError {
     const CODES: &'static [&'static str] = &[];
     fn code(&self) -> &'static str {
         match *self {}
-    }
-    fn encode_error(&self) -> Result<String, String> {
-        match *self {}
-    }
-    fn decode_error(text: &str) -> Result<Infallible, String> {
-        Err(format!("no declared error can carry {text}"))
     }
 }
 
@@ -566,9 +627,10 @@ impl RunLimit {
         field: &'static str,
         key: impl Fn(&In) -> String + Send + Sync + 'static,
     ) -> KeyedRunLimit<In> {
-        let erased = move |input: &dyn std::any::Any| input.downcast_ref::<In>().map(&key);
-        let erased: &'static (dyn Fn(&dyn std::any::Any) -> Option<String> + Send + Sync) =
-            Box::leak(Box::new(erased));
+        let erased: std::sync::Arc<dyn Fn(&dyn std::any::Any) -> Option<String> + Send + Sync> =
+            std::sync::Arc::new(move |input: &dyn std::any::Any| {
+                input.downcast_ref::<In>().map(&key)
+            });
         KeyedRunLimit {
             limit: self,
             scope: crate::registry::ScopeData::InputField {
@@ -585,9 +647,10 @@ impl RunLimit {
         field: &'static str,
         key: impl Fn(&In) -> i64 + Send + Sync + 'static,
     ) -> KeyedRunLimit<In> {
-        let erased = move |input: &dyn std::any::Any| input.downcast_ref::<In>().map(&key);
-        let erased: &'static (dyn Fn(&dyn std::any::Any) -> Option<i64> + Send + Sync) =
-            Box::leak(Box::new(erased));
+        let erased: std::sync::Arc<dyn Fn(&dyn std::any::Any) -> Option<i64> + Send + Sync> =
+            std::sync::Arc::new(move |input: &dyn std::any::Any| {
+                input.downcast_ref::<In>().map(&key)
+            });
         KeyedRunLimit {
             limit: self,
             scope: crate::registry::ScopeData::InputField {
@@ -608,7 +671,7 @@ impl RunLimit {
 }
 
 /// A run limit applied per key (computed from the run's input via `per_key`/`per_key_int`, or keyed by the creating run via `per_creating_run`).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct KeyedRunLimit<In> {
     limit: RunLimit,
     scope: crate::registry::ScopeData,
@@ -634,7 +697,7 @@ impl sealed::Sealed for RunLimit {
 impl<In> RunLimitScope<In> for RunLimit {}
 impl<In> sealed::Sealed for KeyedRunLimit<In> {
     fn run_limit_data(&self) -> Option<crate::registry::RunLimitData> {
-        Some(self.limit.data(self.scope))
+        Some(self.limit.data(self.scope.clone()))
     }
 }
 impl<In> RunLimitScope<In> for KeyedRunLimit<In> {}
@@ -799,6 +862,10 @@ pub trait Task: Sized + Send + Sync + 'static {
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
         TaskCall::new(Self::NAME, input)
     }
+    /// A call of this task with `input` for `run_inline_step`. It has no `deadline` and no `priority`.
+    fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
+        InlineStepCall::new(Self::NAME, input)
+    }
     fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
         TaskRunRef::of_parts(id, Self::NAME.to_owned(), crate::runs::RefCodec::typed())
     }
@@ -825,6 +892,9 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
         TaskCall::new(Self::NAME, input)
     }
+    fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
+        InlineStepCall::new(Self::NAME, input)
+    }
     fn ref_of(id: TaskRunId) -> TaskRunRef<Self::Input, Self::Output, Self::Error> {
         TaskRunRef::of_parts(id, Self::NAME.to_owned(), crate::runs::RefCodec::typed())
     }
@@ -840,6 +910,7 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
 }
 
 /// A call of one task with its input and its run options. Only a task's `call` makes it.
+#[must_use]
 #[derive(Debug)]
 pub struct TaskCall<In, T, E> {
     task_name: &'static str,
@@ -899,14 +970,49 @@ impl<In, T, E> TaskCall<In, T, E> {
         self.options.queue = Some(queue);
         self
     }
-    /// The retention of the run (no call: the task's retention). Standalone sends only; refused on steps, graph nodes, and schedules.
+    /// The retention of the run (no call: the task's retention). The class must be declared by a registered task definition
+    /// (else `DeployError` `RetentionClassNotRegistered`). Standalone sends only; refused on steps, graph nodes, and schedules.
     pub fn retention(mut self, retention: Retention) -> TaskCall<In, T, E> {
         self.options.retention = Some(retention);
         self
     }
 }
 
+/// A call of one task as an inline step, with its input. Only `Task::inline_call` and `BlockingTask::inline_call` make
+/// it. It has no `deadline` and no `priority` method: an inline step runs in the wake-up's seat, with no queue and no
+/// claim wait, so a call that sets either does not compile.
+#[must_use]
+#[derive(Debug)]
+pub struct InlineStepCall<In, T, E> {
+    task_name: &'static str,
+    input: In,
+    encoded_input: Result<Vec<u8>, String>,
+    types: PhantomData<fn() -> (T, E)>,
+}
+
+impl<In: Serialize, T, E> InlineStepCall<In, T, E> {
+    pub(crate) fn new(task_name: &'static str, input: In) -> InlineStepCall<In, T, E> {
+        let encoded_input = serde_json::to_vec(&input).map_err(|error| error.to_string());
+        InlineStepCall {
+            task_name,
+            input,
+            encoded_input,
+            types: PhantomData,
+        }
+    }
+}
+
+impl<In, T, E> InlineStepCall<In, T, E> {
+    pub(crate) fn task_name(&self) -> &'static str {
+        self.task_name
+    }
+    pub(crate) fn encoded_input(&self) -> &Result<Vec<u8>, String> {
+        &self.encoded_input
+    }
+}
+
 /// The spec of a task. 4 required parameters (the name is the trait constant). `B`: the body form.
+#[must_use]
 #[derive(Debug)]
 pub struct TaskDefinitionSpec<D, B = AsyncBody> {
     data: crate::registry::TaskSpecData,
@@ -1036,6 +1142,7 @@ pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
 }
 
 /// A call of a database step task. Only `DatabaseStepTask::call` and `BlockingDatabaseStepTask::call` make it.
+#[must_use]
 #[derive(Debug)]
 pub struct DatabaseStepCall<In, T, E> {
     task_name: &'static str,
@@ -1076,6 +1183,7 @@ impl<D: BlockingDatabaseStepTask> DatabaseStepTaskDefinitionSpec<D, BlockingBody
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A call of one workflow with its input and its run options. Only a workflow's `call` makes it.
+#[must_use]
 #[derive(Debug)]
 pub struct WorkflowCall<In, T, E> {
     workflow_name: &'static str,
@@ -1137,6 +1245,12 @@ impl<In, T, E> WorkflowCall<In, T, E> {
     /// The priority of the run's wake-ups (no call: the queue's priority). Refused on schedules.
     pub fn priority(mut self, priority: u8) -> WorkflowCall<In, T, E> {
         self.options.priority = Some(priority);
+        self
+    }
+    /// The retention of the run (no call: the version's retention). The class must be declared by a registered workflow
+    /// definition (else `DeployError` `RetentionClassNotRegistered`). Standalone starts only; refused on children, graph nodes, and schedules.
+    pub fn retention(mut self, retention: Retention) -> WorkflowCall<In, T, E> {
+        self.options.retention = Some(retention);
         self
     }
 }
@@ -1240,6 +1354,7 @@ pub trait BlockingDurableFunction: Sized + Send + Sync + 'static {
 
 /// The spec of a durable function. 3 required parameters (the name and version are trait constants). `deadline`: the
 /// run ends `DeadlinePassed` after it (`None`: no deadline). Defaults: `max_steps_per_segment` 1,000.
+#[must_use]
 #[derive(Debug)]
 pub struct DurableFunctionDefinitionSpec<D, B = AsyncBody> {
     definition: PhantomData<fn() -> (D, B)>,
@@ -1247,7 +1362,7 @@ pub struct DurableFunctionDefinitionSpec<D, B = AsyncBody> {
 
 impl<D: DurableFunction> DurableFunctionDefinitionSpec<D, AsyncBody> {
     pub fn new(
-        execution: impl Into<Execution<AsyncBody>>,
+        execution: impl Into<WorkflowExecution<AsyncBody>>,
         deadline: Option<Duration>,
         retention: Retention,
     ) -> Self {
@@ -1281,7 +1396,7 @@ impl<D: DurableFunction> DurableFunctionDefinitionSpec<D, AsyncBody> {
 impl<D: BlockingDurableFunction> DurableFunctionDefinitionSpec<D, BlockingBody> {
     /// The constructor of a blocking durable function's spec (`new` is the async one).
     pub fn new_blocking(
-        execution: impl Into<Execution<BlockingBody>>,
+        execution: impl Into<WorkflowExecution<BlockingBody>>,
         deadline: Option<Duration>,
         retention: Retention,
     ) -> Self {
@@ -1321,10 +1436,10 @@ pub trait Graph: Sized + Send + Sync + 'static {
     type Output: Value;
     fn spec() -> GraphDefinitionSpec<Self>;
     fn build(g: &mut GraphBuilder, input: Self::Input) -> GraphEnd<Self::Output>;
-    fn call(input: Self::Input) -> WorkflowCall<Self::Input, Self::Output, Infallible> {
+    fn call(input: Self::Input) -> WorkflowCall<Self::Input, Self::Output, NoError> {
         WorkflowCall::new(Self::NAME, Self::VERSION, input)
     }
-    fn ref_of(id: WorkflowRunId) -> WorkflowRunRef<Self::Input, Self::Output, Infallible> {
+    fn ref_of(id: WorkflowRunId) -> WorkflowRunRef<Self::Input, Self::Output, NoError> {
         WorkflowRunRef::of_parts(
             id,
             Self::NAME.to_owned(),
@@ -1332,21 +1447,22 @@ pub trait Graph: Sized + Send + Sync + 'static {
             crate::runs::RefCodec::typed(),
         )
     }
-    fn definition() -> DefinitionRef<WorkflowRunRef<Self::Input, Self::Output, Infallible>> {
+    fn definition() -> DefinitionRef<WorkflowRunRef<Self::Input, Self::Output, NoError>> {
         DefinitionRef::of_workflow(Self::NAME, Self::VERSION)
     }
     fn parse_lost_start(
         text: &str,
     ) -> Result<
-        OutcomeUnknown<Started<WorkflowRunRef<Self::Input, Self::Output, Infallible>>>,
+        OutcomeUnknown<Started<WorkflowRunRef<Self::Input, Self::Output, NoError>>>,
         InvalidCall,
     > {
         todo!()
     }
 }
 
-/// The spec of a graph. 4 required parameters. `check_inputs` (`(first, rest)` — statically non-empty): `horsies check`
+/// The spec of a graph. 4 required parameters. `check_inputs` (`(first, rest)`, 1 to 100 inputs in all): `horsies check`
 /// runs `build` across every input to validate nodes, dependencies, branches, and end joins.
+#[must_use]
 #[derive(Debug)]
 pub struct GraphDefinitionSpec<D> {
     definition: PhantomData<fn() -> D>,
@@ -1354,7 +1470,7 @@ pub struct GraphDefinitionSpec<D> {
 
 impl<D: Graph> GraphDefinitionSpec<D> {
     pub fn new<B>(
-        execution: Execution<B>,
+        execution: WorkflowExecution<B>,
         deadline: Option<Duration>,
         retention: Retention,
         check_inputs: (D::Input, Vec<D::Input>),
@@ -1368,7 +1484,7 @@ impl<D: Graph> GraphDefinitionSpec<D> {
     pub fn publish<V: Value>(self, value: PublishedValue<V>) -> Self {
         todo!()
     }
-    pub fn end_hook(self, hook: EndHook<RunEndHookInput<D::Input, D::Output, Infallible>>) -> Self {
+    pub fn end_hook(self, hook: EndHook<RunEndHookInput<D::Input, D::Output, NoError>>) -> Self {
         todo!()
     }
     pub fn run_limit(self, limit: impl RunLimitScope<D::Input>) -> Self {
@@ -1463,6 +1579,7 @@ impl<In, T, E> sealed::Sealed for TaskCall<In, T, E> {
         Some(crate::registry::ScheduleTargetData {
             kind: crate::registry::ScheduleTargetKind::Task,
             name: self.task_name,
+            workflow_version: None,
             input: self.encoded_input.clone(),
         })
     }
@@ -1473,14 +1590,16 @@ impl<In, T, E> sealed::Sealed for WorkflowCall<In, T, E> {
         Some(crate::registry::ScheduleTargetData {
             kind: crate::registry::ScheduleTargetKind::Workflow,
             name: self.workflow_name,
+            workflow_version: Some(self.workflow_version),
             input: self.encoded_input.clone(),
         })
     }
 }
 impl<In, T, E> ScheduleTarget for WorkflowCall<In, T, E> {}
 
-/// A schedule owned by code. `catch_up`: after downtime, how many of the newest missed fire times fire (>= 1, no upper cap).
-/// `retention`: required retention class for fired runs.
+/// A schedule owned by code. `catch_up`: after downtime, how many of the newest missed fire times fire (1 to 2,147,483,647).
+/// Retention of the fired runs: the target's retention, or the class that `.retention(..)` names.
+#[must_use]
 #[derive(Debug)]
 pub struct Schedule {
     name: &'static str,
@@ -1493,12 +1612,15 @@ impl Schedule {
         pattern: SchedulePattern,
         timezone: Tz,
         catch_up: u32,
-        retention: Retention,
     ) -> Schedule {
         todo!()
     }
     pub fn name(&self) -> &'static str {
         self.name
+    }
+    /// The retention of the fired runs (no call: the target's retention).
+    pub fn retention(self, retention: Retention) -> Schedule {
+        todo!()
     }
     /// Task targets only: relative attempt deadline (> 0, no maximum). Refused on workflow targets by `horsies check`.
     pub fn deadline_after(self, deadline_after: Duration) -> Schedule {

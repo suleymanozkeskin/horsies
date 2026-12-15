@@ -1,9 +1,10 @@
 //! Tasks called by the process_order durable function.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{Attempt, Execution, Retention, Retry, Task, TaskDefinitionSpec, PROCESS_LOSS_CODES};
+use horsies::{
+    Attempt, Execution, NoError, Retention, Retry, Task, TaskDefinitionSpec, PROCESS_LOSS_CODES,
+};
 
 use crate::durable_order::clients::{INVENTORY, PAYMENTS, SHIPPING};
 use crate::durable_order::domain::{
@@ -57,7 +58,7 @@ impl Task for ReleaseStock {
     const NAME: &'static str = "release_stock";
     type Input = ReleaseStockInput;
     type Output = ();
-    type Error = Infallible;
+    type Error = NoError;
 
     fn spec() -> TaskDefinitionSpec<Self> {
         let retry = Retry::fixed(3, Duration::from_secs(2)).on_built_in(PROCESS_LOSS_CODES);
@@ -66,7 +67,7 @@ impl Task for ReleaseStock {
         TaskDefinitionSpec::new(execution, Duration::from_secs(30), retry, retention)
     }
 
-    async fn run(attempt: Attempt, input: ReleaseStockInput) -> Result<(), Infallible> {
+    async fn run(attempt: Attempt, input: ReleaseStockInput) -> Result<(), NoError> {
         INVENTORY
             .release(
                 &input.reservation_id,
@@ -124,7 +125,7 @@ impl Task for RefundPayment {
     const NAME: &'static str = "refund_payment";
     type Input = RefundPaymentInput;
     type Output = RefundConfirmation;
-    type Error = Infallible;
+    type Error = NoError;
 
     fn spec() -> TaskDefinitionSpec<Self> {
         let retry = Retry::fixed(3, Duration::from_secs(2)).on_built_in(PROCESS_LOSS_CODES);
@@ -136,7 +137,7 @@ impl Task for RefundPayment {
     async fn run(
         attempt: Attempt,
         input: RefundPaymentInput,
-    ) -> Result<RefundConfirmation, Infallible> {
+    ) -> Result<RefundConfirmation, NoError> {
         let refund_id = PAYMENTS
             .refund(
                 &input.payment_id,

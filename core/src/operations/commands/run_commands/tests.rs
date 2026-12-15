@@ -129,12 +129,12 @@ fn one_task_graph() -> crate::workflow_engine::graph_runtime::GraphBlueprint {
     };
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only",
             GraphTaskNodeSpec::new("t.a"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -164,10 +164,10 @@ async fn a_cancel_of_a_waiting_task_run_applies_and_its_repeat_answers_the_store
     let first = run_first(&on, op.clone())
         .await
         .expect("the cancel applies");
-    assert_eq!(first.effect, CommandEffect::Applied);
+    assert_eq!(first.effect(), CommandEffect::Applied);
     let repeated = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
-    assert_eq!(repeated.applied_at, first.applied_at);
+    assert_eq!(repeated.effect(), CommandEffect::AlreadyApplied);
+    assert_eq!(repeated.applied_at(), first.applied_at());
 }
 
 #[tokio::test]
@@ -221,12 +221,12 @@ async fn a_cancel_of_a_running_task_run_with_the_scope_stop_requests_the_stop_on
     let first = run_first(&on, cancel_task(run, CancelScope::StopIfRunning))
         .await
         .expect("the stop is requested");
-    assert_eq!(first.effect, CommandEffect::Applied);
+    assert_eq!(first.effect(), CommandEffect::Applied);
     let second = run_first(&on, cancel_task(run, CancelScope::StopIfRunning))
         .await
         .expect("a stop is requested already");
-    assert_eq!(second.effect, CommandEffect::AlreadyInTargetState);
-    assert_eq!(second.applied_at, first.applied_at);
+    assert_eq!(second.effect(), CommandEffect::AlreadyInTargetState);
+    assert_eq!(second.applied_at(), None);
 }
 
 #[tokio::test]
@@ -266,7 +266,7 @@ async fn a_body_cancels_another_task_run_through_its_attempt_handle_and_not_its_
         .run_here(NoWait(cancel_task(other, CancelScope::StopIfRunning)))
         .await
         .expect("another run is cancelled");
-    assert_eq!(cancelled.effect, CommandEffect::Applied);
+    assert_eq!(cancelled.effect(), CommandEffect::Applied);
     let refusal = refusal_of(
         attempt
             .run_here(NoWait(cancel_task(own, CancelScope::StopIfRunning)))
@@ -290,7 +290,7 @@ async fn a_lost_reply_of_a_cancel_answers_its_record_and_the_repeat_answers_the_
         "the record is an outcome unknown text form"
     );
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repaired.effect, CommandEffect::AlreadyApplied);
+    assert_eq!(repaired.effect(), CommandEffect::AlreadyApplied);
 }
 
 #[tokio::test]
@@ -315,14 +315,14 @@ async fn a_pause_applies_once_answers_its_repeat_and_a_second_pause_changes_noth
     let run = h.start_graph("wf.main", 1, b"{}").await;
     let op = PauseWorkflowRun { facts: facts(run) };
     let first = run_first(&on, op.clone()).await.expect("the pause applies");
-    assert_eq!(first.effect, CommandEffect::Applied);
+    assert_eq!(first.effect(), CommandEffect::Applied);
     let repeated = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repeated.effect, CommandEffect::AlreadyApplied);
-    assert_eq!(repeated.applied_at, first.applied_at);
+    assert_eq!(repeated.effect(), CommandEffect::AlreadyApplied);
+    assert_eq!(repeated.applied_at(), first.applied_at());
     let again = run_first(&on, PauseWorkflowRun { facts: facts(run) })
         .await
         .expect("the run is paused already");
-    assert_eq!(again.effect, CommandEffect::AlreadyInTargetState);
+    assert_eq!(again.effect(), CommandEffect::AlreadyInTargetState);
 }
 
 #[tokio::test]
@@ -333,14 +333,14 @@ async fn a_resume_applies_after_a_pause_and_changes_nothing_on_an_active_run() {
     let idle = run_first(&on, ResumeWorkflowRun { facts: facts(run) })
         .await
         .expect("an active run is in the target state");
-    assert_eq!(idle.effect, CommandEffect::AlreadyInTargetState);
+    assert_eq!(idle.effect(), CommandEffect::AlreadyInTargetState);
     run_first(&on, PauseWorkflowRun { facts: facts(run) })
         .await
         .expect("the pause applies");
     let resumed = run_first(&on, ResumeWorkflowRun { facts: facts(run) })
         .await
         .expect("the resume applies");
-    assert_eq!(resumed.effect, CommandEffect::Applied);
+    assert_eq!(resumed.effect(), CommandEffect::Applied);
 }
 
 #[tokio::test]
@@ -353,7 +353,7 @@ async fn a_cancel_applies_and_then_a_pause_is_refused_with_the_state_ending() {
         running_steps: EndingTaskPolicy::IncludeRunning,
     };
     let applied = run_first(&on, cancel).await.expect("the cancel applies");
-    assert_eq!(applied.effect, CommandEffect::Applied);
+    assert_eq!(applied.effect(), CommandEffect::Applied);
     let refusal = refusal_of(run_first(&on, PauseWorkflowRun { facts: facts(run) }).await);
     assert_eq!(
         refusal.kind,
@@ -408,7 +408,7 @@ async fn a_fail_applies_and_an_unblock_of_a_run_that_is_not_quarantined_is_refus
     )
     .await
     .expect("the fail applies");
-    assert_eq!(failed.effect, CommandEffect::Applied);
+    assert_eq!(failed.effect(), CommandEffect::Applied);
 }
 
 #[tokio::test]
@@ -494,7 +494,7 @@ async fn a_lost_reply_of_a_pause_answers_its_record_and_the_repeat_answers_the_s
     let lost = refusal_of(run_under(&on, op.clone(), &seam_of(&hooks)).await);
     assert!(matches!(lost.kind, RefusalKind::OutcomeUnknown { .. }));
     let repaired = run_repeat(&on, op).await.expect("the repeat answers");
-    assert_eq!(repaired.effect, CommandEffect::AlreadyApplied);
+    assert_eq!(repaired.effect(), CommandEffect::AlreadyApplied);
 }
 
 // ---- conversions that a database state cannot reach cheaply ----

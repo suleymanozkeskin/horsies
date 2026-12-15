@@ -6,6 +6,7 @@ pub mod execution;
 pub mod fencing;
 pub mod fn_trait;
 pub mod info;
+pub mod lineage;
 pub mod options;
 pub mod result;
 pub(crate) mod result_blocks;
@@ -13,9 +14,7 @@ pub mod seat_relay;
 pub mod send_types;
 
 pub use crash_rule::ProcessLossRetryCoverage;
-pub use declared_options::{
-    check_explicit_execution_mode, check_max_attempts, MissingExecutionMode,
-};
+pub use declared_options::check_max_attempts;
 pub use error::{
     error_code_label, BuiltInTaskCode, ContractCode, CustomCode, CustomCodeRefused,
     DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
@@ -25,18 +24,21 @@ pub use error::{
 };
 pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};
 pub use execution::{
-    Execution, ExecutionClass, ExplicitExecutionMode, GraceUse, InvalidExecution, TimeoutUse,
+    ExecutionMode, GraceUse, InvalidExecution, OnStopRequest, ReportedExecution, TimeoutUse,
 };
-pub use fencing::{FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused};
+pub use fencing::{
+    AttemptPlace, ClaimedPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
+};
 pub use fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask};
 pub use info::{
     AttemptStopCause, InvocationKind, ResultSlot, SupersededAttemptFacts, TaskAttemptInfo,
     TaskEndFacts, TaskInfo, TaskRunOrigin,
 };
+pub use lineage::{AttemptLineage, AttemptOrigin, RerunEpoch, RerunEpochOutsideCheck, RootOrigin};
 pub use options::{
-    check_cancel_grace_ms, BackoffStrategy, CancelGraceOutOfRange, RetryConfig, RetryConfigError,
-    RetryPolicy, RetryPolicyError, TaskOptions, DEFAULT_CANCEL_GRACE_MS,
-    DEFAULT_FIXED_JITTER_PERCENT, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
+    check_cancel_grace_ms, BackoffStrategy, CancelGraceOutOfRange, RetryPolicy, RetryPolicyError,
+    TaskOptions, DEFAULT_CANCEL_GRACE_MS, DEFAULT_FIXED_JITTER_PERCENT, MAX_JITTER_PERCENT,
+    MAX_MAX_ATTEMPTS, MAX_RETRY_DURATION_MICROS, MIN_MAX_ATTEMPTS, MIN_RETRY_INTERVAL_MICROS,
 };
 pub use result::TaskResult;
 pub use result_blocks::{
@@ -56,85 +58,63 @@ mod model_tests {
     use super::*;
     use crate::catalog::{BuiltInCode, PROCESS_LOSS_CODES};
 
+    /// The one execution mode type maps each stored code and each stored
+    /// text to its mode and back, and refuses every other code and text.
     #[test]
-    fn explicit_execution_mode_maps_bijectively_to_db_and_registry() {
-        assert_eq!(ExplicitExecutionMode::ALL.len(), 3);
-        for (code, mode) in [
-            (1_i16, ExplicitExecutionMode::Isolated),
-            (2_i16, ExplicitExecutionMode::SharedAsync),
-            (3_i16, ExplicitExecutionMode::SharedThread),
+    fn each_execution_mode_has_one_stored_code_and_one_stored_text() {
+        for (code, text, mode) in [
+            (1_i16, "ISOLATED", ExecutionMode::Isolated),
+            (2_i16, "SHARED_ASYNC", ExecutionMode::SharedAsync),
+            (3_i16, "SHARED_THREAD", ExecutionMode::SharedThread),
         ] {
             assert_eq!(mode.to_db_code(), code);
-            assert_eq!(ExplicitExecutionMode::from_db_code(code), Some(mode));
-            assert_eq!(
-                ExplicitExecutionMode::from_registry_mode(mode.to_registry_mode()),
-                mode
-            );
-            assert_eq!(
-                ExplicitExecutionMode::from_execution(mode.into_execution()),
-                mode
-            );
+            assert_eq!(ExecutionMode::from_db_code(code), Some(mode));
+            assert_eq!(mode.as_str(), text);
+            assert_eq!(ExecutionMode::from_stored(text), Some(mode));
         }
-        assert_eq!(ExplicitExecutionMode::from_db_code(0), None);
-        assert_eq!(ExplicitExecutionMode::from_db_code(4), None);
-        assert!(check_explicit_execution_mode(None).is_err());
-        assert_eq!(
-            check_explicit_execution_mode(Some(ExplicitExecutionMode::SharedAsync)),
-            Ok(ExplicitExecutionMode::SharedAsync)
-        );
+        assert_eq!(ExecutionMode::ALL.len(), 3);
+        assert_eq!(ExecutionMode::from_db_code(0), None);
+        assert_eq!(ExecutionMode::from_db_code(4), None);
+        assert_eq!(ExecutionMode::from_stored("isolated"), None);
     }
 
     #[test]
-    fn retry_config_bounds_fixed_jitter_default_and_codes_only_rules() {
-        assert_eq!(RetryConfig::none().max_attempts(), 1);
-        assert!(RetryConfig::none().validate().is_ok());
-
-        let fixed = RetryConfig::fixed(
-            vec![5, 10, 30],
-            vec![BuiltInCode::TaskTimeout.as_str().to_owned()],
+    fn retry_policy_bounds_fixed_jitter_default_and_subsecond_rules() {
+        let fixed = RetryPolicy::fixed_intervals(
+            vec![
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(30),
+            ],
+            DEFAULT_FIXED_JITTER_PERCENT,
         )
         .unwrap();
         assert_eq!(fixed.max_attempts(), 4);
-        assert!(matches!(
-            fixed,
-            RetryConfig::Fixed {
-                jitter_percent: 0,
-                ..
-            }
-        ));
+        assert_eq!(fixed.jitter_percent, 0);
 
-        let max_fixed = RetryConfig::fixed(
-            vec![1; options::MAX_RETRIES as usize],
-            vec!["CUSTOM_ERR".to_owned()],
-        )
-        .unwrap();
+        let max_fixed =
+            RetryPolicy::fixed_constant(std::time::Duration::from_secs(1), options::MAX_RETRIES, 0)
+                .unwrap();
         assert_eq!(max_fixed.max_attempts(), MAX_MAX_ATTEMPTS);
-        assert!(RetryConfig::fixed(
-            vec![1; options::MAX_RETRIES as usize + 1],
-            vec!["CUSTOM_ERR".to_owned()]
+        assert!(RetryPolicy::fixed_constant(
+            std::time::Duration::from_secs(1),
+            options::MAX_RETRIES + 1,
+            0,
         )
         .is_err());
 
-        assert_eq!(
-            RetryConfig::fixed(vec![1], vec![]),
-            Err(RetryConfigError::EmptyRetryCodes)
-        );
-        assert!(RetryConfig::fixed(
-            vec![1],
-            vec![BuiltInCode::DeadlinePassedBeforeAttempt.as_str().to_owned()]
+        assert!(RetryPolicy::exponential(std::time::Duration::from_secs(2), 0, 0).is_err());
+        let exp = RetryPolicy::exponential(
+            std::time::Duration::from_millis(1_500),
+            options::MAX_RETRIES,
+            25,
         )
-        .is_err());
-        assert!(RetryConfig::fixed(
-            vec![1],
-            vec![BuiltInCode::StoredInputUnreadable.as_str().to_owned()]
-        )
-        .is_err());
-
-        assert!(RetryConfig::exponential(2, 1, 0, None, vec!["E".to_owned()]).is_err());
-        assert!(RetryConfig::exponential(2, 0, 0, None, vec!["E".to_owned()]).is_err());
-        let exp = RetryConfig::exponential(2, MAX_MAX_ATTEMPTS, 25, Some(60), vec!["E".to_owned()])
-            .unwrap();
+        .unwrap()
+        .with_max_delay(std::time::Duration::from_secs(2 * 86_400))
+        .unwrap();
         assert_eq!(exp.max_attempts(), MAX_MAX_ATTEMPTS);
+        assert_eq!(exp.intervals_micros, vec![1_500_000]);
+        assert_eq!(exp.max_delay_micros, Some(172_800_000_000));
         assert!(check_max_attempts(1).is_ok());
         assert!(check_max_attempts(21).is_ok());
         assert!(check_max_attempts(MAX_MAX_ATTEMPTS).is_ok());
@@ -156,13 +136,15 @@ mod model_tests {
         );
         assert_eq!(DeadlineScope::from_db_code(3), None);
 
-        for code in 1..=7_i16 {
+        for code in 1..=8_i16 {
             let origin = TaskRunOrigin::from_db_code(code).unwrap();
             assert_eq!(origin.to_db_code(), code);
         }
         assert!(TaskRunOrigin::WorkflowStep.has_workflow_owner());
         assert!(!TaskRunOrigin::SentByDurableFunction.has_workflow_owner());
+        assert!(!TaskRunOrigin::SentByTaskRun.has_workflow_owner());
         assert!(TaskRunOrigin::SentByDurableFunction.allows_idempotency_key());
+        assert!(TaskRunOrigin::SentByTaskRun.allows_idempotency_key());
         assert!(!TaskRunOrigin::WorkflowStep.allows_idempotency_key());
 
         for code in 1..=3_i16 {
@@ -174,16 +156,20 @@ mod model_tests {
         assert!(!InvocationKind::DatabaseStep.uses_attempt_queue());
 
         let zero = SendOnce::new("order-123", 0).unwrap();
-        assert_eq!(zero.keep_secs, Some(0));
+        assert_eq!(zero.keep_micros, Some(0));
         assert!(!zero.is_forever());
+
+        let subsecond = SendOnce::from_micros("order-subsec", 1_500_000).unwrap();
+        assert_eq!(subsecond.keep_micros, Some(1_500_000));
+        assert!(!subsecond.is_forever());
 
         let ninety_days = 90 * 86_400;
         let long = SendOnce::new("k".repeat(255), ninety_days).unwrap();
-        assert_eq!(long.keep_secs, Some(ninety_days));
+        assert_eq!(long.keep_micros, Some(ninety_days * 1_000_000));
         assert!(!long.is_forever());
 
         let forever = SendOnce::forever("order-forever").unwrap();
-        assert_eq!(forever.keep_secs, None);
+        assert_eq!(forever.keep_micros, None);
         assert!(forever.is_forever());
 
         assert!(SendOnce::new("", 0).is_err());

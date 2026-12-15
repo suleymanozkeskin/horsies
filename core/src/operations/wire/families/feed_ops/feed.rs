@@ -30,6 +30,7 @@ use crate::operations::feed::{
     FeedEventRead, FeedReadAnswer, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt, ReadFeed,
     ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
 };
+use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Items, Text};
 use crate::operations::wire::shape::{
@@ -136,65 +137,21 @@ impl ReadWire for FeedMaxLag {
     /// A lag in microseconds. Errors: `DURATION_OUT_OF_RANGE` for a lag
     /// below one minute or a negative number.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let micros = from.integer()?;
         let refused = |detail: String| from.refuse(InvalidCallCode::DurationOutOfRange, detail);
-        let micros = u64::try_from(micros)
-            .map_err(|_| refused(format!("{micros} microseconds are below zero")))?;
+        let micros = from
+            .length_micros()?
+            .map_err(|below| refused(format!("{below} microseconds are below zero")))?;
         FeedMaxLag::new(Duration::from_micros(micros)).map_err(|error| match error {
-            FeedMaxLagError::BelowMinimum { .. } | FeedMaxLagError::OverStorageLimit { .. } => {
-                refused(error.to_string())
-            }
+            FeedMaxLagError::BelowMinimum { .. }
+            | FeedMaxLagError::OverStorageLimit { .. }
+            | FeedMaxLagError::NotWholeMicroseconds { .. } => refused(error.to_string()),
         })
     }
 }
 
 impl WriteWire for FeedMaxLag {
     fn write(&self, _out: &mut WireOut) -> Value {
-        Value::from(i64::try_from(self.get().as_micros()).unwrap_or(JSON_INTEGER_MAXIMUM))
-    }
-}
-
-/// The longest wait of a feed read: above zero, no maximum but the JSON
-/// integer range of its microseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReadWait(pub Duration);
-
-impl WireShape for ReadWait {
-    const SHAPE: WireType = WireType::Micros {
-        min: 1,
-        max: JSON_INTEGER_MAXIMUM,
-    };
-}
-
-impl ReadWire for ReadWait {
-    /// Errors: `DURATION_OUT_OF_RANGE` for a wait of zero or below.
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let micros = from.integer()?;
-        match u64::try_from(micros) {
-            Ok(micros) if micros >= 1 => Ok(Self(Duration::from_micros(micros))),
-            Ok(_) | Err(_) => Err(from.refuse(
-                InvalidCallCode::DurationOutOfRange,
-                format!("a read waits above zero microseconds, not {micros}"),
-            )),
-        }
-    }
-}
-
-impl WriteWire for ReadWait {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::from(i64::try_from(self.0.as_micros()).unwrap_or(JSON_INTEGER_MAXIMUM))
-    }
-}
-
-impl From<Duration> for ReadWait {
-    fn from(wait: Duration) -> Self {
-        Self(wait)
-    }
-}
-
-impl From<ReadWait> for Duration {
-    fn from(wait: ReadWait) -> Self {
-        wait.0
+        Value::from(i64::try_from(self.get().as_micros()).unwrap_or(i64::MAX))
     }
 }
 
@@ -211,7 +168,7 @@ wire_request!(UnregisterFeedReader {
 wire_request!(ReadFeed {
     name: FeedReaderName => CallField::Name,
     after: FeedPositionText => CallField::After,
-    max_wait: ReadWait => CallField::MaxWait,
+    max_wait: MaxWait => CallField::MaxWait,
 });
 
 wire_request!(ReadFeedPosition {});
@@ -249,7 +206,7 @@ impl WriteWire for NoticeDocument {
 
 wire_answer!(FeedEventRead {
     position: FeedPositionText = |event| event.position,
-    sequenced_at: DateTime<Utc> = |event| event.sequenced_at,
+    at: DateTime<Utc> = |event| event.at,
     notice: NoticeDocument = |event| NoticeDocument(event.notice.clone()),
 });
 

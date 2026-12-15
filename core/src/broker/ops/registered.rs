@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
+use crate::broker::registries::{stored_execution_mode, ExecutionMode, WorkflowForm};
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
@@ -135,7 +135,7 @@ pub async fn read_registered_workflow(
     for row in &rows {
         let mode_code: i16 =
             column(row, &READ_REGISTERED_WORKFLOW, "execution_mode").map_err(BrokerError::from)?;
-        let execution = ExecutionMode::from_i16(mode_code).map_err(|cause| {
+        let execution = stored_execution_mode(mode_code).map_err(|cause| {
             BrokerError::RowDecode(RowDecodeError::Shape {
                 statement: READ_REGISTERED_WORKFLOW.name(),
                 reason: format!("workflow {text}: {cause}"),

@@ -931,7 +931,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (44 variants)
+// 8. InvalidCallCode (45 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -982,10 +982,11 @@ pub enum InvalidCallCode {
     RunLimitKeyOnEndHookTarget,
     WaitNeedsUntil,
     WaitAllSignalNotEarly,
+    TimeBeforeMinimum,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1030,6 +1031,7 @@ impl InvalidCallCode {
         Self::RunLimitKeyOnEndHookTarget,
         Self::WaitNeedsUntil,
         Self::WaitAllSignalNotEarly,
+        Self::TimeBeforeMinimum,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1078,6 +1080,7 @@ impl InvalidCallCode {
             Self::RunLimitKeyOnEndHookTarget => "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
             Self::WaitNeedsUntil => "WAIT_NEEDS_UNTIL",
             Self::WaitAllSignalNotEarly => "WAIT_ALL_SIGNAL_NOT_EARLY",
+            Self::TimeBeforeMinimum => "TIME_BEFORE_MINIMUM",
         }
     }
 
@@ -1127,6 +1130,7 @@ impl InvalidCallCode {
             "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" => Some(Self::RunLimitKeyOnEndHookTarget),
             "WAIT_NEEDS_UNTIL" => Some(Self::WaitNeedsUntil),
             "WAIT_ALL_SIGNAL_NOT_EARLY" => Some(Self::WaitAllSignalNotEarly),
+            "TIME_BEFORE_MINIMUM" => Some(Self::TimeBeforeMinimum),
             _ => None,
         }
     }
@@ -1329,14 +1333,17 @@ pub enum LimitPlace {
     HoldsPlace,
     WaitsForPlace,
     ArrivesWhenDue,
+    /// A run that had a run limit ended, and its place is free.
+    PlaceReleased,
 }
 
 impl LimitPlace {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::NoRunLimit,
         Self::HoldsPlace,
         Self::WaitsForPlace,
         Self::ArrivesWhenDue,
+        Self::PlaceReleased,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1345,6 +1352,7 @@ impl LimitPlace {
             Self::HoldsPlace => "HOLDS_PLACE",
             Self::WaitsForPlace => "WAITS_FOR_PLACE",
             Self::ArrivesWhenDue => "ARRIVES_WHEN_DUE",
+            Self::PlaceReleased => "PLACE_RELEASED",
         }
     }
 
@@ -1354,6 +1362,7 @@ impl LimitPlace {
             "HOLDS_PLACE" => Some(Self::HoldsPlace),
             "WAITS_FOR_PLACE" => Some(Self::WaitsForPlace),
             "ARRIVES_WHEN_DUE" => Some(Self::ArrivesWhenDue),
+            "PLACE_RELEASED" => Some(Self::PlaceReleased),
             _ => None,
         }
     }
@@ -1467,9 +1476,53 @@ impl AttemptEndedBy {
                 | Self::RefusedByRunLimit
         )
     }
+
+    /// Who wrote the attempt's end in the public API: its worker, or recovery.
+    pub const fn ended_by(self) -> EndedBy {
+        match self {
+            Self::Worker => EndedBy::Worker,
+            Self::Recovery
+            | Self::TaskRunCancel
+            | Self::WorkflowRunEnding
+            | Self::DeadlineExpiry
+            | Self::StoppedByWorkflowCode
+            | Self::TaskRunCancelByRun
+            | Self::RefusedByRunLimit => EndedBy::Recovery,
+        }
+    }
 }
 
 impl_str_code_boilerplate!(AttemptEndedBy, "AttemptEndedBy");
+
+/// Who wrote an attempt's end in the public API: its worker, or recovery (the
+/// reaper, a cancel or deadline path, or the next wake-up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EndedBy {
+    Worker,
+    Recovery,
+}
+
+impl EndedBy {
+    pub const ALL: [Self; 2] = [Self::Worker, Self::Recovery];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Worker => "WORKER",
+            Self::Recovery => "RECOVERY",
+        }
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        match raw {
+            "WORKER" => Some(Self::Worker),
+            "RECOVERY" => Some(Self::Recovery),
+            _ => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(EndedBy, "EndedBy");
 
 // ---------------------------------------------------------------------------
 // 14. SeatEndCode (25 variants, DB smallint 1..=25)
@@ -1816,6 +1869,148 @@ impl SeatEndCode {
 }
 
 impl_str_code_boilerplate!(SeatEndCode, "SeatEndCode");
+
+/// How a workflow wake-up ended: the 21 seat end codes that a wake-up can
+/// hold (`horsies_workflow_run_wake_ups.ended_how`). It is a [`SeatEndCode`]
+/// that no attempt ends with: the codes of a body that ended, a stop request,
+/// an unreadable input and an inline step stopped by the time limit belong to
+/// attempts only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WakeUpEndCode {
+    Suspended,
+    ReArmed,
+    Yielded,
+    WorkflowRunEnded,
+    QuarantinedWorkflowRun,
+    NewSegment,
+    WorkerShutdownDrainBound,
+    CrashedAloneInFreshChildProcess,
+    TimeLimitAloneInOwnCode,
+    WorkerLost,
+    LostWithSharedChildProcess,
+    KilledAsNeighbourOfBlockedLoop,
+    BlockedSharedEventLoop,
+    StuckChildKilled,
+    EndNotRecorded,
+    LostInReusedChildProcess,
+    TimeLimitOnSharedSeat,
+    TimeLimitInDatabaseCall,
+    KilledAsNeighbourOfStuckOccupant,
+    SeatOccupantLeaseExpired,
+    SeatDefect,
+}
+
+impl WakeUpEndCode {
+    pub const ALL: [Self; 21] = [
+        Self::Suspended,
+        Self::ReArmed,
+        Self::Yielded,
+        Self::WorkflowRunEnded,
+        Self::QuarantinedWorkflowRun,
+        Self::NewSegment,
+        Self::WorkerShutdownDrainBound,
+        Self::CrashedAloneInFreshChildProcess,
+        Self::TimeLimitAloneInOwnCode,
+        Self::WorkerLost,
+        Self::LostWithSharedChildProcess,
+        Self::KilledAsNeighbourOfBlockedLoop,
+        Self::BlockedSharedEventLoop,
+        Self::StuckChildKilled,
+        Self::EndNotRecorded,
+        Self::LostInReusedChildProcess,
+        Self::TimeLimitOnSharedSeat,
+        Self::TimeLimitInDatabaseCall,
+        Self::KilledAsNeighbourOfStuckOccupant,
+        Self::SeatOccupantLeaseExpired,
+        Self::SeatDefect,
+    ];
+
+    /// The seat end code of this wake-up end code.
+    pub const fn seat_end(self) -> SeatEndCode {
+        match self {
+            Self::Suspended => SeatEndCode::Suspended,
+            Self::ReArmed => SeatEndCode::ReArmed,
+            Self::Yielded => SeatEndCode::Yielded,
+            Self::WorkflowRunEnded => SeatEndCode::WorkflowRunEnded,
+            Self::QuarantinedWorkflowRun => SeatEndCode::QuarantinedWorkflowRun,
+            Self::NewSegment => SeatEndCode::NewSegment,
+            Self::WorkerShutdownDrainBound => SeatEndCode::WorkerShutdownDrainBound,
+            Self::CrashedAloneInFreshChildProcess => SeatEndCode::CrashedAloneInFreshChildProcess,
+            Self::TimeLimitAloneInOwnCode => SeatEndCode::TimeLimitAloneInOwnCode,
+            Self::WorkerLost => SeatEndCode::WorkerLost,
+            Self::LostWithSharedChildProcess => SeatEndCode::LostWithSharedChildProcess,
+            Self::KilledAsNeighbourOfBlockedLoop => SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+            Self::BlockedSharedEventLoop => SeatEndCode::BlockedSharedEventLoop,
+            Self::StuckChildKilled => SeatEndCode::StuckChildKilled,
+            Self::EndNotRecorded => SeatEndCode::EndNotRecorded,
+            Self::LostInReusedChildProcess => SeatEndCode::LostInReusedChildProcess,
+            Self::TimeLimitOnSharedSeat => SeatEndCode::TimeLimitOnSharedSeat,
+            Self::TimeLimitInDatabaseCall => SeatEndCode::TimeLimitInDatabaseCall,
+            Self::KilledAsNeighbourOfStuckOccupant => SeatEndCode::KilledAsNeighbourOfStuckOccupant,
+            Self::SeatOccupantLeaseExpired => SeatEndCode::SeatOccupantLeaseExpired,
+            Self::SeatDefect => SeatEndCode::SeatDefect,
+        }
+    }
+
+    /// The wake-up end code of `seat_end`. `None`: the code ends attempts only.
+    pub const fn of_seat_end(seat_end: SeatEndCode) -> Option<Self> {
+        match seat_end {
+            SeatEndCode::Suspended => Some(Self::Suspended),
+            SeatEndCode::ReArmed => Some(Self::ReArmed),
+            SeatEndCode::Yielded => Some(Self::Yielded),
+            SeatEndCode::WorkflowRunEnded => Some(Self::WorkflowRunEnded),
+            SeatEndCode::QuarantinedWorkflowRun => Some(Self::QuarantinedWorkflowRun),
+            SeatEndCode::NewSegment => Some(Self::NewSegment),
+            SeatEndCode::WorkerShutdownDrainBound => Some(Self::WorkerShutdownDrainBound),
+            SeatEndCode::CrashedAloneInFreshChildProcess => {
+                Some(Self::CrashedAloneInFreshChildProcess)
+            }
+            SeatEndCode::TimeLimitAloneInOwnCode => Some(Self::TimeLimitAloneInOwnCode),
+            SeatEndCode::WorkerLost => Some(Self::WorkerLost),
+            SeatEndCode::LostWithSharedChildProcess => Some(Self::LostWithSharedChildProcess),
+            SeatEndCode::KilledAsNeighbourOfBlockedLoop => {
+                Some(Self::KilledAsNeighbourOfBlockedLoop)
+            }
+            SeatEndCode::BlockedSharedEventLoop => Some(Self::BlockedSharedEventLoop),
+            SeatEndCode::StuckChildKilled => Some(Self::StuckChildKilled),
+            SeatEndCode::EndNotRecorded => Some(Self::EndNotRecorded),
+            SeatEndCode::LostInReusedChildProcess => Some(Self::LostInReusedChildProcess),
+            SeatEndCode::TimeLimitOnSharedSeat => Some(Self::TimeLimitOnSharedSeat),
+            SeatEndCode::TimeLimitInDatabaseCall => Some(Self::TimeLimitInDatabaseCall),
+            SeatEndCode::KilledAsNeighbourOfStuckOccupant => {
+                Some(Self::KilledAsNeighbourOfStuckOccupant)
+            }
+            SeatEndCode::SeatOccupantLeaseExpired => Some(Self::SeatOccupantLeaseExpired),
+            SeatEndCode::SeatDefect => Some(Self::SeatDefect),
+            SeatEndCode::BodyEnded
+            | SeatEndCode::StoppedAtStopRequest
+            | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+            | SeatEndCode::StoredInputUnreadable => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.seat_end().as_str()
+    }
+
+    pub fn from_str_code(raw: &str) -> Option<Self> {
+        SeatEndCode::from_str_code(raw).and_then(Self::of_seat_end)
+    }
+
+    pub const fn to_db_code(self) -> i16 {
+        self.seat_end().to_db_code()
+    }
+
+    pub const fn from_db_code(code: i16) -> Option<Self> {
+        match SeatEndCode::from_db_code(code) {
+            Some(seat_end) => Self::of_seat_end(seat_end),
+            None => None,
+        }
+    }
+}
+
+impl_str_code_boilerplate!(WakeUpEndCode, "WakeUpEndCode");
 
 // ---------------------------------------------------------------------------
 // 15. ChildProcessExitKind (5 variants, DB smallint 1..=5)
@@ -2286,16 +2481,18 @@ pub enum WorkflowOrigin {
     Rerun,
     DurableStart,
     EndHook,
+    StartedByTaskRun,
 }
 
 impl WorkflowOrigin {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::CallerStart,
         Self::ScheduleFire,
         Self::ChildStart,
         Self::Rerun,
         Self::DurableStart,
         Self::EndHook,
+        Self::StartedByTaskRun,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -2306,6 +2503,7 @@ impl WorkflowOrigin {
             Self::Rerun => "RERUN",
             Self::DurableStart => "DURABLE_START",
             Self::EndHook => "END_HOOK",
+            Self::StartedByTaskRun => "STARTED_BY_TASK_RUN",
         }
     }
 
@@ -2317,6 +2515,7 @@ impl WorkflowOrigin {
             "RERUN" => Some(Self::Rerun),
             "DURABLE_START" => Some(Self::DurableStart),
             "END_HOOK" => Some(Self::EndHook),
+            "STARTED_BY_TASK_RUN" => Some(Self::StartedByTaskRun),
             _ => None,
         }
     }
@@ -2329,6 +2528,7 @@ impl WorkflowOrigin {
             Self::Rerun => 4,
             Self::DurableStart => 5,
             Self::EndHook => 6,
+            Self::StartedByTaskRun => 7,
         }
     }
 
@@ -2340,6 +2540,7 @@ impl WorkflowOrigin {
             4 => Some(Self::Rerun),
             5 => Some(Self::DurableStart),
             6 => Some(Self::EndHook),
+            7 => Some(Self::StartedByTaskRun),
             _ => None,
         }
     }
@@ -2851,11 +3052,11 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
         assert_eq!(DeployCode::ALL.len(), 55);
-        assert_eq!(InvalidCallCode::ALL.len(), 44);
+        assert_eq!(InvalidCallCode::ALL.len(), 45);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
-        assert_eq!(LimitPlace::ALL.len(), 4);
+        assert_eq!(LimitPlace::ALL.len(), 5);
         assert_eq!(AttemptEndedBy::ALL.len(), 8);
         assert_eq!(SeatEndCode::ALL.len(), 25);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
@@ -2863,7 +3064,7 @@ mod tests {
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
         assert_eq!(WorkflowRunState::ALL.len(), 10);
         assert_eq!(PauseReason::ALL.len(), 3);
-        assert_eq!(WorkflowOrigin::ALL.len(), 6);
+        assert_eq!(WorkflowOrigin::ALL.len(), 7);
         assert_eq!(WakeUpQueueState::ALL.len(), 4);
         assert_eq!(GraphBuildStage::ALL.len(), 2);
         assert_eq!(EndingTaskPolicy::ALL.len(), 2);
@@ -3114,13 +3315,13 @@ mod tests {
         assert_eq!(PauseReason::from_db_code(0), None);
         assert_eq!(PauseReason::from_db_code(4), None);
 
-        // WorkflowOrigin: 1..=6
-        for code in 1..=6_i16 {
-            let origin = WorkflowOrigin::from_db_code(code).expect("valid 1..=6");
+        // WorkflowOrigin: 1..=7
+        for code in 1..=7_i16 {
+            let origin = WorkflowOrigin::from_db_code(code).expect("valid 1..=7");
             assert_eq!(origin.to_db_code(), code);
         }
         assert_eq!(WorkflowOrigin::from_db_code(0), None);
-        assert_eq!(WorkflowOrigin::from_db_code(7), None);
+        assert_eq!(WorkflowOrigin::from_db_code(8), None);
 
         // WakeUpQueueState: 1, 2, 6, 7
         for code in [1_i16, 2, 6, 7] {
@@ -3197,5 +3398,17 @@ mod tests {
         assert!(codes.contains(&TASK_CANCELLED_CODE));
         assert!(codes.contains(&"CANCELLED_BY_RUN"));
         assert_eq!(codes.len(), 43);
+    }
+
+    #[test]
+    fn attempt_ended_by_projects_to_two_member_ended_by() {
+        assert_eq!(EndedBy::ALL, [EndedBy::Worker, EndedBy::Recovery]);
+        assert_str_round_trip(&EndedBy::ALL, EndedBy::as_str, EndedBy::from_str_code);
+        assert_eq!(AttemptEndedBy::Worker.ended_by(), EndedBy::Worker);
+        for other in AttemptEndedBy::ALL {
+            if other != AttemptEndedBy::Worker {
+                assert_eq!(other.ended_by(), EndedBy::Recovery, "{other:?}");
+            }
+        }
     }
 }

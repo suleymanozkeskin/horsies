@@ -32,12 +32,12 @@ async fn a_task_state_crosses_as_the_run_record_and_its_live_attempt() {
     let (answer, _values) = answered(reply);
     assert_eq!(answer["run"]["task_run_id"], id_text(run.uuid()));
     assert_eq!(answer["run"]["task_name"], "plain_task");
-    assert_eq!(answer["run"]["origin"], "SEND");
+    assert_eq!(answer["run"]["origin"], json!({"kind": "sent_by_caller"}));
     assert_eq!(answer["run"]["invocation"], "QUEUED");
     assert!(answer["run"]["sent_at"].is_i64(), "{answer}");
     assert_eq!(answer["state"]["kind"], "live");
     assert_eq!(answer["state"]["facts"]["state_code"], "WAITING");
-    assert_eq!(answer["state"]["facts"]["limit_place"], "NO_RUN_LIMIT");
+    assert_eq!(answer["limit_place"], "NO_RUN_LIMIT");
 }
 
 #[tokio::test]
@@ -70,9 +70,10 @@ async fn the_attempts_of_a_task_run_cross_in_order_with_the_status_of_each() {
     let (answer, _values) = answered(reply);
     assert_eq!(answer["task_run_id"], id_text(run.uuid()));
     let attempts = answer["attempts"].as_array().expect("a list");
-    assert_eq!(attempts.len(), 1, "{answer}");
-    assert_eq!(attempts[0]["status"]["kind"], "live");
-    assert_eq!(attempts[0]["status"]["state"], "WAITING");
+    assert!(
+        attempts.is_empty(),
+        "a waiting attempt that no worker claimed is no entry: {answer}"
+    );
 }
 
 #[tokio::test]
@@ -237,7 +238,7 @@ async fn an_output_wait_crosses_each_chunk_as_raw_bytes_that_are_not_json() {
     let reply = fixture
         .call(
             "wait_output",
-            json!({"run": id_text(run.uuid()), "expected": null, "after": 0, "max_wait": LONG_WAIT_MICROS}),
+            json!({"run": id_text(run.uuid()), "expected": null, "after": null, "max_wait": LONG_WAIT_MICROS}),
             &[],
         )
         .await;
@@ -258,7 +259,7 @@ async fn an_output_wait_from_a_negative_position_is_a_count_out_of_range_of_afte
     let reply = fixture
         .call(
             "wait_output",
-            json!({"run": id_text(run.uuid()), "expected": null, "after": -1, "max_wait": LONG_WAIT_MICROS}),
+            json!({"run": id_text(run.uuid()), "expected": null, "after": {"attempt": 1, "number": -1}, "max_wait": LONG_WAIT_MICROS}),
             &[],
         )
         .await;

@@ -15,12 +15,14 @@ use super::names::name_in_bounds;
 use crate::broker::registries::QUEUE_NAME_MAX_BYTES;
 use crate::broker::PoolProfile;
 use crate::check::CheckProblemCode;
+use crate::client::config::CheckedWorker;
 use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, WorkerChoice};
 use crate::core::PostgresConfigError;
 use crate::worker::from_manifest::AppDefinitions;
 use crate::worker_manifest::{
-    ClusterWideCap, CustomQueueManifest, Isolated, PoolMaxSize, QueueConcurrency, Queues,
-    SharedAsync, SharedThread, WakeUpCrashLimitChoice, WorkerManifest, WorkerProfileManifest,
+    ClusterWideCap, CustomQueueManifest, Isolated, QueueConcurrency, Queues, SharedAsync,
+    SharedThread, WakeUpCrashLimitChoice, WorkerManifest, WorkerManifestParts,
+    WorkerProfileManifest,
 };
 
 /// The code of a refusal of the database settings. A URL that cannot be parsed
@@ -68,14 +70,47 @@ pub(crate) fn database_problems(
     }
 }
 
-/// The problems of the worker of the config. A process with no worker or no
-/// scheduler has none: the definitions are shared by every process of an app.
-pub(crate) fn worker_problems(config: &ClientConfigData, defs: &AppDefinitions, found: &mut Found) {
-    if let WorkerChoice::Worker(manifest) = &config.worker {
-        recovery_problems(manifest, defs, found);
-        claim_problems(manifest, found);
-        for (name, profile) in &manifest.profiles {
-            profile_problems(name, profile, found);
+/// The worker of the config with the manifest that its settings give, and
+/// the problems of that manifest. A process with no worker has none: the
+/// definitions are shared by every process of an app.
+///
+/// `connect` is the database settings of the config, parsed. A setting
+/// that has no form in the manifest is `VALUE_OUT_OF_BOUND`, and the worker
+/// is none.
+pub(crate) fn worker_problems(
+    config: &ClientConfigData,
+    connect: &ConnectInputs,
+    defs: &AppDefinitions,
+    found: &mut Found,
+) -> Option<CheckedWorker> {
+    let WorkerChoice::Worker(settings) = &config.worker else {
+        return Some(CheckedWorker::NoWorker);
+    };
+    let parts = WorkerManifestParts {
+        worker: settings,
+        database: &config.database,
+        connect: connect.config(),
+        app_databases: &config.app_databases,
+        scheduler: &config.scheduler,
+        telemetry: &config.telemetry,
+        cluster: &defs.cluster_settings,
+    };
+    match WorkerManifest::of_settings(&parts) {
+        Ok(manifest) => {
+            recovery_problems(&manifest, defs, found);
+            claim_problems(&manifest, found);
+            for (name, profile) in &manifest.profiles {
+                profile_problems(name, profile, found);
+            }
+            Some(CheckedWorker::Worker(Box::new(manifest)))
+        }
+        Err(refused) => {
+            found.add(
+                CheckProblemCode::ValueOutOfBound,
+                "worker",
+                &refused.to_string(),
+            );
+            None
         }
     }
 }
@@ -178,37 +213,5 @@ fn profile_problems(name: &str, profile: &WorkerProfileManifest, found: &mut Fou
             &owner,
             "the profile starts no child process",
         );
-    }
-    let steps = [
-        match &profile.shared_async {
-            SharedAsync::Children {
-                pool,
-                database_step_connections,
-                ..
-            } => Some((pool.max_size, database_step_connections.0.get())),
-            SharedAsync::NoChildren => None,
-        },
-        match &profile.shared_thread {
-            SharedThread::Children {
-                pool,
-                database_step_connections,
-                ..
-            } => Some((pool.max_size, database_step_connections.0.get())),
-            SharedThread::NoChildren => None,
-        },
-    ];
-    for (max_size, connections) in steps.into_iter().flatten() {
-        if let PoolMaxSize::Connections { connections: pool } = max_size {
-            if connections > pool.0.get() {
-                found.add(
-                    CheckProblemCode::DatabaseStepConnectionsAbovePoolSize,
-                    &owner,
-                    &format!(
-                        "{connections} database step connections; the pool has {}",
-                        pool.0.get()
-                    ),
-                );
-            }
-        }
     }
 }

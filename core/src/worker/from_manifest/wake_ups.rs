@@ -40,7 +40,7 @@ use crate::worker::children::WakeUpSeats;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::protocol::WakeUpEndNotWrittenFrame;
 use crate::worker::executor::slots::{
-    wake_up_end, ChildOfRun, ExecutionClass, NotRunCause, SubmittedWakeUp, WakeUpEnd,
+    wake_up_end, ChildOfRun, ExecutionMode, NotRunCause, SubmittedWakeUp, WakeUpEnd,
     WakeUpExitShare, WakeUpSettlement,
 };
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorError};
@@ -126,7 +126,7 @@ pub(super) struct WakeUpServiceParts {
 /// seat of that budget, and starts the task that settles its end.
 pub(super) fn dispatch_wake_up(
     dispatch: &WakeUpDispatch,
-    budget: ExecutionClass,
+    budget: ExecutionMode,
     wake_up: PreparedBegunWakeUp,
 ) {
     dispatch.dispatched.wake_ups.keep(wake_up.clone());

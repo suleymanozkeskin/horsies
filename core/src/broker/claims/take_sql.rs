@@ -1,0 +1,867 @@
+//! The take statements of the claim passes: one statement that locks the
+//! live worker row, claims the due entries, and decrements the permit stripes
+//! that the claimed entries use.
+//!
+//! Each statement answers one row at least, with `worker_found` (the live
+//! worker row was locked), `pools_exist` (the statement was asked to claim
+//! only without permit pools, and a pool of the served queues or the cluster
+//! exists: it claimed nothing) and, for each claimed entry, the columns of
+//! the entry.
+//!
+//! The statement sets `synchronous_commit = off` for its own transaction
+//! (`set_config(..., true)`): claims are ephemeral and are reclaimed on
+//! failure. The server reads the setting when the transaction commits, so it
+//! holds for the implicit commit of a statement in autocommit.
+
+use crate::db::{ParameterType, TypedStatement};
+
+/// Fast-path attempt claim when no individual queue cap is tighter than `effective_limit`.
+///
+/// `CROSS JOIN LATERAL ... LIMIT $5` halts scanning lower-priority routes as soon as
+/// `$5` rows have been locked from higher-priority routes.
+pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
+    "claims_claim_attempts_simple",
+    "WITH w AS MATERIALIZED ( \
+         SELECT worker_id FROM horsies.horsies_workers \
+         WHERE worker_id = $6 AND dead_at IS NULL \
+         FOR SHARE \
+     ), \
+     permit_pools AS MATERIALIZED ( \
+         SELECT 1 FROM horsies.horsies_queue_permit_pools \
+         WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
+         LIMIT 1 \
+     ), \
+     routes AS ( \
+         SELECT r.route_id, r.queue_id, r.queue_priority \
+         FROM unnest($1::int4[], $2::int2[], $3::int2[]) \
+              AS r(route_id, queue_id, queue_priority) \
+         CROSS JOIN (SELECT 1 FROM w) AS locked \
+         WHERE NOT ($16::boolean AND EXISTS (SELECT 1 FROM permit_pools)) \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT \
+             r.route_id, \
+             r.queue_id, \
+             r.queue_priority, \
+             rp.priority \
+         FROM routes r \
+         JOIN horsies.horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     picked AS ( \
+         SELECT \
+             c.task_run_id, \
+             p.queue_id, \
+             p.queue_priority, \
+             p.priority, \
+             c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, priority \
+             FROM pairs \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT \
+                 e.task_run_id, \
+                 e.due_at \
+             FROM horsies.horsies_attempt_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
+             ORDER BY e.due_at, e.task_run_id \
+             LIMIT $5 \
+             FOR UPDATE OF e SKIP LOCKED \
+         ) c \
+         LIMIT $5 \
+     ), \
+     numbered AS ( \
+         SELECT \
+             task_run_id, \
+             queue_id, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, task_run_id \
+             )::int4 AS q_rn, \
+             row_number() OVER ( \
+                 ORDER BY queue_priority, priority, due_at, task_run_id \
+             )::int4 AS g_rn \
+         FROM picked \
+     ), \
+     assigned AS ( \
+         SELECT \
+             n.task_run_id, \
+             n.g_rn, \
+             qs.stripe AS queue_stripe, \
+             cs.stripe AS cluster_stripe \
+         FROM numbered n \
+         LEFT JOIN unnest($8::int2[], $9::int4[], $10::int2[]) \
+              AS qs(queue_id, q_rn, stripe) \
+           ON qs.queue_id = n.queue_id \
+          AND qs.q_rn = n.q_rn \
+         LEFT JOIN unnest($11::int4[], $12::int2[]) \
+              AS cs(g_rn, stripe) \
+           ON cs.g_rn = n.g_rn \
+     ), \
+     updated AS ( \
+         UPDATE horsies.horsies_attempt_queue q \
+         SET state = 2, \
+             worker_id = $6, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + ($7::bigint * interval '1 microsecond'), \
+             claims = least(q.claims + 1, 32767)::smallint, \
+             queue_stripe = a.queue_stripe, \
+             cluster_stripe = a.cluster_stripe \
+         FROM assigned a \
+         WHERE q.task_run_id = a.task_run_id \
+           AND q.claimed_at IS NULL \
+           AND q.parked_at IS NULL \
+         RETURNING \
+             a.g_rn, \
+             q.task_run_id, \
+             q.workflow_run_id, \
+             q.limit_key_digest, \
+             q.due_at, \
+             q.claimed_at, \
+             q.lease_until, \
+             q.claim_generation, \
+             q.deadline, \
+             q.route_id, \
+             q.task_name_id, \
+             q.run_limit_id, \
+             q.priority, \
+             q.attempt, \
+             q.claims, \
+             q.origin, \
+             q.suspect_count, \
+             q.retention_class_id, \
+             q.queue_stripe, \
+             q.cluster_stripe \
+     ), \
+     consumed AS ( \
+         UPDATE horsies.horsies_queue_permit_stripes s \
+         SET free = s.free - d.used \
+         FROM ( \
+             SELECT x.pool_id, x.stripe, count(*)::int4 AS used \
+             FROM ( \
+                 SELECT qp.pool_id, uq.queue_stripe AS stripe \
+                 FROM updated uq \
+                 JOIN horsies.horsies_claim_routes rq ON rq.route_id = uq.route_id \
+                 JOIN unnest($13::int2[], $14::int2[]) AS qp(queue_id, pool_id) \
+                   ON qp.queue_id = rq.queue_id \
+                 WHERE uq.queue_stripe IS NOT NULL \
+                 UNION ALL \
+                 SELECT $15::int2, uc.cluster_stripe \
+                 FROM updated uc \
+                 WHERE uc.cluster_stripe IS NOT NULL AND $15::int2 IS NOT NULL \
+             ) x \
+             GROUP BY x.pool_id, x.stripe \
+             ORDER BY x.pool_id, x.stripe \
+         ) d \
+         WHERE s.pool_id = d.pool_id AND s.stripe = d.stripe \
+         RETURNING s.pool_id \
+     ) \
+     SELECT \
+         f.worker_found, \
+         f.pools_exist, \
+         c.* \
+     FROM ( \
+         SELECT \
+             EXISTS (SELECT 1 FROM w) AS worker_found, \
+             ($16::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
+             set_config('synchronous_commit', 'off', true) AS sync_setting \
+     ) f \
+     LEFT JOIN ( \
+     SELECT \
+         u.g_rn, \
+         u.task_run_id, \
+         u.workflow_run_id, \
+         u.limit_key_digest, \
+         u.due_at, \
+         u.claimed_at, \
+         u.lease_until, \
+         u.claim_generation, \
+         u.deadline, \
+         u.route_id, \
+         r.queue_id, \
+         r.execution_mode, \
+         u.task_name_id, \
+         tn.name AS task_name, \
+         u.run_limit_id, \
+         u.priority, \
+         u.attempt, \
+         u.claims, \
+         u.origin, \
+         u.suspect_count, \
+         u.retention_class_id, \
+         u.queue_stripe, \
+         u.cluster_stripe \
+     FROM updated u \
+     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
+     JOIN horsies.horsies_task_names tn ON tn.task_name_id = u.task_name_id \
+     ) c ON true \
+     ORDER BY c.g_rn",
+    &[
+        ParameterType::Int4Array, // $1 route_ids
+        ParameterType::Int2Array, // $2 queue_ids
+        ParameterType::Int2Array, // $3 queue_priorities
+        ParameterType::Int4Array, // $4 skipped task_name_ids
+        ParameterType::Int4,      // $5 effective_limit
+        ParameterType::Int4,      // $6 worker_id
+        ParameterType::Int8,      // $7 lease_us
+        ParameterType::Int2Array, // $8 queue_slot_queues
+        ParameterType::Int4Array, // $9 queue_slot_ords
+        ParameterType::Int2Array, // $10 queue_slot_stripes
+        ParameterType::Int4Array, // $11 cluster_slot_ords
+        ParameterType::Int2Array, // $12 cluster_slot_stripes
+        ParameterType::Int2Array, // queue_pool_queues
+        ParameterType::Int2Array, // queue_pool_ids
+        ParameterType::Int2,      // cluster_pool_id
+        ParameterType::Bool,      // only_without_permit_pools
+    ],
+);
+
+/// General-path attempt claim enforcing distinct per-queue caps alongside the global limit.
+pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
+    "claims_claim_attempts_capped",
+    "WITH w AS MATERIALIZED ( \
+         SELECT worker_id FROM horsies.horsies_workers \
+         WHERE worker_id = $7 AND dead_at IS NULL \
+         FOR SHARE \
+     ), \
+     permit_pools AS MATERIALIZED ( \
+         SELECT 1 FROM horsies.horsies_queue_permit_pools \
+         WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
+         LIMIT 1 \
+     ), \
+     routes AS ( \
+         SELECT r.route_id, r.queue_id, r.queue_priority, r.queue_limit \
+         FROM unnest($1::int4[], $2::int2[], $3::int2[], $4::int4[]) \
+              AS r(route_id, queue_id, queue_priority, queue_limit) \
+         CROSS JOIN (SELECT 1 FROM w) AS locked \
+         WHERE NOT ($17::boolean AND EXISTS (SELECT 1 FROM permit_pools)) \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT \
+             r.route_id, \
+             r.queue_id, \
+             r.queue_priority, \
+             r.queue_limit, \
+             rp.priority \
+         FROM routes r \
+         JOIN horsies.horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     candidates AS ( \
+         SELECT \
+             c.task_run_id, \
+             p.queue_id, \
+             p.queue_priority, \
+             p.queue_limit, \
+             p.priority, \
+             c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, queue_limit, priority \
+             FROM pairs \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT \
+                 e.task_run_id, \
+                 e.due_at \
+             FROM horsies.horsies_attempt_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
+             ORDER BY e.due_at, e.task_run_id \
+             LIMIT least($6, p.queue_limit) \
+             FOR UPDATE OF e SKIP LOCKED \
+         ) c \
+     ), \
+     per_queue AS ( \
+         SELECT \
+             task_run_id, \
+             queue_id, \
+             queue_priority, \
+             queue_limit, \
+             priority, \
+             due_at, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, task_run_id \
+             )::int4 AS q_rn \
+         FROM candidates \
+     ), \
+     bounded AS ( \
+         SELECT \
+             task_run_id, \
+             queue_id, \
+             q_rn, \
+             row_number() OVER ( \
+                 ORDER BY queue_priority, priority, due_at, task_run_id \
+             )::int4 AS g_rn \
+         FROM per_queue \
+         WHERE q_rn <= queue_limit \
+         ORDER BY queue_priority, priority, due_at, task_run_id \
+         LIMIT $6 \
+     ), \
+     assigned AS ( \
+         SELECT \
+             b.task_run_id, \
+             b.g_rn, \
+             qs.stripe AS queue_stripe, \
+             cs.stripe AS cluster_stripe \
+         FROM bounded b \
+         LEFT JOIN unnest($9::int2[], $10::int4[], $11::int2[]) \
+              AS qs(queue_id, q_rn, stripe) \
+           ON qs.queue_id = b.queue_id \
+          AND qs.q_rn = b.q_rn \
+         LEFT JOIN unnest($12::int4[], $13::int2[]) \
+              AS cs(g_rn, stripe) \
+           ON cs.g_rn = b.g_rn \
+     ), \
+     updated AS ( \
+         UPDATE horsies.horsies_attempt_queue q \
+         SET state = 2, \
+             worker_id = $7, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + ($8::bigint * interval '1 microsecond'), \
+             claims = least(q.claims + 1, 32767)::smallint, \
+             queue_stripe = a.queue_stripe, \
+             cluster_stripe = a.cluster_stripe \
+         FROM assigned a \
+         WHERE q.task_run_id = a.task_run_id \
+           AND q.claimed_at IS NULL \
+           AND q.parked_at IS NULL \
+         RETURNING \
+             a.g_rn, \
+             q.task_run_id, \
+             q.workflow_run_id, \
+             q.limit_key_digest, \
+             q.due_at, \
+             q.claimed_at, \
+             q.lease_until, \
+             q.claim_generation, \
+             q.deadline, \
+             q.route_id, \
+             q.task_name_id, \
+             q.run_limit_id, \
+             q.priority, \
+             q.attempt, \
+             q.claims, \
+             q.origin, \
+             q.suspect_count, \
+             q.retention_class_id, \
+             q.queue_stripe, \
+             q.cluster_stripe \
+     ), \
+     consumed AS ( \
+         UPDATE horsies.horsies_queue_permit_stripes s \
+         SET free = s.free - d.used \
+         FROM ( \
+             SELECT x.pool_id, x.stripe, count(*)::int4 AS used \
+             FROM ( \
+                 SELECT qp.pool_id, uq.queue_stripe AS stripe \
+                 FROM updated uq \
+                 JOIN horsies.horsies_claim_routes rq ON rq.route_id = uq.route_id \
+                 JOIN unnest($14::int2[], $15::int2[]) AS qp(queue_id, pool_id) \
+                   ON qp.queue_id = rq.queue_id \
+                 WHERE uq.queue_stripe IS NOT NULL \
+                 UNION ALL \
+                 SELECT $16::int2, uc.cluster_stripe \
+                 FROM updated uc \
+                 WHERE uc.cluster_stripe IS NOT NULL AND $16::int2 IS NOT NULL \
+             ) x \
+             GROUP BY x.pool_id, x.stripe \
+             ORDER BY x.pool_id, x.stripe \
+         ) d \
+         WHERE s.pool_id = d.pool_id AND s.stripe = d.stripe \
+         RETURNING s.pool_id \
+     ) \
+     SELECT \
+         f.worker_found, \
+         f.pools_exist, \
+         c.* \
+     FROM ( \
+         SELECT \
+             EXISTS (SELECT 1 FROM w) AS worker_found, \
+             ($17::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
+             set_config('synchronous_commit', 'off', true) AS sync_setting \
+     ) f \
+     LEFT JOIN ( \
+     SELECT \
+         u.g_rn, \
+         u.task_run_id, \
+         u.workflow_run_id, \
+         u.limit_key_digest, \
+         u.due_at, \
+         u.claimed_at, \
+         u.lease_until, \
+         u.claim_generation, \
+         u.deadline, \
+         u.route_id, \
+         r.queue_id, \
+         r.execution_mode, \
+         u.task_name_id, \
+         tn.name AS task_name, \
+         u.run_limit_id, \
+         u.priority, \
+         u.attempt, \
+         u.claims, \
+         u.origin, \
+         u.suspect_count, \
+         u.retention_class_id, \
+         u.queue_stripe, \
+         u.cluster_stripe \
+     FROM updated u \
+     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
+     JOIN horsies.horsies_task_names tn ON tn.task_name_id = u.task_name_id \
+     ) c ON true \
+     ORDER BY c.g_rn",
+    &[
+        ParameterType::Int4Array, // $1 route_ids
+        ParameterType::Int2Array, // $2 queue_ids
+        ParameterType::Int2Array, // $3 queue_priorities
+        ParameterType::Int4Array, // $4 queue_limits
+        ParameterType::Int4Array, // $5 skipped task_name_ids
+        ParameterType::Int4,      // $6 effective_limit
+        ParameterType::Int4,      // $7 worker_id
+        ParameterType::Int8,      // $8 lease_us
+        ParameterType::Int2Array, // $9 queue_slot_queues
+        ParameterType::Int4Array, // $10 queue_slot_ords
+        ParameterType::Int2Array, // $11 queue_slot_stripes
+        ParameterType::Int4Array, // $12 cluster_slot_ords
+        ParameterType::Int2Array, // $13 cluster_slot_stripes
+        ParameterType::Int2Array, // queue_pool_queues
+        ParameterType::Int2Array, // queue_pool_ids
+        ParameterType::Int2,      // cluster_pool_id
+        ParameterType::Bool,      // only_without_permit_pools
+    ],
+);
+
+/// Fast-path wake-up claim when no individual queue cap is tighter than `effective_limit`.
+///
+/// The per-route read stays on `horsies_wake_up_queue_claim` under a generic plan.
+pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
+    "claims_claim_wake_ups_simple",
+    "WITH w AS MATERIALIZED ( \
+         SELECT worker_id FROM horsies.horsies_workers \
+         WHERE worker_id = $5 AND dead_at IS NULL \
+         FOR SHARE \
+     ), \
+     permit_pools AS MATERIALIZED ( \
+         SELECT 1 FROM horsies.horsies_queue_permit_pools \
+         WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
+         LIMIT 1 \
+     ), \
+     routes AS ( \
+         SELECT r.route_id, r.queue_id, r.queue_priority \
+         FROM unnest($1::int4[], $2::int2[], $3::int2[]) \
+              AS r(route_id, queue_id, queue_priority) \
+         CROSS JOIN (SELECT 1 FROM w) AS locked \
+         WHERE NOT ($14::boolean AND EXISTS (SELECT 1 FROM permit_pools)) \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT \
+             r.route_id, \
+             r.queue_id, \
+             r.queue_priority, \
+             rp.priority \
+         FROM routes r \
+         JOIN horsies.horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     picked AS ( \
+         SELECT \
+             c.workflow_run_id, \
+             p.queue_id, \
+             p.queue_priority, \
+             p.priority, \
+             c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, priority \
+             FROM pairs \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT \
+                 e.workflow_run_id, \
+                 e.due_at \
+             FROM horsies.horsies_wake_up_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+             ORDER BY e.due_at, e.workflow_run_id \
+             LIMIT $4 \
+             FOR UPDATE OF e SKIP LOCKED \
+         ) c \
+         LIMIT $4 \
+     ), \
+     numbered AS ( \
+         SELECT \
+             workflow_run_id, \
+             queue_id, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS q_rn, \
+             row_number() OVER ( \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS g_rn \
+         FROM picked \
+     ), \
+     assigned AS ( \
+         SELECT \
+             n.workflow_run_id, \
+             n.g_rn, \
+             qs.stripe AS queue_stripe, \
+             cs.stripe AS cluster_stripe \
+         FROM numbered n \
+         LEFT JOIN unnest($6::int2[], $7::int4[], $8::int2[]) \
+              AS qs(queue_id, q_rn, stripe) \
+           ON qs.queue_id = n.queue_id \
+          AND qs.q_rn = n.q_rn \
+         LEFT JOIN unnest($9::int4[], $10::int2[]) \
+              AS cs(g_rn, stripe) \
+           ON cs.g_rn = n.g_rn \
+     ), \
+     updated AS ( \
+         UPDATE horsies.horsies_wake_up_queue q \
+         SET state = 2, \
+             worker_id = $5, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             queue_stripe = a.queue_stripe, \
+             cluster_stripe = a.cluster_stripe \
+         FROM assigned a \
+         WHERE q.workflow_run_id = a.workflow_run_id \
+           AND q.claimed_at IS NULL \
+           AND q.parked_at IS NULL \
+         RETURNING \
+             a.g_rn, \
+             q.workflow_run_id, \
+             q.limit_key_digest, \
+             q.due_at, \
+             q.claimed_at, \
+             q.claim_generation, \
+             q.route_id, \
+             q.run_limit_id, \
+             q.priority, \
+             q.retention_class_id, \
+             q.queue_stripe, \
+             q.cluster_stripe \
+     ), \
+     consumed AS ( \
+         UPDATE horsies.horsies_queue_permit_stripes s \
+         SET free = s.free - d.used \
+         FROM ( \
+             SELECT x.pool_id, x.stripe, count(*)::int4 AS used \
+             FROM ( \
+                 SELECT qp.pool_id, uq.queue_stripe AS stripe \
+                 FROM updated uq \
+                 JOIN horsies.horsies_claim_routes rq ON rq.route_id = uq.route_id \
+                 JOIN unnest($11::int2[], $12::int2[]) AS qp(queue_id, pool_id) \
+                   ON qp.queue_id = rq.queue_id \
+                 WHERE uq.queue_stripe IS NOT NULL \
+                 UNION ALL \
+                 SELECT $13::int2, uc.cluster_stripe \
+                 FROM updated uc \
+                 WHERE uc.cluster_stripe IS NOT NULL AND $13::int2 IS NOT NULL \
+             ) x \
+             GROUP BY x.pool_id, x.stripe \
+             ORDER BY x.pool_id, x.stripe \
+         ) d \
+         WHERE s.pool_id = d.pool_id AND s.stripe = d.stripe \
+         RETURNING s.pool_id \
+     ) \
+     SELECT \
+         f.worker_found, \
+         f.pools_exist, \
+         c.* \
+     FROM ( \
+         SELECT \
+             EXISTS (SELECT 1 FROM w) AS worker_found, \
+             ($14::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
+             set_config('synchronous_commit', 'off', true) AS sync_setting \
+     ) f \
+     LEFT JOIN ( \
+     SELECT \
+         u.g_rn, \
+         u.workflow_run_id, \
+         u.limit_key_digest, \
+         u.due_at, \
+         u.claimed_at, \
+         u.claim_generation, \
+         u.route_id, \
+         r.queue_id, \
+         r.execution_mode, \
+         r.workflow_version_id, \
+         wf.name AS workflow_name, \
+         wv.version AS workflow_version, \
+         u.run_limit_id, \
+         u.priority, \
+         u.retention_class_id, \
+         u.queue_stripe, \
+         u.cluster_stripe \
+     FROM updated u \
+     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     ) c ON true \
+     ORDER BY c.g_rn",
+    &[
+        ParameterType::Int4Array, // $1 route_ids
+        ParameterType::Int2Array, // $2 queue_ids
+        ParameterType::Int2Array, // $3 queue_priorities
+        ParameterType::Int4,      // $4 effective_limit
+        ParameterType::Int4,      // $5 worker_id
+        ParameterType::Int2Array, // $6 queue_slot_queues
+        ParameterType::Int4Array, // $7 queue_slot_ords
+        ParameterType::Int2Array, // $8 queue_slot_stripes
+        ParameterType::Int4Array, // $9 cluster_slot_ords
+        ParameterType::Int2Array, // $10 cluster_slot_stripes
+        ParameterType::Int2Array, // queue_pool_queues
+        ParameterType::Int2Array, // queue_pool_ids
+        ParameterType::Int2,      // cluster_pool_id
+        ParameterType::Bool,      // only_without_permit_pools
+    ],
+);
+
+/// General-path wake-up claim enforcing distinct per-queue caps alongside the global limit.
+pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
+    "claims_claim_wake_ups_capped",
+    "WITH w AS MATERIALIZED ( \
+         SELECT worker_id FROM horsies.horsies_workers \
+         WHERE worker_id = $6 AND dead_at IS NULL \
+         FOR SHARE \
+     ), \
+     permit_pools AS MATERIALIZED ( \
+         SELECT 1 FROM horsies.horsies_queue_permit_pools \
+         WHERE kind = 2 OR (kind = 1 AND queue_id = ANY($2::int2[])) \
+         LIMIT 1 \
+     ), \
+     routes AS ( \
+         SELECT r.route_id, r.queue_id, r.queue_priority, r.queue_limit \
+         FROM unnest($1::int4[], $2::int2[], $3::int2[], $4::int4[]) \
+              AS r(route_id, queue_id, queue_priority, queue_limit) \
+         CROSS JOIN (SELECT 1 FROM w) AS locked \
+         WHERE NOT ($15::boolean AND EXISTS (SELECT 1 FROM permit_pools)) \
+     ), \
+     pairs AS MATERIALIZED ( \
+         SELECT \
+             r.route_id, \
+             r.queue_id, \
+             r.queue_priority, \
+             r.queue_limit, \
+             rp.priority \
+         FROM routes r \
+         JOIN horsies.horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         ORDER BY r.queue_priority, rp.priority, r.route_id \
+     ), \
+     candidates AS ( \
+         SELECT \
+             c.workflow_run_id, \
+             p.queue_id, \
+             p.queue_priority, \
+             p.queue_limit, \
+             p.priority, \
+             c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, queue_limit, priority \
+             FROM pairs \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT \
+                 e.workflow_run_id, \
+                 e.due_at \
+             FROM horsies.horsies_wake_up_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+             ORDER BY e.due_at, e.workflow_run_id \
+             LIMIT least($5, p.queue_limit) \
+             FOR UPDATE OF e SKIP LOCKED \
+         ) c \
+     ), \
+     per_queue AS ( \
+         SELECT \
+             workflow_run_id, \
+             queue_id, \
+             queue_priority, \
+             queue_limit, \
+             priority, \
+             due_at, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS q_rn \
+         FROM candidates \
+     ), \
+     bounded AS ( \
+         SELECT \
+             workflow_run_id, \
+             queue_id, \
+             q_rn, \
+             row_number() OVER ( \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS g_rn \
+         FROM per_queue \
+         WHERE q_rn <= queue_limit \
+         ORDER BY queue_priority, priority, due_at, workflow_run_id \
+         LIMIT $5 \
+     ), \
+     assigned AS ( \
+         SELECT \
+             b.workflow_run_id, \
+             b.g_rn, \
+             qs.stripe AS queue_stripe, \
+             cs.stripe AS cluster_stripe \
+         FROM bounded b \
+         LEFT JOIN unnest($7::int2[], $8::int4[], $9::int2[]) \
+              AS qs(queue_id, q_rn, stripe) \
+           ON qs.queue_id = b.queue_id \
+          AND qs.q_rn = b.q_rn \
+         LEFT JOIN unnest($10::int4[], $11::int2[]) \
+              AS cs(g_rn, stripe) \
+           ON cs.g_rn = b.g_rn \
+     ), \
+     updated AS ( \
+         UPDATE horsies.horsies_wake_up_queue q \
+         SET state = 2, \
+             worker_id = $6, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             queue_stripe = a.queue_stripe, \
+             cluster_stripe = a.cluster_stripe \
+         FROM assigned a \
+         WHERE q.workflow_run_id = a.workflow_run_id \
+           AND q.claimed_at IS NULL \
+           AND q.parked_at IS NULL \
+         RETURNING \
+             a.g_rn, \
+             q.workflow_run_id, \
+             q.limit_key_digest, \
+             q.due_at, \
+             q.claimed_at, \
+             q.claim_generation, \
+             q.route_id, \
+             q.run_limit_id, \
+             q.priority, \
+             q.retention_class_id, \
+             q.queue_stripe, \
+             q.cluster_stripe \
+     ), \
+     consumed AS ( \
+         UPDATE horsies.horsies_queue_permit_stripes s \
+         SET free = s.free - d.used \
+         FROM ( \
+             SELECT x.pool_id, x.stripe, count(*)::int4 AS used \
+             FROM ( \
+                 SELECT qp.pool_id, uq.queue_stripe AS stripe \
+                 FROM updated uq \
+                 JOIN horsies.horsies_claim_routes rq ON rq.route_id = uq.route_id \
+                 JOIN unnest($12::int2[], $13::int2[]) AS qp(queue_id, pool_id) \
+                   ON qp.queue_id = rq.queue_id \
+                 WHERE uq.queue_stripe IS NOT NULL \
+                 UNION ALL \
+                 SELECT $14::int2, uc.cluster_stripe \
+                 FROM updated uc \
+                 WHERE uc.cluster_stripe IS NOT NULL AND $14::int2 IS NOT NULL \
+             ) x \
+             GROUP BY x.pool_id, x.stripe \
+             ORDER BY x.pool_id, x.stripe \
+         ) d \
+         WHERE s.pool_id = d.pool_id AND s.stripe = d.stripe \
+         RETURNING s.pool_id \
+     ) \
+     SELECT \
+         f.worker_found, \
+         f.pools_exist, \
+         c.* \
+     FROM ( \
+         SELECT \
+             EXISTS (SELECT 1 FROM w) AS worker_found, \
+             ($15::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
+             set_config('synchronous_commit', 'off', true) AS sync_setting \
+     ) f \
+     LEFT JOIN ( \
+     SELECT \
+         u.g_rn, \
+         u.workflow_run_id, \
+         u.limit_key_digest, \
+         u.due_at, \
+         u.claimed_at, \
+         u.claim_generation, \
+         u.route_id, \
+         r.queue_id, \
+         r.execution_mode, \
+         r.workflow_version_id, \
+         wf.name AS workflow_name, \
+         wv.version AS workflow_version, \
+         u.run_limit_id, \
+         u.priority, \
+         u.retention_class_id, \
+         u.queue_stripe, \
+         u.cluster_stripe \
+     FROM updated u \
+     JOIN horsies.horsies_claim_routes r ON r.route_id = u.route_id \
+     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     ) c ON true \
+     ORDER BY c.g_rn",
+    &[
+        ParameterType::Int4Array, // $1 route_ids
+        ParameterType::Int2Array, // $2 queue_ids
+        ParameterType::Int2Array, // $3 queue_priorities
+        ParameterType::Int4Array, // $4 queue_limits
+        ParameterType::Int4,      // $5 effective_limit
+        ParameterType::Int4,      // $6 worker_id
+        ParameterType::Int2Array, // $7 queue_slot_queues
+        ParameterType::Int4Array, // $8 queue_slot_ords
+        ParameterType::Int2Array, // $9 queue_slot_stripes
+        ParameterType::Int4Array, // $10 cluster_slot_ords
+        ParameterType::Int2Array, // $11 cluster_slot_stripes
+        ParameterType::Int2Array, // queue_pool_queues
+        ParameterType::Int2Array, // queue_pool_ids
+        ParameterType::Int2,      // cluster_pool_id
+        ParameterType::Bool,      // only_without_permit_pools
+    ],
+);

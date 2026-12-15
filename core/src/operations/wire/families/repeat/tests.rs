@@ -136,7 +136,6 @@ async fn a_lost_task_rerun_is_repaired_with_the_one_new_run_of_the_first_call() 
     let args = json!({
         "source": source.to_string(),
         "reason": "the fix is deployed",
-        "retention": { "kind": "days", "days": 14 },
     });
     let text = lose_reply(
         &client,

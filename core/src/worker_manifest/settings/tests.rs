@@ -1,0 +1,395 @@
+//! The worker manifest that the core builds of v9 worker settings: each
+//! value goes to its field, and a setting with no form in the manifest is
+//! refused with its v9 path.
+
+use std::ffi::OsString;
+use std::num::NonZeroU16;
+use std::os::unix::ffi::OsStringExt;
+
+use super::*;
+use crate::broker::registries::ClusterCapDeclaration;
+use crate::broker::PoolProfile;
+use crate::client::worker_settings::SharedProcessSettings;
+use crate::client::{ConnectInputs, LogFormat, OtlpEndpointText};
+use crate::manifest::core_database_url;
+use crate::worker_manifest::{ChildProgram, WorkerLogLevel};
+
+/// The settings of a worker of two isolated child processes, one shared
+/// async child process of 20 seats and a workflow policy, that serves the
+/// queues `high` and `low` and starts its child processes as the host
+/// program.
+fn settings() -> WorkerSettings {
+    let launch = ChildLaunchSettings {
+        command: ChildCommand {
+            program: "/srv/app/worker".into(),
+            args: vec![OsString::from("--child")],
+        },
+        program: ChildProgram::Host,
+        preload: PreloadSettings::NoPreload,
+        log_level: WorkerLogLevel::Info,
+    };
+    let queues = vec![
+        QueueSettings {
+            name: "high".to_owned(),
+            priority: 1,
+            cap: QueueCapSettings::AtMost(3),
+        },
+        QueueSettings {
+            name: "low".to_owned(),
+            priority: 100,
+            cap: QueueCapSettings::Unlimited,
+        },
+    ];
+    WorkerSettings {
+        isolated: IsolatedProcessesSettings::Processes {
+            count: 2,
+            recycle: RecycleSettings {
+                after_count: RecycleAfterCount::Attempts(50),
+                above_memory: RecycleAboveMemory::Bytes(512 * 1_048_576 + 1),
+            },
+        },
+        shared_async: SharedProcessesSettings::Processes(SharedProcessSettings {
+            recycle: RecycleSettings {
+                after_count: RecycleAfterCount::Attempts(30),
+                above_memory: RecycleAboveMemory::NoLimit,
+            },
+            ..SharedProcessSettings::of_spec(1, 20, Duration::from_secs(15))
+        }),
+        workflows: WorkflowPolicySettings::with_defaults(5),
+        child_process_start: ChildProcessStartSettings::Within(Duration::from_secs(2)),
+        beat_interval: Duration::from_secs(20),
+        ..WorkerSettings::with_defaults("batch".to_owned(), queues, launch)
+    }
+}
+
+/// The cluster settings of the definitions, with a cap of 20.
+fn cluster() -> ClusterSettingsDeclaration {
+    ClusterSettingsDeclaration {
+        stored_value_limit: 8_388_608,
+        cluster_cap: Some(ClusterCapDeclaration {
+            limit: 20,
+            stripes: None,
+        }),
+        worker_snapshot_days: 7,
+        incident_record_days: 30,
+        request_record_days: 1,
+        batches_at_once: 4,
+        lock_entries_for_other_apps: 1_000,
+    }
+}
+
+/// The manifest of `worker` with the default database settings, the
+/// metrics port 9100 and a trace endpoint.
+fn built(worker: &WorkerSettings) -> Result<WorkerManifest, WorkerSettingRefused> {
+    built_with_scheduler(worker, &SchedulerSettings::NoScheduler)
+}
+
+/// [`built`] with `scheduler`.
+fn built_with_scheduler(
+    worker: &WorkerSettings,
+    scheduler: &SchedulerSettings,
+) -> Result<WorkerManifest, WorkerSettingRefused> {
+    let database = DatabaseSettings::with_defaults(core_database_url("postgresql://u@h/d"));
+    let connect =
+        ConnectInputs::parse(&database, PoolProfile::Producer).expect("the settings parse");
+    let telemetry = TelemetrySettings {
+        logs: LogFormat::Text,
+        metrics: MetricsPort::Port(NonZeroU16::new(9100).expect("a port above 0")),
+        otlp_trace: OtlpEndpoint::Endpoint(
+            OtlpEndpointText::new("http://collector:4317".to_owned()).expect("an endpoint"),
+        ),
+    };
+    WorkerManifest::of_settings(&WorkerManifestParts {
+        worker,
+        database: &database,
+        connect: connect.config(),
+        app_databases: &AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
+        scheduler,
+        telemetry: &telemetry,
+        cluster: &cluster(),
+    })
+}
+
+#[test]
+fn the_worker_settings_give_the_profile_of_their_values() {
+    let manifest = built(&settings()).expect("the settings have a manifest");
+    assert_eq!(
+        manifest.profile,
+        ProfileRequest::Named {
+            name: "batch".to_owned()
+        }
+    );
+    let profile = &manifest.profiles["batch"];
+    let Isolated::Children { count, recycle, .. } = profile.isolated else {
+        panic!(
+            "the profile has isolated child processes: {:?}",
+            profile.isolated
+        );
+    };
+    assert_eq!(count.0.get(), 2);
+    assert_eq!(
+        recycle.after,
+        TaskLimit::Tasks {
+            tasks: LimitTasks(bounded_count(50))
+        }
+    );
+    // 512 MiB and one byte stay exact bytes (no rounding up to MiB).
+    assert_eq!(
+        recycle.above,
+        MemoryLimit::Bytes {
+            bytes: LimitBytes(bounded_u64(512 * 1_048_576 + 1))
+        }
+    );
+    let SharedAsync::Children {
+        seats,
+        recycle,
+        max_drain_time_ms,
+        ..
+    } = profile.shared_async
+    else {
+        panic!("the profile has shared async child processes");
+    };
+    assert_eq!(seats.0.get(), 20);
+    // 30 attempts per child process (not divided by 20 seats).
+    assert_eq!(
+        recycle.after,
+        TaskLimit::Tasks {
+            tasks: LimitTasks(bounded_count(30))
+        }
+    );
+    assert_eq!(max_drain_time_ms.get(), 15_000);
+    assert_eq!(profile.drain_timeout_ms.get(), 300_000);
+    assert!(manifest.selected_profile().is_ok());
+}
+
+#[test]
+fn the_worker_settings_give_the_sections_of_their_values() {
+    let manifest = built(&settings()).expect("the settings have a manifest");
+    assert_eq!(manifest.recovery.beat_interval_ms.0.get(), 20_000);
+    assert_eq!(manifest.recovery.shutdown_wait_limit_ms.0.get(), 300_000);
+    assert_eq!(
+        manifest.recovery.wake_up_crash_limit,
+        WakeUpCrashLimitChoice::Limit {
+            limit: WakeUpCrashLimit(bounded_count(5))
+        }
+    );
+    assert_eq!(
+        manifest.claim.claim_lease,
+        ClaimLease::Milliseconds {
+            ms: Milliseconds(bounded_count(60_000))
+        }
+    );
+    assert_eq!(
+        manifest.claim.cluster_wide_cap,
+        ClusterWideCap::Tasks {
+            tasks: LimitTasks(bounded_count(20))
+        }
+    );
+    let Queues::Custom { queues } = &manifest.claim.queues else {
+        panic!("the worker serves its queues");
+    };
+    let names: Vec<&str> = queues.iter().map(|queue| queue.name.as_str()).collect();
+    assert_eq!(names, ["high", "low"]);
+    assert_eq!(
+        manifest.worker_ended_spans,
+        WorkerEndedSpans::MakeSpans {
+            endpoint: OtlpEndpointText::new("http://collector:4317".to_owned())
+                .expect("an endpoint"),
+        }
+    );
+    assert!(matches!(
+        manifest.metrics_endpoint,
+        MetricsEndpoint::ListenAddress { .. }
+    ));
+    assert_eq!(manifest.child_launch.command.args, ["--child"]);
+    assert_eq!(
+        manifest.child_launch.start_hook,
+        ChildStartHookManifest::StartHook {
+            max_duration_ms: ChildStartHookMs::try_from(2_000).expect("a limit above 0")
+        }
+    );
+}
+
+/// A count inside the bound of its field.
+fn bounded_count<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
+    BoundedU32::try_from(value).expect("the test count is inside its bound")
+}
+
+/// A 64-bit count inside the bound of its field.
+fn bounded_u64<const MIN: u64, const MAX: u64>(value: u64) -> BoundedU64<MIN, MAX> {
+    BoundedU64::try_from(value).expect("the test count is inside its bound")
+}
+
+#[test]
+fn a_worker_setting_outside_its_bound_is_refused_with_its_v9_path() {
+    let mut worker = settings();
+    worker.isolated = IsolatedProcessesSettings::Processes {
+        count: 0,
+        recycle: RecycleSettings::NO_RECYCLE,
+    };
+    let refused = built(&worker).expect_err("no isolated child process count of 0");
+    assert_eq!(
+        refused,
+        WorkerSettingRefused {
+            field: WorkerSettingField::Isolated(ProcessSettingField::Count),
+            cause: WorkerSettingCause::OutsideBound {
+                minimum: 1,
+                maximum: 1_024
+            },
+        }
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the worker setting `isolated.count` is refused: it is outside 1..=1024"
+    );
+}
+
+#[test]
+fn a_length_with_a_part_below_a_millisecond_is_refused() {
+    let mut worker = settings();
+    worker.beat_interval = Duration::from_micros(20_000_500);
+    assert_eq!(
+        built(&worker).expect_err("no part below a millisecond"),
+        WorkerSettingRefused {
+            field: WorkerSettingField::BeatInterval,
+            cause: WorkerSettingCause::NotWholeMilliseconds,
+        }
+    );
+}
+
+#[test]
+fn a_memory_limit_of_zero_bytes_is_refused_with_its_bound_in_bytes() {
+    let mut worker = settings();
+    worker.isolated = IsolatedProcessesSettings::Processes {
+        count: 1,
+        recycle: RecycleSettings {
+            after_count: RecycleAfterCount::NoLimit,
+            above_memory: RecycleAboveMemory::Bytes(0),
+        },
+    };
+    assert_eq!(
+        built(&worker).expect_err("no memory limit of 0 bytes"),
+        WorkerSettingRefused {
+            field: WorkerSettingField::Isolated(ProcessSettingField::RecycleAboveMemoryBytes),
+            cause: WorkerSettingCause::OutsideBound {
+                minimum: 1,
+                maximum: MAX_MEMORY_LIMIT_BYTES,
+            },
+        }
+    );
+}
+
+#[test]
+fn a_child_command_that_is_not_utf8_is_refused() {
+    let mut worker = settings();
+    worker.launch.command.program = OsString::from_vec(vec![0xff, 0xfe]).into();
+    assert_eq!(
+        built(&worker).expect_err("no program path that is not UTF-8"),
+        WorkerSettingRefused {
+            field: WorkerSettingField::LaunchCommand,
+            cause: WorkerSettingCause::NotUtf8,
+        }
+    );
+}
+
+#[test]
+fn the_parent_cpu_setting_goes_to_the_profile() {
+    let own_core = WorkerSettings {
+        parent_cpu: ParentCpu::OwnCore,
+        ..settings()
+    };
+    let manifest = built(&own_core).expect("the settings have a manifest");
+    assert_eq!(manifest.profiles["batch"].parent_cpu, ParentCpu::OwnCore);
+    let shared = built(&settings()).expect("the settings have a manifest");
+    assert_eq!(shared.profiles["batch"].parent_cpu, ParentCpu::Shared);
+}
+
+#[test]
+fn the_scheduler_check_interval_is_whole_seconds_from_one_to_sixty() {
+    let at = |length: Duration| {
+        built_with_scheduler(
+            &settings(),
+            &SchedulerSettings::RunScheduler {
+                check_interval: length,
+            },
+        )
+    };
+    for seconds in [1, 60] {
+        let manifest = at(Duration::from_secs(seconds)).expect("a check interval in range");
+        let SchedulerChoice::RunScheduler {
+            check_interval_seconds,
+        } = manifest.scheduler
+        else {
+            panic!("the settings run the scheduler");
+        };
+        assert_eq!(u64::from(check_interval_seconds.0.get()), seconds);
+    }
+    let field = WorkerSettingField::SchedulerCheckInterval;
+    for outside in [Duration::ZERO, Duration::from_secs(61)] {
+        let refused = at(outside).expect_err("outside 1 to 60 seconds");
+        assert_eq!(refused.field, field);
+        assert_eq!(
+            refused.cause,
+            WorkerSettingCause::OutsideBound {
+                minimum: 1,
+                maximum: 60
+            }
+        );
+    }
+    let refused = at(Duration::from_millis(1_500)).expect_err("a part below a second");
+    assert_eq!(refused.field, field);
+    assert_eq!(refused.cause, WorkerSettingCause::NotWholeSeconds);
+    let none = built(&settings()).expect("no scheduler");
+    assert_eq!(none.scheduler, SchedulerChoice::NoScheduler);
+}
+
+#[test]
+fn the_shutdown_wait_limit_is_the_drain_time_that_a_stop_waits() {
+    let worker = WorkerSettings {
+        shutdown_wait_limit: Duration::from_secs(45),
+        ..settings()
+    };
+    let manifest = built(&worker).expect("the settings have a manifest");
+    assert_eq!(manifest.profiles["batch"].drain_timeout_ms.get(), 45_000);
+    assert_eq!(manifest.recovery.shutdown_wait_limit_ms.0.get(), 45_000);
+}
+
+#[test]
+fn the_worker_manifest_keeps_subsecond_database_durations() {
+    let worker = settings();
+    let database = DatabaseSettings {
+        acquire_timeout: Duration::from_millis(500),
+        recycle_after: Duration::from_millis(1_500),
+        ..DatabaseSettings::with_defaults(core_database_url("postgresql://u@h/d"))
+    };
+    let connect = ConnectInputs::parse(&database, PoolProfile::Worker).expect("valid database");
+    let manifest = WorkerManifest::of_settings(&WorkerManifestParts {
+        worker: &worker,
+        database: &database,
+        connect: connect.config(),
+        app_databases: &AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
+        scheduler: &SchedulerSettings::NoScheduler,
+        telemetry: &TelemetrySettings {
+            logs: LogFormat::Text,
+            metrics: MetricsPort::Off,
+            otlp_trace: OtlpEndpoint::Off,
+        },
+        cluster: &cluster(),
+    })
+    .expect("sub-second database durations build a worker manifest");
+    assert_eq!(manifest.database.pool_timeout_ms.get(), 500);
+    assert_eq!(
+        manifest.database.pool_recycle,
+        crate::manifest::PoolRecycle::after_millis(1_500)
+    );
+    let selected = manifest.selected_profile().expect("profile selects");
+    let broker_config = manifest.app_broker_config(&selected);
+    assert_eq!(
+        broker_config.pool_timeout.as_duration(),
+        Duration::from_millis(500)
+    );
+    assert_eq!(
+        broker_config.pool_recycle,
+        crate::manifest::PoolRecycle::after_millis(1_500)
+    );
+}

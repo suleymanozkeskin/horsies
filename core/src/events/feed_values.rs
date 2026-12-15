@@ -3,9 +3,8 @@
 //! contract.
 //!
 //! A value of the family holds ids, names, codes, numbers and times. A
-//! declared error is its code only. A fact that the feed event does not hold
-//! is a named variant of its field type: `NotPacked` (the writer does not
-//! pack it) or `DroppedByRetention` (the fact row that held it was swept).
+//! declared error is its code only. The one fact that retention sweeps is the
+//! suspect list of an incident (`IncidentSuspectsNotice::DroppedByRetention`).
 //! The wire form of each type is as [`super::schema`] gives: a choice is its
 //! value's text; a variant type is `[tag, field, ...]`.
 //!
@@ -21,7 +20,8 @@ use super::schema::{
 use crate::catalog::{
     BuiltInCode, CallForms, CancelCause, CatalogMember, ChildProcessExitKind, CodeCatalog,
     DeadlineCause, EnumValues, QuarantineReason, RunEndKind, SeatEndCode, TerminalStates,
-    WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause,
+    WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
+    WorkflowStateChangeCause,
 };
 use crate::core::config::bounded::BoundedU32;
 use crate::core::defaults::INCIDENT_SUSPECTS_MAXIMUM;
@@ -76,6 +76,10 @@ pub const MAX_EVENT_MOVE_DETAIL_CHARS: usize = 512;
 /// The largest step number: a Postgres `integer`.
 pub const MAX_EVENT_STEP: u32 = i32::MAX as u32;
 
+/// The largest hook number. The store keeps a hook as a `smallint` counted
+/// from 0, and a hook number counts from 1.
+pub const MAX_EVENT_HOOK: u32 = u16::MAX as u32 + 1;
+
 /// The name of a task, workflow, schedule or signal.
 pub type NoticeName = BoundedText<MAX_EVENT_NAME_CHARS>;
 
@@ -96,8 +100,12 @@ pub type MoveDetailText = BoundedText<MAX_EVENT_MOVE_DETAIL_CHARS>;
 /// The reason of an operator command or of an end request.
 pub type ReasonText = BoundedText<MAX_EVENT_REASON_CHARS>;
 
-/// The number of a step, from 0.
-pub type StepNumber = BoundedU32<0, MAX_EVENT_STEP>;
+/// The number of a step, from 1 (`step_seq`: both graph runs and durable
+/// function runs count their steps from 1).
+pub type StepNumber = BoundedU32<1, MAX_EVENT_STEP>;
+
+/// The number of a hook, from 1. The store counts hooks from 0.
+pub type HookNumber = BoundedU32<1, MAX_EVENT_HOOK>;
 
 /// The number of a version, a hook or another count that the feed holds in
 /// a `smallint`.
@@ -200,6 +208,8 @@ catalog_code_value!(
     QuarantineReason,
     RunEndKind,
     SeatEndCode,
+    WakeUpEndCode,
+    WorkflowCommand,
     WorkflowFailureCause,
     WorkflowRunStateCode,
     WorkflowStateChangeCause,
@@ -215,23 +225,6 @@ macro_rules! optional_value {
             Absent,
             /// The value.
             Present { value: $inner },
-        }
-    };
-}
-
-/// A fact that the feed event may not hold, with the reason that it does not.
-macro_rules! feed_field {
-    ($name:ident, $inner:ty, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
-        pub enum $name {
-            /// The feed event holds the fact.
-            Known { value: $inner },
-            /// The writer of the event does not pack the fact.
-            NotPacked,
-            /// The fact row that held the fact was swept with its retention
-            /// range.
-            DroppedByRetention,
         }
     };
 }
@@ -261,47 +254,14 @@ optional_value!(
     "The command has no reason."
 );
 
-feed_field!(
-    NameField,
-    NoticeName,
-    "A name that the feed event may not hold."
-);
-feed_field!(
-    TimeField,
-    DateTime<Utc>,
-    "A time that the feed event may not hold."
-);
-feed_field!(RunField, Uuid, "A run id that the feed event may not hold.");
-feed_field!(
-    StepKindField,
-    StepKindNotice,
-    "A step kind that the feed event may not hold."
-);
-feed_field!(
-    StepField,
-    StepNumber,
-    "A step number that the feed event may not hold."
-);
-feed_field!(
-    OptionalStepField,
-    OptionalStep,
-    "A step or none, that the feed event may not hold."
-);
-feed_field!(
-    SequenceField,
-    i64,
-    "A sequence number that the feed event may not hold."
-);
-feed_field!(
-    SmallNumberField,
-    SmallNumber,
-    "A version or hook number that the feed event may not hold."
-);
-feed_field!(
-    StateField,
-    WorkflowRunStateCode,
-    "A run state that the feed event may not hold."
-);
+/// A typed run id: a task run or a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum RunRefNotice {
+    /// A task run id.
+    Task { id: Uuid },
+    /// A workflow run id.
+    Workflow { id: Uuid },
+}
 
 /// What made a run.
 #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
@@ -310,21 +270,18 @@ pub enum OriginNotice {
     SentByCaller,
     /// A schedule fired it.
     ScheduledFire {
-        schedule: NameField,
-        fire_time: TimeField,
+        schedule: NoticeName,
+        fire_time: DateTime<Utc>,
     },
     /// The code of a run sent or started it.
     SentByRun {
-        run: RunField,
-        step: OptionalStepField,
+        run: RunRefNotice,
+        step: OptionalStep,
     },
     /// A rerun of `source`.
-    RerunOf { source: RunField },
+    RerunOf { source: RunRefNotice },
     /// An end hook of `run`; the step is none for the end of the run.
-    EndHookOf {
-        run: RunField,
-        step: OptionalStepField,
-    },
+    EndHookOf { run: Uuid, step: OptionalStep },
 }
 
 /// The code of a declared error: the code only, never its data.
@@ -335,12 +292,6 @@ pub enum FailureNotice {
     /// A code that the task declared.
     DeclaredError { code: DeclaredCodeText },
 }
-
-feed_field!(
-    FailureField,
-    FailureNotice,
-    "The failure code of an attempt, that the feed event may not hold."
-);
 
 /// Why a task run ended, by its end kind.
 #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
@@ -369,11 +320,12 @@ pub enum WorkflowEndCauseNotice {
     BuiltIn { code: BuiltInCode },
     /// The run failed with a code that its code declared.
     DeclaredError { code: DeclaredCodeText },
-    /// The run failed with a cause that the engine gives a failed run.
+    /// The run failed with a workflow failure cause.
     WorkflowFailure { cause: WorkflowFailureCause },
-    /// The cause that the engine stored with the end, when the end has no
-    /// error code of the run's code.
-    Stored { cause: WorkflowStateChangeCause },
+    /// The run ended cancelled.
+    Cancel { cause: CancelCause },
+    /// The run's deadline passed before it ended.
+    Deadline { cause: DeadlineCause },
 }
 
 /// How a signal was accepted.
@@ -394,6 +346,19 @@ pub enum InboxItemNotice {
     Command,
     OtherRunChanged,
     ReplyArrived,
+}
+
+/// The state of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum StepStateNotice {
+    Pending,
+    Ready,
+    Started,
+    Succeeded,
+    Failed,
+    Skipped,
+    Cancelled,
+    Released,
 }
 
 /// The kind of a step.
@@ -533,7 +498,7 @@ pub enum TaskRunNotice {
         run: Uuid,
         attempt: SmallNumber,
         ended_how: SeatEndCode,
-        code: FailureField,
+        code: FailureNotice,
     },
 }
 
@@ -550,21 +515,21 @@ pub enum WorkflowRunNotice {
     /// A signal was accepted.
     SignalAccepted {
         run: Uuid,
-        signal: NameField,
+        signal: NoticeName,
         delivery: SignalDeliveryNotice,
     },
     /// The end request of a durable function run.
     EndRequested {
         run: Uuid,
-        window_ends_at: TimeField,
+        window_ends_at: DateTime<Utc>,
         reason: ReasonText,
     },
     /// A step took a signal.
     SignalConsumed {
         run: Uuid,
-        signal: NameField,
-        signal_seq: SequenceField,
-        step: StepField,
+        signal: NoticeName,
+        signal_seq: i64,
+        step: StepNumber,
     },
     /// A wake-up ended.
     WakeUpEnded {
@@ -574,7 +539,7 @@ pub enum WorkflowRunNotice {
         ended_at: DateTime<Utc>,
         worker_id: i32,
         steps_recorded: i32,
-        ended_how: SeatEndCode,
+        ended_how: WakeUpEndCode,
         exit_kind: OptionalExitKind,
         exit_value: OptionalCount,
     },
@@ -592,7 +557,7 @@ pub enum WorkflowRunNotice {
         run: Uuid,
         event_seq: i64,
         cause: WorkflowStateChangeCause,
-        state: StateField,
+        state: WorkflowRunStateCode,
         command: CommandNotice,
         reason: OptionalReason,
     },
@@ -607,35 +572,40 @@ pub enum WorkflowRunNotice {
     CommandApplied {
         run: Uuid,
         event_seq: i64,
+        /// The command of the workflow run that the event records. The event
+        /// records a command that changed no state.
+        action: WorkflowCommand,
         command: CommandNotice,
         reason: OptionalReason,
     },
     /// An end hook started no run.
     EndHookNotStarted {
         run: Uuid,
-        step: OptionalStepField,
-        hook: SmallNumberField,
+        step: OptionalStep,
+        hook: HookNumber,
         cause: HookNotStartedNotice,
     },
     /// A step recorded its outcome.
     StepRecorded {
         run: Uuid,
         event_seq: i64,
-        step: StepField,
-        kind: StepKindField,
+        step: StepNumber,
+        kind: StepKindNotice,
+        /// The state that the step has after the change.
+        state: StepStateNotice,
     },
     /// A child step was released.
     ChildStepReleased {
         run: Uuid,
         event_seq: i64,
-        step: StepField,
-        child: RunField,
+        step: StepNumber,
+        child: Uuid,
     },
     /// A signal was left in the buffer at the end of the run.
     SignalNotConsumedAtEnd {
         run: Uuid,
         event_seq: i64,
-        signal: NameField,
+        signal: NoticeName,
     },
     /// An inbox item was dropped as a duplicate.
     DuplicateInboxItemDropped {
@@ -646,13 +616,13 @@ pub enum WorkflowRunNotice {
     VersionMoved {
         run: Uuid,
         event_seq: i64,
-        version: SmallNumberField,
+        version: SmallNumber,
     },
     /// The move of the run to another version was refused.
     VersionMoveRefused {
         run: Uuid,
         event_seq: i64,
-        version: SmallNumberField,
+        version: SmallNumber,
         detail: MoveDetailText,
     },
 }

@@ -2,8 +2,11 @@
 //! is the `detail` that the Python reader of a stored policy gave for the
 //! same policy, with pydantic 2.13.4 and pydantic-core 2.46.4.
 
+use std::time::Duration;
+
 use super::super::{
     read_stored_options, DelayCap, RetryRule, RunPermit, StoredRetry, MAX_RETRY_ATTEMPTS,
+    MAX_RETRY_DURATION_MICROS, MIN_RETRY_INTERVAL_MICROS,
 };
 use super::MAX_POLICY_INTERVALS;
 
@@ -55,17 +58,17 @@ fn a_text_writes_ten_entries_then_counts_the_rest() {
 #[test]
 fn a_list_longer_than_maximum_has_only_the_too_long_entry() {
     let cases = [
-        (MAX_POLICY_INTERVALS + 1, "1"),
+        (MAX_POLICY_INTERVALS + 1, "1000000"),
         (MAX_POLICY_INTERVALS + 1, "0"),
         (MAX_POLICY_INTERVALS + 5, r#""a""#),
     ];
     for (len, item) in cases {
         let items = vec![item; len].join(", ");
         let policy = format!(
-            r#"{{"max_retries": {MAX_RETRY_ATTEMPTS}, "intervals_seconds": [{items}], "retry_for": ["X"]}}"#
+            r#"{{"max_retries": {MAX_RETRY_ATTEMPTS}, "intervals_micros": [{items}], "retry_for": ["X"]}}"#
         );
         let expected = format!(
-            "intervals_seconds: List should have at most {MAX_POLICY_INTERVALS} items after validation, not {len} [too_long]"
+            "intervals_micros: List should have at most {MAX_POLICY_INTERVALS} items after validation, not {len} [too_long]"
         );
         assert_eq!(detail_of(&policy), expected, "len={len} item={item}");
     }
@@ -93,8 +96,7 @@ fn a_policy_that_is_not_an_object_names_its_python_type() {
 
 #[test]
 fn the_run_is_refused_with_the_prefix_and_python_s_text() {
-    let options =
-        r#"{"retry_policy": {"max_retries": 1, "intervals_seconds": [1], "retry_for": ["x"]}}"#;
+    let options = r#"{"retry_policy": {"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["x"]}}"#;
     assert_eq!(
         read_stored_options(Some(options)).run_permit(),
         RunPermit::Refuse(
@@ -105,10 +107,6 @@ fn the_run_is_refused_with_the_prefix_and_python_s_text() {
     );
 }
 
-/// A policy stored with the keys of an older release (`intervals`,
-/// `auto_retry_for`) does not read: no alias reads an old key. The text
-/// names the missing `retry_for` and each old key as an extra input, so the
-/// run is refused before user code runs.
 #[test]
 fn a_policy_with_the_keys_of_an_older_release_is_refused() {
     assert_eq!(
@@ -116,16 +114,18 @@ fn a_policy_with_the_keys_of_an_older_release_is_refused() {
         "retry_for: Field required [missing]; intervals: Extra inputs are not permitted \
          [extra_forbidden]; auto_retry_for: Extra inputs are not permitted [extra_forbidden]"
     );
+    assert_eq!(
+        detail_of(r#"{"max_retries": 1, "intervals_seconds": [1], "jitter": true, "retry_for": ["X"]}"#),
+        "intervals_seconds: Extra inputs are not permitted [extra_forbidden]; jitter: Extra inputs are not permitted [extra_forbidden]"
+    );
 }
 
-/// `max_delay_seconds` is a `PositiveInt` with no upper bound: a cap above
-/// `u64::MAX` reads, and shortens no delay.
 #[test]
 fn a_delay_cap_above_u64_reads_and_shortens_no_delay() {
     let policy = |cap: &str| {
         format!(
-            r#"{{"max_retries": 20, "intervals_seconds": [86400], "backoff_strategy": "exponential",
-                "jitter": false, "max_delay_seconds": {cap}, "retry_for": ["X"]}}"#
+            r#"{{"max_retries": 20, "intervals_micros": [86400000000], "backoff_strategy": "exponential",
+                "jitter_percent": 0, "max_delay_micros": {cap}, "retry_for": ["X"]}}"#
         )
     };
     assert_eq!(
@@ -134,32 +134,38 @@ fn a_delay_cap_above_u64_reads_and_shortens_no_delay() {
     );
     for cap in ["18446744073709551616", "1000000000000000000000000000000"] {
         let rule = rule_of(&policy(cap));
-        assert_eq!(rule.delay_cap, DelayCap::AboveU64Seconds, "{cap}");
-        assert_eq!(rule.delay_seconds(20), 86_400.0 * 2.0_f64.powi(19), "{cap}");
+        assert_eq!(rule.delay_cap, DelayCap::AboveU64Micros, "{cap}");
+        assert_eq!(
+            rule.retry_delay(3),
+            Duration::from_secs(86_400 * 4),
+            "{cap}"
+        );
     }
 }
 
-/// The bounds of each field admit their end values.
 #[test]
 fn the_end_values_of_each_bound_read() {
     let lowest = rule_of(
-        r#"{"max_retries": 1, "intervals_seconds": [1], "max_delay_seconds": 1, "retry_for": ["A"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "jitter_percent": 0, "max_delay_micros": 1, "retry_for": ["A"]}"#,
     );
     assert_eq!(lowest.max_retries, 1);
-    assert_eq!(lowest.intervals_seconds, vec![1]);
+    assert_eq!(lowest.intervals_micros, vec![MIN_RETRY_INTERVAL_MICROS]);
+    assert_eq!(lowest.jitter_percent, 0);
     assert_eq!(lowest.delay_cap, DelayCap::AtMost(1));
-    let intervals = vec!["86400"; MAX_POLICY_INTERVALS].join(", ");
+
+    let intervals = vec![MAX_RETRY_DURATION_MICROS.to_string(); MAX_POLICY_INTERVALS].join(", ");
     let highest = rule_of(&format!(
-        r#"{{"max_retries": {MAX_RETRY_ATTEMPTS}, "intervals_seconds": [{intervals}], "retry_for": ["Z9_"]}}"#
+        r#"{{"max_retries": {MAX_RETRY_ATTEMPTS}, "intervals_micros": [{intervals}], "jitter_percent": 100, "retry_for": ["Z9_"]}}"#
     ));
     assert_eq!(highest.max_retries, MAX_RETRY_ATTEMPTS);
     assert_eq!(
-        highest.intervals_seconds,
-        vec![86_400; MAX_POLICY_INTERVALS]
+        highest.intervals_micros,
+        vec![MAX_RETRY_DURATION_MICROS; MAX_POLICY_INTERVALS]
     );
+    assert_eq!(highest.jitter_percent, 100);
 }
 
-const FIELD_CASES: [(&str, &str); 47] = [
+const FIELD_CASES: [(&str, &str); 49] = [
     (
         r#"{"max_retries": "5", "retry_for": ["X"]}"#,
         "max_retries: Input should be a valid integer [int_type]",
@@ -205,143 +211,151 @@ const FIELD_CASES: [(&str, &str); 47] = [
         "max_retries: Input should be greater than or equal to 1 [greater_than_equal]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": "x", "retry_for": ["X"]}"#,
-        "intervals_seconds: Input should be a valid list [list_type]",
+        r#"{"max_retries": 1, "intervals_micros": "x", "retry_for": ["X"]}"#,
+        "intervals_micros: Input should be a valid list [list_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": null, "retry_for": ["X"]}"#,
-        "intervals_seconds: Input should be a valid list [list_type]",
+        r#"{"max_retries": 1, "intervals_micros": null, "retry_for": ["X"]}"#,
+        "intervals_micros: Input should be a valid list [list_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [], "retry_for": ["X"]}"#,
-        "intervals_seconds: List should have at least 1 item after validation, not 0 [too_short]",
+        r#"{"max_retries": 1, "intervals_micros": [], "retry_for": ["X"]}"#,
+        "intervals_micros: List should have at least 1 item after validation, not 0 [too_short]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [0], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be greater than 0 [greater_than]",
+        r#"{"max_retries": 1, "intervals_micros": [999999], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be greater than or equal to 1000000 [greater_than_equal]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [-1], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be greater than 0 [greater_than]",
+        r#"{"max_retries": 1, "intervals_micros": [-1], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be greater than or equal to 1000000 [greater_than_equal]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [86401], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be less than or equal to 86400 [less_than_equal]",
+        r#"{"max_retries": 1, "intervals_micros": [9223372036854775808], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be less than or equal to 9223372036854775807 [less_than_equal]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1000000000000000000000000000000], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be less than or equal to 86400 [less_than_equal]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000000000000000000000000000], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be less than or equal to 9223372036854775807 [less_than_equal]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1.0], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be a valid integer [int_type]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000.0], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be a valid integer [int_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [true], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be a valid integer [int_type]",
+        r#"{"max_retries": 1, "intervals_micros": [true], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be a valid integer [int_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": ["1"], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be a valid integer [int_type]",
+        r#"{"max_retries": 1, "intervals_micros": ["1000000"], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be a valid integer [int_type]",
     ),
     (
-        r#"{"max_retries": 3, "intervals_seconds": [0, 5, 0], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be greater than 0 [greater_than]; intervals_seconds.2: Input should be greater than 0 [greater_than]",
+        r#"{"max_retries": 3, "intervals_micros": [0, 5000000, 0], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.2: Input should be greater than or equal to 1000000 [greater_than_equal]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "linear", "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "linear", "retry_for": ["X"]}"#,
         "backoff_strategy: Input should be 'fixed' or 'exponential' [literal_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": "FIXED", "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": "FIXED", "retry_for": ["X"]}"#,
         "backoff_strategy: Input should be 'fixed' or 'exponential' [literal_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": null, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": null, "retry_for": ["X"]}"#,
         "backoff_strategy: Input should be 'fixed' or 'exponential' [literal_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "backoff_strategy": 1, "retry_for": ["X"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "backoff_strategy": 1, "retry_for": ["X"]}"#,
         "backoff_strategy: Input should be 'fixed' or 'exponential' [literal_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "jitter": 1, "retry_for": ["X"]}"#,
-        "jitter: Input should be a valid boolean [bool_type]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "jitter_percent": true, "retry_for": ["X"]}"#,
+        "jitter_percent: Input should be a valid integer [int_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "jitter": "true", "retry_for": ["X"]}"#,
-        "jitter: Input should be a valid boolean [bool_type]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "jitter_percent": "25", "retry_for": ["X"]}"#,
+        "jitter_percent: Input should be a valid integer [int_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "jitter": null, "retry_for": ["X"]}"#,
-        "jitter: Input should be a valid boolean [bool_type]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "jitter_percent": null, "retry_for": ["X"]}"#,
+        "jitter_percent: Input should be a valid integer [int_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "max_delay_seconds": 0, "retry_for": ["X"]}"#,
-        "max_delay_seconds: Input should be greater than 0 [greater_than]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "jitter_percent": -1, "retry_for": ["X"]}"#,
+        "jitter_percent: Input should be greater than or equal to 0 [greater_than_equal]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "max_delay_seconds": -0, "retry_for": ["X"]}"#,
-        "max_delay_seconds: Input should be greater than 0 [greater_than]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "jitter_percent": 101, "retry_for": ["X"]}"#,
+        "jitter_percent: Input should be less than or equal to 100 [less_than_equal]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "max_delay_seconds": -1000000000000000000000000000000, "retry_for": ["X"]}"#,
-        "max_delay_seconds: Input should be greater than 0 [greater_than]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "max_delay_micros": 0, "retry_for": ["X"]}"#,
+        "max_delay_micros: Input should be greater than 0 [greater_than]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "max_delay_seconds": 1.5, "retry_for": ["X"]}"#,
-        "max_delay_seconds: Input should be a valid integer [int_type]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "max_delay_micros": -0, "retry_for": ["X"]}"#,
+        "max_delay_micros: Input should be greater than 0 [greater_than]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "max_delay_seconds": 5.0, "retry_for": ["X"]}"#,
-        "max_delay_seconds: Input should be a valid integer [int_type]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "max_delay_micros": -1000000000000000000000000000000, "retry_for": ["X"]}"#,
+        "max_delay_micros: Input should be greater than 0 [greater_than]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "max_delay_seconds": "5", "retry_for": ["X"]}"#,
-        "max_delay_seconds: Input should be a valid integer [int_type]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "max_delay_micros": 1.5, "retry_for": ["X"]}"#,
+        "max_delay_micros: Input should be a valid integer [int_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "max_delay_seconds": true, "retry_for": ["X"]}"#,
-        "max_delay_seconds: Input should be a valid integer [int_type]",
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "max_delay_micros": 5.0, "retry_for": ["X"]}"#,
+        "max_delay_micros: Input should be a valid integer [int_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "max_delay_micros": "5", "retry_for": ["X"]}"#,
+        "max_delay_micros: Input should be a valid integer [int_type]",
+    ),
+    (
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "max_delay_micros": true, "retry_for": ["X"]}"#,
+        "max_delay_micros: Input should be a valid integer [int_type]",
+    ),
+    (
+        r#"{"max_retries": 1, "intervals_micros": [1000000]}"#,
         "retry_for: Field required [missing]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": null}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": null}"#,
         "retry_for: Input should be a valid list [list_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": "X"}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": "X"}"#,
         "retry_for: Input should be a valid list [list_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": {}}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": {}}"#,
         "retry_for: Input should be a valid list [list_type]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": []}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": []}"#,
         "retry_for: List should have at least 1 item after validation, not 0 [too_short]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["X", 5]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["X", 5]}"#,
         "retry_for.1.str: Input should be a valid string [string_type]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": [{"__builtin_task_code__": "TASK_TIMEOUT"}]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": [{"__builtin_task_code__": "TASK_TIMEOUT"}]}"#,
         "retry_for.0.str: Input should be a valid string [string_type]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["X"], "extra": 1}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["X"], "extra": 1}"#,
         "extra: Extra inputs are not permitted [extra_forbidden]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["X"], "": 1}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["X"], "": 1}"#,
         "Extra inputs are not permitted [extra_forbidden]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["X"], "a.b": null}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["X"], "a.b": null}"#,
         "a.b: Extra inputs are not permitted [extra_forbidden]",
     ),
     (
@@ -352,144 +366,144 @@ const FIELD_CASES: [(&str, &str); 47] = [
 
 const ORDER_CASES: [(&str, &str); 3] = [
     (
-        r#"{"zz": 1, "max_retries": 0, "intervals_seconds": [0], "jitter": 1, "aa": 2}"#,
-        "max_retries: Input should be greater than or equal to 1 [greater_than_equal]; intervals_seconds.0: Input should be greater than 0 [greater_than]; jitter: Input should be a valid boolean [bool_type]; retry_for: Field required [missing]; zz: Extra inputs are not permitted [extra_forbidden]; aa: Extra inputs are not permitted [extra_forbidden]",
+        r#"{"zz": 1, "max_retries": 0, "intervals_micros": [0], "jitter_percent": true, "aa": 2}"#,
+        "max_retries: Input should be greater than or equal to 1 [greater_than_equal]; intervals_micros.0: Input should be greater than or equal to 1000000 [greater_than_equal]; jitter_percent: Input should be a valid integer [int_type]; retry_for: Field required [missing]; zz: Extra inputs are not permitted [extra_forbidden]; aa: Extra inputs are not permitted [extra_forbidden]",
     ),
     (
-        r#"{"q": 1, "max_retries": 40000, "intervals_seconds": [1], "retry_for": [1], "jitter": 2}"#,
-        "max_retries: Input should be less than or equal to 32766 [less_than_equal]; jitter: Input should be a valid boolean [bool_type]; retry_for.0.str: Input should be a valid string [string_type]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; q: Extra inputs are not permitted [extra_forbidden]",
+        r#"{"q": 1, "max_retries": 40000, "intervals_micros": [1000000], "retry_for": [1], "jitter_percent": 101}"#,
+        "max_retries: Input should be less than or equal to 32766 [less_than_equal]; jitter_percent: Input should be less than or equal to 100 [less_than_equal]; retry_for.0.str: Input should be a valid string [string_type]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; q: Extra inputs are not permitted [extra_forbidden]",
     ),
     (
-        r#"{"retry_for": [], "max_delay_seconds": 0, "backoff_strategy": "x", "intervals_seconds": [], "max_retries": 0}"#,
-        "max_retries: Input should be greater than or equal to 1 [greater_than_equal]; intervals_seconds: List should have at least 1 item after validation, not 0 [too_short]; backoff_strategy: Input should be 'fixed' or 'exponential' [literal_error]; max_delay_seconds: Input should be greater than 0 [greater_than]; retry_for: List should have at least 1 item after validation, not 0 [too_short]",
+        r#"{"retry_for": [], "max_delay_micros": 0, "backoff_strategy": "x", "intervals_micros": [], "max_retries": 0}"#,
+        "max_retries: Input should be greater than or equal to 1 [greater_than_equal]; intervals_micros: List should have at least 1 item after validation, not 0 [too_short]; backoff_strategy: Input should be 'fixed' or 'exponential' [literal_error]; max_delay_micros: Input should be greater than 0 [greater_than]; retry_for: List should have at least 1 item after validation, not 0 [too_short]",
     ),
 ];
 
 const COUNT_CASES: [(&str, &str); 5] = [
     (
-        r#"{"max_retries": 20, "intervals_seconds": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be greater than 0 [greater_than]; intervals_seconds.1: Input should be greater than 0 [greater_than]; intervals_seconds.2: Input should be greater than 0 [greater_than]; intervals_seconds.3: Input should be greater than 0 [greater_than]; intervals_seconds.4: Input should be greater than 0 [greater_than]; intervals_seconds.5: Input should be greater than 0 [greater_than]; intervals_seconds.6: Input should be greater than 0 [greater_than]; intervals_seconds.7: Input should be greater than 0 [greater_than]; intervals_seconds.8: Input should be greater than 0 [greater_than]; intervals_seconds.9: Input should be greater than 0 [greater_than]",
+        r#"{"max_retries": 20, "intervals_micros": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.1: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.2: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.3: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.4: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.5: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.6: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.7: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.8: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.9: Input should be greater than or equal to 1000000 [greater_than_equal]",
     ),
     (
-        r#"{"max_retries": 20, "intervals_seconds": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be greater than 0 [greater_than]; intervals_seconds.1: Input should be greater than 0 [greater_than]; intervals_seconds.2: Input should be greater than 0 [greater_than]; intervals_seconds.3: Input should be greater than 0 [greater_than]; intervals_seconds.4: Input should be greater than 0 [greater_than]; intervals_seconds.5: Input should be greater than 0 [greater_than]; intervals_seconds.6: Input should be greater than 0 [greater_than]; intervals_seconds.7: Input should be greater than 0 [greater_than]; intervals_seconds.8: Input should be greater than 0 [greater_than]; intervals_seconds.9: Input should be greater than 0 [greater_than]; (+1 more)",
+        r#"{"max_retries": 20, "intervals_micros": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.1: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.2: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.3: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.4: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.5: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.6: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.7: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.8: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.9: Input should be greater than or equal to 1000000 [greater_than_equal]; (+1 more)",
     ),
     (
-        r#"{"max_retries": 20, "intervals_seconds": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "retry_for": ["X"]}"#,
-        "intervals_seconds.0: Input should be greater than 0 [greater_than]; intervals_seconds.1: Input should be greater than 0 [greater_than]; intervals_seconds.2: Input should be greater than 0 [greater_than]; intervals_seconds.3: Input should be greater than 0 [greater_than]; intervals_seconds.4: Input should be greater than 0 [greater_than]; intervals_seconds.5: Input should be greater than 0 [greater_than]; intervals_seconds.6: Input should be greater than 0 [greater_than]; intervals_seconds.7: Input should be greater than 0 [greater_than]; intervals_seconds.8: Input should be greater than 0 [greater_than]; intervals_seconds.9: Input should be greater than 0 [greater_than]; (+5 more)",
+        r#"{"max_retries": 20, "intervals_micros": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "retry_for": ["X"]}"#,
+        "intervals_micros.0: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.1: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.2: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.3: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.4: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.5: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.6: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.7: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.8: Input should be greater than or equal to 1000000 [greater_than_equal]; intervals_micros.9: Input should be greater than or equal to 1000000 [greater_than_equal]; (+5 more)",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": [1, 2]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": [1, 2]}"#,
         "retry_for.0.str: Input should be a valid string [string_type]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; retry_for.1.str: Input should be a valid string [string_type]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": [1, 2, 3]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": [1, 2, 3]}"#,
         "retry_for.0.str: Input should be a valid string [string_type]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.0.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; retry_for.1.str: Input should be a valid string [string_type]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OperationalCode]: Input should be an instance of OperationalCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[ContractCode]: Input should be an instance of ContractCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[RetrievalCode]: Input should be an instance of RetrievalCode [is_instance_of]; retry_for.1.union[str-enum[OperationalCode],str-enum[ContractCode],str-enum[RetrievalCode],str-enum[OutcomeCode]].str-enum[OutcomeCode]: Input should be an instance of OutcomeCode [is_instance_of]; (+5 more)",
     ),
 ];
 
 const MODEL_CASES: [(&str, &str); 5] = [
     (
-        r#"{"max_retries": 2, "intervals_seconds": [1], "retry_for": ["X"]}"#,
-        "Value error, Fixed backoff strategy requires intervals_seconds length (1) to match max_retries (2). Either adjust intervals_seconds list or use exponential strategy. [value_error]",
+        r#"{"max_retries": 3, "intervals_micros": [1000000, 2000000], "retry_for": ["X"]}"#,
+        "Value error, Fixed backoff strategy requires 1 interval or intervals_micros length (2) to match max_retries (3). Either adjust intervals_micros list or use exponential strategy. [value_error]",
     ),
     (
-        r#"{"max_retries": 2, "intervals_seconds": [1, 2], "backoff_strategy": "exponential", "retry_for": ["X"]}"#,
-        "Value error, Exponential backoff strategy requires exactly one base interval, got 2 intervals. Use intervals_seconds=[base_seconds] for exponential backoff. [value_error]",
+        r#"{"max_retries": 2, "intervals_micros": [1000000, 2000000], "backoff_strategy": "exponential", "retry_for": ["X"]}"#,
+        "Value error, Exponential backoff strategy requires exactly one base interval, got 2 intervals. Use intervals_micros=[base_micros] for exponential backoff. [value_error]",
     ),
     (
-        r#"{"intervals_seconds": [1], "retry_for": ["x"]}"#,
-        "Value error, Fixed backoff strategy requires intervals_seconds length (1) to match max_retries (3). Either adjust intervals_seconds list or use exponential strategy. [value_error]",
+        r#"{"intervals_micros": [1000000, 2000000], "retry_for": ["x"]}"#,
+        "Value error, Fixed backoff strategy requires 1 interval or intervals_micros length (2) to match max_retries (3). Either adjust intervals_micros list or use exponential strategy. [value_error]",
     ),
     (
         r#"{"backoff_strategy": "exponential", "retry_for": ["X"]}"#,
-        "Value error, Exponential backoff strategy requires exactly one base interval, got 3 intervals. Use intervals_seconds=[base_seconds] for exponential backoff. [value_error]",
+        "Value error, Exponential backoff strategy requires exactly one base interval, got 3 intervals. Use intervals_micros=[base_micros] for exponential backoff. [value_error]",
     ),
     (
-        r#"{"max_retries": 2, "intervals_seconds": [1], "retry_for": ["x"]}"#,
-        "Value error, Fixed backoff strategy requires intervals_seconds length (1) to match max_retries (2). Either adjust intervals_seconds list or use exponential strategy. [value_error]",
+        r#"{"max_retries": 3, "intervals_micros": [1000000, 2000000], "retry_for": ["x"]}"#,
+        "Value error, Fixed backoff strategy requires 1 interval or intervals_micros length (2) to match max_retries (3). Either adjust intervals_micros list or use exponential strategy. [value_error]",
     ),
 ];
 
 const CODE_CASES: [(&str, &str); 20] = [
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": [""]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": [""]}"#,
         "Value error, retry_for must be a non-empty string, got '' [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["X", ""]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["X", ""]}"#,
         "Value error, retry_for must be a non-empty string, got '' [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["x"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["x"]}"#,
         "Value error, retry_for 'x' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["lower_case"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["lower_case"]}"#,
         "Value error, retry_for 'lower_case' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["1ABC"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["1ABC"]}"#,
         "Value error, retry_for '1ABC' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["A-B"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["A-B"]}"#,
         "Value error, retry_for 'A-B' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["AB "]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["AB "]}"#,
         "Value error, retry_for 'AB ' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["AB\n"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["AB\n"]}"#,
         "Value error, retry_for 'AB\n' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["A'B"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["A'B"]}"#,
         "Value error, retry_for 'A'B' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["\u00c9"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["\u00c9"]}"#,
         "Value error, retry_for 'É' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["Error"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["Error"]}"#,
         "Value error, retry_for 'Error' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["Exception"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["Exception"]}"#,
         "Value error, retry_for 'Exception' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["MyError"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["MyError"]}"#,
         "Value error, retry_for 'MyError' looks like an exception class name; retry matching is error-code-only, use UPPER_SNAKE_CASE code names [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["MY_Error"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["MY_Error"]}"#,
         "Value error, retry_for 'MY_Error' looks like an exception class name; retry matching is error-code-only, use UPPER_SNAKE_CASE code names [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["TimeoutError"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["TimeoutError"]}"#,
         "Value error, retry_for 'TimeoutError' looks like an exception class name; retry matching is error-code-only, use UPPER_SNAKE_CASE code names [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["AException"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["AException"]}"#,
         "Value error, retry_for 'AException' looks like an exception class name; retry matching is error-code-only, use UPPER_SNAKE_CASE code names [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["Bad-Error"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["Bad-Error"]}"#,
         "Value error, retry_for 'Bad-Error' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["WORKFLOW_STOPPED"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["WORKFLOW_STOPPED"]}"#,
         "Value error, retry_for 'WORKFLOW_STOPPED' is a reserved error code name and is not a task code; use another UPPER_SNAKE_CASE code [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["WORKFLOW_STOPPED", "x"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["WORKFLOW_STOPPED", "x"]}"#,
         "Value error, retry_for 'WORKFLOW_STOPPED' is a reserved error code name and is not a task code; use another UPPER_SNAKE_CASE code [value_error]",
     ),
     (
-        r#"{"max_retries": 1, "intervals_seconds": [1], "retry_for": ["x", "WORKFLOW_STOPPED"]}"#,
+        r#"{"max_retries": 1, "intervals_micros": [1000000], "retry_for": ["x", "WORKFLOW_STOPPED"]}"#,
         "Value error, retry_for 'x' is invalid; expected UPPER_SNAKE_CASE (e.g. RATE_LIMITED) [value_error]",
     ),
 ];

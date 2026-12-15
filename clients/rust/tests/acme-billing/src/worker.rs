@@ -11,12 +11,23 @@ pub async fn run_worker() {
     let app = build_worker_app();
     match app.ops().replay_test(REPLAY_MAX_RUNS).await {
         Ok(report) if report.clean() => {}
-        Ok(report) => exit_with(format!("replay found runs that this build would quarantine: {:?}", report.groups)),
-        Err(refusal) => exit_with(format!("replay test refused: {}: {}", refusal.code().as_text(), refusal.detail())),
+        Ok(report) => exit_with(format!(
+            "replay found runs that this build would quarantine: {:?}",
+            report.groups
+        )),
+        Err(refusal) => exit_with(format!(
+            "replay test refused: {}: {}",
+            refusal.code().as_text(),
+            refusal.detail()
+        )),
     }
     match app.serve().await {
         Ok(stopped) => println!("worker stopped: {:?}", stopped.cause),
-        Err(refusal) => exit_with(format!("worker refused: {}: {}", refusal.code().as_text(), refusal.detail())),
+        Err(refusal) => exit_with(format!(
+            "worker refused: {}: {}",
+            refusal.code().as_text(),
+            refusal.detail()
+        )),
     }
     app.close().await;
 }

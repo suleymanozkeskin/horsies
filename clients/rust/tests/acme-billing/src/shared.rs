@@ -24,7 +24,8 @@ pub fn tenant_of(input: &ReconcileInput) -> String {
 pub const CHARGE_PROGRESS: PublishedValue<u8> = PublishedValue::new("charge_progress_pct");
 pub const INVOICE_STAGE: PublishedValue<InvoiceStage> = PublishedValue::new("invoice_stage");
 
-pub const FINANCE_APPROVAL: Signal<FinanceApproval, ApprovalAck> = Signal::new("finance_approval", 10);
+pub const FINANCE_APPROVAL: Signal<FinanceApproval, ApprovalAck> =
+    Signal::new("finance_approval", 10);
 
 // Declared errors: a code and its data are one fact.
 

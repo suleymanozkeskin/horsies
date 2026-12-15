@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use horsies_core::client::CancellationToken;
 use horsies_core::operations::reads::task_wait::WaitTaskRun;
+use horsies_core::operations::reads::TaskRunEndCause as CoreEndCause;
 use horsies_core::operations::reads::{
     ExpectedDefinition, PublicTaskRunEnd, PublicTaskRunLifecycle, PublicTaskRunState,
     ReadTaskState, TaskWaitAnswer,
 };
-use horsies_core::operations::reads::{TaskRunEndCause as CoreEndCause, TaskRunOrigin};
 use horsies_core::operations::repeat::Repeat;
 use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask, SendTaskBatch};
 use horsies_core::operations::wire::families::repeat::RepeatRequest;
@@ -250,6 +250,10 @@ pub(crate) async fn wait_task<In, T, E>(
         Ok(expected) => expected,
         Err(invalid) => return Err(TaskWaitError::Refused(refusal_from_struct(invalid))),
     };
+    let max_wait = match wire::max_wait(CallName::Wait, max_wait) {
+        Ok(max_wait) => max_wait,
+        Err(invalid) => return Err(TaskWaitError::Refused(refusal_from_struct(invalid))),
+    };
     let request = WaitTaskRun {
         run: run.id().to_core(),
         expected,
@@ -364,64 +368,6 @@ pub(crate) async fn state_task<In, T, E>(
     }
 }
 
-/// A fact that the origin of a run holds by its kind. A stored run of that kind without it is a defect of the core.
-fn origin_fact<T>(what: &str, fact: Option<T>) -> T {
-    match fact {
-        Some(fact) => fact,
-        None => crate::link::defect(
-            "state".to_owned(),
-            format!("a stored run has an origin that holds no {what}"),
-        ),
-    }
-}
-
-fn step_of(step: Option<i32>) -> Option<u32> {
-    step.map(|step| match u32::try_from(step) {
-        Ok(step) => step,
-        Err(_) => crate::link::defect(
-            "state".to_owned(),
-            format!("a stored step number {step} is below zero"),
-        ),
-    })
-}
-
-fn workflow_run_of(id: uuid::Uuid) -> WorkflowRunId {
-    WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id))
-}
-
-fn origin_of(facts: &horsies_core::operations::reads::PublicTaskRunFacts) -> Origin {
-    match facts.origin {
-        TaskRunOrigin::Send => Origin::SentByCaller,
-        TaskRunOrigin::ScheduleFire => Origin::ScheduledFire {
-            schedule: origin_fact("schedule name", facts.schedule_name.clone()),
-            fire_time: origin_fact("fire time", facts.fire_time),
-        },
-        TaskRunOrigin::Rerun => Origin::RerunOf {
-            source: RunId::Task(TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(
-                origin_fact("source run", facts.rerun_of_task_run_id),
-            ))),
-        },
-        TaskRunOrigin::WorkflowStep => Origin::SentByRun {
-            run: RunId::Workflow(workflow_run_of(origin_fact(
-                "workflow run",
-                facts.workflow_run_id,
-            ))),
-            step: step_of(facts.step_seq),
-        },
-        TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => Origin::EndHookOf {
-            run: workflow_run_of(origin_fact("workflow run", facts.workflow_run_id)),
-            step: step_of(facts.step_seq),
-        },
-        TaskRunOrigin::SentByDurableFunction => Origin::SentByRun {
-            run: RunId::Workflow(workflow_run_of(origin_fact(
-                "sending workflow run",
-                facts.sent_by_workflow_run_id,
-            ))),
-            step: step_of(facts.sent_by_step_seq),
-        },
-    }
-}
-
 fn task_run_state_of(state: PublicTaskRunState) -> TaskRunState {
     let facts = &state.run;
     let (code, end) = match &state.state {
@@ -434,10 +380,6 @@ fn task_run_state_of(state: PublicTaskRunState) -> TaskRunState {
             Some(crate::mirror::run_end_kind_of_core(ended.outcome)),
         ),
     };
-    let limit_place = match &state.state {
-        PublicTaskRunLifecycle::Live(live) => crate::mirror::limit_place_of_core(live.limit_place),
-        PublicTaskRunLifecycle::Ended(_) => LimitPlace::NoRunLimit,
-    };
     TaskRunState {
         state: code,
         task_name: facts.task_name.clone(),
@@ -445,17 +387,14 @@ fn task_run_state_of(state: PublicTaskRunState) -> TaskRunState {
             horsies_core::operations::reads::RunQueue::Named(name) => Some(name.clone()),
             horsies_core::operations::reads::RunQueue::NotQueued => None,
         },
-        origin: origin_of(facts),
+        origin: crate::convert::origin_of(&facts.origin),
         sent_at: facts.sent_at,
         due_at: facts.due_at,
         deadline: facts.deadline,
-        idempotency_key: match &facts.idempotency_key {
-            Some(horsies_core::operations::reads::RunKeyText::Decoded(text)) => Some(text.clone()),
-            Some(horsies_core::operations::reads::RunKeyText::Erased(_)) | None => None,
-        },
+        idempotency_key: crate::convert::run_key_text_of(&facts.idempotency_key),
         operation_key: facts.operation_key.to_text(),
         priority: u8::try_from(facts.priority).unwrap_or(u8::MAX),
-        limit_place,
+        limit_place: crate::mirror::limit_place_of_core(state.limit_place),
         trace_id: facts.trace_id.map(|id| id.to_string()),
         end,
     }

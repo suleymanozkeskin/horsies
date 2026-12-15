@@ -625,11 +625,11 @@ FROM generate_series(201, 2202) w;
 -- (plans_v53_mix.sql, inserted by before the ANALYZE of the mix): 20,000 durable steps and 20,000 step
 -- task runs in today's leaf of class 3, 20,000 inbox items of 1,000 runs, 2,000 open waits, 5,000 current quarantines
 INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, target_workflow_run_id, hook_target_ids)
-SELECT r, uuidv7(), NULL, md5(k::text)::uuid, NULL, horsies_now(), horsies_now(), NULL, NULL, NULL, k % 20, k % 20, NULL, 1, NULL, NULL, NULL, NULL, 1, 4, 3, NULL, (CASE WHEN CASE WHEN (1) IN (13, 14) THEN false END IS TRUE THEN coalesce(NULL, '{}'::integer[]) || (SELECT n.signal_name_id FROM horsies_signal_names n JOIN horsies_workflow_versions v ON v.workflow_id = n.workflow_id JOIN horsies_workflow_runs r ON r.workflow_version_id = v.workflow_version_id WHERE r.id = r AND r.retention_class_id = 3 AND n.name = 'horsies.end_request') ELSE NULL END), NULL, NULL, NULL
+SELECT r, uuidv7(), NULL, md5(k::text)::uuid, NULL, horsies_now(), horsies_now(), NULL, NULL, NULL, 1 + (k % 20), 1 + (k % 20), NULL, 1, NULL, NULL, NULL, NULL, 1, 4, 3, NULL, (CASE WHEN CASE WHEN (1) IN (13, 14) THEN false END IS TRUE THEN coalesce(NULL, '{}'::integer[]) || (SELECT n.signal_name_id FROM horsies_signal_names n JOIN horsies_workflow_versions v ON v.workflow_id = n.workflow_id JOIN horsies_workflow_runs r ON r.workflow_version_id = v.workflow_version_id WHERE r.id = r AND r.retention_class_id = 3 AND n.name = 'horsies.end_request') ELSE NULL END), NULL, NULL, NULL
 FROM (SELECT k, (lpad(to_hex(floor(extract(epoch FROM horsies_now()) * 1000)::bigint), 12, '0')) AS h FROM generate_series(1, 20000) k) s,
      LATERAL (SELECT (substr(h, 1, 8) || '-' || substr(h, 9, 4) || '-7000-8000-' || lpad(to_hex(k / 20), 12, '0'))::uuid AS r) rr;
 INSERT INTO horsies_task_runs (id, workflow_run_id, request_digest, key_digest, rerun_of_task_run_id, rerun_root_task_run_id, trace_id, sent_at, due_at, deadline, deadline_scope, task_name_id, route_id, options_id, step_seq, schedule_name_id, priority, max_attempts, retention_class_id, origin, hook_index, invocation, input, trace_carrier, key_text)
-SELECT uuidv7(), uuidv7(), NULL, NULL, NULL, NULL, NULL, horsies_now(), horsies_now(), NULL, NULL, 2, 1, 1, k % 20, NULL, 50, 3, 3, 4, NULL, 1, '\x00', NULL, NULL
+SELECT uuidv7(), uuidv7(), NULL, NULL, NULL, NULL, NULL, horsies_now(), horsies_now(), NULL, NULL, 2, 1, 1, 1 + (k % 20), NULL, 50, 3, 3, 4, NULL, 1, '\x00', NULL, NULL
 FROM generate_series(1, 20000) k;
 INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, signal_seq, step_seq, kind, outcome_kind, command, ending_task_policy, fact_kind)
 SELECT md5((k % 1000)::text)::uuid, nextval('horsies_workflow_run_inbox_seq'), NULL, k, 1, 1, NULL, NULL, NULL
@@ -716,8 +716,8 @@ FROM generate_series(1, 2000) k;
 INSERT INTO horsies_schedule_definitions (schedule_name_id, command_id, request_digest, created_at, deadline_after, task_name_id, workflow_id, catch_up, priority, retention_class_id, owner, target_kind, input, pattern, time_zone)
 SELECT 5000 + k, CASE WHEN k % 2 = 0 THEN uuidv7() END, md5('\x00')::uuid, horsies_now(), NULL, 1, NULL, 1, 50, 1, 2 - k % 2, 1, '\x00', '*/5 * * * *', 'UTC'
 FROM generate_series(1, 100) k;
-INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, sent_by_workflow_run_id, match_key_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, sent_by_step_seq, retention_class_id, accept_answer, payload, match_key_text)
-SELECT uuidv7(), md5('sig|' || k)::uuid, uuidv7(), md5('\x00')::uuid, NULL, CASE WHEN k % 3 = 0 THEN md5('mk|' || k)::uuid END, nextval('horsies_workflow_run_signal_seq'), horsies_now(), 1, CASE WHEN k % 2 = 0 THEN 4 END, NULL, 3, 2, '\x00', CASE WHEN k % 3 = 0 THEN convert_to('mk' || k, 'UTF8') END
+INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, sent_by_workflow_run_id, match_key_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, sent_by_step_seq, retention_class_id, accept_answer, buffered_count, payload, match_key_text)
+SELECT uuidv7(), md5('sig|' || k)::uuid, uuidv7(), md5('\x00')::uuid, NULL, CASE WHEN k % 3 = 0 THEN md5('mk|' || k)::uuid END, nextval('horsies_workflow_run_signal_seq'), horsies_now(), 1, CASE WHEN k % 2 = 0 THEN 4 END, NULL, 3, 2, 1, '\x00', CASE WHEN k % 3 = 0 THEN convert_to('mk' || k, 'UTF8') END
 FROM generate_series(1, 2000) k;
 INSERT INTO horsies_task_run_output (task_run_id, written_at, bytes_through, seq, attempt, retention_class_id, kind, data)
 SELECT o, horsies_now(), 1024 * k, k, 1, 1, 1, decode(repeat('ab', 1024), 'hex')
@@ -734,8 +734,8 @@ SELECT horsies_now() - k * interval '1 minute', horsies_now(), 1 + k % 20, 0, 1 
 INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input, schedule_name_id, fired_by, skipped_before)
 SELECT uuidv7(), uuidv7(), horsies_now(), horsies_now(), 1, 1, 1, 50, 3, 1, 2, 1, '\x00', 1 + k % 20, 1, 0
 FROM generate_series(1, 2000) k;
-INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input, rerun_of_task_run_id, rerun_root_task_run_id)
-SELECT uuidv7(), uuidv7(), horsies_now(), horsies_now(), 1, 1, 1, 50, 3, 1, 3, 1, '\x00', md5('src|' || k)::uuid, md5('src|' || k)::uuid
+INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input, rerun_of_task_run_id, rerun_root_task_run_id, rerun_epoch)
+SELECT uuidv7(), uuidv7(), horsies_now(), horsies_now(), 1, 1, 1, 50, 3, 1, 3, 1, '\x00', md5('src|' || k)::uuid, md5('src|' || k)::uuid, k
 FROM generate_series(1, 300) k;
 -- no key replay rows
 -- the registry rows that the registry foreign keys need for the mix (two queues of the pause rows, the schedule

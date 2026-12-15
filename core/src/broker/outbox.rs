@@ -180,10 +180,10 @@ const REFUSAL_TAG_RUN_NOT_FOUND_MAY_STILL_COMMIT: u8 = 15;
 const REFUSAL_TAG_RUN_OF_ANOTHER_DEFINITION: u8 = 16;
 const REFUSAL_TAG_SIGNAL: u8 = 17;
 
-/// Maximum per-item outcome entries included in a batch `answer_detail` so the
-/// encoded record always remains strictly within `COMMAND_ANSWER_DETAIL_MAXIMUM`
-/// (`1,024` bytes): `15 + 58 * 17 = 1,001 <= 1,024`.
-const MAX_INLINE_BATCH_ANSWER_ITEMS: usize = 58;
+/// Maximum per-item outcome entries of a batch `answer_detail`: the largest
+/// batch. A batch answer of `BATCH_ITEM_MAXIMUM` items is
+/// `14 + 1,000 * 17 = 17,014` bytes, inside `COMMAND_ANSWER_DETAIL_MAXIMUM`.
+const MAX_INLINE_BATCH_ANSWER_ITEMS: usize = BATCH_ITEM_MAXIMUM;
 
 static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "outbox_read_clock_and_settings",
@@ -504,14 +504,13 @@ pub enum AppliedCommandOutcome {
         end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
-    /// Task send batch committed atomically. `items` is populated when the
-    /// batch fits within `COMMAND_ANSWER_DETAIL_MAXIMUM` (`<= 58` items) or
-    /// when reconstructed from an inline batch call.
+    /// Task send batch committed atomically. `items` holds one outcome for
+    /// each item of the batch, in the order of the batch.
     TaskBatchApplied {
         item_count: u32,
         sent_count: u32,
         replayed_count: u32,
-        items: Option<Vec<BatchAppliedItem>>,
+        items: Vec<BatchAppliedItem>,
     },
     /// Held workflow start (kind 1): the root run started.
     WorkflowStarted { workflow_run_id: Uuid },
@@ -528,13 +527,13 @@ pub enum AppliedCommandOutcome {
         rerun_of_workflow_run_id: Uuid,
         rerun_root_workflow_run_id: Uuid,
     },
-    /// Held workflow start batch (kind 6) committed atomically; `items` is set
-    /// when the batch fits the answer detail bound (`<= 58` items).
+    /// Held workflow start batch (kind 6) committed atomically; `items` holds
+    /// one outcome for each item of the batch, in the order of the batch.
     WorkflowBatchApplied {
         item_count: u32,
         started_count: u32,
         replayed_count: u32,
-        items: Option<Vec<WorkflowBatchAppliedItem>>,
+        items: Vec<WorkflowBatchAppliedItem>,
     },
     /// Held signal (kind 2): the receiving run's answer: accepted, a repeat of
     /// the same request (its first answer), or a duplicate of another request.
@@ -616,10 +615,9 @@ pub enum CallRefusedAtApply {
         target_id: Uuid,
     },
     /// A stored value of the call could not be read: the codec key of `root`
-    /// was destroyed (for a held signal, `root` is the call id: the synthetic
-    /// root of its payload and match key text).
+    /// was destroyed (for a held signal, `root` is `CodecRoot::HeldCall(call_id)`).
     ValueErased {
-        root: Uuid,
+        root: crate::core::value_codec::CodecRoot,
     },
     /// The receiving run, or the key's run, refused a held signal.
     Signal(SignalRefusedAtApply),
@@ -1391,22 +1389,17 @@ pub(crate) fn encode_applied_answer(
             buf.extend_from_slice(&item_count.to_be_bytes());
             buf.extend_from_slice(&sent_count.to_be_bytes());
             buf.extend_from_slice(&replayed_count.to_be_bytes());
-            if answer.items.len() <= MAX_INLINE_BATCH_ANSWER_ITEMS {
-                buf.push(1);
-                for item in &answer.items {
-                    match item {
-                        SendItemOutcome::Sent { task_run_id, .. } => {
-                            buf.push(0);
-                            buf.extend_from_slice(task_run_id.as_bytes());
-                        }
-                        SendItemOutcome::Replayed { task_run_id, .. } => {
-                            buf.push(1);
-                            buf.extend_from_slice(task_run_id.as_bytes());
-                        }
+            for item in &answer.items {
+                match item {
+                    SendItemOutcome::Sent { task_run_id, .. } => {
+                        buf.push(0);
+                        buf.extend_from_slice(task_run_id.as_bytes());
+                    }
+                    SendItemOutcome::Replayed { task_run_id, .. } => {
+                        buf.push(1);
+                        buf.extend_from_slice(task_run_id.as_bytes());
                     }
                 }
-            } else {
-                buf.push(0);
             }
             CallerCommandAnswerCode::Applied
         }
@@ -1547,7 +1540,14 @@ pub(crate) fn encode_refused_answer(
         }
         CallRefusedAtApply::ValueErased { root } => {
             buf.push(REFUSAL_TAG_VALUE_ERASED);
-            buf.extend_from_slice(root.as_bytes());
+            let kind: u8 = match root {
+                crate::core::value_codec::CodecRoot::TaskRun(_) => 1,
+                crate::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
+                crate::core::value_codec::CodecRoot::Schedule(_) => 3,
+                crate::core::value_codec::CodecRoot::HeldCall(_) => 4,
+            };
+            buf.push(kind);
+            buf.extend_from_slice(root.uuid().as_bytes());
         }
         CallRefusedAtApply::Signal(refusal) => {
             buf.push(REFUSAL_TAG_SIGNAL);
@@ -1642,45 +1642,32 @@ pub(crate) fn decode_command_answer(
             let item_count = read_u32_detail(&mut reader)?;
             let sent_count = read_u32_detail(&mut reader)?;
             let replayed_count = read_u32_detail(&mut reader)?;
-            let has_items = read_u8_detail(&mut reader)?;
-            let items = match has_items {
-                0 => None,
-                1 => {
-                    let count = usize::try_from(item_count).map_err(|_| {
-                        OutboxError::CorruptCommandRecord {
-                            reason: "batch item_count overflow".to_owned(),
-                        }
-                    })?;
-                    if count > MAX_INLINE_BATCH_ANSWER_ITEMS {
+            let count =
+                usize::try_from(item_count).map_err(|_| OutboxError::CorruptCommandRecord {
+                    reason: "batch item_count overflow".to_owned(),
+                })?;
+            if count > MAX_INLINE_BATCH_ANSWER_ITEMS {
+                return Err(OutboxError::CorruptCommandRecord {
+                    reason: "batch answer item count exceeds bound".to_owned(),
+                });
+            }
+            let mut items = Vec::with_capacity(count);
+            for _ in 0..count {
+                let replayed = match read_u8_detail(&mut reader)? {
+                    0 => false,
+                    1 => true,
+                    other => {
                         return Err(OutboxError::CorruptCommandRecord {
-                            reason: "inline batch answer item count exceeds bound".to_owned(),
+                            reason: format!("invalid replayed flag {other}"),
                         });
                     }
-                    let mut parsed = Vec::with_capacity(count);
-                    for _ in 0..count {
-                        let replayed = match read_u8_detail(&mut reader)? {
-                            0 => false,
-                            1 => true,
-                            other => {
-                                return Err(OutboxError::CorruptCommandRecord {
-                                    reason: format!("invalid replayed flag {other}"),
-                                });
-                            }
-                        };
-                        let task_run_id = read_uuid_detail(&mut reader)?;
-                        parsed.push(BatchAppliedItem {
-                            task_run_id,
-                            replayed,
-                        });
-                    }
-                    Some(parsed)
-                }
-                other => {
-                    return Err(OutboxError::CorruptCommandRecord {
-                        reason: format!("invalid has_items flag {other}"),
-                    });
-                }
-            };
+                };
+                let task_run_id = read_uuid_detail(&mut reader)?;
+                items.push(BatchAppliedItem {
+                    task_run_id,
+                    replayed,
+                });
+            }
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskBatchApplied {
                 item_count,
                 sent_count,
@@ -1785,9 +1772,22 @@ pub(crate) fn decode_command_answer(
                         target_id: read_uuid_detail(&mut reader)?,
                     }
                 }
-                REFUSAL_TAG_VALUE_ERASED => CallRefusedAtApply::ValueErased {
-                    root: read_uuid_detail(&mut reader)?,
-                },
+                REFUSAL_TAG_VALUE_ERASED => {
+                    let kind = read_u8_detail(&mut reader)?;
+                    let id = read_uuid_detail(&mut reader)?;
+                    let root = match kind {
+                        1 => crate::core::value_codec::CodecRoot::task_run(id),
+                        2 => crate::core::value_codec::CodecRoot::workflow_run(id),
+                        3 => crate::core::value_codec::CodecRoot::Schedule(id),
+                        4 => crate::core::value_codec::CodecRoot::HeldCall(id),
+                        other => {
+                            return Err(OutboxError::CorruptCommandRecord {
+                                reason: format!("unknown codec root kind {other}"),
+                            });
+                        }
+                    };
+                    CallRefusedAtApply::ValueErased { root }
+                }
                 REFUSAL_TAG_SIGNAL => CallRefusedAtApply::Signal(
                     held_signal_answers::read_signal_refusal(&mut reader)?,
                 ),
@@ -2236,7 +2236,7 @@ async fn call_answer_horsies_inline(
                     item_count: count,
                     sent_count: count,
                     replayed_count: 0,
-                    items: Some(items),
+                    items,
                 }
             }
             other => {
@@ -2895,7 +2895,7 @@ mod tests {
             })
         );
 
-        // Large 1,000-item batch compacts cleanly under 1,024 bytes.
+        // A 1,000-item batch answer is inline, whole.
         let large_items: Vec<SendItemOutcome> = (0..BATCH_ITEM_MAXIMUM)
             .map(|idx| {
                 let id = mint_task_id().expect("mint id");
@@ -2922,21 +2922,26 @@ mod tests {
         )
         .expect("encode 1000-item batch answer");
         assert_eq!(batch_code, CallerCommandAnswerCode::Applied);
+        assert_eq!(batch_detail.len(), 14 + 1_000 * 17);
         assert!(batch_detail.len() <= COMMAND_ANSWER_DETAIL_MAXIMUM);
-        assert_eq!(
-            decode_command_answer(
-                CallerCommandKind::TaskSendBatch,
-                batch_code.to_db_code(),
-                Some(&batch_detail),
-            )
-            .expect("decode 1000-item batch answer"),
-            CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskBatchApplied {
-                item_count: 1_000,
-                sent_count: 800,
-                replayed_count: 200,
-                items: None,
-            })
-        );
+        let decoded = decode_command_answer(
+            CallerCommandKind::TaskSendBatch,
+            batch_code.to_db_code(),
+            Some(&batch_detail),
+        )
+        .expect("decode 1000-item batch answer");
+        let CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskBatchApplied {
+            item_count,
+            sent_count,
+            replayed_count,
+            items,
+        }) = decoded
+        else {
+            panic!("a batch answer was expected");
+        };
+        assert_eq!((item_count, sent_count, replayed_count), (1_000, 800, 200));
+        assert_eq!(items.len(), 1_000);
+        assert_eq!(items.iter().filter(|item| item.replayed).count(), 200);
 
         // Refusal round-trips (RunLimitFull + KeyConflict + DeployCode + InvalidCallCode).
         for refusal in [

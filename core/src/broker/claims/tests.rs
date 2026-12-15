@@ -772,11 +772,13 @@ async fn read_task_run_inputs_and_missing_leaf_handling() {
                 task_run_id: t_live,
                 retention_class_id: fx.period_14d_class,
                 attempt: 1,
+                workflow_run_id: None,
             },
             TaskRunInputKey {
                 task_run_id: t_missing_leaf,
                 retention_class_id: fx.period_14d_class,
                 attempt: 1,
+                workflow_run_id: None,
             },
         ],
     )
@@ -1458,6 +1460,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     let begin_items: Vec<BeginAttemptItem> = claimed
         .claimed
         .iter()
+        .filter(|c| c.task_run_id != s_missing)
         .map(|c| BeginAttemptItem::from_claimed(c, None))
         .collect();
 
@@ -1481,10 +1484,32 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         res.outcomes[&s_ending],
         BeginAttemptOutcome::RunEnding { .. }
     ));
-    assert!(matches!(
-        res.outcomes[&s_missing],
-        BeginAttemptOutcome::MissingLeaf { .. }
-    ));
+
+    // A step attempt whose owning workflow run has no leaf is a defect of the
+    // stored data (a claimed step keeps the range of its owner open): the
+    // begin fails loud with the leaf and the attempt, and begins nothing.
+    let missing_item: Vec<BeginAttemptItem> = claimed
+        .claimed
+        .iter()
+        .filter(|c| c.task_run_id == s_missing)
+        .map(|c| BeginAttemptItem::from_claimed(c, None))
+        .collect();
+    let refused = begin_attempt_batch(
+        &core,
+        StatementLog::Off,
+        ids.worker_id,
+        &missing_item,
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect_err("a missing owner leaf is a defect");
+    match refused {
+        BrokerError::HistoryReadContract(text) => {
+            assert!(text.contains(&s_missing.to_string()), "{text}");
+            assert!(text.contains("does not exist"), "{text}");
+        }
+        other => panic!("expected a contract defect, got {other:?}"),
+    }
 
     // Verify paused & quarantined parked in state = 4 with permits returned.
     for parked_id in [s_paused, s_quar] {
@@ -2038,4 +2063,245 @@ async fn a_claim_pass_runs_the_same_statements_whatever_the_rows_it_claims() {
         nothing_due, one_row,
         "a pass that finds nothing runs the statements of one that claims"
     );
+}
+
+/// Marks the worker of the fixture dead, as the reaper does.
+async fn mark_worker_dead(client: &tokio_postgres::Client, worker_id: i32) {
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+             WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("mark the worker dead");
+}
+
+/// A dead worker claims nothing and the pass says so, on a queue with no
+/// permit pool and on a queue with one (the statement that finds the pool and
+/// the statement that takes under its stripes both lock the worker row).
+#[tokio::test]
+async fn a_dead_worker_claims_nothing_and_the_pass_says_the_worker_is_not_live() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let plain_route = default_isolated_route(&fx, &client).await;
+    let capped_queue = fx.ids.queues["capped"];
+    let capped_route = ClaimRouteInput {
+        route_id: route_id_for(&client, capped_queue, 1).await,
+        queue_id: capped_queue,
+        queue_priority: 30,
+        execution_mode: ExecutionMode::Isolated,
+    };
+    let plain = send_plain(&fx, "plain_task", b"{}").await;
+    let capped = send_plain(&fx, "capped_task", b"{}").await;
+    mark_worker_dead(&client, fx.ids.worker_id).await;
+
+    for route in [plain_route, capped_route] {
+        let pass = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, route, 4))
+            .await
+            .expect("claim pass of a dead worker");
+        assert!(!pass.worker_live, "queue {}", route.queue_id);
+        assert!(pass.claimed.is_empty());
+        assert!(!pass.cluster_permits_exhausted);
+    }
+    let states: Vec<i16> = client
+        .query(
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1)",
+            &[&vec![plain, capped]],
+        )
+        .await
+        .expect("entries")
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(states, vec![1, 1], "no entry was claimed");
+}
+
+/// A dead worker is reported as dead before an exhausted cluster: the pass
+/// that finds no free permit still reads the worker row.
+#[tokio::test]
+async fn a_dead_worker_is_reported_before_an_exhausted_cluster() {
+    let fx = setup_cap_fixture(Some(1)).await;
+    let unlimited_queue = fx.ids.queues["unlimited_q"];
+    let route = ClaimRouteInput {
+        route_id: route_id_for(&fx.client, unlimited_queue, 1).await,
+        queue_id: unlimited_queue,
+        queue_priority: 20,
+        execution_mode: ExecutionMode::Isolated,
+    };
+    let request = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![route],
+        limit: 4,
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+    };
+    for payload in [b"{}", b"{}"] {
+        send_cap_task(&fx, "unlim_task", payload).await;
+    }
+    let first = claim_attempts(&fx.core, StatementLog::Off, &request)
+        .await
+        .expect("first claim");
+    assert_eq!(first.claimed.len(), 1, "the cluster holds one permit");
+    let exhausted = claim_attempts(&fx.core, StatementLog::Off, &request)
+        .await
+        .expect("second claim");
+    assert!(exhausted.worker_live && exhausted.cluster_permits_exhausted);
+    mark_worker_dead(&fx.client, fx.ids.worker_id).await;
+    let dead = claim_attempts(&fx.core, StatementLog::Off, &request)
+        .await
+        .expect("claim of a dead worker");
+    assert!(!dead.worker_live);
+    assert!(!dead.cluster_permits_exhausted);
+}
+
+async fn send_cap_task(fx: &CustomCapFixture, task_name: &str, payload: &[u8]) -> Uuid {
+    let item = TaskSendItem::new(task_name, fx.task_class, payload.to_vec());
+    let prep = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare send");
+    match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+async fn seed_claimed_plain_task(fx: &TaskSendFixture) -> (Uuid, i64) {
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare send");
+    let task_run_id = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let claim_generation: i64 = crate::test_support::sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 2, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1 RETURNING claim_generation",
+    )
+    .bind(task_run_id)
+    .bind(fx.ids.worker_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("seed claimed row");
+    (task_run_id, claim_generation)
+}
+
+async fn short_bound_pool(url: &str, bound: Duration) -> crate::db::CorePool {
+    let env = crate::db::ConnectionEnvironment::isolated();
+    let settings = crate::db::parse_connection_url(url, &env).expect("url");
+    let connect = crate::db::ConnectPlan::load(
+        &settings,
+        &env,
+        &crate::db::DEFAULT_SOCKET_SETTINGS,
+        crate::db::ConnectPurpose::Writes,
+    )
+    .expect("connect plan");
+    let pool = crate::db::CorePool::on_checkout_runtime(
+        crate::db::PoolPlan {
+            role: crate::db::PoolRole::WorkerProfile,
+            sizing: crate::db::PoolSizing::new(2, crate::db::Reserve::NoReserve).expect("sizing"),
+            checkout_wait: bound,
+            idle_ping: crate::db::IdlePing::Off,
+            max_age: crate::db::ConnectionAge::Unlimited,
+            protocol: crate::db::StatementProtocol::PreparedPerConnection,
+        },
+        std::sync::Arc::new(connect),
+    );
+    // Warm up one connection so the bound measures the lock wait, not connection setup.
+    let _ = pool
+        .query(
+            crate::db::CheckoutClass::Batch,
+            &crate::db::TypedStatement::new("begin_lock_warmup", "SELECT 1", &[])
+                .bind()
+                .finish(),
+            pool.worker_parent_work_deadline(),
+        )
+        .await
+        .expect("warmup");
+    pool
+}
+
+#[tokio::test]
+async fn a_begin_that_waits_on_a_row_lock_ends_at_its_bound_and_leaves_the_claim() {
+    let fx = TaskSendFixture::new().await;
+    let (task_run_id, claim_generation) = seed_claimed_plain_task(&fx).await;
+    let short_pool = short_bound_pool(fx.pool.url(), Duration::from_millis(300)).await;
+
+    let mut lock_holder = crate::test_support::connect(fx.pool.url()).await;
+    let tx = lock_holder.transaction().await.expect("begin lock tx");
+    let locked: i64 = tx
+        .query_one(
+            "SELECT 1::bigint FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            &[&task_run_id],
+        )
+        .await
+        .expect("lock row")
+        .get(0);
+    assert_eq!(locked, 1);
+
+    let begin_item = BeginAttemptItem {
+        task_run_id,
+        claim_generation,
+        retention_class_id: fx.period_14d_class,
+        origin: 1,
+        attempt: 1,
+        deadline: None,
+        deadline_scope: None,
+        workflow_run_id: None,
+        run_limit_id: None,
+        limit_key_digest: None,
+    };
+    let began = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        begin_attempt_batch(
+            &short_pool,
+            StatementLog::Off,
+            fx.ids.worker_id,
+            &[begin_item],
+            NoticeDrain::LeaveInOutbox,
+        ),
+    )
+    .await
+    .expect("begin ends at its bound while the row lock is held");
+    let elapsed = began.elapsed();
+    tx.rollback().await.expect("release row lock");
+
+    assert!(
+        matches!(result, Err(crate::broker::error::BrokerError::Statement(_))),
+        "expected statement failure at bound, got {result:?}"
+    );
+    assert!(elapsed >= Duration::from_millis(200), "{elapsed:?}");
+    let (state, begun_at): (i16, Option<chrono::DateTime<chrono::Utc>>) =
+        crate::test_support::sql::query_as(
+            "SELECT state, begun_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(task_run_id)
+        .fetch_one(&fx.pool)
+        .await
+        .expect("read queue row");
+    assert_eq!(state, 2);
+    assert_eq!(begun_at, None);
+    short_pool.close();
 }

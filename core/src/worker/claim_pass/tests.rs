@@ -305,8 +305,13 @@ struct ContextKeyedCodec;
 
 impl ContextKeyedCodec {
     fn mask(context: &CodecContext) -> u8 {
-        let root = context.root.as_bytes();
-        root[0] ^ root[15] ^ context.role.as_str().as_bytes()[0] ^ 0x3c
+        let root_fold = context
+            .root
+            .to_text()
+            .as_bytes()
+            .iter()
+            .fold(0u8, |acc, &byte| acc ^ byte);
+        root_fold ^ context.role.as_str().as_bytes()[0] ^ 0x3c
     }
 }
 
@@ -453,4 +458,59 @@ fn a_begin_room_gives_each_mode_its_own_places_and_no_place_past_them() {
         room.take(ExecutionMode::SharedThread),
         PlaceTaken::NoPlaceLeft
     );
+}
+
+#[tokio::test]
+async fn an_empty_claim_pass_reports_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    let default_route: i32 = client
+        .query_one(
+            "SELECT route_id FROM horsies.horsies_claim_routes \
+             WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+            &[&default_qid],
+        )
+        .await
+        .expect("default route")
+        .get(0);
+    let bodies = RegisteredTaskBodies::from_ids([(
+        fx.ids.task_names["plain_task"],
+        ExecutionMode::Isolated,
+    )]);
+    let req = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![ClaimRouteInput {
+            route_id: default_route,
+            queue_id: default_qid,
+            queue_priority: 50,
+            execution_mode: ExecutionMode::Isolated,
+        }],
+        limit: 4,
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+    };
+
+    let out = run_claim_and_begin_pass(
+        &fx.core,
+        StatementLog::Off,
+        &req,
+        ClaimPassScope {
+            registered_bodies: &bodies,
+            codec: None,
+            begin_room: BeginRoom::unbounded(),
+        },
+        NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("empty claim pass succeeds");
+
+    assert_eq!(out.claimed_count, 0);
+    assert!(out.ready_to_dispatch.is_empty());
+    assert!(out.confirmations.is_empty());
+    assert!(out.claimed_ahead.is_empty());
+    assert!(out.missing_body_task_name_ids.is_empty());
+    assert!(out.codec_refused_task_run_ids.is_empty());
+    assert!(out.erased_input_begun.is_empty());
 }

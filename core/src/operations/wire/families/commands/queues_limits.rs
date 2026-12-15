@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::values::{
     build_refused, named, new_command_id, refused_as, tag_of, tagged_object, NameArgs,
-    NamedCommandArgs, PageSize, TAG,
+    NamedCommandArgs, TAG,
 };
 use crate::broker::ops::limits::{
     LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsCursor, LimitRunsRequest,
@@ -36,6 +36,7 @@ use crate::operations::commands::{
 use crate::operations::ops::public_runs::{
     PublicLimitRunsPage, PublicLimitedRun, PublicRunSummary,
 };
+use crate::operations::wire::families::reads::PageSize;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
 };
@@ -101,9 +102,9 @@ wire_answer!(QueueState {
 
 /// The arguments of `set_max_open`.
 pub struct SetMaxOpenArgs {
-    name: RegisteredName,
-    max_open: MaxOpen,
-    reason: OperatorReason,
+    pub name: RegisteredName,
+    pub max_open: MaxOpen,
+    pub reason: OperatorReason,
 }
 
 wire_request!(SetMaxOpenArgs {
@@ -131,11 +132,24 @@ impl WireOperation for SetMaxOpen {
     }
 }
 
-wire_answer!(MaxOpenChanged {
+wire_answer_rw!(MaxOpenChanged {
     max_open: MaxOpen = |answer| answer.max_open,
-    holders_above: Decimal<0, INT8_MAXIMUM> = |answer| count_text(answer.holders_above),
+    holders_above: Decimal<0, INT8_MAXIMUM> = |answer| count_text(u64::from(answer.holders_above)),
     effect: CommandEffect = |answer| answer.effect,
+} reads MaxOpenChanged {
+    max_open,
+    holders_above: holders_above_of(holders_above),
+    effect,
 });
+
+/// The count of holders above the bound that a wire count holds. The core
+/// wrote it from a `u32`, so a count above 32 bits is a defect of the reply.
+fn holders_above_of(count: Decimal<0, INT8_MAXIMUM>) -> u32 {
+    match u32::try_from(count.0) {
+        Ok(holders) => holders,
+        Err(_) => crate::operations::wire::families::sends::answers::raise_unreadable(),
+    }
+}
 
 impl WireOperation for ReadLimitState {
     const NAME: &'static str = "read_limit_state";
@@ -303,7 +317,7 @@ fn run_uuid(run: RunId) -> Uuid {
 
 /// The cursor of the next page of a limit run list: its text form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LimitRunsAfter(LimitRunsCursor);
+pub struct LimitRunsAfter(pub LimitRunsCursor);
 
 impl WireShape for LimitRunsAfter {
     const SHAPE: WireType = WireType::Text {
@@ -332,11 +346,11 @@ impl ReadWire for LimitRunsAfter {
 
 /// The arguments of `list_runs`.
 pub struct LimitRunsArgs {
-    name: RegisteredName,
-    key: LimitKeyArgs,
-    role: Option<LimitRole>,
-    page_size: PageSize,
-    after: Option<LimitRunsAfter>,
+    pub name: RegisteredName,
+    pub key: LimitKeyArgs,
+    pub role: Option<LimitRole>,
+    pub page_size: PageSize,
+    pub after: Option<LimitRunsAfter>,
 }
 
 wire_request!(LimitRunsArgs {

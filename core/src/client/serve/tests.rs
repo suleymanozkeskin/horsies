@@ -3,7 +3,9 @@
 //! takes the notice handlers and stops on its token.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -13,12 +15,14 @@ use crate::broker::migrations::BASELINE_MIGRATION_VERSION;
 use crate::catalog::InvalidCallCode;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
-use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts};
+use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStarts, WorkerChoice};
 use crate::events::FeedNotice;
+use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::refusal::RefusalCode;
 use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::{idle_child_recording_pid, TestDir};
 use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
 use crate::worker_manifest::tests::{manifest, named, parsed};
 
 fn one_isolated_child() -> Value {
@@ -47,7 +51,7 @@ fn one_isolated_child() -> Value {
 pub(super) fn worker_document_on(url: &str, command: &ChildCommand) -> Value {
     let mut document = manifest(&json!({ "only": one_isolated_child() }), &named("only"));
     document["database"]["database_url"] = json!(url);
-    document["database"]["pool_timeout_seconds"] = json!(10);
+    document["database"]["pool_timeout_ms"] = json!(10_000);
     document["claim"]["queues"] = json!({"kind": "DEFAULT"});
     document["claim"]["cluster_wide_cap"] = json!({"kind": "NO_LIMIT"});
     document["retention"]["queue_retention"] = json!({});
@@ -84,6 +88,17 @@ pub(super) fn client_from(
     manifest: crate::worker_manifest::WorkerManifest,
     definitions: crate::worker::from_manifest::AppDefinitions,
 ) -> ClientCore {
+    client_from_with_exit(config, manifest, definitions, ProcessExit::default())
+}
+
+/// A client that serves `manifest` on `config` with `definitions` and the
+/// given self-stop process exit choice.
+fn client_from_with_exit(
+    config: crate::core::config::PostgresConfig,
+    manifest: crate::worker_manifest::WorkerManifest,
+    definitions: crate::worker::from_manifest::AppDefinitions,
+    process_exit: ProcessExit,
+) -> ClientCore {
     let data = ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
@@ -92,8 +107,10 @@ pub(super) fn client_from(
             BTreeMap::new(),
         )
         .expect("no app database is a valid set"),
-        worker: WorkerChoice::Worker(Box::new(manifest)),
-        scheduler: crate::worker_manifest::SchedulerChoice::NoScheduler,
+        // The check builds the worker of the settings; this test gives the
+        // manifest of the checked worker itself.
+        worker: WorkerChoice::NoWorker,
+        scheduler: crate::client::SchedulerSettings::NoScheduler,
         telemetry: crate::client::TelemetrySettings {
             logs: crate::client::LogFormat::Text,
             metrics: crate::client::MetricsPort::Off,
@@ -101,12 +118,13 @@ pub(super) fn client_from(
         },
         codec: crate::worker::from_manifest::AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
+        process_exit,
     };
     let connect = ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
         .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
         crate::broker::client_family::ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect),
+        ClientConfig::of_checked(data, connect, CheckedWorker::Worker(Box::new(manifest))),
         definitions,
         app_code(),
     ))
@@ -117,7 +135,7 @@ async fn a_client_with_no_worker_is_refused_with_worker_config_missing() {
     let client = ClientCore::create(checked_on(
         small_config("postgresql://u@127.0.0.1:1/none"),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
 
     let refused = client
@@ -167,7 +185,7 @@ async fn serve_on_a_closed_client_is_the_client_used_after_close_defect() {
     let client = ClientCore::create(checked_on(
         small_config("postgresql://u@127.0.0.1:1/none"),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ));
     let _closed = client.close().await;
 
@@ -300,4 +318,147 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
         "the caller's token was never cancelled"
     );
     database.drop().await;
+}
+
+const SERVE_EXIT_PROBE_ENV: &str = "HORSIES_TEST_SERVE_PROCESS_EXIT_PROBE";
+const SERVE_EXIT_URL_ENV: &str = "HORSIES_TEST_SERVE_PROCESS_EXIT_URL";
+const SERVE_EXIT_PROBE_TEST: &str = "client::serve::tests::serve_self_stop_exit_probe";
+const STANDARD_ATEXIT_MARKER: &str = "SERVE_SELF_STOP_STANDARD_ATEXIT";
+const IMMEDIATE_DRAIN_MARKER: &str = "SERVE_SELF_STOP_IMMEDIATE_DRAIN";
+
+extern "C" fn serve_probe_atexit() {
+    let _written = writeln!(std::io::stdout(), "{STANDARD_ATEXIT_MARKER}");
+    let _flushed = std::io::stdout().flush();
+}
+
+/// Probe process for `worker_self_stop_uses_configured_process_exit`: registers
+/// an `atexit` handler and serves a worker with the requested `ProcessExit`.
+/// Returns immediately unless `SERVE_EXIT_PROBE_ENV` is set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_self_stop_exit_probe() {
+    let Some(form) = std::env::var_os(SERVE_EXIT_PROBE_ENV) else {
+        return;
+    };
+    let url = std::env::var(SERVE_EXIT_URL_ENV).expect("the probe receives a database URL");
+    let process_exit = match form.to_str() {
+        Some("standard") => ProcessExit::Standard,
+        Some("immediate-output") => ProcessExit::Immediate(ExitDrain::OutputOnly),
+        Some("immediate-host") => ProcessExit::Immediate(ExitDrain::WithHost(Arc::new(|| {
+            let _written = write!(std::io::stdout(), "{IMMEDIATE_DRAIN_MARKER}");
+        }))),
+        other => panic!("unknown serve exit probe form {other:?}"),
+    };
+    // SAFETY: `serve_probe_atexit` takes no arguments and only writes to stdout.
+    let registered = unsafe { libc::atexit(serve_probe_atexit) };
+    assert_eq!(registered, 0, "atexit refused the handler");
+    let dir = TestDir::new();
+    let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
+    let mut document = worker_document_on(&url, &command);
+    document["recovery"]["beat_interval_ms"] = json!(1_000);
+    document["recovery"]["self_stop_after_ms"] = json!(5_000);
+    let client = client_from_with_exit(
+        small_config(&url),
+        parsed(&document),
+        empty_definitions(),
+        process_exit,
+    );
+    let outcome = client.serve(CancellationToken::new()).await;
+    panic!("the worker should have self-stopped the process, got {outcome:?}");
+}
+
+async fn run_serve_exit_probe(form: &str) -> (Option<i32>, String) {
+    let database = TestDatabase::create().await;
+    let child = Command::new(std::env::current_exe().expect("the test binary"))
+        .args([
+            "--exact",
+            SERVE_EXIT_PROBE_TEST,
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(SERVE_EXIT_PROBE_ENV, form)
+        .env(SERVE_EXIT_URL_ENV, database.url())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the probe process starts");
+
+    let registered = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let rows = database
+                .client()
+                .query_opt("SELECT worker_id FROM horsies.horsies_workers", &[])
+                .await;
+            if let Ok(Some(_row)) = rows {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        registered.is_ok(),
+        "the probe worker ({form}) did not register within 30s"
+    );
+
+    let _marked = database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_workers \
+             SET dead_at = greatest(horsies.horsies_now(), alive_at)",
+            &[],
+        )
+        .await
+        .expect("marking the worker dead triggers DeclaredDead self-stop");
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || child.wait_with_output()),
+    )
+    .await
+    .expect("the probe worker self-stopped within 30s")
+    .expect("the wait task joined")
+    .expect("the probe output is read");
+
+    database.drop().await;
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+/// A worker started via `ClientCore::serve` ends its process through the
+/// `ProcessExit` configured on `ClientConfigData`: `Standard` runs exit
+/// handlers, `Immediate(OutputOnly)` skips exit handlers, and
+/// `Immediate(WithHost)` runs the host drain and skips exit handlers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_self_stop_uses_each_configured_process_exit_choice() {
+    let (std_code, std_out) = run_serve_exit_probe("standard").await;
+    assert_eq!(std_code, Some(SELF_STOPPED_BY_LIVENESS_EXIT_CODE));
+    assert!(
+        std_out.contains(STANDARD_ATEXIT_MARKER),
+        "Standard exit must run atexit handlers: {std_out}"
+    );
+    assert!(
+        !std_out.contains(IMMEDIATE_DRAIN_MARKER),
+        "Standard exit must not run a host drain: {std_out}"
+    );
+
+    let (out_code, out_stdout) = run_serve_exit_probe("immediate-output").await;
+    assert_eq!(out_code, Some(SELF_STOPPED_BY_LIVENESS_EXIT_CODE));
+    assert!(
+        !out_stdout.contains(STANDARD_ATEXIT_MARKER),
+        "Immediate(OutputOnly) must skip atexit handlers: {out_stdout}"
+    );
+
+    let (host_code, host_out) = run_serve_exit_probe("immediate-host").await;
+    assert_eq!(host_code, Some(SELF_STOPPED_BY_LIVENESS_EXIT_CODE));
+    assert!(
+        host_out.contains(IMMEDIATE_DRAIN_MARKER),
+        "Immediate(WithHost) must run the host drain: {host_out}"
+    );
+    assert!(
+        !host_out.contains(STANDARD_ATEXIT_MARKER),
+        "Immediate(WithHost) must skip atexit handlers: {host_out}"
+    );
 }

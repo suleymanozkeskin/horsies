@@ -18,6 +18,10 @@ macro_rules! impl_display_text {
         impl std::fmt::Display for $t {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.to_text()) }
         }
+        impl std::str::FromStr for $t {
+            type Err = InvalidCall;
+            fn from_str(s: &str) -> Result<Self, Self::Err> { Self::parse(s) }
+        }
     )*};
 }
 
@@ -55,6 +59,10 @@ fn read_json<V: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<V, String> 
     serde_json::from_slice(bytes).map_err(|cause| cause.to_string())
 }
 
+fn read_json_str<V: serde::de::DeserializeOwned>(text: &str) -> Result<V, String> {
+    serde_json::from_str(text).map_err(|cause| cause.to_string())
+}
+
 impl<
         In: serde::de::DeserializeOwned,
         T: serde::de::DeserializeOwned,
@@ -66,7 +74,7 @@ impl<
         RefCodec {
             input: read_json::<In>,
             value: read_json::<T>,
-            error: E::decode_error,
+            error: read_json_str::<E>,
         }
     }
 }
@@ -502,6 +510,15 @@ pub enum LimitPlace {
     WaitsForPlace,
     /// Delayed or caller-transaction run that will request a limit place when it becomes due.
     ArrivesWhenDue,
+    /// A limited run that ended and gave its place back. A run with no run limit stays `NoRunLimit`.
+    PlaceReleased,
+}
+
+/// The idempotency key of a run: its text, or erased (its codec key was destroyed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunKey {
+    Value(String),
+    Erased,
 }
 
 /// The runs that `limits().list_runs` lists: runs that hold a place under the limit or runs that wait for one.
@@ -547,7 +564,7 @@ pub struct TaskRunState {
     pub sent_at: DateTime<Utc>,
     pub due_at: DateTime<Utc>,
     pub deadline: Option<DateTime<Utc>>,
-    pub idempotency_key: Option<String>,
+    pub idempotency_key: Option<RunKey>,
     pub operation_key: String,
     pub priority: u8,
     pub limit_place: LimitPlace,
@@ -662,8 +679,8 @@ pub struct WorkflowRunState {
     pub started_at: DateTime<Utc>,
     pub due_at: DateTime<Utc>,
     pub deadline: Option<DateTime<Utc>>,
-    pub limit_place: Option<LimitPlace>,
-    pub idempotency_key: Option<String>,
+    pub limit_place: LimitPlace,
+    pub idempotency_key: Option<RunKey>,
     pub pause_reason: Option<PauseReason>,
     pub quarantine: Option<Quarantine>,
     pub end_requested_at: Option<DateTime<Utc>>,
@@ -952,11 +969,12 @@ pub struct Repaired<S> {
     pub first_call_committed: bool,
 }
 
-/// A command committed.
+/// A command was applied: it changed state and committed at `applied_at`, or the target was already in the state that
+/// the command asks for (nothing was written, so there is no commit time).
 #[derive(Debug, Clone)]
-#[non_exhaustive]
-pub struct CommandApplied {
-    pub applied_at: DateTime<Utc>,
+pub enum CommandApplied {
+    Applied { applied_at: DateTime<Utc> },
+    AlreadyInTargetState,
 }
 
 /// `request_end` delivered the end request (once per run). If the run has not ended at `window_ends_at`, it ends
@@ -1134,7 +1152,7 @@ pub struct RunPage {
     pub scan_limit_reached: bool,
 }
 
-/// One chunk of live output. `number` is 1-based.
+/// One chunk of live output. `number` is 1-based within its attempt.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct OutputChunk {
@@ -1142,12 +1160,21 @@ pub struct OutputChunk {
     pub data: Vec<u8>,
 }
 
-/// `wait_output`: new chunks after the position asked (at most 1,000 chunks / 4 MiB per read; `end_marker`: the output
-/// reached its bound at this chunk), or no more output can come because the task run ended and all chunks after the
-/// requested position were read.
+/// A read cursor in live output: chunk `number` (0: before the first chunk) of attempt `attempt` (1-based). Chunk
+/// numbers restart at 1 in every attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputPosition {
+    pub attempt: u32,
+    pub number: u32,
+}
+
+/// `wait_output`: new chunks of attempt `attempt` after the position asked (at most 1,000 chunks / 4 MiB per read;
+/// `end_marker`: the output reached its bound at this chunk), or no more output can come because the task run ended
+/// and all chunks after the requested position were read.
 #[derive(Debug, Clone)]
 pub enum OutputRead {
     Chunks {
+        attempt: u32,
         chunks: Vec<OutputChunk>,
         end_marker: Option<u32>,
     },
@@ -1156,7 +1183,7 @@ pub enum OutputRead {
     },
 }
 
-/// Why a running body is asked to stop.
+/// Why a running body is asked to stop (8 causes). `ClaimLost`: the attempt no longer holds its claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopCause {
     TaskRunCancel,
@@ -1166,6 +1193,7 @@ pub enum StopCause {
     TimeoutPassed,
     WakeUpTimeLimit,
     WorkerDraining,
+    ClaimLost,
 }
 
 /// A stop request that reached the attempt.
@@ -1286,7 +1314,8 @@ pub struct FeedReaderRemoved {
 pub enum FeedStart {
     Now,
     Oldest,
-    At(FeedPosition),
+    /// After this position (exclusive, as `read(after)`).
+    After(FeedPosition),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1321,7 +1350,8 @@ pub struct ChildProcessFacts {
     pub mode: ExecutionKind,
     pub state: ChildProcessState,
     pub occupants: u32,
-    pub stuck: bool,
+    /// The number of occupants that are stuck.
+    pub stuck: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1353,6 +1383,18 @@ pub struct WorkerFacts {
     pub tasks_without_body_count: u32,
     pub child_processes: Vec<ChildProcessFacts>,
     pub child_process_count: u32,
+}
+
+/// One worker of a health report: one that wrote a snapshot, or one that has registered and wrote none yet.
+#[derive(Debug, Clone)]
+pub enum WorkerEntry {
+    Reported(WorkerFacts),
+    WithoutSnapshot {
+        id: WorkerId,
+        state: WorkerStateCode,
+        started_at: DateTime<Utc>,
+        last_beat_at: DateTime<Utc>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1390,7 +1432,7 @@ pub struct HealthCheck {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct HealthReport {
-    pub workers: Vec<WorkerFacts>,
+    pub workers: Vec<WorkerEntry>,
     pub checks: Vec<HealthCheck>,
 }
 
@@ -1579,7 +1621,7 @@ pub enum WorkflowRunEvent {
         began_at: DateTime<Utc>,
         ended_at: DateTime<Utc>,
         steps_recorded: u32,
-        ended_how: Option<BuiltInCode>,
+        ended_how: WakeUpEndCode,
         exit_kind: Option<ChildProcessExitKind>,
         exit_value: Option<i32>,
         generation: u64,
@@ -1597,10 +1639,11 @@ pub enum WorkflowRunEvent {
         reason: QuarantineReason,
         since: DateTime<Utc>,
     },
-    /// `command` is `None` for a task-run cancel; `issued_by` is `None` for an operator command.
+    /// A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an
+    /// ending run, or a `move_to_version`). `issued_by` is `None` for an operator command.
     CommandApplied {
-        run: crate::results::RunId,
-        command: Option<WorkflowCommand>,
+        run: WorkflowRunId,
+        command: WorkflowCommand,
         reason: String,
         issued_by: Option<crate::results::RunId>,
     },
@@ -1621,12 +1664,12 @@ pub enum WorkflowRunEvent {
         run: WorkflowRunId,
         step: u32,
         child: WorkflowRunId,
-        at: DateTime<Utc>,
     },
     StepRecorded {
         run: WorkflowRunId,
         step: u32,
         kind: StepKind,
+        state: StepStateCode,
     },
     /// A duplicate inbox item (matching an already-recorded delivery) was dropped.
     DuplicateInboxItemDropped {
@@ -1642,6 +1685,53 @@ pub enum WorkflowRunEvent {
         version: u16,
         detail: String,
     },
+}
+
+/// How a workflow wake-up ended (21 codes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpEndCode {
+    /// The body waited; the run suspends until its next wake-up.
+    Suspended,
+    /// The wake-up ended and the run is due again at once.
+    ReArmed,
+    /// The wake-up reached its slice and gave its seat to other work.
+    Yielded,
+    /// The run ended in this wake-up.
+    WorkflowRunEnded,
+    /// The run was quarantined in this wake-up.
+    QuarantinedWorkflowRun,
+    /// The run rolled over into a new segment.
+    NewSegment,
+    /// The worker's drain time passed before the wake-up ended.
+    WorkerShutdownDrainBound,
+    /// The wake-up's child process crashed with this wake-up alone in it.
+    CrashedAloneInFreshChildProcess,
+    /// The wake-up passed the wake-up time limit, alone in its child process.
+    TimeLimitAloneInOwnCode,
+    /// The worker was declared dead.
+    WorkerLost,
+    /// The shared child process was lost with other occupants; the wake-up is not the culprit.
+    LostWithSharedChildProcess,
+    /// The child process was killed because another occupant blocked the shared event loop.
+    KilledAsNeighbourOfBlockedLoop,
+    /// This wake-up blocked the shared event loop.
+    BlockedSharedEventLoop,
+    /// The wake-up was stuck and its child process was killed.
+    StuckChildKilled,
+    /// The wake-up ended without a recorded end; the next claim closed it.
+    EndNotRecorded,
+    /// A reused child process died with this wake-up in it.
+    LostInReusedChildProcess,
+    /// The wake-up passed the wake-up time limit on a shared seat.
+    TimeLimitOnSharedSeat,
+    /// The wake-up passed the wake-up time limit inside a database call.
+    TimeLimitInDatabaseCall,
+    /// The child process was killed because another occupant was stuck.
+    KilledAsNeighbourOfStuckOccupant,
+    /// The seat lease of the wake-up expired.
+    SeatOccupantLeaseExpired,
+    /// The seat failed with a defect.
+    SeatDefect,
 }
 
 /// The suspects of a child process incident: the groups, or `DroppedByRetention` after the incident record window.

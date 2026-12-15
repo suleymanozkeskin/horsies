@@ -28,7 +28,7 @@ use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::events::{AnyEvent, EventTypeName, UnionEvent};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
@@ -177,12 +177,12 @@ type WorkflowLabel = DeclaredValue<declared::WorkflowName>;
 
 /// The metric handles that the points of a worker record.
 struct PointMetrics {
-    attempts: Counter<(TaskLabel, Execution, TaskAttemptOutcome, ErrorCodeValue)>,
-    end_not_known: Counter<(TaskLabel, QueueLabel, Execution)>,
-    run_duration: Histogram<(TaskLabel, Execution, TaskAttemptOutcome)>,
-    queue_duration: Histogram<(QueueLabel, Execution)>,
-    slot_wait: Histogram<(Execution,)>,
-    record_duration: Histogram<(Execution,)>,
+    attempts: Counter<(TaskLabel, ExecutionMode, TaskAttemptOutcome, ErrorCodeValue)>,
+    end_not_known: Counter<(TaskLabel, QueueLabel, ExecutionMode)>,
+    run_duration: Histogram<(TaskLabel, ExecutionMode, TaskAttemptOutcome)>,
+    queue_duration: Histogram<(QueueLabel, ExecutionMode)>,
+    slot_wait: Histogram<(ExecutionMode,)>,
+    record_duration: Histogram<(ExecutionMode,)>,
     retries: Counter<(TaskLabel, QueueLabel, CauseCodeValue)>,
     claims_released: Counter<(ClaimReleaseReason,)>,
     end_path_retries: Counter<(ResendCause,)>,
@@ -197,16 +197,16 @@ struct PointMetrics {
     recovery_failures: Counter<(PassFailure,)>,
     wake_ups: Counter<(WorkflowLabel, SeatEndCode)>,
     wake_ups_unwritten: Counter<(WakeUpUnwrittenCause,)>,
-    wake_up_duration: Histogram<(WorkflowLabel, Execution)>,
+    wake_up_duration: Histogram<(WorkflowLabel, ExecutionMode)>,
     steps_recorded: Counter<()>,
     fires_refused: Counter<(ScheduleLabel, ScheduleRefusalCause)>,
     relay_commands: Counter<(RelaySource, RelayResult)>,
-    children_started: Counter<(Execution,)>,
-    children_replaced: Counter<(Execution, ReplaceReason)>,
-    child_boot: Histogram<(Execution,)>,
-    seats: Gauge<(Execution,)>,
-    seats_in_use: Gauge<(Execution,)>,
-    slots_down: Gauge<(Execution,)>,
+    children_started: Counter<(ExecutionMode,)>,
+    children_replaced: Counter<(ExecutionMode, ReplaceReason)>,
+    child_boot: Histogram<(ExecutionMode,)>,
+    seats: Gauge<(ExecutionMode,)>,
+    seats_in_use: Gauge<(ExecutionMode,)>,
+    slots_down: Gauge<(ExecutionMode,)>,
     memory_rss: Gauge<(MemoryProcess,)>,
     pool_oversized_evictions: Counter<()>,
     feed_events: Counter<(FeedEventKind,)>,

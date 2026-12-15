@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use super::values::{
     build_refused, named, new_command_id, tag_of, tagged_object, CatchUp, DeadlineAfter, NameArgs,
-    NamedCommandArgs, SmallInt, TAG,
+    NamedCommandArgs, TAG,
 };
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on};
 use crate::broker::error::BrokerError;
@@ -36,6 +36,7 @@ use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::Connected;
 use crate::core::config::schedule::SchedulePattern;
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
+use crate::core::workflow::definition::{MAX_WORKFLOW_VERSION, MIN_WORKFLOW_VERSION};
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::commands::types::{CommandEffect, CommandId, OperatorReason};
@@ -43,12 +44,13 @@ use crate::operations::commands::{
     ChangeSchedule, CreateSchedule, FireSchedule, PauseSchedule, ReadScheduleState, RemoveSchedule,
     ResumeSchedule, ScheduleCreated, ScheduleDefinition, ScheduleFired, ScheduleStateRead,
 };
+use crate::operations::wire::families::sends::answers::u32_of;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireOperation,
 };
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::run::raise_unwritable;
-use crate::operations::wire::scalars::{Int, Text, UserJson};
+use crate::operations::wire::scalars::{Int, SmallInt, Text, UserJson};
 use crate::operations::wire::shape::{Presence, WireField, WireShape, WireType, WireVariant};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::CoreOperation;
@@ -57,7 +59,7 @@ use crate::worker::scheduler::calculator::{
     canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES,
     SCHEDULE_TIMEZONE_MAX_BYTES,
 };
-use crate::{wire_answer, wire_choice, wire_request};
+use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request};
 
 /// The largest count of missed fire times that a fire skipped.
 const SKIPPED_MAXIMUM: i64 = u32::MAX as i64;
@@ -65,13 +67,16 @@ const SKIPPED_MAXIMUM: i64 = u32::MAX as i64;
 /// The priority of the runs of a task schedule: 1 to 100.
 type Priority = SmallInt<MIN_PRIORITY, MAX_PRIORITY>;
 
+/// The version that every fire of a workflow schedule starts.
+type WorkflowVersionWire = SmallInt<MIN_WORKFLOW_VERSION, MAX_WORKFLOW_VERSION>;
+
 /// The days of a retention class: 1 to 18,250.
 type RetentionDays = SmallInt<1, RETENTION_PERIOD_MAXIMUM>;
 
 /// What a schedule fires (v9 `target`, with the task options `priority` and
 /// `deadline_after`, which only a task target has).
 #[derive(Clone)]
-pub struct ScheduleTargetArgs(ScheduleTarget);
+pub struct ScheduleTargetArgs(pub ScheduleTarget);
 
 impl WireShape for ScheduleTargetArgs {
     const SHAPE: WireType = WireType::Tagged {
@@ -99,11 +104,18 @@ impl WireShape for ScheduleTargetArgs {
             },
             WireVariant {
                 tag: "workflow",
-                fields: &[WireField {
-                    name: "name",
-                    ty: <RegisteredName as WireShape>::SHAPE,
-                    presence: Presence::Required,
-                }],
+                fields: &[
+                    WireField {
+                        name: "name",
+                        ty: <RegisteredName as WireShape>::SHAPE,
+                        presence: Presence::Required,
+                    },
+                    WireField {
+                        name: "version",
+                        ty: <WorkflowVersionWire as WireShape>::SHAPE,
+                        presence: Presence::Required,
+                    },
+                ],
             },
         ],
     };
@@ -127,10 +139,13 @@ impl ReadWire for ScheduleTargetArgs {
                 }))
             }
             "workflow" => {
-                from.only_members(&[TAG, "name"])?;
+                from.only_members(&[TAG, "name", "version"])?;
                 let name: RegisteredName = read_member(from, "name", CallField::Target)?;
+                let version: WorkflowVersionWire =
+                    read_member(from, "version", CallField::Version)?;
                 Ok(Self(ScheduleTarget::Workflow {
                     workflow_name: name.as_str().to_owned(),
+                    version: version.0,
                 }))
             }
             _ => Err(at.shape(ShapeCause::VariantUnknown)),
@@ -158,9 +173,18 @@ impl WriteWire for ScheduleTargetArgs {
                 }
                 tagged_object("task", members)
             }
-            ScheduleTarget::Workflow { workflow_name } => tagged_object(
+            ScheduleTarget::Workflow {
+                workflow_name,
+                version,
+            } => tagged_object(
                 "workflow",
-                vec![("name", Value::String(workflow_name.clone()))],
+                vec![
+                    ("name", Value::String(workflow_name.clone())),
+                    (
+                        "version",
+                        SmallInt::<MIN_WORKFLOW_VERSION, MAX_WORKFLOW_VERSION>(*version).write(out),
+                    ),
+                ],
             ),
         }
     }
@@ -169,7 +193,7 @@ impl WriteWire for ScheduleTargetArgs {
 /// How long the runs that a fire makes are kept (v9 `Retention`): whole days
 /// or forever.
 #[derive(Clone, Copy)]
-pub struct RetentionArgs(RetentionKind);
+pub struct RetentionArgs(pub RetentionKind);
 
 impl WireShape for RetentionArgs {
     const SHAPE: WireType = WireType::Tagged {
@@ -229,7 +253,7 @@ impl WriteWire for RetentionArgs {
 /// (`"0 * * * *"`, v9 `SchedulePattern.cron`). Both are checked and bounded as
 /// the stored text is.
 #[derive(Clone)]
-pub struct PatternDocument(SchedulePattern);
+pub struct PatternDocument(pub SchedulePattern);
 
 impl WireShape for PatternDocument {
     const SHAPE: WireType = WireType::Document {
@@ -275,6 +299,19 @@ impl WriteWire for PatternDocument {
 #[derive(Clone)]
 pub struct TimezoneName(String);
 
+impl TimezoneName {
+    /// The time zone `name`.
+    ///
+    /// Errors: the refusal that the reader of the wire gives
+    /// (`TIME_ZONE_MISSING`) for a name that is empty, above 64 bytes, or
+    /// unknown to the scheduler.
+    pub fn new(
+        name: String,
+    ) -> Result<Self, crate::worker::scheduler::calculator::InvalidTimezone> {
+        parse_timezone(&name).map(|_| Self(name))
+    }
+}
+
 impl WireShape for TimezoneName {
     const SHAPE: WireType = WireType::Text {
         max_bytes: SCHEDULE_TIMEZONE_MAX_BYTES,
@@ -299,14 +336,14 @@ impl WriteWire for TimezoneName {
 
 /// The arguments of `create` and `change`.
 pub struct DefinitionArgs {
-    name: RegisteredName,
-    target: ScheduleTargetArgs,
-    input: UserJson,
-    pattern: PatternDocument,
-    timezone: TimezoneName,
-    catch_up: CatchUp,
-    retention: RetentionArgs,
-    reason: OperatorReason,
+    pub name: RegisteredName,
+    pub target: ScheduleTargetArgs,
+    pub input: UserJson,
+    pub pattern: PatternDocument,
+    pub timezone: TimezoneName,
+    pub catch_up: CatchUp,
+    pub retention: RetentionArgs,
+    pub reason: OperatorReason,
 }
 
 wire_request!(DefinitionArgs {
@@ -322,9 +359,9 @@ wire_request!(DefinitionArgs {
 
 /// The arguments of `fire`.
 pub struct FireArgs {
-    name: RegisteredName,
-    fire_time: ScheduleFireTime,
-    reason: OperatorReason,
+    pub name: RegisteredName,
+    pub fire_time: ScheduleFireTime,
+    pub reason: OperatorReason,
 }
 
 wire_request!(FireArgs {
@@ -343,17 +380,23 @@ wire_choice!(ScheduleOwner {
     ScheduleOwner::Data => "DATA",
 });
 
-wire_answer!(ScheduleCreated {
+wire_answer_rw!(ScheduleCreated {
     first_fire_at: DateTime<Utc> = |answer| answer.first_fire_at,
     effect: CommandEffect = |answer| answer.effect,
-});
+} reads ScheduleCreated { first_fire_at, effect });
 
-wire_answer!(ScheduleFired {
+wire_answer_rw!(ScheduleFired {
     fire_time: DateTime<Utc> = |answer| answer.fire_time,
     run: RunId = |answer| answer.run,
     skipped_before: Int<0, SKIPPED_MAXIMUM> = |answer| Int(i64::from(answer.skipped_before)),
     already_fired: bool = |answer| answer.already_fired,
     effect: CommandEffect = |answer| answer.effect,
+} reads ScheduleFired {
+    fire_time,
+    run,
+    skipped_before: u32_of(skipped_before),
+    already_fired,
+    effect,
 });
 
 wire_answer!(ScheduleStateRead {

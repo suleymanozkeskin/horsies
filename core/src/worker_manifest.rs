@@ -31,6 +31,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::client::config::OtlpEndpointText;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::bounded::BoundedU32;
 use crate::core::config::no_member_after_the_tag;
@@ -38,19 +39,20 @@ use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{
     input, select_worker_profile, ChildPreload, ClaimLimits, DatabaseStepConnectionCount,
     DrainTimeout, ExecutorThreadCount, ExecutorThreadsSetting, IsolatedChildCount,
-    IsolatedChildren, IsolatedPool, IsolatedRecycle, IsolatedSetting, MemoryLimitSetting, MemoryMb,
-    ParentCpu, ParentPool, PoolConnectionCount, PoolMinSize, PoolSize, PoolSizeSetting,
-    ProfileRequest, ProfileSelectionRefused, SelectedProfile, SharedAsyncChildCount,
-    SharedAsyncChildren, SharedAsyncSeats, SharedAsyncSetting, SharedPool, SharedRecycle,
-    SharedThreadChildCount, SharedThreadChildren, SharedThreadSeats, SharedThreadSetting,
-    TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT, MAX_TASK_LIMIT,
+    IsolatedChildren, IsolatedPool, IsolatedRecycle, IsolatedSetting, MemoryBytes,
+    MemoryLimitSetting, ParentCpu, ParentPool, PoolConnectionCount, PoolMinSize, PoolSize,
+    PoolSizeSetting, ProfileRequest, ProfileSelectionRefused, SelectedProfile,
+    SharedAsyncChildCount, SharedAsyncChildren, SharedAsyncSeats, SharedAsyncSetting, SharedPool,
+    SharedRecycle, SharedThreadChildCount, SharedThreadChildren, SharedThreadSeats,
+    SharedThreadSetting, TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT,
+    MAX_TASK_LIMIT,
 };
 use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::PostgresConfig;
 use crate::events::EventTypeName;
 use crate::manifest::{
     parse_manifest, DatabaseUrl, ManifestRefused, PoolRecycle, SendManifest, SessionDatabase,
-    WholeSeconds,
+    WholeMilliseconds,
 };
 use crate::manifest_schema::{IntBound, ItemType, ManifestValue, ValueType};
 use crate::telemetry::listen::{ListenAddress, ListenHost, ListenPort};
@@ -95,8 +97,8 @@ bounded_count!(
     LimitTasks(TaskCount) as "TASK_LIMIT"
 );
 bounded_count!(
-    /// A memory limit of one child in MB.
-    LimitMb(MemoryMb) as "MEMORY_LIMIT_MB"
+    /// A memory limit of one child in bytes.
+    LimitBytes(MemoryBytes) as "MEMORY_LIMIT_BYTES"
 );
 bounded_count!(
     /// Isolated children of a profile.
@@ -156,6 +158,7 @@ bounded_count!(
 
 mod config_sections;
 mod sections;
+mod settings;
 
 pub use config_sections::{
     config_sections, ConfigField, ConfigSections, CustomQueueField, FieldSegment,
@@ -169,6 +172,7 @@ pub use sections::{
     WakeUpCrashLimitChoice, WakeUpLingerMs, WakeUpTimeLimitMs, WakeUpTimeSliceMs,
     MAX_PAYLOAD_BYTES,
 };
+pub(crate) use settings::{WorkerManifestParts, WorkerSettingRefused};
 
 /// The manifest version. Only the parser constructs it, and it accepts only
 /// [`WORKER_MANIFEST_VERSION`].
@@ -482,15 +486,19 @@ pub enum EventHandlers {
 /// ended (a timeout kill, a crash, a blocked loop, a lost child). The child
 /// of such an attempt is gone, so the span that it opened never ends.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
 )]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum WorkerEndedSpans {
-    /// The handler child makes these spans: the worker starts it also when
-    /// the app has no handler, and sends it a `worker_ended_span` frame for each
-    /// such attempt.
-    MakeSpans,
+    /// The handler child makes these spans and exports them over OTLP to
+    /// `endpoint`. The worker starts it also when the app has no handler, and
+    /// sends it a `worker_ended_span` frame for each such attempt.
+    MakeSpans {
+        /// The OTLP trace endpoint URL.
+        endpoint: OtlpEndpointText,
+    },
     /// No span of an attempt that the worker ended.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoSpans,
 }
 
@@ -538,8 +546,9 @@ pub struct WorkerDatabaseManifest {
     /// The same rule for the pool of the worker process
     /// (`PostgresConfig.worker_pool_pre_ping`).
     pub worker_pool_pre_ping: bool,
-    /// The longest a checkout waits for a free connection; 0 does not wait.
-    pub pool_timeout_seconds: WholeSeconds,
+    /// The longest a checkout waits for a free connection, in whole
+    /// milliseconds; 0 does not wait.
+    pub pool_timeout_ms: WholeMilliseconds,
     pub pool_recycle: PoolRecycle,
     /// Log every statement through the log bridge.
     pub echo: bool,
@@ -567,8 +576,8 @@ pub enum TaskLimit {
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum MemoryLimit {
-    /// A limit of `mb` MB of RSS.
-    Megabytes { mb: LimitMb },
+    /// A limit of `bytes` bytes of RSS.
+    Bytes { bytes: LimitBytes },
     /// No limit on the RSS of a child.
     NoLimit,
 }
@@ -615,9 +624,9 @@ pub struct IsolatedRecycleManifest {
 )]
 #[serde(deny_unknown_fields)]
 pub struct SharedRecycleManifest {
-    /// Replace a child after it completes this many tasks per seat.
-    pub after_per_seat: TaskLimit,
-    /// Replace a child when its own RSS reaches this limit.
+    /// Replace a child after it completes this many tasks in the child process.
+    pub after: TaskLimit,
+    /// Replace a child when its own RSS reaches this limit in bytes.
     pub above: MemoryLimit,
 }
 
@@ -1104,7 +1113,7 @@ impl WorkerManifest {
             pool_size: selected.profile.resolved_parent_pool().get(),
             max_overflow: 0,
             retain_rerun_input_default: self.send.retain_rerun_input_default,
-            pool_timeout_seconds: database.pool_timeout_seconds.get(),
+            pool_timeout: database.pool_timeout_ms,
             pool_recycle: database.pool_recycle,
             echo: database.echo,
             tcp_keepalives: database.tcp_keepalives.into(),
@@ -1125,7 +1134,7 @@ impl TaskLimit {
 impl MemoryLimit {
     fn setting(self) -> MemoryLimitSetting {
         match self {
-            Self::Megabytes { mb } => MemoryLimitSetting::MemoryLimit { mb: mb.0 },
+            Self::Bytes { bytes } => MemoryLimitSetting::MemoryLimit { bytes: bytes.0 },
             Self::NoLimit => MemoryLimitSetting::NoMemoryLimit {},
         }
     }
@@ -1156,7 +1165,7 @@ impl DefaultExecutor {
 impl SharedRecycleManifest {
     fn setting(self) -> SharedRecycle {
         SharedRecycle {
-            after_per_seat: self.after_per_seat.setting(),
+            after: self.after.setting(),
             above: self.above.setting(),
         }
     }

@@ -1129,7 +1129,7 @@ mod tests {
                 item_count: 2,
                 sent_count: 2,
                 replayed_count: 0,
-                items: Some(vec![
+                items: vec![
                     BatchAppliedItem {
                         task_run_id: b_id1,
                         replayed: false,
@@ -1138,7 +1138,7 @@ mod tests {
                         task_run_id: b_id2,
                         replayed: false,
                     },
-                ]),
+                ],
             })
         );
     }
@@ -1526,7 +1526,7 @@ mod tests {
                 item_count: 2,
                 sent_count: 2,
                 replayed_count: 0,
-                items: Some(vec![
+                items: vec![
                     BatchAppliedItem {
                         task_run_id: id3a,
                         replayed: false,
@@ -1535,7 +1535,7 @@ mod tests {
                         task_run_id: id3b,
                         replayed: false,
                     },
-                ]),
+                ],
             })
         );
 

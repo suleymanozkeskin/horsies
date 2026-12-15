@@ -28,11 +28,12 @@ fn options(text: &str) -> StoredOptions {
     read_stored_options(Some(text))
 }
 
-fn task(execution: ExecutionClass, stored: &str) -> ClaimedTask {
+fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
-        tree_root: Uuid::parse_str(TASK).unwrap(),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::parse_str(TASK).unwrap()),
         operation_chain_root: Uuid::parse_str(TASK).unwrap(),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.work".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
@@ -56,8 +57,8 @@ mod deadline_tests;
 mod settle_tests;
 
 const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_retries": 2,
-    "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
-    "max_delay_seconds": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
+    "intervals_micros": [5000000, 5000000], "backoff_strategy": "fixed", "jitter_percent": 0,
+    "max_delay_micros": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
 
 // ---------------------------------------------------------------------------
 // Claim plan and routes
@@ -66,16 +67,16 @@ const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_ret
 #[test]
 fn a_worker_with_only_isolated_children_claims_every_class_into_isolated() {
     let plan = ClaimPlan::for_children(4, 0, 0);
-    for class in ExecutionClass::ALL {
+    for class in ExecutionMode::ALL {
         assert_eq!(
             plan.route(class),
-            ClaimRoute::ServedBy(ExecutionClass::Isolated)
+            ClaimRoute::ServedBy(ExecutionMode::Isolated)
         );
     }
-    assert_eq!(plan.budgets(), vec![ExecutionClass::Isolated]);
+    assert_eq!(plan.budgets(), vec![ExecutionMode::Isolated]);
     assert_eq!(
-        plan.served_by(ExecutionClass::Isolated),
-        ExecutionClass::ALL.to_vec()
+        plan.served_by(ExecutionMode::Isolated),
+        ExecutionMode::ALL.to_vec()
     );
 }
 
@@ -83,31 +84,31 @@ fn a_worker_with_only_isolated_children_claims_every_class_into_isolated() {
 fn a_shared_class_with_children_of_its_own_keeps_its_budget() {
     let plan = ClaimPlan::for_children(2, 1, 0);
     assert_eq!(
-        plan.route(ExecutionClass::SharedAsync),
-        ClaimRoute::ServedBy(ExecutionClass::SharedAsync)
+        plan.route(ExecutionMode::SharedAsync),
+        ClaimRoute::ServedBy(ExecutionMode::SharedAsync)
     );
     assert_eq!(
-        plan.route(ExecutionClass::SharedThread),
-        ClaimRoute::ServedBy(ExecutionClass::Isolated)
+        plan.route(ExecutionMode::SharedThread),
+        ClaimRoute::ServedBy(ExecutionMode::Isolated)
     );
 }
 
 #[test]
 fn a_worker_without_isolated_children_serves_no_other_class() {
     let plan = ClaimPlan::for_children(0, 1, 0);
-    assert_eq!(plan.route(ExecutionClass::Isolated), ClaimRoute::NotServed);
+    assert_eq!(plan.route(ExecutionMode::Isolated), ClaimRoute::NotServed);
     assert_eq!(
-        plan.route(ExecutionClass::SharedThread),
+        plan.route(ExecutionMode::SharedThread),
         ClaimRoute::NotServed
     );
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedThread,
+            ExecutionMode::SharedThread,
             plan,
             &options(r#"{"timeout_ms": 2000}"#)
         ),
         Err(UnservedClass {
-            class: ExecutionClass::SharedThread
+            class: ExecutionMode::SharedThread
         })
     );
 }
@@ -117,7 +118,7 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
     let plan = ClaimPlan::for_children(1, 0, 0);
     assert_eq!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
             &options(r#"{"timeout_ms": 2000}"#)
         ),
@@ -128,7 +129,7 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
         })
     );
     assert_eq!(
-        dispatch_route(ExecutionClass::Isolated, plan, &options("{}")),
+        dispatch_route(ExecutionMode::Isolated, plan, &options("{}")),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run,
             deadline: IsolatedDeadline::NoDeadline,
@@ -136,7 +137,7 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
         })
     );
     assert!(matches!(
-        dispatch_route(ExecutionClass::Isolated, plan, &options("{")),
+        dispatch_route(ExecutionMode::Isolated, plan, &options("{")),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::OptionsUnreadable(_)),
             deadline: IsolatedDeadline::NoDeadline,
@@ -145,7 +146,7 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
     ));
     assert!(matches!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
             &options(r#"{"timeout_ms": 5}"#)
         ),
@@ -161,7 +162,7 @@ fn a_shared_async_row_needs_a_timeout_and_a_cancel_grace() {
     let plan = ClaimPlan::for_children(1, 1, 0);
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedAsync,
+            ExecutionMode::SharedAsync,
             plan,
             &options(r#"{"timeout_ms": 3000, "cancel_grace_ms": 500}"#)
         ),
@@ -171,7 +172,7 @@ fn a_shared_async_row_needs_a_timeout_and_a_cancel_grace() {
         }))
     );
     match dispatch_route(
-        ExecutionClass::SharedAsync,
+        ExecutionMode::SharedAsync,
         plan,
         &options(r#"{"timeout_ms": 3000}"#),
     ) {
@@ -183,7 +184,7 @@ fn a_shared_async_row_needs_a_timeout_and_a_cancel_grace() {
         ),
         other => panic!("expected a grace refusal, got {other:?}"),
     }
-    match dispatch_route(ExecutionClass::SharedAsync, plan, &options("{}")) {
+    match dispatch_route(ExecutionMode::SharedAsync, plan, &options("{}")) {
         Ok(DispatchRoute::SharedAsync(SharedWork::Refusal(
             StoredOptionsRefusal::TimeoutValueInvalid(reason),
         ))) => assert_eq!(
@@ -201,7 +202,7 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
     let plan = ClaimPlan::for_children(1, 0, 0);
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedAsync,
+            ExecutionMode::SharedAsync,
             plan,
             &options(r#"{"timeout_ms": 3000, "cancel_grace_ms": 500}"#)
         ),
@@ -212,7 +213,7 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
         })
     );
     assert!(matches!(
-        dispatch_route(ExecutionClass::SharedThread, plan, &options("{}")),
+        dispatch_route(ExecutionMode::SharedThread, plan, &options("{}")),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(_)),
             deadline: IsolatedDeadline::NoDeadline,
@@ -221,7 +222,7 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
     ));
     assert_eq!(
         dispatch_route(
-            ExecutionClass::SharedThread,
+            ExecutionMode::SharedThread,
             plan,
             &options(r#"{"timeout_ms": 3000}"#)
         ),
@@ -241,7 +242,7 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
     let plan = ClaimPlan::for_children(1, 0, 0);
     assert_eq!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
             &options(r#"{"timeout_ms": 2000, "cancel_grace_ms": 750}"#)
         ),
@@ -253,7 +254,7 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
     );
     assert_eq!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
             &options(r#"{"cancel_grace_ms": null}"#)
         ),
@@ -265,9 +266,9 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
     );
     assert!(matches!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
-            &options(r#"{"cancel_grace_ms": 5}"#)
+            &options(r#"{"cancel_grace_ms": 0}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::CancelGraceInvalid(_)),
@@ -277,7 +278,7 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
     ));
     assert!(matches!(
         dispatch_route(
-            ExecutionClass::Isolated,
+            ExecutionMode::Isolated,
             plan,
             &options(r#"{"timeout_ms": 5, "cancel_grace_ms": 5}"#)
         ),
@@ -340,11 +341,11 @@ fn capacity_counts_what_can_serve() {
         pool.capacities(),
         vec![
             BudgetCapacity {
-                budget: ExecutionClass::Isolated,
+                budget: ExecutionMode::Isolated,
                 in_service: 1
             },
             BudgetCapacity {
-                budget: ExecutionClass::SharedAsync,
+                budget: ExecutionMode::SharedAsync,
                 in_service: 50
             },
         ]
@@ -357,8 +358,8 @@ fn capacity_counts_what_can_serve() {
 // ---------------------------------------------------------------------------
 
 fn claim_classes_of(
-    budgets: &[(ExecutionClass, u32)],
-    routes: &[(ExecutionClass, ExecutionClass)],
+    budgets: &[(ExecutionMode, u32)],
+    routes: &[(ExecutionMode, ExecutionMode)],
 ) -> ClaimClasses {
     ClaimClasses::new(
         budgets.iter().copied().collect(),
@@ -391,8 +392,8 @@ fn the_routes_of_a_pass_name_only_the_served_classes() {
     assert_eq!(
         shared_async_only.claim_classes(),
         claim_classes_of(
-            &[(ExecutionClass::SharedAsync, 10)],
-            &[(ExecutionClass::SharedAsync, ExecutionClass::SharedAsync)],
+            &[(ExecutionMode::SharedAsync, 10)],
+            &[(ExecutionMode::SharedAsync, ExecutionMode::SharedAsync)],
         )
     );
 
@@ -404,11 +405,11 @@ fn the_routes_of_a_pass_name_only_the_served_classes() {
     assert_eq!(
         isolated_only.claim_classes(),
         claim_classes_of(
-            &[(ExecutionClass::Isolated, 2)],
+            &[(ExecutionMode::Isolated, 2)],
             &[
-                (ExecutionClass::Isolated, ExecutionClass::Isolated),
-                (ExecutionClass::SharedAsync, ExecutionClass::Isolated),
-                (ExecutionClass::SharedThread, ExecutionClass::Isolated),
+                (ExecutionMode::Isolated, ExecutionMode::Isolated),
+                (ExecutionMode::SharedAsync, ExecutionMode::Isolated),
+                (ExecutionMode::SharedThread, ExecutionMode::Isolated),
             ],
         )
     );
@@ -431,13 +432,13 @@ fn the_budgets_of_a_pass_are_the_capacity_in_service() {
         pool.claim_classes(),
         claim_classes_of(
             &[
-                (ExecutionClass::Isolated, 3),
-                (ExecutionClass::SharedAsync, 40)
+                (ExecutionMode::Isolated, 3),
+                (ExecutionMode::SharedAsync, 40)
             ],
             &[
-                (ExecutionClass::Isolated, ExecutionClass::Isolated),
-                (ExecutionClass::SharedAsync, ExecutionClass::SharedAsync),
-                (ExecutionClass::SharedThread, ExecutionClass::Isolated),
+                (ExecutionMode::Isolated, ExecutionMode::Isolated),
+                (ExecutionMode::SharedAsync, ExecutionMode::SharedAsync),
+                (ExecutionMode::SharedThread, ExecutionMode::Isolated),
             ],
         )
     );
@@ -462,13 +463,13 @@ fn a_down_slot_leaves_its_budget_and_keeps_the_routes() {
         pool.claim_classes(),
         claim_classes_of(
             &[
-                (ExecutionClass::Isolated, 1),
-                (ExecutionClass::SharedThread, 0)
+                (ExecutionMode::Isolated, 1),
+                (ExecutionMode::SharedThread, 0)
             ],
             &[
-                (ExecutionClass::Isolated, ExecutionClass::Isolated),
-                (ExecutionClass::SharedAsync, ExecutionClass::Isolated),
-                (ExecutionClass::SharedThread, ExecutionClass::SharedThread),
+                (ExecutionMode::Isolated, ExecutionMode::Isolated),
+                (ExecutionMode::SharedAsync, ExecutionMode::Isolated),
+                (ExecutionMode::SharedThread, ExecutionMode::SharedThread),
             ],
         )
     );
@@ -587,8 +588,9 @@ fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
             claim_generation: claimed.claim_generation,
             begun_at: claimed.begun_at,
             retention_class_id: claimed.retention_class_id,
-            tree_root: claimed.tree_root,
-            operation_chain_root: claimed.tree_root,
+            tree_root: claimed.tree_root.uuid(),
+            operation_chain_root: claimed.tree_root.uuid(),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: claimed.origin,
             work: IsolatedWork::Run,
             input: TaskInputText::new("{}".to_owned()),
@@ -635,7 +637,7 @@ fn pool_config(command: ChildCommand) -> IsolatedPoolConfig {
 }
 
 async fn run_through_pool(after_run: &str, deadline: IsolatedDeadline) -> AttemptEnd {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let spawner = Spawner::start().unwrap();
     let board = std::sync::Arc::new(PoolBoard::new(ChildLayout {
         isolated: 1,
@@ -668,7 +670,7 @@ async fn run_through_pool(after_run: &str, deadline: IsolatedDeadline) -> Attemp
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_isolated_slot_reports_the_result_of_its_child() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let result = encode_child_frame(&ChildFrame::Result(ResultFrame {
         task_id: claimed.task_id,
         end: RunEnd::Result(ResultEnvelopeText::new(
@@ -782,7 +784,7 @@ async fn a_child_that_dies_with_a_task_takes_the_crash_path() {
 /// slot takes the task from the queue; a stopping pool has none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_child_is_a_free_slot_until_a_task_takes_it() {
-    let claimed = task(ExecutionClass::Isolated, "{}");
+    let claimed = task(ExecutionMode::Isolated, "{}");
     let spawner = Spawner::start().unwrap();
     let board = std::sync::Arc::new(PoolBoard::new(ChildLayout {
         isolated: 1,
@@ -833,7 +835,7 @@ async fn an_idle_child_is_a_free_slot_until_a_task_takes_it() {
 
 #[test]
 fn the_retry_delay_of_an_end_is_the_one_delay_form_of_the_retry_rule() {
-    let claimed = task(ExecutionClass::Isolated, RETRY_ON_TIMEOUT);
+    let claimed = task(ExecutionMode::Isolated, RETRY_ON_TIMEOUT);
     assert_eq!(
         super::outcome::compute_retry_delay(&claimed, Some("TASK_TIMEOUT")),
         Some(Duration::from_secs(5)),
@@ -844,10 +846,10 @@ fn the_retry_delay_of_an_end_is_the_one_delay_form_of_the_retry_rule() {
         None,
         "a code that the policy does not name admits no retry"
     );
-    let exponential = r#"{"retry_policy": {"max_retries": 3, "intervals_seconds": [2],
-        "backoff_strategy": "exponential", "jitter": false, "max_delay_seconds": null,
+    let exponential = r#"{"retry_policy": {"max_retries": 3, "intervals_micros": [2000000],
+        "backoff_strategy": "exponential", "jitter_percent": 0, "max_delay_micros": null,
         "retry_for": ["TASK_TIMEOUT"]}}"#;
-    let mut second = task(ExecutionClass::Isolated, exponential);
+    let mut second = task(ExecutionMode::Isolated, exponential);
     second.retry.retry_count = 1;
     assert_eq!(
         super::outcome::compute_retry_delay(&second, Some("TASK_TIMEOUT")),

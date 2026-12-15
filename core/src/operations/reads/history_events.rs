@@ -30,10 +30,12 @@ use crate::broker::workflow_reads::{WorkflowRunDetail, WorkflowStepKind};
 use crate::catalog::{
     RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause,
 };
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, ValueCodec};
-use crate::feed::decode::failed_end_cause_of_code;
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+};
+use crate::feed::decode::{failed_end_cause_of_code, workflow_end_cause_of_stored};
 use crate::feed::event::{
-    FeedField, RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
+    RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::workflow_engine::hooks::end_cause::ending_event_cause;
@@ -183,6 +185,31 @@ fn state_after_change(
     }
 }
 
+/// The seq of the stored event that ends the run, from the state changes of an
+/// ended run. Pure.
+///
+/// A run that went through its ending has the 'ended' row (code 18) after the
+/// row that entered the ending. A run that ended in one step (a return with no
+/// open step) holds one row, whose code is the cause of its ending. So the end
+/// is the last 'ended' row, and for a run with none, the last row whose code
+/// names an ending.
+pub(crate) fn end_event_seq(events: &[StateEventRow]) -> Option<i64> {
+    let ended = WorkflowStateChangeCause::Ended.to_db_code();
+    let is_state_change = |event: &&StateEventRow| event.kind == WorkflowEventKind::StateChange;
+    let ended_row = events
+        .iter()
+        .filter(is_state_change)
+        .rfind(|event| event.code == ended);
+    let ending_row = || {
+        events.iter().filter(is_state_change).rfind(|event| {
+            WorkflowStateChangeCause::from_db_code(event.code)
+                .and_then(ending_event_cause)
+                .is_some()
+        })
+    };
+    ended_row.or_else(ending_row).map(|event| event.seq)
+}
+
 /// The state of the run after each state change and quarantine event, by the
 /// seq of the event, from the state of its start (active). The event that
 /// ends the run ('ended') has `terminal` as its state.
@@ -193,16 +220,13 @@ pub(crate) fn states_after_events(
     events: &[StateEventRow],
     terminal: Option<WorkflowRunState>,
 ) -> Result<HashMap<i64, WorkflowRunState>, HistoryBuildError> {
+    let end_seq = terminal.and_then(|_| end_event_seq(events));
     let mut states = HashMap::with_capacity(events.len());
     let mut before = WorkflowRunState::Active;
     for event in events {
-        let ended = event.kind == WorkflowEventKind::StateChange
-            && WorkflowStateChangeCause::from_db_code(event.code)
-                == Some(WorkflowStateChangeCause::Ended);
-        let after = match (ended, terminal) {
-            (true, Some(terminal)) => Some(terminal),
-            (true, None) => None,
-            (false, _) => state_after(before, event.kind, event.code),
+        let after = match (terminal, end_seq == Some(event.seq)) {
+            (Some(terminal), true) => Some(terminal),
+            (Some(_) | None, _) => state_after(before, event.kind, event.code),
         };
         let after = after.ok_or(HistoryBuildError::StateReplay {
             event_seq: event.seq,
@@ -246,8 +270,13 @@ fn packed_of(run: Uuid, row: &StoredEventRow, state: Option<WorkflowRunState>) -
     }
 }
 
-/// A step number of the stored form as a step number of an event.
+/// A step number of the stored form as a 1-based step number of an event.
 fn step_of(step: i32, what: &str) -> Result<u32, HistoryBuildError> {
+    if step < 1 {
+        return Err(HistoryBuildError::Shape(format!(
+            "{what} {step} is below 1"
+        )));
+    }
     u32::try_from(step).map_err(|_| HistoryBuildError::Shape(format!("{what} {step} is negative")))
 }
 
@@ -255,44 +284,48 @@ fn step_of(step: i32, what: &str) -> Result<u32, HistoryBuildError> {
 fn started_event(detail: &WorkflowRunDetail) -> Result<WorkflowRunEvent, HistoryBuildError> {
     let run = &detail.run;
     let shape = |what: &str| HistoryBuildError::Shape(format!("the run row holds no {what}"));
-    let known_step = |step: Option<i32>| -> Result<FeedField<Option<u32>>, HistoryBuildError> {
-        Ok(FeedField::Known(
-            step.map(|step| step_of(step, "a step number"))
-                .transpose()?,
-        ))
+    let known_step = |step: Option<i32>| -> Result<Option<u32>, HistoryBuildError> {
+        step.map(|step| step_of(step, "a step number")).transpose()
     };
     let origin = match run.origin {
         WorkflowOrigin::CallerStart => RunOrigin::SentByCaller,
         WorkflowOrigin::ScheduleFire => RunOrigin::ScheduledFire {
-            schedule: FeedField::Known(
-                run.schedule_name
-                    .clone()
-                    .ok_or_else(|| shape("schedule name"))?,
-            ),
-            fire_time: FeedField::Known(run.fire_time.ok_or_else(|| shape("fire time"))?),
+            schedule: run
+                .schedule_name
+                .clone()
+                .ok_or_else(|| shape("schedule name"))?,
+            fire_time: run.fire_time.ok_or_else(|| shape("fire time"))?,
         },
         WorkflowOrigin::ChildStart => RunOrigin::SentByRun {
-            run: FeedField::Known(run.parent_workflow_run_id.ok_or_else(|| shape("parent"))?),
+            run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
+                run.parent_workflow_run_id.ok_or_else(|| shape("parent"))?,
+            )),
             step: known_step(run.parent_step_seq)?,
         },
         WorkflowOrigin::DurableStart => RunOrigin::SentByRun {
-            run: FeedField::Known(
+            run: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
                 run.started_by_workflow_run_id
                     .ok_or_else(|| shape("starting run"))?,
-            ),
+            )),
             step: known_step(run.started_by_step_seq)?,
         },
+        WorkflowOrigin::StartedByTaskRun => RunOrigin::SentByRun {
+            run: crate::refusal::RunId::Task(crate::refusal::TaskRunId::new(
+                run.started_by_workflow_run_id
+                    .ok_or_else(|| shape("starting run"))?,
+            )),
+            step: None,
+        },
         WorkflowOrigin::Rerun => RunOrigin::RerunOf {
-            source: FeedField::Known(
+            source: crate::refusal::RunId::Workflow(crate::refusal::WorkflowRunId::new(
                 run.rerun_of_workflow_run_id
                     .ok_or_else(|| shape("rerun source"))?,
-            ),
+            )),
         },
         WorkflowOrigin::EndHook => RunOrigin::EndHookOf {
-            run: FeedField::Known(
-                run.hook_of_workflow_run_id
-                    .ok_or_else(|| shape("hook subject"))?,
-            ),
+            run: run
+                .hook_of_workflow_run_id
+                .ok_or_else(|| shape("hook subject"))?,
             step: known_step(run.hook_of_step_seq)?,
         },
     };
@@ -318,9 +351,9 @@ fn ended_event(
     })?;
     let stored = || {
         run.ending_cause
-            .map(WorkflowRunEndCause::Stored)
+            .and_then(|stored| workflow_end_cause_of_stored(end, stored))
             .ok_or_else(|| {
-                HistoryBuildError::Shape("an ended run holds no ending cause".to_owned())
+                HistoryBuildError::Shape("an ended run holds no valid ending cause".to_owned())
             })
     };
     let cause = match (end, &detail.failure) {
@@ -345,11 +378,10 @@ fn ended_event(
 fn stored_event(
     detail: &WorkflowRunDetail,
     row: &StoredEventRow,
+    end_seq: Option<i64>,
     states: &HashMap<i64, WorkflowRunState>,
 ) -> Result<UndecodedEvent, HistoryBuildError> {
-    let ends_run = row.kind == WorkflowEventKind::StateChange
-        && row.code == Some(WorkflowStateChangeCause::Ended.to_db_code());
-    if ends_run {
+    if end_seq == Some(row.seq) {
         return ended_event(detail, row).map(UndecodedEvent::Typed);
     }
     Ok(UndecodedEvent::Packed(packed_of(
@@ -367,7 +399,10 @@ fn signal_event(
 ) -> Result<WorkflowRunEvent, HistoryBuildError> {
     let run = detail.run.workflow_run_id;
     if row.name == crate::broker::registries::RESERVED_END_REQUEST_SIGNAL {
-        let context = CodecContext::new(CodecRole::SignalPayload, detail.run.root_workflow_run_id);
+        let context = CodecContext::new(
+            CodecRole::SignalPayload,
+            CodecRoot::workflow_run(detail.run.root_workflow_run_id),
+        );
         let plain = match decode_stored_bytes(codec, &row.payload, &context) {
             Ok(plain) => plain,
             Err(crate::core::value_codec::ValueCodecError::Erased(erased)) => {
@@ -379,7 +414,7 @@ fn signal_event(
             decode_end_request_payload(&plain).map_err(HistoryBuildError::EndRequestPayload)?;
         return Ok(WorkflowRunEvent::EndRequested {
             run,
-            window_ends_at: FeedField::Known(requested.window_ends_at),
+            window_ends_at: requested.window_ends_at,
             reason: requested.reason,
         });
     }
@@ -394,7 +429,7 @@ fn signal_event(
     };
     Ok(WorkflowRunEvent::SignalAccepted {
         run,
-        signal: FeedField::Known(row.name.clone()),
+        signal: row.name.clone(),
         delivery,
     })
 }
@@ -429,6 +464,7 @@ pub(crate) fn place_events(
     let run = detail.run.workflow_run_id;
     let terminal = detail.run.end_kind.map(|_| detail.run.state);
     let states = states_after_events(&rows.state_events, terminal)?;
+    let end_seq = terminal.and_then(|_| end_event_seq(&rows.state_events));
     let mut placed: Vec<PlacedEvent> = Vec::new();
     let started = HistoryPosition::of(detail.run.started_at, HistorySource::RunRow, 0);
     if after.is_none_or(|after| started > after) {
@@ -442,7 +478,7 @@ pub(crate) fn place_events(
         placed.push(PlacedEvent {
             position: HistoryPosition::of(row.at, HistorySource::StoredEvent, row.seq),
             at: row.at,
-            event: stored_event(detail, row, &states)?,
+            event: stored_event(detail, row, end_seq, &states)?,
         });
     }
     for row in &rows.signals {

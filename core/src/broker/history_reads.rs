@@ -58,14 +58,16 @@ use crate::core::history::reads::{
 use crate::core::lifecycle::AttemptQueueState;
 use crate::core::task::{AttemptStopCause, DeadlineScope, InvocationKind, TaskRunOrigin};
 use crate::core::value_codec::{
-    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, Transaction,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, SqlScript, ToSql, Transaction,
     TypedStatement, WorkDeadline,
 };
 use crate::feed::decode::end_cause_of;
 use crate::feed::event::TaskRunEndCause;
+use crate::workflow_engine::hooks::end_cause::cancel_cause_of_stopper;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
@@ -76,12 +78,13 @@ static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
 static PROBE_ATTEMPT_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
     "history_reads_probe_attempt_queue",
     "SELECT \
-         task_run_id, retention_class_id, state, attempt, claims, suspect_count, \
-         due_at, arrives_at, parked_at, claimed_at, begun_at, lease_until, \
-         stop_requested_at, stop_cause, worker_id, claim_generation, \
-         limit_wait_seq, run_limit_id, deadline \
-     FROM horsies.horsies_attempt_queue \
-     WHERE task_run_id = $1",
+         q.task_run_id, q.retention_class_id, q.state, q.attempt, q.claims, q.suspect_count, \
+         q.due_at, q.arrives_at, q.parked_at, q.claimed_at, q.begun_at, q.lease_until, \
+         q.stop_requested_at, q.stop_cause, q.worker_id, q.claim_generation, \
+         q.limit_wait_seq, q.run_limit_id, q.deadline, tn.name AS task_name \
+     FROM horsies.horsies_attempt_queue q \
+     JOIN horsies.horsies_task_names tn ON tn.task_name_id = q.task_name_id \
+     WHERE q.task_run_id = $1",
     &[ParameterType::Uuid],
 );
 
@@ -405,10 +408,7 @@ async fn probe_leaf_with_savepoint(
     retention_class_id: i16,
     deadline: WorkDeadline,
 ) -> Result<LeafQueryOutcome, BrokerError> {
-    log.log_script(&SAVEPOINT_LEAF_PROBE);
-    tx.run_script(&SAVEPOINT_LEAF_PROBE, deadline).await?;
-
-    match query_unnamed_in(
+    probe_with_savepoint(
         tx,
         log,
         stmt_name,
@@ -418,7 +418,23 @@ async fn probe_leaf_with_savepoint(
         deadline,
     )
     .await
-    {
+}
+
+/// Runs `sql` inside a savepoint, so that a leaf that does not exist (`42P01`)
+/// fails only this statement and not the snapshot.
+async fn probe_with_savepoint(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    stmt_name: &'static str,
+    sql: &str,
+    types: &[ParameterType],
+    params: &[&(dyn ToSql + Sync)],
+    deadline: WorkDeadline,
+) -> Result<LeafQueryOutcome, BrokerError> {
+    log.log_script(&SAVEPOINT_LEAF_PROBE);
+    tx.run_script(&SAVEPOINT_LEAF_PROBE, deadline).await?;
+
+    match query_unnamed_in(tx, log, stmt_name, sql, types, params, deadline).await {
         Ok(rows) => {
             log.log_script(&RELEASE_SAVEPOINT_LEAF_PROBE);
             tx.run_script(&RELEASE_SAVEPOINT_LEAF_PROBE, deadline)
@@ -447,6 +463,7 @@ fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, BrokerError> {
             TASK_RUN_TREE_FACTS_STATEMENT,
             "rerun_root_task_run_id",
         )?,
+        step_seq: decode_col(row, TASK_RUN_TREE_FACTS_STATEMENT, "step_seq")?,
     })
 }
 
@@ -465,7 +482,7 @@ async fn tree_root_in(
     meta: RetentionClassMeta,
     facts: TaskRunTreeFacts,
     deadline: WorkDeadline,
-) -> Result<Uuid, BrokerError> {
+) -> Result<CodecRoot, BrokerError> {
     let Some(workflow_run_id) = facts.workflow_run_id else {
         return Ok(root_of_task_run(task_run_id, facts, None));
     };
@@ -508,7 +525,7 @@ async fn read_task_run_tree_root_in(
     class_id: i16,
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
-) -> Result<Uuid, BrokerError> {
+) -> Result<CodecRoot, BrokerError> {
     let leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
     let sql = task_run_tree_facts_sql(&leaf);
     match probe_leaf_with_savepoint(
@@ -619,7 +636,7 @@ fn decode_value_with_codec(
     codec: Option<&dyn ValueCodec>,
     stored: &[u8],
     role: CodecRole,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
 ) -> Result<DecodedValue, ValueCodecError> {
     let ctx = CodecContext::new(role, codec_root);
     match decode_stored_bytes(codec, stored, &ctx) {
@@ -748,7 +765,8 @@ fn decode_task_run_row(
         | TaskRunOrigin::WorkflowStep
         | TaskRunOrigin::StepHook
         | TaskRunOrigin::RunHook
-        | TaskRunOrigin::SentByDurableFunction => None,
+        | TaskRunOrigin::SentByDurableFunction
+        | TaskRunOrigin::SentByTaskRun => None,
     };
 
     Ok(TaskRunRecord {
@@ -823,12 +841,18 @@ fn decode_exit_kind(
 /// The typed cause of an end of kind `end` with the stored error code
 /// `error_code`. A run that completed has no cause; every other end stores a
 /// code.
+///
+/// The code `TASK_CANCELLED` of a cancelled end is the stored code of every
+/// stopper; the cause is the one that `ended_by` names, so the answer is a
+/// [`CancelCause`](crate::catalog::CancelCause) and never the feed's
+/// stopped-at-stop-request cause.
 fn decode_end_cause(
     stmt: &'static str,
     end: RunEndKind,
+    ended_by: AttemptEndedBy,
     error_code: Option<&str>,
 ) -> Result<TaskRunEndCause, BrokerError> {
-    match (end, error_code) {
+    let cause = match (end, error_code) {
         (RunEndKind::Completed, _) => Ok(TaskRunEndCause::NoCause),
         (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, Some(text)) => {
             end_cause_of(end, text.to_owned())
@@ -837,13 +861,31 @@ fn decode_end_cause(
         (RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed, None) => Err(
             row_shape(stmt, format!("an end of kind {end:?} stores no error code")),
         ),
+    }?;
+    match cause {
+        TaskRunEndCause::StoppedAtStopRequest => cancel_cause_of_stopper(ended_by)
+            .map(TaskRunEndCause::Cancel)
+            .ok_or_else(|| {
+                row_shape(
+                    stmt,
+                    format!(
+                        "a cancelled end was written by {}, which writes no cancelled end",
+                        ended_by.as_str()
+                    ),
+                )
+            }),
+        TaskRunEndCause::NoCause
+        | TaskRunEndCause::BuiltIn(_)
+        | TaskRunEndCause::Cancel(_)
+        | TaskRunEndCause::Deadline(_)
+        | TaskRunEndCause::DeclaredError(_) => Ok(cause),
     }
 }
 
 fn decode_task_run_end_row(
     row: &Row,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
 ) -> Result<TaskRunEndRecord, TaskReadError> {
     const STMT: &str = "history_reads_task_run_end_by_id";
     let origin_raw: i16 = decode_col(row, STMT, "origin")?;
@@ -909,7 +951,7 @@ fn decode_task_run_end_row(
         exit_kind: decode_exit_kind(row, STMT)?,
         exit_value: decode_col(row, STMT, "exit_value")?,
         error_code_id: decode_col(row, STMT, "error_code_id")?,
-        cause: decode_end_cause(STMT, outcome, error_code.as_deref())?,
+        cause: decode_end_cause(STMT, outcome, ended_by, error_code.as_deref())?,
         error_code,
         error_message: decode_col(row, STMT, "error_message")?,
         result,
@@ -920,7 +962,7 @@ fn decode_task_run_end_row(
 fn decode_superseded_attempt_row(
     row: &Row,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Uuid,
+    codec_root: CodecRoot,
 ) -> Result<TaskRunAttemptEntry, TaskReadError> {
     const STMT: &str = "history_reads_superseded_attempts_by_id";
     let ended_by_raw: i16 = decode_col(row, STMT, "ended_by")?;
@@ -957,16 +999,25 @@ fn decode_superseded_attempt_row(
         exit_kind: decode_exit_kind(row, STMT)?,
         exit_value: decode_col(row, STMT, "exit_value")?,
         error_code_id: Some(decode_col(row, STMT, "error_code_id")?),
-        cause: decode_end_cause(STMT, RunEndKind::Failed, error_code.as_deref())?,
+        cause: decode_end_cause(STMT, RunEndKind::Failed, ended_by, error_code.as_deref())?,
         error_code,
         error_message: decode_col(row, STMT, "error_message")?,
         error_data,
     })
 }
 
-/// Locates a task run's `(retention_class_id, RetentionClassMeta, codec root)`
+/// Locates a task run's retention class, its codec root and its tree facts
 /// inside an already-open `REPEATABLE READ` transaction, recording any candidate
 /// classes whose leaf hit `42P01`.
+/// A task run that a class holds: the class, its codec root and the facts of
+/// its row that decide the root and the owning step.
+struct LocatedTaskRun {
+    class_id: i16,
+    meta: RetentionClassMeta,
+    root: CodecRoot,
+    facts: TaskRunTreeFacts,
+}
+
 async fn locate_task_run_class_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -974,7 +1025,7 @@ async fn locate_task_run_class_in(
     task_run_id: Uuid,
     known_class_id: Option<i16>,
     deadline: WorkDeadline,
-) -> Result<(Option<(i16, RetentionClassMeta, Uuid)>, HashSet<i16>), BrokerError> {
+) -> Result<(Option<LocatedTaskRun>, HashSet<i16>), BrokerError> {
     let mut missing_leaf_classes = HashSet::new();
     let candidates = load_candidate_classes_in(tx, log, family, known_class_id, deadline).await?;
     for (class_id, meta) in candidates {
@@ -999,7 +1050,15 @@ async fn locate_task_run_class_in(
                     let facts = tree_facts_of_row(row)?;
                     let root =
                         tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await?;
-                    return Ok((Some((class_id, meta, root)), missing_leaf_classes));
+                    return Ok((
+                        Some(LocatedTaskRun {
+                            class_id,
+                            meta,
+                            root,
+                            facts,
+                        }),
+                        missing_leaf_classes,
+                    ));
                 }
             }
         }
@@ -1011,6 +1070,97 @@ async fn locate_task_run_class_in(
 // Public read entry points
 // ---------------------------------------------------------------------------
 
+/// What the read of the end of a run in one class knows about the run.
+struct EndedRunInClass {
+    task_run_id: Uuid,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+    codec_root: CodecRoot,
+}
+
+/// Puts the result, the error message and the error data of a step task run
+/// into its end record: its end row does not hold them, the outcome row of its
+/// step does. An end of another origin is left as it is.
+async fn complete_step_end_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &EndedRunInClass,
+    end: &mut TaskRunEndRecord,
+    codec: Option<&dyn ValueCodec>,
+    deadline: WorkDeadline,
+) -> Result<(), TaskReadError> {
+    match step_values::values_source_of(end, run.facts)? {
+        step_values::StepValuesSource::EndRow => Ok(()),
+        step_values::StepValuesSource::OutcomeRow(owner) => {
+            let row = step_values::read_step_outcome_in(
+                tx,
+                log,
+                run.task_run_id,
+                owner,
+                run.class_id,
+                run.meta,
+                deadline,
+            )
+            .await?;
+            let values = step_values::step_run_values(
+                run.task_run_id,
+                end.outcome,
+                &row,
+                codec,
+                run.codec_root,
+            )?;
+            step_values::apply_step_values(end, values);
+            Ok(())
+        }
+    }
+}
+
+/// The live attempt of an inline step task run that has no queue row and no end
+/// row: the facts that its step and its superseded attempts hold.
+///
+/// Errors: a run that is no step task run, or whose step holds no attempt, is
+/// a defect of the stored data (`HistoryReadContract`).
+async fn inline_live_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &TaskRunRecord,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+    deadline: WorkDeadline,
+) -> Result<LiveAttemptFacts, TaskReadError> {
+    let owner = step_owner_of(run.task_run_id, facts)?;
+    let attempt = inline_attempt::read_inline_attempt_in(
+        tx,
+        log,
+        run.task_run_id,
+        owner,
+        class_id,
+        meta,
+        deadline,
+    )
+    .await?;
+    Ok(attempt.live_facts(run.due_at, run.deadline))
+}
+
+/// The step that the task run `task_run_id` is the work of.
+fn step_owner_of(
+    task_run_id: Uuid,
+    facts: TaskRunTreeFacts,
+) -> Result<step_values::StepOwner, BrokerError> {
+    match (facts.workflow_run_id, facts.step_seq) {
+        (Some(workflow_run_id), Some(step_seq)) => Ok(step_values::StepOwner {
+            workflow_run_id,
+            step_seq,
+        }),
+        (owner, step) => Err(BrokerError::HistoryReadContract(format!(
+            "task run {task_run_id} has no attempt queue row and no end row, and it names the \
+             workflow run {owner:?} and the step {step:?}"
+        ))),
+    }
+}
+
 /// Reads the full task run detail (`horsies_task_runs` + live queue entry or
 /// `horsies_task_run_ends`) using leaf-named by-id queries that name both PK
 /// columns, decoding terminal result / error data via `codec`.
@@ -1020,7 +1170,7 @@ pub async fn read_task_run_detail(
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskRunDetail>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -1137,30 +1287,41 @@ pub async fn read_task_run_detail(
                 break;
             }
             LeafQueryOutcome::Rows(end_rows) => {
+                let facts = TaskRunTreeFacts {
+                    workflow_run_id: run.workflow_run_id,
+                    rerun_root_task_run_id: run.rerun_root_task_run_id,
+                    step_seq: run.step_seq,
+                };
                 if let Some(end_row) = end_rows.first() {
                     let codec_root = match codec_root_override {
                         Some(explicit) => explicit,
                         None => {
-                            let facts = TaskRunTreeFacts {
-                                workflow_run_id: run.workflow_run_id,
-                                rerun_root_task_run_id: run.rerun_root_task_run_id,
-                            };
                             tree_root_in(&mut tx, log, task_run_id, class_id, meta, facts, deadline)
                                 .await?
                         }
                     };
-                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                    let mut end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                    let owned = EndedRunInClass {
+                        task_run_id,
+                        class_id,
+                        meta,
+                        facts,
+                        codec_root,
+                    };
+                    complete_step_end_in(&mut tx, log, &owned, &mut end, codec, deadline).await?;
                     roll_back(tx, deadline).await?;
                     return Ok(TaskReadOutcome::Found(TaskRunDetail {
                         run,
                         state: TaskRunLifecycleState::Ended(Box::new(end)),
                     }));
                 }
+                let live =
+                    inline_live_in(&mut tx, log, &run, class_id, meta, facts, deadline).await?;
                 roll_back(tx, deadline).await?;
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "task run {task_run_id} exists in {runs_leaf} with no attempt_queue or end row"
-                ))
-                .into());
+                return Ok(TaskReadOutcome::Found(TaskRunDetail {
+                    run,
+                    state: TaskRunLifecycleState::Live(live),
+                }));
             }
         }
     }
@@ -1268,7 +1429,7 @@ pub async fn read_task_run_input(
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskInputRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -1320,6 +1481,7 @@ pub async fn read_task_run_input(
                             "history_reads_task_run_input_by_id",
                             "rerun_root_task_run_id",
                         )?,
+                        step_seq: None,
                     };
                     let tree_root =
                         tree_root_in(&mut tx, log, task_run_id, class_id, meta, facts, deadline)
@@ -1379,114 +1541,50 @@ pub async fn read_task_run_input(
     })
 }
 
+mod end_read;
+mod inline_attempt;
+mod step_values;
+
+pub(crate) use end_read::{
+    build_task_run_end_probe_sql, read_task_run_end_checked, CheckedEndRead, ExpectedTaskName,
+};
+
 /// Probes a task run's live-or-terminal end status (`Pending` vs `Ended` vs
-/// `Absent`). Checks out a pooled connection only for the duration of this
-/// momentary probe.
+/// `Absent`) of any definition: [`read_task_run_end_checked`].
 pub async fn read_task_run_end(
     pool: &CorePool,
     log: StatementLog,
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskEndRead>, TaskReadError> {
-    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
-        return Ok(TaskReadOutcome::Absent {
-            task_run_id,
-            reason: TaskAbsenceReason::RunNotFound,
-        });
-    };
-
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &HISTORY_READS_CHECKOUT_TAG, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::RepeatableRead, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let live_rows = query_in(
-        &mut tx,
+    let read = read_task_run_end_checked(
+        pool,
         log,
-        &PROBE_ATTEMPT_QUEUE_BY_ID
-            .bind()
-            .value(&task_run_id)
-            .finish(),
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-
-    if let Some(live_row) = first_row(live_rows) {
-        let (live_class_id, live_facts) = decode_live_attempt_row(&live_row)?;
-        if known_retention_class_id.is_none_or(|known| known == live_class_id) {
-            roll_back(tx, deadline).await?;
-            return Ok(TaskReadOutcome::Found(TaskEndRead::Pending {
-                retention_class_id: live_class_id,
-                state: live_facts,
-            }));
-        }
-    }
-
-    let mut missing_leaf_classes = HashSet::new();
-    let candidates =
-        load_candidate_classes_in(&mut tx, log, family, known_retention_class_id, deadline).await?;
-
-    for (class_id, meta) in candidates {
-        let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
-        let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
-        match probe_leaf_with_savepoint(
-            &mut tx,
-            log,
-            "history_reads_task_run_end_by_id",
-            &ends_sql,
-            task_run_id,
-            class_id,
-            deadline,
-        )
-        .await?
-        {
-            LeafQueryOutcome::MissingLeaf => {
-                missing_leaf_classes.insert(class_id);
-            }
-            LeafQueryOutcome::Rows(rows) => {
-                if let Some(end_row) = rows.first() {
-                    let codec_root = match codec_root_override {
-                        Some(explicit) => explicit,
-                        None => {
-                            read_task_run_tree_root_in(
-                                &mut tx,
-                                log,
-                                task_run_id,
-                                class_id,
-                                meta,
-                                deadline,
-                            )
-                            .await?
-                        }
-                    };
-                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
-                    roll_back(tx, deadline).await?;
-                    return Ok(TaskReadOutcome::Found(TaskEndRead::Ended(Box::new(end))));
-                }
-            }
-        }
-    }
-
-    roll_back(tx, deadline).await?;
-    let reason = classify_absent_task_run_on(
-        &mut conn,
-        log,
-        family,
         task_run_id,
         known_retention_class_id,
-        &missing_leaf_classes,
-        deadline,
+        codec,
+        codec_root_override,
+        ExpectedTaskName::Any,
     )
     .await?;
-    Ok(TaskReadOutcome::Absent {
-        task_run_id,
-        reason,
-    })
+    match read {
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        }),
+        TaskReadOutcome::Found(CheckedEndRead::Read(end)) => Ok(TaskReadOutcome::Found(end)),
+        TaskReadOutcome::Found(CheckedEndRead::OfAnotherDefinition { found_name }) => {
+            Err(BrokerError::HistoryReadContract(format!(
+                "a read of any definition found the run {task_run_id} of the task {found_name}"
+            ))
+            .into())
+        }
+    }
 }
 
 /// Reads the ordered attempt history of a task run: all rows in
@@ -1499,7 +1597,7 @@ pub async fn read_task_run_attempts(
     task_run_id: Uuid,
     known_retention_class_id: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-    codec_root_override: Option<Uuid>,
+    codec_root_override: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskAttemptsRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -1552,7 +1650,13 @@ pub async fn read_task_run_attempts(
     )
     .await?;
 
-    let Some((class_id, meta, default_root)) = located else {
+    let Some(LocatedTaskRun {
+        class_id,
+        meta,
+        root: default_root,
+        facts,
+    }) = located
+    else {
         roll_back(tx, deadline).await?;
         let reason = classify_absent_task_run_on(
             &mut conn,
@@ -1617,26 +1721,7 @@ pub async fn read_task_run_attempts(
     };
 
     if let Some((_, live)) = live_opt {
-        attempts.push(TaskRunAttemptEntry {
-            attempt: live.attempt,
-            status: TaskAttemptEntryStatus::Live(live.state),
-            claims: live.claims,
-            worker_id: live.worker_id,
-            claim_generation: live.claim_generation,
-            claimed_at: live.claimed_at,
-            began_at: live.begun_at,
-            ended_at: None,
-            retry_due_at: None,
-            ended_by: None,
-            ended_how: None,
-            exit_kind: None,
-            exit_value: None,
-            error_code_id: None,
-            error_code: None,
-            error_message: None,
-            cause: TaskRunEndCause::NoCause,
-            error_data: None,
-        });
+        attempts.extend(claimed_attempt_entry(&live));
     } else {
         let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
         let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
@@ -1670,29 +1755,33 @@ pub async fn read_task_run_attempts(
                 });
             }
             LeafQueryOutcome::Rows(end_rows) => {
-                if let Some(end_row) = end_rows.first() {
-                    let end = decode_task_run_end_row(end_row, codec, codec_root)?;
-                    if let Some(final_attempt) = end.final_attempt {
-                        attempts.push(TaskRunAttemptEntry {
-                            attempt: final_attempt,
-                            status: TaskAttemptEntryStatus::Final(end.outcome),
-                            claims: end.claims.unwrap_or(1),
-                            worker_id: end.worker_id,
-                            claim_generation: end.claim_generation,
-                            claimed_at: end.claimed_at,
-                            began_at: end.began_at,
-                            ended_at: Some(end.ended_at),
-                            retry_due_at: None,
-                            ended_by: Some(end.ended_by),
-                            ended_how: end.ended_how,
-                            exit_kind: end.exit_kind,
-                            exit_value: end.exit_value,
-                            error_code_id: end.error_code_id,
-                            error_code: end.error_code,
-                            error_message: end.error_message,
-                            cause: end.cause,
-                            error_data: end.error_data,
-                        });
+                let owned = EndedRunInClass {
+                    task_run_id,
+                    class_id,
+                    meta,
+                    facts,
+                    codec_root,
+                };
+                match end_rows.first() {
+                    Some(end_row) => {
+                        let mut end = decode_task_run_end_row(end_row, codec, codec_root)?;
+                        complete_step_end_in(&mut tx, log, &owned, &mut end, codec, deadline)
+                            .await?;
+                        attempts.extend(final_attempt_entry(end));
+                    }
+                    None => {
+                        let owner = step_owner_of(task_run_id, facts)?;
+                        let inline = inline_attempt::read_inline_attempt_in(
+                            &mut tx,
+                            log,
+                            task_run_id,
+                            owner,
+                            class_id,
+                            meta,
+                            deadline,
+                        )
+                        .await?;
+                        attempts.extend(inline.claimed_entry());
                     }
                 }
             }
@@ -1705,6 +1794,90 @@ pub async fn read_task_run_attempts(
         retention_class_id: class_id,
         attempts,
     }))
+}
+
+/// The claim of a live attempt that a worker holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AttemptClaim {
+    worker_id: i32,
+    claim_generation: Option<i64>,
+    claimed_at: DateTime<Utc>,
+    began_at: Option<DateTime<Utc>>,
+}
+
+/// The entry of a live attempt that a worker claimed.
+fn live_attempt_entry(
+    attempt: i16,
+    state: AttemptQueueState,
+    claims: i16,
+    claim: AttemptClaim,
+) -> TaskRunAttemptEntry {
+    TaskRunAttemptEntry {
+        attempt,
+        status: TaskAttemptEntryStatus::Live(state),
+        claims,
+        worker_id: Some(claim.worker_id),
+        claim_generation: claim.claim_generation,
+        claimed_at: Some(claim.claimed_at),
+        began_at: claim.began_at,
+        ended_at: None,
+        retry_due_at: None,
+        ended_by: None,
+        ended_how: None,
+        exit_kind: None,
+        exit_value: None,
+        error_code_id: None,
+        error_code: None,
+        error_message: None,
+        cause: TaskRunEndCause::NoCause,
+        error_data: None,
+    }
+}
+
+/// The entry of the live attempt of a run, once a worker claimed it. An
+/// attempt that no worker claimed has no worker and no claim time, so it is no
+/// entry of the attempt history.
+fn claimed_attempt_entry(live: &LiveAttemptFacts) -> Option<TaskRunAttemptEntry> {
+    let (Some(worker_id), Some(claimed_at)) = (live.worker_id, live.claimed_at) else {
+        return None;
+    };
+    Some(live_attempt_entry(
+        live.attempt,
+        live.state,
+        live.claims,
+        AttemptClaim {
+            worker_id,
+            claim_generation: live.claim_generation,
+            claimed_at,
+            began_at: live.begun_at,
+        },
+    ))
+}
+
+/// The entry of the last attempt of an ended run: none for a run that ended
+/// before any attempt began.
+fn final_attempt_entry(end: TaskRunEndRecord) -> Option<TaskRunAttemptEntry> {
+    let final_attempt = end.final_attempt?;
+    Some(TaskRunAttemptEntry {
+        attempt: final_attempt,
+        status: TaskAttemptEntryStatus::Final(end.outcome),
+        claims: end.claims.unwrap_or(1),
+        worker_id: end.worker_id,
+        claim_generation: end.claim_generation,
+        claimed_at: end.claimed_at,
+        began_at: end.began_at,
+        ended_at: Some(end.ended_at),
+        retry_due_at: None,
+        ended_by: Some(end.ended_by),
+        ended_how: end.ended_how,
+        exit_kind: end.exit_kind,
+        exit_value: end.exit_value,
+        error_code_id: end.error_code_id,
+        error_code: end.error_code,
+        error_message: end.error_message,
+        cause: end.cause,
+        error_data: end.error_data,
+    })
 }
 
 /// Reads output chunks for a task run attempt, classifying missing leaves
@@ -1804,7 +1977,7 @@ pub async fn read_task_run_published_value(
     retention_class_id: i16,
     value_name_id: i32,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Option<Uuid>,
+    codec_root: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskPublishedValueRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -1895,7 +2068,7 @@ pub async fn read_task_run_published_values(
     task_run_id: Uuid,
     retention_class_id: i16,
     codec: Option<&dyn ValueCodec>,
-    codec_root: Option<Uuid>,
+    codec_root: Option<CodecRoot>,
 ) -> Result<TaskReadOutcome<TaskPublishedValuesRead>, TaskReadError> {
     let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskReadOutcome::Absent {
@@ -2230,7 +2403,7 @@ mod tests {
 
     impl ValueCodec for ToggleEraseCodec {
         fn encode(&self, plain: &[u8], ctx: &CodecContext) -> Vec<u8> {
-            let salt = self.key ^ ctx.root.as_bytes()[15];
+            let salt = self.key ^ ctx.root.uuid().as_bytes()[15];
             plain.iter().map(|b| b ^ salt).collect()
         }
 
@@ -2238,7 +2411,7 @@ mod tests {
             if self.erased.load(Ordering::SeqCst) {
                 return None;
             }
-            let salt = self.key ^ ctx.root.as_bytes()[15];
+            let salt = self.key ^ ctx.root.uuid().as_bytes()[15];
             Some(encoded.iter().map(|b| b ^ salt).collect())
         }
     }
@@ -2366,7 +2539,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 seq: 1,
                 data: b"chunk-1".to_vec(),
-                codec_root: fence1.task_run_id,
+                codec_root: CodecRoot::task_run(fence1.task_run_id),
             },
             Some(&codec),
         )
@@ -2386,7 +2559,7 @@ mod tests {
                 retention_class_id: fx.period_14d_class,
                 value_name_id: 501,
                 value: b"{\"pct\":50}".to_vec(),
-                codec_root: fence1.task_run_id,
+                codec_root: CodecRoot::task_run(fence1.task_run_id),
                 stored_value_limit: None,
             },
             Some(&codec),
@@ -2404,7 +2577,7 @@ mod tests {
         let err_data_1 = encode_stored_bytes(
             Some(&codec),
             b"{\"attempt\":1}",
-            &CodecContext::new(CodecRole::ErrorData, run_id),
+            &CodecContext::new(CodecRole::ErrorData, CodecRoot::task_run(run_id)),
             None,
         )
         .unwrap();
@@ -2429,7 +2602,7 @@ mod tests {
         assert_eq!(retry_status, "APPLIED");
         assert_eq!(next_attempt, Some(2));
 
-        // Attempt history while attempt 2 is live waiting: [Superseded(1), Live(2)].
+        // Attempt 2 is live and no worker claimed it: the history holds [Superseded(1)] only.
         let TaskReadOutcome::Found(live_attempts) = read_task_run_attempts(
             &fx.core,
             StatementLog::Off,
@@ -2442,7 +2615,7 @@ mod tests {
         .unwrap() else {
             panic!("expected attempts");
         };
-        assert_eq!(live_attempts.attempts.len(), 2);
+        assert_eq!(live_attempts.attempts.len(), 1);
         assert_eq!(live_attempts.attempts[0].attempt, 1);
         assert_eq!(
             live_attempts.attempts[0].status,
@@ -2452,18 +2625,13 @@ mod tests {
             live_attempts.attempts[0].error_data,
             Some(DecodedValue::Decoded(b"{\"attempt\":1}".to_vec()))
         );
-        assert_eq!(live_attempts.attempts[1].attempt, 2);
-        assert_eq!(
-            live_attempts.attempts[1].status,
-            TaskAttemptEntryStatus::Live(AttemptQueueState::Waiting)
-        );
 
         // 3. Begin attempt 2 and complete with codec-encoded output.
         let gen2 = mark_begun(&fx, run_id).await;
         let encoded_output = encode_stored_bytes(
             Some(&codec),
             b"{\"result\":\"ok\"}",
-            &CodecContext::new(CodecRole::Output, run_id),
+            &CodecContext::new(CodecRole::Output, CodecRoot::task_run(run_id)),
             None,
         )
         .unwrap();
@@ -3070,7 +3238,7 @@ mod tests {
     async fn a_stored_end_row_decodes_into_typed_values_and_a_broken_one_is_refused() {
         let pool = crate::test_support::migrated_pool().await;
         let client = crate::test_support::connect(pool.url()).await;
-        let root = Uuid::new_v4();
+        let root = CodecRoot::task_run(Uuid::new_v4());
 
         let completed =
             decode_task_run_end_row(&EndWire::completed().row(&client).await, None, root)
@@ -3154,5 +3322,261 @@ mod tests {
             let reason = shape_reason(refused);
             assert!(reason.contains(expected), "{expected}: {reason}");
         }
+    }
+
+    /// The stored code `TASK_CANCELLED` of a cancelled end names no cause: the
+    /// path that stopped the run does, so each stopper reads as its own
+    /// cancel cause and a path that writes no cancelled end is refused.
+    #[test]
+    fn a_cancelled_end_reads_the_cancel_cause_of_the_path_that_stopped_it() {
+        use crate::catalog::CancelCause;
+        let stoppers = [
+            (
+                AttemptEndedBy::TaskRunCancel,
+                CancelCause::TaskRunCancelledByOperator,
+            ),
+            (
+                AttemptEndedBy::WorkflowRunEnding,
+                CancelCause::CancelledByWorkflowEnding,
+            ),
+            (
+                AttemptEndedBy::StoppedByWorkflowCode,
+                CancelCause::StoppedByWorkflowCode,
+            ),
+            (
+                AttemptEndedBy::TaskRunCancelByRun,
+                CancelCause::CancelledByRun,
+            ),
+            (
+                AttemptEndedBy::RefusedByRunLimit,
+                CancelCause::RefusedByRunLimit,
+            ),
+        ];
+        for (ended_by, cause) in stoppers {
+            let read = decode_end_cause(
+                "test",
+                RunEndKind::Cancelled,
+                ended_by,
+                Some("TASK_CANCELLED"),
+            )
+            .expect("a stopper that writes a cancelled end");
+            assert_eq!(read, TaskRunEndCause::Cancel(cause), "{ended_by:?}");
+        }
+        for ended_by in [
+            AttemptEndedBy::Worker,
+            AttemptEndedBy::Recovery,
+            AttemptEndedBy::DeadlineExpiry,
+        ] {
+            let refused = decode_end_cause(
+                "test",
+                RunEndKind::Cancelled,
+                ended_by,
+                Some("TASK_CANCELLED"),
+            );
+            assert!(refused.is_err(), "{ended_by:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_task_and_a_workflow_run_carry_their_trace_id_live_and_after_their_end() {
+        use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome};
+        use crate::broker::workflow_start::{
+            prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+            StartWorkflowItemOutcome,
+        };
+        use crate::core::history::enqueue::TaskSendTrace;
+        use crate::workflow_engine::graph_runtime::{
+            GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+        };
+        use crate::workflow_engine::port_tests::support::GraphTestHarness;
+        use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};
+
+        let fx = TaskSendFixture::new().await;
+        let cfg = PrepareSendConfig::default();
+        let live_trace = Uuid::from_u128(0xa1a1_a1a1_a1a1_a1a1_a1a1_a1a1_a1a1_a1a1);
+        let ended_trace = Uuid::from_u128(0xb2b2_b2b2_b2b2_b2b2_b2b2_b2b2_b2b2_b2b2);
+
+        let mut traced_item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        traced_item.trace = Some(TaskSendTrace {
+            trace_id: live_trace,
+            trace_carrier: r#"{"traceparent":"00-a1"}"#.to_owned(),
+        });
+        let untraced_item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        let mut ended_item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        ended_item.trace = Some(TaskSendTrace {
+            trace_id: ended_trace,
+            trace_carrier: r#"{"traceparent":"00-b2"}"#.to_owned(),
+        });
+
+        let send = |item: &TaskSendItem| {
+            let prep = prepare_task_send(item, &cfg).expect("prepare");
+            let core = &fx.core;
+            async move {
+                match send_task(
+                    core,
+                    StatementLog::Off,
+                    NoticeDrain::LeaveInOutbox,
+                    &prep,
+                    SendMode::Fresh,
+                )
+                .await
+                .expect("send")
+                .item
+                {
+                    SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+                    other => panic!("expected Sent, got {other:?}"),
+                }
+            }
+        };
+
+        let traced_id = send(&traced_item).await;
+        let untraced_id = send(&untraced_item).await;
+        let ended_id = send(&ended_item).await;
+        fx.end_task_run_completed(ended_id, fx.period_14d_class)
+            .await;
+
+        let read_trace = |id: Uuid| {
+            let core = &fx.core;
+            async move {
+                match read_task_run_detail(core, StatementLog::Off, id, None, None, None)
+                    .await
+                    .expect("read task detail")
+                {
+                    TaskReadOutcome::Found(detail) => detail.run.trace_id,
+                    other => panic!("expected Found, got {other:?}"),
+                }
+            }
+        };
+        assert_eq!(read_trace(traced_id).await, Some(live_trace));
+        assert_eq!(read_trace(untraced_id).await, None);
+        assert_eq!(read_trace(ended_id).await, Some(ended_trace));
+
+        let mut h = GraphTestHarness::default_harness().await;
+        h.register_builder("wf.main", 1, |_| {
+            Ok(GraphBlueprint {
+                nodes: vec![GraphNodeSpec::task(
+                    0,
+                    "only",
+                    GraphTaskNodeSpec::new("t.echo"),
+                    vec![],
+                )],
+                end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            })
+        });
+        let wf_trace = Uuid::from_u128(0xc3c3_c3c3_c3c3_c3c3_c3c3_c3c3_c3c3_c3c3);
+        let mut wf_item =
+            WorkflowStartItem::new("wf.main", Some(1), h.workflow_class_id, b"{}".to_vec());
+        wf_item.trace = Some(WorkflowStartTrace {
+            trace_id: wf_trace,
+            trace_carrier: r#"{"traceparent":"00-c3"}"#.to_owned(),
+        });
+        let wf_prep = prepare_workflow_start(&wf_item, &PrepareWorkflowStartConfig::default())
+            .expect("prepare workflow start");
+        let wf_id = match start_workflow(
+            &h.pool,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &wf_prep,
+            StartMode::Fresh,
+        )
+        .await
+        .expect("start workflow")
+        .item
+        {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => workflow_run_id,
+            other => panic!("expected Started, got {other:?}"),
+        };
+        let WorkflowReadOutcome::Found(live_wf) =
+            read_workflow_run(&h.pool, StatementLog::Off, wf_id, None, None)
+                .await
+                .expect("read live workflow")
+        else {
+            panic!("workflow run exists");
+        };
+        assert_eq!(live_wf.run.trace_id, Some(wf_trace));
+
+        h.drive_until_quiescent(None, 20).await;
+        let WorkflowReadOutcome::Found(ended_wf) =
+            read_workflow_run(&h.pool, StatementLog::Off, wf_id, None, None)
+                .await
+                .expect("read ended workflow")
+        else {
+            panic!("ended workflow run exists");
+        };
+        assert_eq!(ended_wf.run.trace_id, Some(wf_trace));
+        h.teardown().await;
+    }
+
+    #[tokio::test]
+    async fn a_step_task_run_carries_its_workflow_link_and_a_standalone_run_carries_none() {
+        use crate::workflow_engine::graph_runtime::{
+            GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+        };
+        use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+        let fx = TaskSendFixture::new().await;
+        let prep = prepare_task_send(
+            &TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec()),
+            &PrepareSendConfig::default(),
+        )
+        .expect("prepare");
+        let standalone_id = match send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prep,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send")
+        .item
+        {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("expected Sent, got {other:?}"),
+        };
+        let TaskReadOutcome::Found(standalone) =
+            read_task_run_detail(&fx.core, StatementLog::Off, standalone_id, None, None, None)
+                .await
+                .expect("read standalone detail")
+        else {
+            panic!("standalone run exists");
+        };
+        assert_eq!(standalone.run.workflow_run_id, None);
+        assert_eq!(standalone.run.step_seq, None);
+
+        let mut h = GraphTestHarness::default_harness().await;
+        h.register_builder("wf.main", 1, |_| {
+            Ok(GraphBlueprint {
+                nodes: vec![GraphNodeSpec::task(
+                    1,
+                    "only",
+                    GraphTaskNodeSpec::new("t.echo"),
+                    vec![],
+                )],
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            })
+        });
+        let wf_id = h.start_graph("wf.main", 1, b"{}").await;
+        let _dispatched = h.pump_one_wake_up(None).await;
+        let client = crate::test_support::connect(h.db.url()).await;
+        let step_task_id: Uuid = sql::query_scalar(
+            "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1",
+        )
+        .bind(wf_id)
+        .fetch_one(&client)
+        .await
+        .expect("the dispatched step task");
+        let TaskReadOutcome::Found(step_detail) =
+            read_task_run_detail(&h.pool, StatementLog::Off, step_task_id, None, None, None)
+                .await
+                .expect("read step task detail")
+        else {
+            panic!("step task run exists");
+        };
+        assert_eq!(step_detail.run.workflow_run_id, Some(wf_id));
+        assert_eq!(step_detail.run.step_seq, Some(1));
+        h.teardown().await;
     }
 }

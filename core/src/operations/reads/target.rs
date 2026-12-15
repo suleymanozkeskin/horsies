@@ -68,6 +68,23 @@ impl ExpectedDefinition {
     }
 }
 
+impl ExpectedDefinition {
+    /// The failure of a wait that found a run of the definition `found` where
+    /// this definition was expected: the refusal of [`Self::check`]. A found
+    /// definition that this one accepts cannot be refused: that is a defect.
+    pub(super) fn failure_of_found(&self, kind: NameKind, found: &str) -> Failure {
+        match self.check(kind, found) {
+            Err(failure) => failure,
+            Ok(()) => defect(
+                DefectCause::StoredValueCorrupt {
+                    what: StoredWhat::RowShape,
+                },
+                CoreComponent::Conversion,
+            ),
+        }
+    }
+}
+
 /// Reads the detail of a task run and checks its definition.
 ///
 /// Errors: the absence of the run, `RunOfAnotherDefinition`, or the failure of

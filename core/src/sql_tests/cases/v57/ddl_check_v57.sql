@@ -1354,8 +1354,8 @@ CREATE FUNCTION ddl_signal53_sql(p_request text, p_answer text, p_payload text D
                                  p_run text DEFAULT 'uuidv7()', p_dedup text DEFAULT 'uuidv7()',
                                  p_seq text DEFAULT '1') RETURNS text
 LANGUAGE sql AS $$
-SELECT format($f$INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, accept_answer, payload)
-    VALUES (%s, %s, %s, md5(%s)::uuid, %s, now(), 1, NULL, 3, %s, %s)$f$, p_run, p_dedup, p_request, p_payload, p_seq, p_answer, p_payload)
+SELECT format($f$INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, retention_class_id, accept_answer, buffered_count, payload)
+    VALUES (%s, %s, %s, md5(%s)::uuid, %s, now(), 1, NULL, 3, %s, CASE WHEN (%s) = 2 THEN 1 ELSE NULL END, %s)$f$, p_run, p_dedup, p_request, p_payload, p_seq, p_answer, p_answer, p_payload)
 $$;
 
 -- A workflow run event of the given kind and code (class 3).
@@ -2022,8 +2022,8 @@ SELECT ddl_case('I', 'task run: origin 7 with an owner run (it is lineage, not o
     ddl_task_run53_sql(7, p_owner => 'uuidv7()'));
 SELECT ddl_case('I', 'task run: origin 7 with a business key (Once)', 'ACCEPT',
     ddl_task_run53_sql(7, p_key => 'uuidv7()'));
-SELECT ddl_case('I', 'task run: origin 8 (unknown)', 'REFUSE horsies_task_runs_origin_known',
-    ddl_task_run53_sql(8));
+SELECT ddl_case('I', 'task run: origin 9 (unknown)', 'REFUSE horsies_task_runs_origin_known',
+    ddl_task_run53_sql(9));
 SELECT ddl_case('I', 'entry: an attempt of origin 7, no owner', 'ACCEPT',
     ddl_entry54_sql(1, 1, p_origin => '7'));
 SELECT ddl_case('I', 'entry: an attempt of origin 7 with an owner run', 'REFUSE horsies_attempt_queue_attempt_shape',
@@ -2135,8 +2135,8 @@ SELECT ddl_case('I', 'end: a failed end of a task run sent by a durable function
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 4, NULL, 9, 1, 1, 19, NULL, 2, 1, 1, 7, 'boom', NULL, NULL)$q$);
 SELECT ddl_case('I', 'end: a step end (origin 4, outside the not-completed list)', 'ACCEPT',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, 4, NULL, 9, 1, 1, 19, NULL, 2, 1, 1, 4, NULL, NULL, NULL)$q$);
-SELECT ddl_case('I', '/end: origin 8 (unknown)', 'REFUSE horsies_task_run_ends_origin_known',
-    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, NULL, NULL, 9, 1, 1, 19, NULL, 1, 1, 1, 8, NULL, NULL, NULL)$q$);
+SELECT ddl_case('I', '/end: origin 9 (unknown)', 'REFUSE horsies_task_run_ends_origin_known',
+    $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, NULL, NULL, 9, 1, 1, 19, NULL, 1, 1, 1, 9, NULL, NULL, NULL)$q$);
 SELECT ddl_case('I', 'end: no origin', 'REFUSE not_null:origin',
     $q$INSERT INTO horsies_task_run_ends VALUES (uuidv7(), 1, now(), now(), now(), 7, 1, NULL, NULL, 9, 1, 1, 19, NULL, 1, 1, 1, NULL, NULL, NULL, NULL)$q$);
 SELECT ddl_case('I', 'end: no task name', 'REFUSE not_null:task_name_id',
@@ -2512,7 +2512,7 @@ SELECT ddl_case('J', 'the end notice table is gone', 'REFUSE undefined_table:hor
 
 -- (6): the sender of a signal, signal replies
 SELECT ddl_case('J', 'signal: sent by a durable function (its run and step)', 'ACCEPT',
-    regexp_replace(replace(ddl_signal53_sql('uuidv7()', '1'), 'accept_answer, payload)', 'accept_answer, payload, sent_by_workflow_run_id, sent_by_step_seq)'),
+    regexp_replace(replace(ddl_signal53_sql('uuidv7()', '1'), 'accept_answer, buffered_count, payload)', 'accept_answer, buffered_count, payload, sent_by_workflow_run_id, sent_by_step_seq)'),
                    '\)$', ', uuidv7(), 3)'));
 SELECT ddl_case('J', 'signal: a sender run with no step', 'REFUSE horsies_workflow_run_signals_sent_by_pair',
     $q$INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, sent_by_workflow_run_id, signal_seq, arrived_at, signal_name_id, sent_by_step_seq, retention_class_id, accept_answer, payload)
@@ -2555,31 +2555,31 @@ SELECT ddl_case('J', '/operator command: a schedule change (kind 22)', 'ACCEPT',
 
 -- C20 (13): stored schedule definitions with their fire options
 SELECT ddl_case('J', 'definition: owned by the code, a task target with priority and a deadline after the fire time', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (1, NULL, uuidv7(), now(), interval '1 hour', 1, NULL, 1, 50, 1, 1, 1, '\x00', '0 * * * *', 'Europe/Istanbul')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (1, NULL, uuidv7(), now(), interval '1 hour', 1, NULL, NULL, 1, 50, 1, 1, 1, '\x00', '0 * * * *', 'Europe/Istanbul')$q$);
 SELECT ddl_case('J', 'definition: owned by data (its create command), a workflow target', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (2, uuidv7(), uuidv7(), now(), NULL, NULL, 3, 100, NULL, 3, 2, 2, '\x00', '*/5 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (2, uuidv7(), uuidv7(), now(), NULL, NULL, 3, 1, 100, NULL, 3, 2, 2, '\x00', '*/5 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: owned by data with no create command', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (3, NULL, uuidv7(), now(), NULL, 1, NULL, 1, NULL, 1, 2, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (3, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 1, NULL, 1, 2, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: owned by the code with a create command', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (4, uuidv7(), uuidv7(), now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (4, uuidv7(), uuidv7(), now(), NULL, 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: a task target that names a workflow', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (5, NULL, uuidv7(), now(), NULL, 1, 3, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (5, NULL, uuidv7(), now(), NULL, 1, 3, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'C20 definition: a priority on a workflow target', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (6, NULL, uuidv7(), now(), NULL, NULL, 3, 1, 50, 3, 1, 2, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (6, NULL, uuidv7(), now(), NULL, NULL, 3, 1, 1, 50, 3, 1, 2, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'C20 definition: a deadline after the fire time on a workflow target', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (7, NULL, uuidv7(), now(), interval '1 hour', NULL, 3, 1, NULL, 3, 1, 2, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (7, NULL, uuidv7(), now(), interval '1 hour', NULL, 3, 1, 1, NULL, 3, 1, 2, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'C20 definition: a deadline of 0 after the fire time', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (8, NULL, uuidv7(), now(), interval '0', 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (8, NULL, uuidv7(), now(), interval '0', 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'C20 definition: a deadline of 366 days after the fire time (365-day cap dropped)', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (9, NULL, uuidv7(), now(), interval '366 days', 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9, NULL, uuidv7(), now(), interval '366 days', 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: a catch-up of 0', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (10, NULL, uuidv7(), now(), NULL, 1, NULL, 0, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (10, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 0, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: a catch-up of 10,001 (10,000 cap dropped)', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (11, NULL, uuidv7(), now(), NULL, 1, NULL, 10001, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (11, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 10001, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: an empty pattern', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (12, NULL, uuidv7(), now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (12, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '', 'UTC')$q$);
 SELECT ddl_case('J', 'definition: a 65-byte zone name', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (13, NULL, uuidv7(), now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', repeat('z', 65))$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (13, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', repeat('z', 65))$q$);
 
 -- (9): the leaf width of a retention class
 SELECT ddl_case('J', 'class: 1,825 days with 115-day leaves', 'ACCEPT', $q$INSERT INTO horsies_retention_classes VALUES (41, 2, 1, 1825, 115)$q$);
@@ -2599,7 +2599,7 @@ SELECT ddl_case('J', 'class: 20,000 days (the design''s check case)', 'REFUSE ho
 
 -- (8): match keys of signals and of the signal members of a wait
 SELECT ddl_case('J', 'signal: a match key (digest and text)', 'ACCEPT',
-    regexp_replace(replace(ddl_signal53_sql('uuidv7()', '2'), 'accept_answer, payload)', 'accept_answer, payload, match_key_digest, match_key_text)'),
+    regexp_replace(replace(ddl_signal53_sql('uuidv7()', '2'), 'accept_answer, buffered_count, payload)', 'accept_answer, buffered_count, payload, match_key_digest, match_key_text)'),
                    '\)$', ', md5(''key 7'')::uuid, ''key 7'')'));
 SELECT ddl_case('J', 'signal: a match key digest with no text', 'REFUSE horsies_workflow_run_signals_match_key_pair',
     $q$INSERT INTO horsies_workflow_run_signals (workflow_run_id, dedup_digest, request_id, payload_digest, match_key_digest, signal_seq, arrived_at, signal_name_id, retention_class_id, accept_answer, payload, match_key_text)
@@ -2941,9 +2941,9 @@ SELECT ddl_case('K', 'refused fire: cause 5 (the fire time is held by another ru
 SELECT ddl_case('K', 'refused fire: cause 6 (unknown)', 'REFUSE horsies_schedule_fire_refusals_shape',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 13:00+00', now(), 1, 0, 6)$q$);
 SELECT ddl_case('K', 'schedule definition: with its request digest', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (40, NULL, uuidv7(), now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (40, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('K', 'schedule definition: no request digest', 'REFUSE not_null:request_digest',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (41, NULL, NULL, now(), NULL, 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (41, NULL, NULL, now(), NULL, 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 
 -- (14): two windows after the end, the end kind, the replay of a moved key
 SELECT ddl_case('K', 'key: open, replays for 7 days, refuses others for 0 (accept a new request at once) (removed: the two key windows; one window keep)', 'REFUSE undefined_column:refuses_others_for', k_key('NULL', $x$interval '7 days'$x$, $x$interval '0'$x$, 1, 'NULL'));
@@ -3097,13 +3097,13 @@ SELECT ddl_case('L', 'L4 FK signal name: unknown workflow', 'REFUSE horsies_sign
 SELECT ddl_case('L', 'L4 signal name: the reserved name of a durable function workflow', 'ACCEPT',
     $q$INSERT INTO horsies_signal_names VALUES (9001, 9001, 1, 'horsies.end_request')$q$);
 SELECT ddl_case('L', 'L4 FK schedule definition: unknown schedule name', 'REFUSE horsies_schedule_definitions_name_fkey',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (9999, NULL, uuidv7(), now(), NULL, 9001, NULL, 1, NULL, 9001, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9999, NULL, uuidv7(), now(), NULL, 9001, NULL, NULL, 1, NULL, 9001, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('L', 'L4 FK schedule definition: unknown task', 'REFUSE horsies_schedule_definitions_task_fkey',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (9001, NULL, uuidv7(), now(), NULL, 9999, NULL, 1, NULL, 9001, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9001, NULL, uuidv7(), now(), NULL, 9999, NULL, NULL, 1, NULL, 9001, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('L', 'L4 FK schedule definition: unknown workflow', 'REFUSE horsies_schedule_definitions_workflow_fkey',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (9001, NULL, uuidv7(), now(), NULL, NULL, 9999, 1, NULL, 9001, 1, 2, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9001, NULL, uuidv7(), now(), NULL, NULL, 9999, 1, 1, NULL, 9001, 1, 2, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('L', 'L4 FK schedule definition: unknown retention class', 'REFUSE horsies_schedule_definitions_class_fkey',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (9001, NULL, uuidv7(), now(), NULL, 9001, NULL, 1, NULL, 9999, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9001, NULL, uuidv7(), now(), NULL, 9001, NULL, NULL, 1, NULL, 9999, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('L', 'L4 FK refused fire: unknown schedule name', 'REFUSE horsies_schedule_fire_refusals_name_fkey',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES (now(), now(), 9999, 0, 1)$q$);
 SELECT ddl_case('L', 'L4 FK permit pool: unknown queue', 'REFUSE horsies_queue_permit_pools_queue_fkey',
@@ -3654,9 +3654,9 @@ SELECT ddl_case('L', 'L20 hook_targets: deadline_length 365 days accepted', 'ACC
 SELECT ddl_case('L', 'L20 schedule_names seed 9250/9251', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_names VALUES (9250, 'l20.sched.ok'), (9251, 'l20.sched.neg')$q$);
 SELECT ddl_case('L', 'L20 schedule_definitions: deadline_after 730 days and catch_up 1,000,000 accepted', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (9250, NULL, uuidv7(), now(), interval '730 days', 1, NULL, 1000000, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9250, NULL, uuidv7(), now(), interval '730 days', 1, NULL, NULL, 1000000, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('L', 'L20 schedule_definitions: negative deadline_after refused', 'REFUSE horsies_schedule_definitions_shape',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (9251, NULL, uuidv7(), now(), interval '-1 second', 1, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (9251, NULL, uuidv7(), now(), interval '-1 second', 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 -- feed reader max_lag >= 1 minute (30-day cap dropped)
 SELECT ddl_case('L', 'L20 feed_readers: max_lag 365 days accepted', 'ACCEPT',
     $q$INSERT INTO horsies_feed_readers VALUES (9250, 0, now(), interval '365 days', 'l20-reader-year')$q$);
@@ -4013,8 +4013,8 @@ SELECT ddl_case('W', 'w71 signal: 100-byte payload, no sender, no match key', 'A
 SELECT ddl_width('signal: 100-byte payload, no sender, no match key', 'horsies_workflow_run_signals');
 SELECT ddl_case('W', 'w72 signal: sent by a durable function, a 20-byte match key, 100-byte payload', 'ACCEPT',
     regexp_replace(replace(ddl_signal53_sql('uuidv7()', '2', $x$decode(repeat('ab', 100), 'hex')$x$),
-                           'accept_answer, payload)',
-                           'accept_answer, payload, sent_by_workflow_run_id, sent_by_step_seq, match_key_digest, match_key_text)'),
+                           'accept_answer, buffered_count, payload)',
+                           'accept_answer, buffered_count, payload, sent_by_workflow_run_id, sent_by_step_seq, match_key_digest, match_key_text)'),
                    '\)$', ', uuidv7(), 3, uuidv7(), convert_to(repeat(''k'', 20), ''UTF8''))'));
 SELECT ddl_width('signal: a sender run and step, a 20-byte match key and its digest, 100-byte payload', 'horsies_workflow_run_signals');
 SELECT ddl_case('W', 'w73 signal reply', 'ACCEPT',
@@ -4037,7 +4037,7 @@ SELECT ddl_width('queue pause: one paused queue #2', 'horsies_queue_pauses');
 SELECT ddl_case('W', 'w77 run limit growth', 'ACCEPT', $q$INSERT INTO horsies_run_limit_growths VALUES (1, uuidv7(), uuidv7())$q$);
 SELECT ddl_width('run limit growth: the grow pass of one limit, its cursor', 'horsies_run_limit_growths');
 SELECT ddl_case('W', 'w78 schedule definition: code, a task target, a 9-byte pattern, a 3-byte zone, a 20-byte input', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (1, NULL, uuidv7(), now(), interval '1 hour', 1, NULL, 1, 50, 1, 1, 1, decode(repeat('ab', 20), 'hex'), '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (1, NULL, uuidv7(), now(), interval '1 hour', 1, NULL, NULL, 1, 50, 1, 1, 1, decode(repeat('ab', 20), 'hex'), '0 * * * *', 'UTC')$q$);
 SELECT ddl_width('schedule definition: code, a task target with priority and a deadline after the fire time, 20-byte input', 'horsies_schedule_definitions');
 SELECT ddl_case('W', 'w79 refused fire', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES (now(), now(), 1, 2, 1)$q$);
@@ -4104,7 +4104,7 @@ SELECT ddl_width('signal: an end request, payload_digest, a 120-byte payload', '
 -- the registry seed rows again (the class rows went before w83)
 SELECT ddl_seed();
 SELECT ddl_case('W', 'w99 schedule definition: code, a task target, a 20-byte input, its request digest', 'ACCEPT',
-    $q$INSERT INTO horsies_schedule_definitions VALUES (1, NULL, uuidv7(), now(), interval '1 hour', 1, NULL, 1, 50, 1, 1, 1, decode(repeat('ab', 20), 'hex'), '0 * * * *', 'UTC')$q$);
+    $q$INSERT INTO horsies_schedule_definitions VALUES (1, NULL, uuidv7(), now(), interval '1 hour', 1, NULL, NULL, 1, 50, 1, 1, 1, decode(repeat('ab', 20), 'hex'), '0 * * * *', 'UTC')$q$);
 SELECT ddl_width('schedule definition: code, a task target, 20-byte input, request_digest', 'horsies_schedule_definitions');
 -- the rows that adds or changes (the typed worker snapshot, the schedule state with its pause, the
 -- sweep marks, the versions that a worker serves, the value names of a task; a task run published value; item

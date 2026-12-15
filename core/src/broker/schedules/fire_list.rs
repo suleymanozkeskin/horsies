@@ -381,14 +381,15 @@ struct RefusalWindow {
 impl PageWindow {
     /// The window of `request`. Pure.
     fn of(request: &ScheduleFiresPageRequest) -> Self {
-        let from_id = request.from.map(first_fire_id_at);
+        let from = request.from.map(round_up_to_millisecond);
+        let from_id = from.map(first_fire_id_at);
         let to_bound = request.to.map(first_fire_id_after);
         let mut window = Self {
             from_id,
             task_before: to_bound,
             workflow_before: to_bound,
             refusals: RefusalWindow {
-                from: request.from,
+                from,
                 to_inclusive: request.to,
                 before: None,
             },
@@ -438,6 +439,17 @@ fn lowest<T: Ord>(left: Option<T>, right: Option<T>) -> Option<T> {
 /// order; `None` (no bound) after the highest id. Pure.
 fn id_bound_including(id: Uuid) -> Option<Uuid> {
     id.as_u128().checked_add(1).map(Uuid::from_u128)
+}
+
+/// `at` rounded up to a whole millisecond. A fired run carries its fire time
+/// in whole milliseconds of its id, so the lower bound of a window is a whole
+/// millisecond for fired runs and refused fires alike. Pure.
+pub(super) fn round_up_to_millisecond(at: DateTime<Utc>) -> DateTime<Utc> {
+    let past_millisecond = i64::from(at.timestamp_subsec_nanos() % 1_000_000);
+    match past_millisecond {
+        0 => at,
+        past => at + chrono::Duration::nanoseconds(1_000_000 - past),
+    }
 }
 
 /// The lowest fire id of the millisecond of `at`; a time before 1970 maps to

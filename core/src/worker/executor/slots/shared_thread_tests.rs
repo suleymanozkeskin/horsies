@@ -39,7 +39,7 @@ fn short_work() -> SharedWork {
 }
 
 fn thread_task(number: u128) -> ClaimedTask {
-    task(number, ExecutionClass::SharedThread)
+    task(number, ExecutionMode::SharedThread)
 }
 
 fn thread_pool(
@@ -243,7 +243,7 @@ async fn thread_tasks_spread_over_the_open_children_by_their_runs() {
 /// their kind, each with its own seats.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_kind_of_shared_child_takes_only_its_own_tasks() {
-    let async_task = task(1, ExecutionClass::SharedAsync);
+    let async_task = task(1, ExecutionMode::SharedAsync);
     let thread = thread_task(2);
     let spawner = Spawner::start().unwrap();
     let board = Arc::new(PoolBoard::new(layout(0, 1, 1)));
@@ -316,7 +316,7 @@ async fn async_work_routed_to_the_thread_pool_is_a_defect() {
 
 /// Python `TestRecycle::test_a_child_closes_after_its_tasks_per_seat`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_thread_child_closes_after_its_tasks_per_seat() {
+async fn a_thread_child_closes_after_its_tasks_per_child() {
     let dir = TestDir::new();
     let tasks: Vec<ClaimedTask> = (1..=4).map(thread_task).collect();
     let actions: Vec<(&ClaimedTask, String)> = tasks
@@ -330,7 +330,7 @@ async fn a_thread_child_closes_after_its_tasks_per_seat() {
     let script = children(&dir, 2, &actions, 2);
     let spawner = Spawner::start().unwrap();
     let config = SharedPoolConfig {
-        tasks_per_seat: TaskLimit::After(NonZeroU64::MIN),
+        tasks_per_child: TaskLimit::After(NonZeroU64::new(2).unwrap()),
         ..shared_config(shell(&script), shared_thread_init(2))
     };
     let (pool, board) = thread_pool(&spawner, 1, config);
@@ -373,7 +373,7 @@ async fn a_thread_child_above_its_memory_limit_is_replaced() {
     let script = children(&dir, 2, &actions, 1);
     let spawner = Spawner::start().unwrap();
     let config = SharedPoolConfig {
-        memory_per_child: MemoryLimit::AtMb(NonZeroU64::MIN),
+        memory_per_child: MemoryLimit::AtBytes(NonZeroU64::new(1_048_576).unwrap()),
         ..shared_config(shell(&script), shared_thread_init(2))
     };
     let (pool, _board) = thread_pool(&spawner, 1, config);

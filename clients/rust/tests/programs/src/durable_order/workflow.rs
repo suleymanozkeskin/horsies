@@ -1,11 +1,10 @@
 //! Durable function process_order: reserve stock, await payment with reply, cool-off sleep, ship with compensation.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionDefinitionSpec, Execution, FirstOf1, Retention, StepError,
-    Task, WorkflowContext, WorkflowResult,
+    DurableFunction, DurableFunctionDefinitionSpec, FirstOf1, NoError, Retention, StepError, Task,
+    WorkflowContext, WorkflowExecution, WorkflowResult,
 };
 
 use crate::durable_order::domain::{
@@ -17,7 +16,7 @@ use crate::durable_order::shared::{
 };
 use crate::durable_order::tasks::{RefundPayment, ReleaseStock, ReserveStock, ShipOrder};
 
-fn step_unavailable_infallible(step: &str, error: StepError<Infallible>) -> OrderError {
+fn step_unavailable_infallible(step: &str, error: StepError<NoError>) -> OrderError {
     match error {
         StepError::Failed(never) => match never {},
         StepError::SystemFailure(failure) => OrderError::StepUnavailable {
@@ -45,7 +44,7 @@ impl DurableFunction for ProcessOrder {
     type Error = OrderError;
 
     fn spec() -> DurableFunctionDefinitionSpec<Self> {
-        let execution = Execution::shared_async(ORDERS, Duration::from_secs(1));
+        let execution = WorkflowExecution::shared_async(ORDERS);
         let retention = Retention::days(90);
         DurableFunctionDefinitionSpec::new(execution, Some(Duration::from_secs(7 * DAY)), retention)
             .signal(PAYMENT_CONFIRMED)

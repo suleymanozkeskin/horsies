@@ -81,8 +81,8 @@ async fn notify_then_mark(database: &TestDatabase, channels: &[&str], marker: &W
 /// budgets, and a wake-up route.
 fn burst_routes() -> BTreeMap<i32, RingDemand> {
     [
-        (3, RingDemand::AttemptOf(ExecutionClass::Isolated)),
-        (5, RingDemand::AttemptOf(ExecutionClass::SharedAsync)),
+        (3, RingDemand::AttemptOf(ExecutionMode::Isolated)),
+        (5, RingDemand::AttemptOf(ExecutionMode::SharedAsync)),
         (8, RingDemand::NoAttempt),
     ]
     .into_iter()
@@ -131,10 +131,10 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
         "nothing is left"
     );
     assert_eq!(gap, ListenerGap::NoGap, "no reconnect");
-    assert!(rung.rang(ExecutionClass::Isolated));
-    assert!(rung.rang(ExecutionClass::SharedAsync));
+    assert!(rung.rang(ExecutionMode::Isolated));
+    assert!(rung.rang(ExecutionMode::SharedAsync));
     assert!(
-        !rung.rang(ExecutionClass::SharedThread),
+        !rung.rang(ExecutionMode::SharedThread),
         "a wake-up route and the pause notice note no budget"
     );
 

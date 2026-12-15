@@ -122,7 +122,7 @@ fn send_call(target: &str) -> WireCall {
     call(
         "send_task",
         &json!({
-            "task": {"name": target, "max_attempts": 1},
+            "task": {"name": target},
             "item": {
                 "input": {"offset": 0, "length": 2},
                 "priority": 50,

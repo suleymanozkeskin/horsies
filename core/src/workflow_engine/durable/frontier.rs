@@ -55,8 +55,8 @@ use crate::core::history::identity::keys::{
 };
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::value_codec::{
-    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
-    RECORDED_VALUE_MAXIMUM,
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, RECORDED_VALUE_MAXIMUM,
 };
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
@@ -84,6 +84,7 @@ use crate::workflow_engine::durable::linger::{read_linger, LingerReading, Linger
 use crate::workflow_engine::durable::origin::{
     load_root_origin_on, OriginFacts, RunLineage, WorkflowRunOrigin, LINEAGE_COLUMNS,
 };
+use crate::workflow_engine::durable::registry_cache::DurableRegistryCache;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, encode_recorded_id, encode_recorded_now, is_patch_marker_payload,
@@ -93,7 +94,9 @@ use crate::workflow_engine::durable::replay::{
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
-use crate::workflow_engine::durable::step_deadline::resolve_step_deadline;
+use crate::workflow_engine::durable::step_deadline::{
+    resolve_child_deadline, resolve_step_deadline,
+};
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
@@ -130,6 +133,7 @@ use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
+use crate::workflow_engine::start::WorkflowStartDeadline;
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
@@ -709,6 +713,9 @@ pub struct DurableRunOptions {
     pub(crate) notice_pump: Arc<OpenPools>,
     /// The worker's hook target ids for this database, shared by its wake-ups.
     pub hook_targets: Arc<HookTargetCache>,
+    /// Shared cache of retention class ids and published value name ids for
+    /// durable context wire calls.
+    pub(crate) registry_cache: Arc<DurableRegistryCache>,
     /// Whether a suspend at awaited steps in flight keeps the claim
     /// ([`LingerWindow::Open`]) or commits ([`LingerWindow::Closed`]).
     pub linger: LingerWindow,
@@ -731,6 +738,7 @@ impl DurableRunOptions {
             cancel: CancellationToken::new(),
             notice_pump: crate::broker::pools::open_pools_with_held_pump_for_test_url(url),
             hook_targets: Arc::new(HookTargetCache::new()),
+            registry_cache: Arc::new(DurableRegistryCache::new()),
             linger: LingerWindow::Closed,
             steps_recorded_before: 0,
         }
@@ -785,6 +793,10 @@ pub struct DurableChildRequest {
     /// The step's end hooks (0 to `HOOKS_PER_SUBJECT_MAXIMUM` targets), written
     /// as target ids with the step row.
     pub end_hooks: Vec<HookTargetSpec>,
+    /// The run deadline override of the child workflow run, resolved at its due
+    /// time; `WorkflowStartDeadline::OfVersion` takes the child version's run
+    /// deadline. Not part of the call's identity.
+    pub deadline: WorkflowStartDeadline,
 }
 
 impl DurableChildRequest {
@@ -797,6 +809,7 @@ impl DurableChildRequest {
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_text: None,
             end_hooks: Vec::new(),
+            deadline: WorkflowStartDeadline::OfVersion,
         }
     }
 }
@@ -1085,6 +1098,7 @@ pub struct DurableContext {
     pub(super) notice_pump: Arc<OpenPools>,
     pub(super) emitted_notices: bool,
     pub(super) hook_targets: Arc<HookTargetCache>,
+    pub(super) registry_cache: Arc<DurableRegistryCache>,
     /// The version move that this wake-up replays, if any.
     pub(super) version_move: MoveReplay,
     /// A replay test: the body runs over the recorded journal only. The
@@ -1119,6 +1133,16 @@ impl DurableContext {
     /// The pools of the wake-up child, as the notice pump holds them.
     pub(crate) fn open_pools(&self) -> Arc<OpenPools> {
         Arc::clone(&self.notice_pump)
+    }
+
+    /// The shared registry cache of retention classes and published value names.
+    pub(crate) fn registry_cache(&self) -> &Arc<DurableRegistryCache> {
+        &self.registry_cache
+    }
+
+    /// The step sequence number that the next newly written step will take.
+    pub(crate) fn next_step_seq(&self) -> i32 {
+        self.cursor.last_recorded_seq().saturating_add(1)
     }
 }
 
@@ -1226,7 +1250,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
@@ -1330,7 +1354,7 @@ impl DurableContext {
                 };
                 (qid, queue_priority.unwrap_or(50))
             };
-            let priority = req.priority_override.unwrap_or(base_prio).clamp(1, 100);
+            let priority = req.priority_override.unwrap_or(base_prio);
 
             let route_rows = query_in(
                 &mut tx,
@@ -1814,7 +1838,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             &req.plain_input,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::Input,
             },
             Some(self.stored_value_limit),
@@ -1956,10 +1980,7 @@ impl DurableContext {
                 column(crow, &LOOKUP_CHILD_WORKFLOW_VERSION, "run_deadline_micros")?,
             )
             .unwrap_or_else(|cause| panic!("child version {child_version_id}: {cause}"));
-            let priority = req
-                .priority_override
-                .unwrap_or(wake_up_priority)
-                .clamp(1, 100);
+            let priority = req.priority_override.unwrap_or(wake_up_priority);
 
             let child_run_id = mint_child_workflow_run_id(
                 self.root_workflow_run_id,
@@ -2123,6 +2144,9 @@ impl DurableContext {
             )
             .await?;
 
+            let resolved_deadline = resolve_child_deadline(req.deadline, run_deadline, due_at)
+                .map_err(DurableBodyError::InvalidCall)?;
+
             let _ = execute_in(
                 &mut tx,
                 self.log,
@@ -2145,7 +2169,7 @@ impl DurableContext {
                     .value(&child_build_stage)
                     .value(&self.begun.retention_class_id)
                     .value(&encoded_input)
-                    .value(&run_deadline.instant_after(due_at))
+                    .value(&resolved_deadline)
                     .finish(),
                 deadline,
             )
@@ -2166,7 +2190,7 @@ impl DurableContext {
                     .value(&priority)
                     .value(&queue_state)
                     .value(&self.begun.retention_class_id)
-                    .value(&child_entry_deadline(queue_state, run_deadline, due_at))
+                    .value(&child_entry_deadline(queue_state, resolved_deadline))
                     .finish(),
                 deadline,
             )
@@ -4316,7 +4340,7 @@ impl DurableContext {
             Some(self.codec.as_ref()),
             plain_bytes,
             &CodecContext {
-                root: self.root_workflow_run_id,
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
                 role: CodecRole::RecordedValue,
             },
             Some(max_bytes),
@@ -4983,6 +5007,7 @@ where
         notice_pump: Arc::clone(&options.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::clone(&options.hook_targets),
+        registry_cache: Arc::clone(&options.registry_cache),
         version_move: MoveReplay::of_begun(begun),
         dry_replay: false,
         pending_record: None,
@@ -5488,7 +5513,7 @@ fn result_exceeds_limit(ctx: &DurableContext, plain_output: &[u8]) -> bool {
             Some(ctx.codec.as_ref()),
             plain_output,
             &CodecContext {
-                root: ctx.root_workflow_run_id,
+                root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                 role: CodecRole::Output,
             },
             Some(ctx.stored_value_limit),
@@ -5524,7 +5549,7 @@ async fn settle_durable_terminal_return(
                     Some(ctx.codec.as_ref()),
                     plain,
                     &CodecContext {
-                        root: ctx.root_workflow_run_id,
+                        root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                         role: CodecRole::Output,
                     },
                     Some(ctx.stored_value_limit),
@@ -5548,7 +5573,7 @@ async fn settle_durable_terminal_return(
                 Some(ctx.codec.as_ref()),
                 plain,
                 &CodecContext {
-                    root: ctx.root_workflow_run_id,
+                    root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
                     role: CodecRole::ErrorData,
                 },
                 Some(ctx.stored_value_limit),

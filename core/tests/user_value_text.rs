@@ -222,6 +222,55 @@ const KNOWN_SITES: &[Known] = &[
             "the metadata of a frame; a result envelope travels in the body",
         ),
     },
+    Known {
+        file: "core/src/operations/caller/values.rs",
+        item: "read",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
+    },
+    Known {
+        file: "core/src/operations/caller/values.rs",
+        item: "read_opt",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue("not a serde_json Value: `from_value` of a statement field decodes the core's own `StatementValue` of a caller row"),
+    },
+    Known {
+        file: "core/src/operations/commands/lost/read.rs",
+        item: "RecordMembers::of_payload",
+        kind: SiteKind::TypedLetParse,
+        count: 1,
+        allowed: Allowed::NotUserValue("the command record that the core wrote: its members are texts, integers, UUIDs, decimal texts and hex bytes, and a user value travels in them as hex bytes"),
+    },
+    Known {
+        file: "core/src/operations/wire/families/attempts/relayed.rs",
+        item: "read_reply",
+        kind: SiteKind::TypedLetParse,
+        count: 2,
+        allowed: Allowed::NotUserValue("the metadata document of the reply of an attempt call: a user value is a slot of the value area and is read from its bytes"),
+    },
+    Known {
+        file: "core/src/operations/wire/families/commands/queues_limits.rs",
+        item: "LimitKeyArgs::read",
+        kind: SiteKind::TurbofishValue,
+        count: 1,
+        allowed: Allowed::NotUserValue("the key of a limit is a text or an integer of 64 bits: a number outside the integer range is refused, so an accepted key keeps every digit"),
+    },
+    Known {
+        file: "core/src/operations/wire/families/commands/schedules.rs",
+        item: "PatternDocument::read",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue("the schedule pattern is a document of the core, decoded into its own `SchedulePattern`"),
+    },
+    Known {
+        file: "core/src/operations/wire/run.rs",
+        item: "parse_meta",
+        kind: SiteKind::TurbofishValue,
+        count: 1,
+        allowed: Allowed::NotUserValue("the metadata of a call: `op` and `args` members of the wire, and a user value of the args is a slot of the value area"),
+    },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1165,7 +1214,7 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 9);
+    assert_eq!(KNOWN_SITES.len(), 16);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);

@@ -610,6 +610,12 @@ fn schedule_target(members: &mut RecordMembers) -> Result<ScheduleTarget, LostCo
         },
         (false, true) => ScheduleTarget::Workflow {
             workflow_name: target.read(member::WORKFLOW, text_of)?,
+            version: target.read(member::WORKFLOW_VERSION, |value| {
+                integer_of::<i16>(&value).and_then(|version| match version >= 1 {
+                    true => Ok(version),
+                    false => Err(NotOfForm),
+                })
+            })?,
         },
         (false, false) => {
             return Err(LostCommandRefused::MemberMalformed {

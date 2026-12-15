@@ -1,12 +1,9 @@
 //! The typed event family of the feed: what a packed event says, in the
 //! closed types of the catalog.
 //!
-//! One packed event gives one event of this family. Every production writer
-//! packs every fact of its event (a writer test decodes the events of each
-//! writer and asserts that every field is known). A packed event that lacks a
-//! fact answers a [`FeedField`] with its reason, never a guess: the packed
-//! event does not carry it ([`FeedField::NotPacked`]) or the registry row that
-//! names it is missing ([`FeedField::FactRowGone`]). The one field that
+//! One packed event gives one event of this family. Every required field is
+//! present on the typed event: a packed event that lacks a required fact fails
+//! decoding instead of answering a placeholder variant. The one field that
 //! retention removes is the suspect list of an incident
 //! ([`IncidentSuspects::DroppedByRetention`]).
 //!
@@ -26,26 +23,15 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::workflow_reads::WorkflowStepKind;
+use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::core::task::error::ErrorCodeText;
 
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
+    SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowStateChangeCause,
 };
+use crate::refusal::RunId;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
-
-/// A field that the packed event may not hold.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FeedField<T> {
-    Known(T),
-    /// The packed event does not carry it, and no read of a fact row supplies
-    /// it in this build.
-    NotPacked,
-    /// The fact row that holds it was read and no longer exists (swept with
-    /// its retention range).
-    FactRowGone,
-}
 
 /// An event of the feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,31 +42,24 @@ pub(crate) enum FeedEvent {
     ScheduleFireRefused(ScheduleFireRefused),
 }
 
-/// What made a run. The run and step fields of an origin that the packed event
-/// does not hold are [`FeedField`]s.
+/// What made a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RunOrigin {
     /// A caller outside every run sent or started it.
     SentByCaller,
     /// A schedule fired it.
     ScheduledFire {
-        schedule: FeedField<String>,
-        fire_time: FeedField<DateTime<Utc>>,
+        schedule: String,
+        fire_time: DateTime<Utc>,
     },
     /// A run's code sent or started it (a graph step, a child start, a durable
-    /// function's send or start).
-    SentByRun {
-        run: FeedField<Uuid>,
-        step: FeedField<Option<u32>>,
-    },
+    /// function's send or start, or a task attempt's send or start).
+    SentByRun { run: RunId, step: Option<u32> },
     /// A rerun of `source`.
-    RerunOf { source: FeedField<Uuid> },
+    RerunOf { source: RunId },
     /// An end hook of `run`; `step`: the step whose end started it, `None`
     /// for the end of the run.
-    EndHookOf {
-        run: FeedField<Uuid>,
-        step: FeedField<Option<u32>>,
-    },
+    EndHookOf { run: Uuid, step: Option<u32> },
 }
 
 /// The code of a declared error, as an event carries it. An event never
@@ -115,10 +94,8 @@ pub enum TaskRunEndCause {
     DeclaredError(DeclaredErrorCode),
 }
 
-/// Why a workflow run ended, as the stored end event holds it. The end event
-/// holds the state that the run ended in, the cause of its ending as the
-/// engine wrote it, and, for a run that failed with an error code of its
-/// code, that code. It never holds the data or the message of the error.
+/// Why a workflow run ended. It never holds the data or the message of an
+/// error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WorkflowRunEndCause {
     /// The run completed: no cause.
@@ -127,14 +104,13 @@ pub(crate) enum WorkflowRunEndCause {
     BuiltIn(BuiltInCode),
     /// The run failed with a code that its code declared.
     DeclaredError(DeclaredErrorCode),
-    /// The run failed with a cause that the engine gives a failed run in the
-    /// error code of its end (an end join that was not met).
+    /// The run failed with a workflow failure cause (`FAILED_BY_OPERATOR`,
+    /// `FAILED_BY_RUN`, or `END_JOIN_NOT_MET`).
     WorkflowFailure(WorkflowFailureCause),
-    /// The cause that the engine stored with the end: why the run ended, when
-    /// no error code of its code is packed (an operator or a run that failed
-    /// it, a cancel, a deadline). For a run that went through its ending it
-    /// is the cause of the event that entered the ending, never 'ended'.
-    Stored(WorkflowStateChangeCause),
+    /// The run ended cancelled.
+    Cancel(CancelCause),
+    /// The run's deadline passed before it ended.
+    Deadline(DeadlineCause),
 }
 
 /// The failure code of a superseded attempt.
@@ -161,7 +137,7 @@ pub(crate) enum TaskRunEvent {
         attempt: u32,
         /// How the attempt ended on its seat.
         ended_how: SeatEndCode,
-        code: FeedField<AttemptFailureCode>,
+        code: AttemptFailureCode,
     },
 }
 
@@ -208,7 +184,7 @@ pub(crate) struct WakeUpEndFacts {
     pub ended_at: DateTime<Utc>,
     pub worker_id: i32,
     pub steps_recorded: i32,
-    pub ended_how: SeatEndCode,
+    pub ended_how: WakeUpEndCode,
     pub exit_kind: Option<ChildProcessExitKind>,
     /// Present exactly when `exit_kind` is an OS signal, the core stopped, or
     /// another exit code.
@@ -225,21 +201,21 @@ pub(crate) enum WorkflowRunEvent {
     },
     SignalAccepted {
         run: Uuid,
-        signal: FeedField<String>,
+        signal: String,
         delivery: SignalDelivery,
     },
     /// The end request of a durable function run: the signal of the reserved
     /// name, with its reason.
     EndRequested {
         run: Uuid,
-        window_ends_at: FeedField<DateTime<Utc>>,
+        window_ends_at: DateTime<Utc>,
         reason: String,
     },
     SignalConsumed {
         run: Uuid,
-        signal: FeedField<String>,
-        signal_seq: FeedField<i64>,
-        step: FeedField<u32>,
+        signal: String,
+        signal_seq: i64,
+        step: u32,
     },
     WakeUpEnded {
         run: Uuid,
@@ -262,7 +238,7 @@ pub(crate) enum WorkflowRunEvent {
         run: Uuid,
         event_seq: i64,
         cause: WorkflowStateChangeCause,
-        state: FeedField<crate::catalog::WorkflowRunStateCode>,
+        state: crate::catalog::WorkflowRunStateCode,
         command: Option<CommandFacts>,
         reason: Option<String>,
     },
@@ -276,31 +252,35 @@ pub(crate) enum WorkflowRunEvent {
     CommandApplied {
         run: Uuid,
         event_seq: i64,
+        /// The command of the workflow run that the event records.
+        action: WorkflowCommand,
         command: Option<CommandFacts>,
         reason: Option<String>,
     },
     EndHookNotStarted {
         run: Uuid,
-        step: FeedField<Option<u32>>,
-        hook: FeedField<u16>,
+        step: Option<u32>,
+        hook: u16,
         cause: HookNotStartedCause,
     },
     StepRecorded {
         run: Uuid,
         event_seq: i64,
-        step: FeedField<u32>,
-        kind: FeedField<WorkflowStepKind>,
+        step: u32,
+        kind: WorkflowStepKind,
+        /// The state that the step has after the change.
+        state: WorkflowStepState,
     },
     ChildStepReleased {
         run: Uuid,
         event_seq: i64,
-        step: FeedField<u32>,
-        child: FeedField<Uuid>,
+        step: u32,
+        child: Uuid,
     },
     SignalNotConsumedAtEnd {
         run: Uuid,
         event_seq: i64,
-        signal: FeedField<String>,
+        signal: String,
     },
     DuplicateInboxItemDropped {
         run: Uuid,
@@ -309,12 +289,12 @@ pub(crate) enum WorkflowRunEvent {
     VersionMoved {
         run: Uuid,
         event_seq: i64,
-        version: FeedField<u16>,
+        version: u16,
     },
     VersionMoveRefused {
         run: Uuid,
         event_seq: i64,
-        version: FeedField<u16>,
+        version: u16,
         /// The difference that refused the move, in words made from its code
         /// and its ids (a step number, a signal name): no user text.
         detail: String,

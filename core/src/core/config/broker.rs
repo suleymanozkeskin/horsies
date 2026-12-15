@@ -82,12 +82,12 @@ pub struct PostgresConfig {
     #[serde(default)]
     pub retain_rerun_input_default: bool,
 
-    /// Timeout in seconds for acquiring a connection from the pool.
-    #[serde(default = "default_pool_timeout_seconds")]
-    pub pool_timeout_seconds: u32,
+    /// Timeout for acquiring a connection from the pool, in whole milliseconds.
+    #[serde(rename = "pool_timeout_ms", default = "default_pool_timeout")]
+    pub pool_timeout: crate::manifest::WholeMilliseconds,
 
     /// When a connection is replaced by its age (SQLAlchemy's
-    /// `pool_recycle`): never, or after a number of seconds.
+    /// `pool_recycle`): never, or after a number of milliseconds.
     #[serde(default = "default_pool_recycle")]
     pub pool_recycle: crate::manifest::PoolRecycle,
 
@@ -164,7 +164,7 @@ impl std::fmt::Debug for PostgresConfig {
                 "retain_rerun_input_default",
                 &self.retain_rerun_input_default,
             )
-            .field("pool_timeout_seconds", &self.pool_timeout_seconds)
+            .field("pool_timeout", &self.pool_timeout)
             .field("pool_recycle", &self.pool_recycle)
             .field("echo", &self.echo)
             .field("tcp_keepalives", &self.tcp_keepalives)
@@ -182,8 +182,8 @@ fn default_pool_size() -> u32 {
 fn default_max_overflow() -> u32 {
     BROKER_MAX_OVERFLOW_DEFAULT
 }
-fn default_pool_timeout_seconds() -> u32 {
-    30
+fn default_pool_timeout() -> crate::manifest::WholeMilliseconds {
+    crate::manifest::WholeMilliseconds::from_secs(30)
 }
 fn default_pool_recycle() -> crate::manifest::PoolRecycle {
     crate::manifest::PoolRecycle::after_seconds(1800)
@@ -207,8 +207,8 @@ struct PostgresConfigWire {
     max_overflow: u32,
     #[serde(default)]
     retain_rerun_input_default: bool,
-    #[serde(default = "default_pool_timeout_seconds")]
-    pool_timeout_seconds: u32,
+    #[serde(default = "default_pool_timeout")]
+    pool_timeout_ms: crate::manifest::WholeMilliseconds,
     #[serde(default = "default_pool_recycle")]
     pool_recycle: crate::manifest::PoolRecycle,
     #[serde(default)]
@@ -239,7 +239,7 @@ impl<'de> Deserialize<'de> for PostgresConfig {
             pool_size: wire.pool_size,
             max_overflow: wire.max_overflow,
             retain_rerun_input_default: wire.retain_rerun_input_default,
-            pool_timeout_seconds: wire.pool_timeout_seconds,
+            pool_timeout: wire.pool_timeout_ms,
             pool_recycle: wire.pool_recycle,
             echo: wire.echo,
             tcp_keepalives: wire.tcp_keepalives,
@@ -421,7 +421,7 @@ impl PostgresConfig {
             pool_size: default_pool_size(),
             max_overflow: default_max_overflow(),
             retain_rerun_input_default: false,
-            pool_timeout_seconds: default_pool_timeout_seconds(),
+            pool_timeout: default_pool_timeout(),
             pool_recycle: default_pool_recycle(),
             echo: false,
             tcp_keepalives: TcpKeepalivesConfig::default(),
@@ -558,7 +558,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 10,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -579,7 +579,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -598,7 +598,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),
@@ -617,7 +617,7 @@ mod tests {
             pool_size: 30,
             max_overflow: 30,
             retain_rerun_input_default: false,
-            pool_timeout_seconds: 30,
+            pool_timeout: crate::manifest::WholeMilliseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
             echo: false,
             tcp_keepalives: Default::default(),

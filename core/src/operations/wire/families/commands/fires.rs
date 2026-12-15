@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::values::{refused_as, PageSize};
+use super::values::refused_as;
 use crate::broker::schedules::{
     FireIssuer, FiredRunState, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
     ScheduleFiresPage, ScheduleFiresPageRequest, ScheduleRefusalCause,
@@ -23,6 +23,7 @@ use crate::broker::schedules::{
 use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, PAGE_MAXIMUM, TEXT_FORM_MAX_PAGE_CURSOR};
 use crate::operations::commands::ListScheduleFires;
+use crate::operations::wire::families::reads::PageSize;
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireOperation,
 };
@@ -36,7 +37,7 @@ use crate::{wire_answer, wire_choice, wire_request, wire_union};
 
 /// The cursor of the next page of a fire list: its text form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FiresAfter(ScheduleFiresCursor);
+pub struct FiresAfter(pub ScheduleFiresCursor);
 
 impl WireShape for FiresAfter {
     const SHAPE: WireType = WireType::Text {
@@ -67,11 +68,11 @@ impl ReadWire for FiresAfter {
 
 /// The arguments of `fires`.
 pub struct FiresArgs {
-    name: RegisteredName,
-    page_size: PageSize,
-    after: Option<FiresAfter>,
-    from_at: Option<DateTime<Utc>>,
-    to_at: Option<DateTime<Utc>>,
+    pub name: RegisteredName,
+    pub page_size: PageSize,
+    pub after: Option<FiresAfter>,
+    pub from_at: Option<DateTime<Utc>>,
+    pub to_at: Option<DateTime<Utc>>,
 }
 
 wire_request!(FiresArgs {

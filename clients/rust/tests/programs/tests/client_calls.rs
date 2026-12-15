@@ -247,10 +247,7 @@ async fn a_cancelled_waiting_run_is_ended_cancelled_and_a_second_cancel_is_refus
     runtime.close().await;
 }
 
-/// The core answers the end cause `StoppedAtStopRequest` for a task run that an operator cancelled while it waited;
-/// v9 names the cause `TaskRunCancelledByOperator`. The wait reports a defect until the core audit settles it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "the core ends a cancelled waiting task run with the cause StoppedAtStopRequest (finding for the core audit)"]
 async fn the_wait_of_a_cancelled_waiting_run_gives_the_operator_cancel() {
     let _turn = one_at_a_time().await;
     let runtime = runtime().await;

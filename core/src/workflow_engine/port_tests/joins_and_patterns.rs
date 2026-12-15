@@ -38,36 +38,36 @@ async fn diamond_dag_all_of_completes_with_final_output() {
         let mut b = GraphTaskNodeSpec::new("t.b");
         b.input_bindings.push(NodeInputBinding::NodeValue {
             field: "src".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         let mut c = GraphTaskNodeSpec::new("t.c");
         c.input_bindings.push(NodeInputBinding::NodeValue {
             field: "src".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         let mut d = GraphTaskNodeSpec::new("t.d");
         d.input_bindings.push(NodeInputBinding::NodeValue {
             field: "left".to_owned(),
-            source_step_seq: 1,
+            source_step_seq: 2,
         });
         d.input_bindings.push(NodeInputBinding::NodeValue {
             field: "right".to_owned(),
-            source_step_seq: 2,
+            source_step_seq: 3,
         });
 
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "b", b, vec![GraphEdge::succeeded(0)]),
-                GraphNodeSpec::task(2, "c", c, vec![GraphEdge::succeeded(0)]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "b", b, vec![GraphEdge::succeeded(1)]),
+                GraphNodeSpec::task(3, "c", c, vec![GraphEdge::succeeded(1)]),
                 GraphNodeSpec::task(
-                    3,
+                    4,
                     "d",
                     d,
-                    vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
+                    vec![GraphEdge::succeeded(2), GraphEdge::succeeded(3)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
+            end: GraphEndRule::all_of(Some(4), vec![GraphEdge::succeeded(4)]),
         })
     });
 
@@ -103,21 +103,21 @@ async fn any_of_join_fires_on_first_success_even_when_sibling_fails() {
         let mut merge = GraphTaskNodeSpec::new("t.c");
         merge.input_bindings.push(NodeInputBinding::JoinOutcomesOf {
             field: "outs".to_owned(),
-            source_step_seqs: vec![0, 1],
+            source_step_seqs: vec![1, 2],
         });
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "ok_branch", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "bad_branch", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(1, "ok_branch", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "bad_branch", GraphTaskNodeSpec::new("t.fail"), vec![]),
                 GraphNodeSpec::task(
-                    2,
+                    3,
                     "after_any",
                     merge,
-                    vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                    vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
                 )
                 .with_join_rule(GraphJoinRule::AnyOf),
             ],
-            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
         })
     });
 
@@ -162,41 +162,41 @@ async fn quorum_of_and_task_free_join_node_succeed_at_quorum_and_skip_below_quor
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "w1", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "w2", GraphTaskNodeSpec::new("t.b"), vec![]),
-                GraphNodeSpec::task(2, "w3", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(1, "w1", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "w2", GraphTaskNodeSpec::new("t.b"), vec![]),
+                GraphNodeSpec::task(3, "w3", GraphTaskNodeSpec::new("t.fail"), vec![]),
                 // Task-free join node needing 2 of 3 -> succeeds!
                 GraphNodeSpec::join(
-                    3,
+                    4,
                     "quorum_gate",
                     GraphJoinRule::QuorumOf { min_met: 2 },
                     vec![
-                        GraphEdge::succeeded(0),
                         GraphEdge::succeeded(1),
                         GraphEdge::succeeded(2),
+                        GraphEdge::succeeded(3),
                     ],
                 ),
                 // Downstream of quorum_gate -> runs and succeeds!
                 GraphNodeSpec::task(
-                    4,
+                    5,
                     "after_quorum",
                     GraphTaskNodeSpec::new("t.d"),
-                    vec![GraphEdge::succeeded(3)],
+                    vec![GraphEdge::succeeded(4)],
                 ),
                 // Separate strict AllOf over all 3 -> impossible once w3 fails -> SKIPPED!
                 GraphNodeSpec::task(
-                    5,
+                    6,
                     "strict_all",
                     GraphTaskNodeSpec::new("t.e"),
                     vec![
-                        GraphEdge::succeeded(0),
                         GraphEdge::succeeded(1),
                         GraphEdge::succeeded(2),
+                        GraphEdge::succeeded(3),
                     ],
                 ),
             ],
             // End requires after_quorum to succeed and strict_all merely to end (skipped satisfies ended).
-            end: GraphEndRule::all_of(Some(4), vec![GraphEdge::succeeded(4), GraphEdge::ended(5)]),
+            end: GraphEndRule::all_of(Some(5), vec![GraphEdge::succeeded(5), GraphEdge::ended(6)]),
         })
     });
 
@@ -259,21 +259,22 @@ async fn fan_out_exceeding_max_starts_per_slice_yields_and_completes_all_nodes()
         let mut deps = Vec::new();
         let mut seqs = Vec::new();
         for i in 0..8_i32 {
+            let seq = i + 1;
             let mut spec = GraphTaskNodeSpec::new("t.echo");
             spec.static_input = Some(plain_stored(format!(r#"{{"i":{i}}}"#).as_bytes()));
-            nodes.push(GraphNodeSpec::task(i, format!("fan_{i}"), spec, vec![]));
-            deps.push(GraphEdge::succeeded(i));
-            seqs.push(i);
+            nodes.push(GraphNodeSpec::task(seq, format!("fan_{i}"), spec, vec![]));
+            deps.push(GraphEdge::succeeded(seq));
+            seqs.push(seq);
         }
         let mut agg = GraphTaskNodeSpec::new("t.d");
         agg.input_bindings.push(NodeInputBinding::ValuesOf {
             field: "items".to_owned(),
             source_step_seqs: seqs,
         });
-        nodes.push(GraphNodeSpec::task(8, "sum", agg, deps));
+        nodes.push(GraphNodeSpec::task(9, "sum", agg, deps));
         Ok(GraphBlueprint {
             nodes,
-            end: GraphEndRule::all_of(Some(8), vec![GraphEdge::succeeded(8)]),
+            end: GraphEndRule::all_of(Some(9), vec![GraphEdge::succeeded(9)]),
         })
     });
 
@@ -547,12 +548,12 @@ fn after_success_of(from: &[i32]) -> Vec<GraphEdge> {
 async fn roots_and_gate(rule: GraphJoinRule) -> HeldGraph {
     HeldGraph::start(
         vec![
-            held_task(0, "r0", vec![]),
-            held_task(1, "r1", vec![]),
-            held_task(2, "r2", vec![]),
-            held_task(3, "gate", after_success_of(&[0, 1, 2])).with_join_rule(rule),
+            held_task(1, "r0", vec![]),
+            held_task(2, "r1", vec![]),
+            held_task(3, "r2", vec![]),
+            held_task(4, "gate", after_success_of(&[1, 2, 3])).with_join_rule(rule),
         ],
-        GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(4)]),
     )
     .await
 }
@@ -590,11 +591,11 @@ async fn an_any_of_node_starts_when_the_last_listed_parent_succeeds_first() {
 async fn an_any_of_node_waits_while_a_success_is_possible_and_starts_on_it() {
     let mut graph = HeldGraph::start(
         vec![
-            held_task(0, "r0", vec![]),
-            held_task(1, "r1", vec![]),
-            held_task(2, "gate", after_success_of(&[0, 1])).with_join_rule(GraphJoinRule::AnyOf),
+            held_task(1, "r0", vec![]),
+            held_task(2, "r1", vec![]),
+            held_task(3, "gate", after_success_of(&[1, 2])).with_join_rule(GraphJoinRule::AnyOf),
         ],
-        GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]),
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
     )
     .await;
 
@@ -612,11 +613,11 @@ async fn an_any_of_node_waits_while_a_success_is_possible_and_starts_on_it() {
 async fn an_any_of_node_over_one_parent_follows_it() {
     let nodes = || {
         vec![
-            held_task(0, "r0", vec![]),
-            held_task(1, "gate", after_success_of(&[0])).with_join_rule(GraphJoinRule::AnyOf),
+            held_task(1, "r0", vec![]),
+            held_task(2, "gate", after_success_of(&[1])).with_join_rule(GraphJoinRule::AnyOf),
         ]
     };
-    let end = || GraphEndRule::all_of(None, vec![GraphEdge::ended(1)]);
+    let end = || GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]);
     let mut succeeded = HeldGraph::start(nodes(), end()).await;
     let mut failed = HeldGraph::start(nodes(), end()).await;
 
@@ -634,11 +635,11 @@ async fn an_any_of_node_over_one_parent_follows_it() {
 async fn a_skipped_any_of_node_skips_its_all_of_dependent() {
     let mut graph = HeldGraph::start(
         vec![
-            held_task(0, "r0", vec![]),
-            held_task(1, "any", after_success_of(&[0])).with_join_rule(GraphJoinRule::AnyOf),
-            held_task(2, "after", after_success_of(&[1])),
+            held_task(1, "r0", vec![]),
+            held_task(2, "any", after_success_of(&[1])).with_join_rule(GraphJoinRule::AnyOf),
+            held_task(3, "after", after_success_of(&[2])),
         ],
-        GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]),
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
     )
     .await;
 
@@ -655,11 +656,11 @@ async fn a_skipped_any_of_node_skips_its_all_of_dependent() {
 async fn another_parent_ending_leaves_a_started_any_of_node_untouched() {
     let mut graph = HeldGraph::start(
         vec![
-            held_task(0, "r0", vec![]),
-            held_task(1, "r1", vec![]),
-            held_task(2, "gate", after_success_of(&[0, 1])).with_join_rule(GraphJoinRule::AnyOf),
+            held_task(1, "r0", vec![]),
+            held_task(2, "r1", vec![]),
+            held_task(3, "gate", after_success_of(&[1, 2])).with_join_rule(GraphJoinRule::AnyOf),
         ],
-        GraphEndRule::all_of(None, vec![GraphEdge::ended(2)]),
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(3)]),
     )
     .await;
     graph.succeed("r0").await;
@@ -698,14 +699,14 @@ async fn a_quorum_of_every_parent_needs_all_and_a_quorum_of_one_needs_one() {
 async fn an_unreachable_quorum_skips_itself_and_its_all_of_dependent() {
     let mut graph = HeldGraph::start(
         vec![
-            held_task(0, "r0", vec![]),
-            held_task(1, "r1", vec![]),
-            held_task(2, "r2", vec![]),
-            held_task(3, "gate", after_success_of(&[0, 1, 2]))
+            held_task(1, "r0", vec![]),
+            held_task(2, "r1", vec![]),
+            held_task(3, "r2", vec![]),
+            held_task(4, "gate", after_success_of(&[1, 2, 3]))
                 .with_join_rule(GraphJoinRule::QuorumOf { min_met: 2 }),
-            held_task(4, "after", after_success_of(&[3])),
+            held_task(5, "after", after_success_of(&[4])),
         ],
-        GraphEndRule::all_of(None, vec![GraphEdge::ended(4), GraphEdge::ended(2)]),
+        GraphEndRule::all_of(None, vec![GraphEdge::ended(5), GraphEdge::ended(3)]),
     )
     .await;
 

@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::ops::worker_facts as ops;
 use crate::broker::BrokerError;
+use crate::core::task::ExecutionMode;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::worker::worker_state as stored;
 
@@ -82,25 +83,6 @@ impl From<stored::ChildState> for ChildState {
     }
 }
 
-/// How the seats of a child process run attempts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum ChildMode {
-    Isolated,
-    SharedAsync,
-    SharedThread,
-}
-
-impl From<stored::ChildMode> for ChildMode {
-    fn from(mode: stored::ChildMode) -> Self {
-        match mode {
-            stored::ChildMode::Isolated => Self::Isolated,
-            stored::ChildMode::SharedAsync => Self::SharedAsync,
-            stored::ChildMode::SharedThread => Self::SharedThread,
-        }
-    }
-}
-
 /// The state of the worker's metrics endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -125,7 +107,7 @@ impl From<stored::TelemetryState> for TelemetryState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ChildFacts {
     pub pid: i32,
-    pub mode: ChildMode,
+    pub mode: ExecutionMode,
     pub state: ChildState,
     pub occupants: i16,
     pub stuck: i16,
@@ -216,7 +198,7 @@ fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
             .iter()
             .map(|child| ChildFacts {
                 pid: child.pid,
-                mode: child.mode.into(),
+                mode: child.mode,
                 state: child.state.into(),
                 occupants: child.occupants,
                 stuck: child.stuck_occupants,
@@ -242,22 +224,24 @@ pub(crate) fn worker_facts_view(
     database_time: DateTime<Utc>,
 ) -> WorkerFactsRead {
     let mut workers: Vec<WorkerFacts> = read
-        .reported
+        .workers
         .iter()
-        .map(|worker| WorkerFacts {
-            worker_id: worker.worker_id,
-            started_at: worker.started_at,
-            last_beat_at: worker.last_beat_at,
-            liveness: worker.state.into(),
-            snapshot: Some(snapshot_view(&worker.snapshot)),
+        .map(|entry| match entry {
+            ops::WorkerEntry::Reported(worker) => WorkerFacts {
+                worker_id: worker.worker_id,
+                started_at: worker.started_at,
+                last_beat_at: worker.last_beat_at,
+                liveness: worker.state.into(),
+                snapshot: Some(snapshot_view(&worker.snapshot)),
+            },
+            ops::WorkerEntry::NotYetReported(worker) => WorkerFacts {
+                worker_id: worker.worker_id,
+                started_at: worker.started_at,
+                last_beat_at: worker.last_beat_at,
+                liveness: worker.state.into(),
+                snapshot: None,
+            },
         })
-        .chain(read.not_yet_reported.iter().map(|worker| WorkerFacts {
-            worker_id: worker.worker_id,
-            started_at: worker.started_at,
-            last_beat_at: worker.last_beat_at,
-            liveness: worker.state.into(),
-            snapshot: None,
-        }))
         .filter(|worker| is_listed(worker.liveness, dead))
         .collect();
     workers.sort_by_key(|worker| worker.worker_id);
@@ -328,10 +312,12 @@ mod tests {
     fn a_worker_with_no_snapshot_lists_without_one_and_the_dead_follow_the_flag() {
         let at = DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
         let read = ops::WorkerFactsRead {
-            reported: Vec::new(),
-            not_yet_reported: vec![
-                unreported(2, ops::WorkerStateOfRow::DeclaredDead { dead_at: at }),
-                unreported(1, ops::WorkerStateOfRow::Live),
+            workers: vec![
+                ops::WorkerEntry::NotYetReported(unreported(
+                    2,
+                    ops::WorkerStateOfRow::DeclaredDead { dead_at: at },
+                )),
+                ops::WorkerEntry::NotYetReported(unreported(1, ops::WorkerStateOfRow::Live)),
             ],
         };
         let left = worker_facts_view(&read, DeadWorkers::Left, at);
@@ -372,7 +358,7 @@ mod tests {
             tasks_without_body_count: 9,
             child_processes: vec![ops::ChildProcessFacts {
                 pid: 77,
-                mode: stored::ChildMode::SharedAsync,
+                mode: ExecutionMode::SharedAsync,
                 state: stored::ChildState::Draining,
                 occupants: 2,
                 stuck_occupants: 1,
@@ -383,14 +369,13 @@ mod tests {
 
     fn reported_read() -> ops::WorkerFactsRead {
         ops::WorkerFactsRead {
-            reported: vec![ops::WorkerFacts {
+            workers: vec![ops::WorkerEntry::Reported(ops::WorkerFacts {
                 worker_id: 6,
                 state: ops::WorkerStateOfRow::Live,
                 started_at: at(0),
                 last_beat_at: at(8),
                 snapshot: snapshot(),
-            }],
-            not_yet_reported: Vec::new(),
+            })],
         }
     }
 
@@ -432,7 +417,10 @@ mod tests {
     #[test]
     fn a_worker_without_a_profile_lists_a_null_profile() {
         let mut read = reported_read();
-        read.reported[0].snapshot.profile = None;
+        match &mut read.workers[0] {
+            ops::WorkerEntry::Reported(worker) => worker.snapshot.profile = None,
+            ops::WorkerEntry::NotYetReported(_) => panic!("the fixture reports a snapshot"),
+        }
 
         let json = serde_json::to_value(worker_facts_view(&read, DeadWorkers::Left, at(20)))
             .expect("json");

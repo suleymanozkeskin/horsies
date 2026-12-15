@@ -103,6 +103,7 @@ fn step(outcome: Option<PublicStepOutcome>) -> PublicWorkflowStep {
         state: any(2),
         task_run_id: Some(id(2)),
         child_workflow_run_id: Some(id(3)),
+        target_workflow_run_id: Some(id(4)),
         due_at: Some(at(1)),
         started_at: Some(at(2)),
         ended_at: Some(at(3)),
@@ -154,6 +155,12 @@ fn a_step_reads_back_as_written_for_each_outcome() {
         Some(PublicStepOutcome::EndJoinNotMet {
             not_completed: vec!["a".to_owned(), "b".to_owned()],
             total: 5,
+        }),
+        Some(PublicStepOutcome::EndJoinNotMetErased {
+            erased: crate::core::value_codec::ValueErased {
+                role: crate::core::value_codec::CodecRole::ErrorData,
+                root: crate::core::value_codec::CodecRoot::workflow_run(id(8)),
+            },
         }),
         Some(PublicStepOutcome::NodeSkipped {
             node: "after".to_owned(),
@@ -218,6 +225,7 @@ fn the_waits_of_a_task_run_read_back_as_written_for_each_answer() {
     });
     for end_marker in [None, Some(3)] {
         round_trip(&OutputWaitAnswer::Chunks {
+            attempt: 2,
             chunks: vec![
                 output_row(
                     1,

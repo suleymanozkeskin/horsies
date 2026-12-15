@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
 use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
 use super::request_members::StepDatumWire;
-use super::requests::{PublishCall, SignalOrStartCall, TaskStepCall};
+use super::requests::{ChildCall, PublishCall, SignalOrStartCall, TaskStepCall};
 use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
@@ -19,7 +19,7 @@ use crate::refusal::CallField;
 /// The bound of the metadata of a context call, as the schema derives it
 /// today. A changed bound of any call member changes it: this test then shows
 /// the new number.
-const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 67_200_527;
+const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 75_120_527;
 
 /// The most bytes of the metadata of a call of `schema` alone. Test only: it
 /// leaks one variant to give the shape its static slice.
@@ -281,7 +281,7 @@ fn a_value_refused_in_the_start_of_a_signal_or_start_names_the_argument_of_the_s
         "workflow_name": "w",
         "version": null,
         "priority_override": null,
-        "retention_class_id": 1,
+        "retention": {"kind": "days", "days": 14},
         "plain_input": bad_input,
         "due": {"kind": "now"},
         "deadline": {"kind": "none"},
@@ -301,4 +301,92 @@ fn a_value_refused_in_the_start_of_a_signal_or_start_names_the_argument_of_the_s
         refused_field::<SignalOrStartCall>(&members, &out.into_values()),
         Some(CallField::Input)
     );
+}
+
+#[test]
+fn a_priority_outside_one_to_one_hundred_of_a_task_step_is_refused_and_never_clamped() {
+    for priority in [0, 101, -3] {
+        let mut out = WireOut::new();
+        let input = out.slot(b"1");
+        let members = json!({
+            "task_name": "t",
+            "plain_input": input,
+            "priority_override": priority,
+            "max_attempts": 1,
+            "end_hooks": [],
+        });
+        assert_eq!(
+            refused_field::<TaskStepCall>(&members, &out.into_values()),
+            Some(CallField::Priority),
+            "priority {priority}"
+        );
+    }
+    let mut out = WireOut::new();
+    let input = out.slot(b"1");
+    let members = json!({
+        "task_name": "t",
+        "plain_input": input,
+        "priority_override": 100,
+        "max_attempts": 1,
+        "end_hooks": [],
+    });
+    let values = out.into_values();
+    let root = Reader::root(&members, ValueArea::new(&values));
+    assert!(TaskStepCall::read_arguments(&root).is_ok());
+}
+
+#[test]
+fn a_priority_outside_one_to_one_hundred_of_a_child_run_is_refused() {
+    let mut out = WireOut::new();
+    let input = out.slot(b"1");
+    let members = json!({
+        "workflow_name": "w",
+        "version": null,
+        "plain_input": input,
+        "priority_override": 0,
+        "when_parent_ends": "CANCEL",
+        "limit_key_text": null,
+        "end_hooks": [],
+    });
+    assert_eq!(
+        refused_field::<ChildCall>(&members, &out.into_values()),
+        Some(CallField::Priority)
+    );
+}
+
+#[test]
+fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
+    use std::time::Duration;
+
+    use crate::workflow_engine::durable::DurableChildRequest;
+    use crate::workflow_engine::start::WorkflowStartDeadline;
+
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let members = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+        "deadline": {"kind": "after_due", "duration": 45_000_000},
+    });
+    let call = read_record::<ChildCall>(&members, &out.into_values()).expect("child call");
+    let req: DurableChildRequest = call.into();
+    assert_eq!(
+        req.deadline,
+        WorkflowStartDeadline::AfterDue(Duration::from_secs(45))
+    );
+
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let members_default = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+    });
+    let call_default =
+        read_record::<ChildCall>(&members_default, &out.into_values()).expect("default child call");
+    let req_default: DurableChildRequest = call_default.into();
+    assert_eq!(req_default.deadline, WorkflowStartDeadline::OfVersion);
 }

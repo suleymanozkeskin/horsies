@@ -219,6 +219,7 @@ fn run_frame(run_lease: RunLease) -> ParentFrame {
             retention_class_id: 1,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: 1,
             work: IsolatedWork::Run,
             trace: RunTrace::NoCarrier,

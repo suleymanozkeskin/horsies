@@ -21,18 +21,18 @@
 //!
 //! ```
 //! use horsies_core::telemetry::registry::{Counter, Recorded};
-//! use horsies_core::Execution;
+//! use horsies_core::definitions::ExecutionMode;
 //!
-//! fn count_start(started: &Counter<(Execution,)>) -> Recorded {
-//!     started.add((Execution::Isolated,), 1)
+//! fn count_start(started: &Counter<(ExecutionMode,)>) -> Recorded {
+//!     started.add((ExecutionMode::Isolated,), 1)
 //! }
 //! ```
 //!
 //! ```compile_fail
 //! use horsies_core::telemetry::registry::{Counter, Recorded};
-//! use horsies_core::Execution;
+//! use horsies_core::definitions::ExecutionMode;
 //!
-//! fn count_start(started: &Counter<(Execution,)>) -> Recorded {
+//! fn count_start(started: &Counter<(ExecutionMode,)>) -> Recorded {
 //!     started.add(("ISOLATED",), 1)
 //! }
 //! ```

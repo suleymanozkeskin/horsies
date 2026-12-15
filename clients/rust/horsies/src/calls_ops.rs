@@ -211,9 +211,13 @@ pub(crate) async fn list_runs(
             }
         },
     };
+    let page_size = match wire::int_of(CallName::ListRuns, "page.size", i64::from(page.size)) {
+        Ok(size) => size,
+        Err(refused) => return Err(invalid(refused)),
+    };
     let request = ListRunsRequest {
         filter: core_filter_of(&filter),
-        page_size: wire::int_of(i64::from(page.size)),
+        page_size,
         after,
     };
     match link.run::<ListRuns>(request).await {
@@ -249,9 +253,7 @@ pub(crate) async fn drain_worker(
         })
         .await
     {
-        Ok(applied) => Ok(CommandApplied {
-            applied_at: applied.applied_at,
-        }),
+        Ok(applied) => Ok(crate::convert::command_applied_of(applied)),
         Err(refusal) => Err(refusal_of_repairable(
             refusal,
             &crate::repair::applied(CallName::DrainWorker),

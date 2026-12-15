@@ -2,10 +2,15 @@
 
 use std::time::Duration;
 
-use horsies::{Client, Config, Database, Definitions, Scheduler, SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy};
+use horsies::{
+    Client, Config, Database, Definitions, Scheduler, SharedAsyncProcesses, SharedProcessSpec,
+    Worker, WorkflowPolicy,
+};
 
 use crate::schedules::{daily_reconcile, hourly_dunning_sweep};
-use crate::tasks::payments::{ChargeCard, EmitInvoiceMetrics, RefundCharge, SendInvoiceEmail, SweepOverdueInvoices};
+use crate::tasks::payments::{
+    ChargeCard, EmitInvoiceMetrics, RefundCharge, SendInvoiceEmail, SweepOverdueInvoices,
+};
 use crate::tasks::reconcile::{FinalizeReconciliation, VerifyLedgerRow};
 use crate::workflows::invoice_lifecycle::InvoiceLifecycle;
 use crate::workflows::nightly_reconcile::NightlyReconcile;
@@ -56,15 +61,23 @@ pub fn worker() -> Worker {
 pub fn build_api_app() -> Client {
     match Client::create(definitions(), Config::new(database())) {
         Ok(app) => app,
-        Err(invalid) => exit_with(format!("invalid horsies config of the HTTP app: {:?}", invalid.problems)),
+        Err(invalid) => exit_with(format!(
+            "invalid horsies config of the HTTP app: {:?}",
+            invalid.problems
+        )),
     }
 }
 
 /// The worker and scheduler client of the background process.
 pub fn build_worker_app() -> Client {
-    let config = Config::new(database()).worker(worker()).scheduler(Scheduler::new());
+    let config = Config::new(database())
+        .worker(worker())
+        .scheduler(Scheduler::new());
     match Client::create(definitions(), config) {
         Ok(app) => app,
-        Err(invalid) => exit_with(format!("invalid horsies config of the worker app: {:?}", invalid.problems)),
+        Err(invalid) => exit_with(format!(
+            "invalid horsies config of the worker app: {:?}",
+            invalid.problems
+        )),
     }
 }

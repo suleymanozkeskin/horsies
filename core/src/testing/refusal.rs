@@ -196,6 +196,13 @@ pub fn clock_refusal(error: ClockError) -> Refusal {
             },
             &detail,
         ),
+        ClockError::AdvanceHasPartBelowMicrosecond { .. } => Failure::refused(
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::DurationOutOfRange,
+                field: CallField::By,
+            },
+            &detail,
+        ),
         ClockError::AdvanceOverMaximum { .. } => Failure::refused(
             RefusalKind::InvalidCall {
                 code: InvalidCallCode::DurationOverMaximum,

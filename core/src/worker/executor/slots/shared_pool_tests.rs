@@ -43,10 +43,10 @@ fn layout(isolated: usize, shared_async: usize, shared_thread: usize) -> ChildLa
 #[test]
 fn slots_are_numbered_isolated_then_async_then_thread() {
     let board = PoolBoard::new(layout(2, 1, 3));
-    assert_eq!(board.slots_of(ExecutionClass::Isolated), 0..2);
-    assert_eq!(board.slots_of(ExecutionClass::SharedAsync), 2..3);
-    assert_eq!(board.slots_of(ExecutionClass::SharedThread), 3..6);
-    assert_eq!(board.phases_of(ExecutionClass::SharedThread).len(), 3);
+    assert_eq!(board.slots_of(ExecutionMode::Isolated), 0..2);
+    assert_eq!(board.slots_of(ExecutionMode::SharedAsync), 2..3);
+    assert_eq!(board.slots_of(ExecutionMode::SharedThread), 3..6);
+    assert_eq!(board.phases_of(ExecutionMode::SharedThread).len(), 3);
 }
 
 /// Python `_another_child_serves` and `_all_slots`: the restart rules of
@@ -125,11 +125,12 @@ fn the_first_failure_fails_every_pool_and_wins() {
 
 const TASK: &str = "0190f5a2-7b1c-7d3e-8f00-0000000000bb";
 
-fn claimed(execution: ExecutionClass) -> ClaimedTask {
+fn claimed(execution: ExecutionMode) -> ClaimedTask {
     ClaimedTask {
         task_id: Uuid::parse_str(TASK).unwrap(),
-        tree_root: Uuid::parse_str(TASK).unwrap(),
+        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::parse_str(TASK).unwrap()),
         operation_chain_root: Uuid::parse_str(TASK).unwrap(),
+        lineage: crate::core::task::AttemptLineage::of_plain_send(),
         task_name: "app.tasks.shared".to_owned(),
         queue_name: "default".to_owned(),
         claimed_at: Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0).unwrap(),
@@ -249,7 +250,7 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
     }))
     .unwrap()
     .to_bytes();
-    let task = claimed(ExecutionClass::SharedAsync);
+    let task = claimed(ExecutionMode::SharedAsync);
     let run = encode_parent_frame(&ParentFrame::SharedRun {
         run: SharedRunFrame {
             dispatch: run_ref().dispatch,
@@ -264,6 +265,7 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
             retention_class_id: task.retention_class_id,
             tree_root: uuid::Uuid::from_u128(0x7007),
             operation_chain_root: uuid::Uuid::from_u128(0x7007),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
             origin: task.origin,
             work: work_of(kind),
             input: TaskInputText::new("{}".to_owned()),
@@ -299,8 +301,8 @@ async fn run_one(
     wait: Duration,
 ) -> AttemptEnd {
     let (execution, board_layout) = match kind {
-        SharedChildKindOfTest::Async => (ExecutionClass::SharedAsync, layout(0, 1, 0)),
-        SharedChildKindOfTest::Thread => (ExecutionClass::SharedThread, layout(0, 0, 1)),
+        SharedChildKindOfTest::Async => (ExecutionMode::SharedAsync, layout(0, 1, 0)),
+        SharedChildKindOfTest::Thread => (ExecutionMode::SharedThread, layout(0, 0, 1)),
     };
     let spawner = Spawner::start().unwrap();
     let pool = SharedPool::start(
@@ -309,7 +311,7 @@ async fn run_one(
             init: init_frame(kind),
             worker_id: 1,
             pending_limit: NonZeroUsize::new(4).unwrap(),
-            tasks_per_seat: TaskLimit::Off,
+            tasks_per_child: TaskLimit::Off,
             memory_per_child: MemoryLimit::Off,
             child_cpus: ChildCpus::Inherited,
             kill_wait: CHILD_KILL_WAIT,
@@ -513,7 +515,7 @@ async fn the_free_seats_of_an_open_child_less_the_submitted_tasks() {
             init: init_frame(kind),
             worker_id: 1,
             pending_limit: NonZeroUsize::new(4).unwrap(),
-            tasks_per_seat: TaskLimit::Off,
+            tasks_per_child: TaskLimit::Off,
             memory_per_child: MemoryLimit::Off,
             child_cpus: ChildCpus::Inherited,
             kill_wait: CHILD_KILL_WAIT,
@@ -531,7 +533,7 @@ async fn the_free_seats_of_an_open_child_less_the_submitted_tasks() {
     .await;
 
     let submitted = pool.submit(
-        &claimed(ExecutionClass::SharedAsync),
+        &claimed(ExecutionMode::SharedAsync),
         TaskInputText::new("{}".to_owned()),
         work_of(kind),
     );

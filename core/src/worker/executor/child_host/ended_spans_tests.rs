@@ -27,7 +27,7 @@ use super::link::FrameWriter;
 use super::panic::install_panic_hook;
 use super::seats::ServeEnd;
 use crate::catalog::{BuiltInCode, ChildProcessExitKind, SeatEndCode};
-use crate::core::task::Execution;
+use crate::core::task::ExecutionMode;
 use crate::events::{
     notice_of, AttemptNumber, FeedEventNotice, FeedNotice, IncidentSuspectsNotice, RunTrace,
     SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, MAX_EVENT_NAME_CHARS,
@@ -98,7 +98,7 @@ fn hex_bytes(text: &str) -> Vec<u8> {
 /// A claimed task of attempt 2 with the origin `origin` and the trace
 /// `trace`.
 fn claimed(origin: TaskOrigin, trace: RunTrace) -> ClaimedTask {
-    let mut task = claimed_task_for_tests(7, Execution::SharedThread);
+    let mut task = claimed_task_for_tests(7, ExecutionMode::SharedThread);
     task.task_name = TASK_NAME.to_owned();
     task.queue_name = QUEUE_NAME.to_owned();
     task.task_origin = origin;
@@ -118,7 +118,7 @@ fn timed_out_at_kill() -> WorkerDecidedEnd {
     WorkerDecidedEnd {
         seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
         error_code: BuiltInCode::TaskTimeout,
-        child_execution: Execution::Isolated,
+        child_execution: ExecutionMode::Isolated,
         started_at: started_at(),
         ended_at: ended_at(),
     }
@@ -136,7 +136,7 @@ struct MadeSpan {
     queue_name: String,
     attempt: u32,
     worker_id: String,
-    execution: Execution,
+    execution: ExecutionMode,
     workflow: EndedWorkflow,
     carrier: BodyCarrier,
     seat_end: SeatEndCode,
@@ -307,7 +307,7 @@ fn expected_span(workflow: EndedWorkflow, trace: &RunTrace) -> MadeSpan {
         queue_name: QUEUE_NAME.to_owned(),
         attempt: 2,
         worker_id: WORKER_ID.to_owned(),
-        execution: Execution::Isolated,
+        execution: ExecutionMode::Isolated,
         workflow,
         carrier,
         seat_end: SeatEndCode::TimeLimitAloneInOwnCode,

@@ -16,7 +16,7 @@ use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 
 /// The id of a task run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TaskRunId(Uuid);
 
 impl TaskRunId {
@@ -33,7 +33,7 @@ impl TaskRunId {
 }
 
 /// The id of a workflow run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorkflowRunId(Uuid);
 
 impl WorkflowRunId {
@@ -50,7 +50,7 @@ impl WorkflowRunId {
 }
 
 /// The id of a run of either kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RunId {
     Task(TaskRunId),
     Workflow(WorkflowRunId),

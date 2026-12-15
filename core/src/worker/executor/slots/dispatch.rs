@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::child_exit::ChildExitShare;
+use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
     SpanEndState,
@@ -27,10 +28,10 @@ pub enum RetryPlacement {
     Isolated,
 }
 
-/// The execution class of a task row: the class that the claim reads, the
-/// budget that claims it and the kind of child that runs it. It is the
-/// stored class of the core, so a claimed row needs no conversion.
-pub use crate::core::task::Execution as ExecutionClass;
+/// The execution mode of a task row: the mode that the claim reads, the
+/// budget that claims it and the kind of child that runs it. It is the one
+/// execution mode type of the core, so a claimed row needs no conversion.
+pub use crate::core::task::ExecutionMode;
 
 /// Whether a task is a node of a workflow: one type with the frames. A
 /// workflow task owes phase 2 after its terminal write.
@@ -103,7 +104,7 @@ pub struct ClaimedTask {
     /// The task run origin code (`1..=7`).
     pub origin: i16,
     /// The class of the row. The budget that claimed it decides the child.
-    pub execution: ExecutionClass,
+    pub execution: ExecutionMode,
     pub task_origin: TaskOrigin,
     pub retry: RetryFacts,
     pub options: StoredOptions,
@@ -116,11 +117,14 @@ pub struct ClaimedTask {
     /// The codec root of the task run's tree
     /// ([`crate::core::value_codec::value_tree_root`]): the root of every
     /// value that the attempt's end writes.
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
     /// The first task run of the operation chain of the run
     /// ([`crate::core::task::fencing::operation_chain_root`]): the run frame
     /// carries it to the body, which gives it as its operation key.
     pub operation_chain_root: Uuid,
+    /// The rerun epoch, the origin and the root origin of the task run: the
+    /// run frame carries them to the body.
+    pub lineage: crate::core::task::AttemptLineage,
 }
 
 impl ClaimedTask {

@@ -20,7 +20,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use super::budgets::{DrainingSeats, SlotService};
-use super::dispatch::ExecutionClass;
+use super::dispatch::ExecutionMode;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::executor::protocol::{ProcessId, RssReading};
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
@@ -133,7 +133,7 @@ pub struct ReadyChild {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChildBaseline {
     pub slot: usize,
-    pub class: ExecutionClass,
+    pub class: ExecutionMode,
     pub pid: ProcessId,
     pub rss: RssReading,
 }
@@ -164,7 +164,7 @@ enum Condition {
 }
 
 struct BoardSlot {
-    class: ExecutionClass,
+    class: ExecutionMode,
     /// The phase of the child that the slot serves.
     phase: SlotPhase,
     booted: BootedOnce,
@@ -272,7 +272,7 @@ pub struct ChildRss {
     /// The board index of the slot.
     pub slot: usize,
     /// The kind of the child.
-    pub class: ExecutionClass,
+    pub class: ExecutionMode,
     pub pid: ProcessId,
     pub rss: RssReading,
 }
@@ -286,7 +286,7 @@ struct Slots {
     first_baselines: BTreeMap<usize, ChildBaseline>,
     /// The kinds whose baseline went to the guard: through the start for
     /// the first generation, through the new-kind queue after it.
-    kinds_with_baseline: BTreeSet<ExecutionClass>,
+    kinds_with_baseline: BTreeSet<ExecutionMode>,
     /// The baseline of the first ready child of each kind that had no
     /// ready child in the first generation; each kind at most once.
     new_kind_baselines: VecDeque<ChildBaseline>,
@@ -352,13 +352,13 @@ pub struct PoolBoard {
 impl PoolBoard {
     /// A board for these children; every slot boots.
     pub fn new(layout: ChildLayout) -> Self {
-        let classes = std::iter::repeat_n(ExecutionClass::Isolated, layout.isolated)
+        let classes = std::iter::repeat_n(ExecutionMode::Isolated, layout.isolated)
             .chain(std::iter::repeat_n(
-                ExecutionClass::SharedAsync,
+                ExecutionMode::SharedAsync,
                 layout.shared_async,
             ))
             .chain(std::iter::repeat_n(
-                ExecutionClass::SharedThread,
+                ExecutionMode::SharedThread,
                 layout.shared_thread,
             ));
         let slots = classes
@@ -425,7 +425,7 @@ impl PoolBoard {
     }
 
     /// The kind of the children of slot `index`.
-    pub fn class_of(&self, index: usize) -> ExecutionClass {
+    pub fn class_of(&self, index: usize) -> ExecutionMode {
         self.lock().slots[index].class
     }
 
@@ -436,16 +436,16 @@ impl PoolBoard {
     }
 
     /// The board indices of the slots of `class`.
-    pub fn slots_of(&self, class: ExecutionClass) -> Range<usize> {
+    pub fn slots_of(&self, class: ExecutionMode) -> Range<usize> {
         let ChildLayout {
             isolated,
             shared_async,
             shared_thread,
         } = self.layout;
         match class {
-            ExecutionClass::Isolated => 0..isolated,
-            ExecutionClass::SharedAsync => isolated..isolated + shared_async,
-            ExecutionClass::SharedThread => {
+            ExecutionMode::Isolated => 0..isolated,
+            ExecutionMode::SharedAsync => isolated..isolated + shared_async,
+            ExecutionMode::SharedThread => {
                 isolated + shared_async..isolated + shared_async + shared_thread
             }
         }
@@ -683,7 +683,7 @@ impl PoolBoard {
     /// its draining child. A slot that boots, retires or is down has no
     /// reading of the child of its phase.
     pub fn child_rss(&self) -> Vec<ChildRss> {
-        let read = |slot: usize, class: ExecutionClass, rss: LastRss| match rss {
+        let read = |slot: usize, class: ExecutionMode, rss: LastRss| match rss {
             LastRss::Read { pid, rss } => Some(ChildRss {
                 slot,
                 class,
@@ -714,7 +714,7 @@ impl PoolBoard {
     }
 
     /// The phases of the slots of `class`, in slot order.
-    pub fn phases_of(&self, class: ExecutionClass) -> Vec<SlotPhase> {
+    pub fn phases_of(&self, class: ExecutionMode) -> Vec<SlotPhase> {
         self.lock()
             .slots
             .iter()
@@ -727,7 +727,7 @@ impl PoolBoard {
     /// under one lock: a hand-off moves a child from the phase of its slot
     /// to its draining child at once, so a reader never counts it twice or
     /// not at all.
-    pub fn shared_slots_of(&self, class: ExecutionClass) -> Vec<SharedSlotChildren> {
+    pub fn shared_slots_of(&self, class: ExecutionMode) -> Vec<SharedSlotChildren> {
         self.lock()
             .slots
             .iter()

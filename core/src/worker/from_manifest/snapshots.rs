@@ -314,7 +314,8 @@ impl SnapshotLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::worker_state::{ChildMode, ChildProcessFact, ChildState};
+    use crate::core::task::ExecutionMode;
+    use crate::worker::worker_state::{ChildProcessFact, ChildState};
 
     fn facts() -> StaticFacts {
         StaticFacts::of_process("default", vec![1, 2], Utc::now())
@@ -335,7 +336,7 @@ mod tests {
             },
             children: vec![ChildProcessFact {
                 pid: 4242,
-                mode: ChildMode::SharedAsync,
+                mode: ExecutionMode::SharedAsync,
                 state: ChildState::Draining,
                 occupants: 3,
                 stuck: 0,

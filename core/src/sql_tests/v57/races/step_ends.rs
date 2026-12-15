@@ -56,24 +56,24 @@ async fn step_ends_fixture() -> GraphTestHarness {
     h.register_builder(TWO_STEPS, 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
             ],
             end: GraphEndRule::all_of(
-                Some(1),
-                vec![GraphEdge::succeeded(0), GraphEdge::succeeded(1)],
+                Some(2),
+                vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
             ),
         })
     });
     h.register_builder(HOOKED, 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(
-                0,
+                1,
                 "only",
                 GraphTaskNodeSpec::new("t.a"),
                 vec![],
             )],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
     h

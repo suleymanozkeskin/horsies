@@ -6,10 +6,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    check, BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, Deadline, DeferredCall, Definitions,
-    DurableFunction, EncodedValue, EndRequest, Execution, ExecutionKind, FeedPosition, Graph, HorsiesError,
-    InvalidCall, InvalidConfig, Once, OutcomeUnknown, PageCursor, QuarantineId, RefusalCode, Retention, RetryCondition,
-    RunId, Schedule, SchedulePattern, StepAddress, Task, TaskRunId, TaskRunRef, Weekday, WorkerId, WorkflowRunId,
+    check, BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, Deadline,
+    DeferredCall, Definitions, DurableFunction, EncodedValue, EndRequest, Execution, ExecutionKind,
+    FeedPosition, Graph, HorsiesError, InvalidCall, InvalidConfig, Once, OutcomeUnknown,
+    PageCursor, QuarantineId, RefusalCode, Retention, RetryCondition, RunId, Schedule,
+    SchedulePattern, StepAddress, Task, TaskRunId, TaskRunRef, Weekday, WorkerId, WorkflowRunId,
     WorkflowRunRef, SUPPORTED_EXECUTION_KINDS,
 };
 
@@ -48,10 +49,24 @@ pub fn refs(task_run: TaskRunId, workflow_run: WorkflowRunId) -> (String, String
     let fulfill = Fulfill::ref_of(workflow_run.clone());
     let reconcile = Reconcile::ref_of(workflow_run.clone());
     let batch = Batch::ref_of(workflow_run.clone());
-    let by_id: TaskRunRef<EncodedValue, EncodedValue, horsies::EncodedError> = TaskRunRef::of_id(task_run);
+    let by_id: TaskRunRef<EncodedValue, EncodedValue, horsies::EncodedError> =
+        TaskRunRef::of_id(task_run);
     let workflow_by_id = WorkflowRunRef::of_id(workflow_run);
-    let _ = (charge.id(), fulfill.id(), batch.id(), charge.clone(), resize, reconcile, by_id.task_name(), workflow_by_id.workflow_name());
-    (charge.task_name().to_string(), fulfill.workflow_name().to_string(), batch.workflow_version())
+    let _ = (
+        charge.id(),
+        fulfill.id(),
+        batch.id(),
+        charge.clone(),
+        resize,
+        reconcile,
+        by_id.task_name(),
+        workflow_by_id.workflow_name(),
+    );
+    (
+        charge.task_name().to_string(),
+        fulfill.workflow_name().to_string(),
+        batch.workflow_version(),
+    )
 }
 
 pub fn codes(code: RefusalCode, retry: RetryCondition, run: RunId) -> String {
@@ -59,10 +74,24 @@ pub fn codes(code: RefusalCode, retry: RetryCondition, run: RunId) -> String {
 }
 
 pub fn error_codes(error: ChargeError) -> (&'static str, &'static [&'static str], &'static str) {
-    (error.code(), ChargeError::CODES, ChargeError::CARD_DECLINED.text())
+    (
+        error.code(),
+        ChargeError::CODES,
+        ChargeError::CARD_DECLINED.text(),
+    )
 }
 
-pub fn values(at: DateTime<Utc>) -> (Deadline, Deadline, Once, Retention, Retention, StepAddress, StepAddress) {
+pub fn values(
+    at: DateTime<Utc>,
+) -> (
+    Deadline,
+    Deadline,
+    Once,
+    Retention,
+    Retention,
+    StepAddress,
+    StepAddress,
+) {
     let execution = execution();
     let _: (&str, ExecutionKind, &str, &str, &str, &str, &str, usize) = (
         execution.queue().name(),
@@ -74,10 +103,18 @@ pub fn values(at: DateTime<Utc>) -> (Deadline, Deadline, Once, Retention, Retent
         NEW_PRICING.name(),
         SUPPORTED_EXECUTION_KINDS.len(),
     );
-    let isolated = Execution::isolated(QUEUE, Duration::from_secs(1), horsies::OnStopRequest::LeaveToBody);
+    let isolated = Execution::isolated(
+        QUEUE,
+        Duration::from_secs(1),
+        horsies::OnStopRequest::LeaveToBody,
+    );
     let as_async: Execution<horsies::AsyncBody> = isolated.into();
-    let as_blocking: Execution<horsies::BlockingBody> =
-        Execution::isolated(QUEUE, Duration::from_secs(1), horsies::OnStopRequest::KillAfterGrace).into();
+    let as_blocking: Execution<horsies::BlockingBody> = Execution::isolated(
+        QUEUE,
+        Duration::from_secs(1),
+        horsies::OnStopRequest::KillAfterGrace,
+    )
+    .into();
     let _forever = Once::forever("order-forever");
     let _caps = (horsies::Cap::Unlimited, horsies::Cap::at_most(4));
     (
@@ -100,16 +137,30 @@ pub fn calls(order: Order, approval: Approval, nudge: Nudge, at: DateTime<Utc>) 
         .retention(Retention::days(1));
     let resize = Resize::call(order.clone()).delay(at);
     let ledger = Ledger::call(order.clone());
-    let fulfill = Fulfill::call(order.clone()).deadline(Duration::from_secs(600)).delay(at).priority(3);
+    let fulfill = Fulfill::call(order.clone())
+        .deadline(Duration::from_secs(600))
+        .delay(at)
+        .priority(3);
     let reconcile = Reconcile::call(order.clone());
     let batch = Batch::call(vec![order]);
-    let with_reply = APPROVAL.with(approval).match_key("order-1").dedup_key("approval-1");
+    let with_reply = APPROVAL
+        .with(approval)
+        .match_key("order-1")
+        .dedup_key("approval-1");
     let without_reply = NUDGE.with(nudge);
-    let members = (APPROVAL.arrival(), APPROVAL.arrival_matching("order-1"), NUDGE.arrival(), EndRequest::arrival());
+    let members = (
+        APPROVAL.arrival(),
+        APPROVAL.arrival_matching("order-1"),
+        NUDGE.arrival(),
+        EndRequest::arrival(),
+    );
 }
 
 pub fn lost_and_deferred(text: &str) {
-    let lost_send: Result<OutcomeUnknown<horsies::Sent<TaskRunRef<Order, Receipt, ChargeError>>>, InvalidCall> = Charge::parse_lost_send(text);
+    let lost_send: Result<
+        OutcomeUnknown<horsies::Sent<TaskRunRef<Order, Receipt, ChargeError>>>,
+        InvalidCall,
+    > = Charge::parse_lost_send(text);
     let lost_resize = Resize::parse_lost_send(text);
     let lost_start = Fulfill::parse_lost_start(text);
     let lost_reconcile = Reconcile::parse_lost_start(text);
@@ -133,10 +184,24 @@ pub fn patterns(at: DateTime<Utc>) -> Result<Vec<DateTime<Utc>>, InvalidCall> {
 }
 
 pub fn registry(order: Order) -> Definitions {
-    let daily = Schedule::new("daily", Fulfill::call(order.clone()), SchedulePattern::daily(2, 30), Tz::UTC, 1, Retention::days(30));
-    let every = Schedule::new("every", Charge::call(order), SchedulePattern::interval(Duration::from_secs(60)), Tz::UTC, 1, Retention::days(7))
-        .deadline_after(Duration::from_secs(300))
-        .priority(5);
+    let daily = Schedule::new(
+        "daily",
+        Fulfill::call(order.clone()),
+        SchedulePattern::daily(2, 30),
+        Tz::UTC,
+        1,
+    )
+    .retention(Retention::days(30));
+    let every = Schedule::new(
+        "every",
+        Charge::call(order),
+        SchedulePattern::interval(Duration::from_secs(60)),
+        Tz::UTC,
+        1,
+    )
+    .retention(Retention::days(7))
+    .deadline_after(Duration::from_secs(300))
+    .priority(5);
     let _ = daily.name();
     Definitions::new()
         .task::<Charge>()

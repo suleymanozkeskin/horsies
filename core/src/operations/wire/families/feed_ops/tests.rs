@@ -24,6 +24,8 @@ use crate::broker::repeat::{FeedPositionText, WorkerIdText};
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
+use crate::client::config::CheckedWorker;
+use crate::client::SchedulerSettings;
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
@@ -35,7 +37,6 @@ use crate::operations::wire::test_support::{answered, refused, WireFixture};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
 use crate::worker::from_manifest::AppCodec;
-use crate::worker_manifest::SchedulerChoice;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 
 /// The live check codes that the settings of the test server decide, not
@@ -183,7 +184,7 @@ async fn a_wire_read_answers_each_event_in_the_wire_form_of_the_event_contract()
     let events = answer["events"].as_array().expect("a list of events");
     assert_eq!(events.len(), 1);
     assert_eq!(answer["last_position"], events[0]["position"]);
-    assert!(events[0]["sequenced_at"].is_i64());
+    assert!(events[0]["at"].is_i64());
     let decoded = decode_event(&events[0]["notice"]).expect("the event contract decodes it");
     assert!(matches!(decoded, AnyEvent::FeedNotice(_)));
 }
@@ -302,11 +303,7 @@ async fn a_wire_health_read_answers_the_workers_and_each_of_the_seven_checks() {
         ]
     );
     let workers = &report["workers"];
-    let listed = workers["reported"].as_array().expect("a list").len()
-        + workers["not_yet_reported"]
-            .as_array()
-            .expect("a list")
-            .len();
+    let listed = workers["workers"].as_array().expect("a list").len();
     assert!(listed >= 1, "{report}");
     assert!(report["child_exits"].is_array());
 }
@@ -334,7 +331,7 @@ async fn a_wire_drain_answers_when_it_applied_and_a_second_drain_finds_the_worke
             .call("drain_worker", drain_args(worker, "deploy"), &[])
             .await,
     );
-    assert_eq!(second["effect"], "ALREADY_IN_TARGET_STATE");
+    assert_eq!(second["kind"], "already_in_target_state");
 }
 
 #[tokio::test]
@@ -354,7 +351,7 @@ fn client_on(url: &str) -> ClientCore {
     ClientCore::create(checked_on(
         small_config(url),
         SendsAndStarts::Allowed,
-        WorkerChoice::NoWorker,
+        CheckedWorker::NoWorker,
     ))
 }
 
@@ -456,7 +453,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
             .expect("no app database is a valid set"),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
@@ -464,6 +461,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
+        process_exit: crate::process_exit::ProcessExit::default(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
@@ -471,7 +469,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
     definitions.cluster_settings = cluster;
     ClientCore::create(CheckedClient::for_test(
         ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect),
+        ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
         definitions,
         app_code(),
     ))

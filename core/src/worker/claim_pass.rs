@@ -36,6 +36,7 @@ use crate::broker::claims::{
     read_task_run_inputs, release_attempt, BeginAttemptItem, BeginAttemptOutcome,
     ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, ReplacedAttempt,
     ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey, TaskRunInputRow,
+    UnbegunClassification,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -43,8 +44,10 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::NO_BODY_RELEASE_DELAY_SECS;
-use crate::core::task::TaskRunOrigin;
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec, ValueCodecError};
+use crate::core::task::{AttemptLineage, TaskRunOrigin};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRoot, ValueCodec, ValueCodecError,
+};
 use crate::db::CorePool;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::probation::needs_fresh_isolated_process;
@@ -115,10 +118,12 @@ pub struct PreparedBegunAttempt {
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub lineage: AttemptLineage,
     /// The codec root of the task run's tree
     /// ([`crate::core::value_codec::value_tree_root`]): every value that the
     /// attempt writes is encoded under it.
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
     /// Plain decoded input bytes (`None` when `ValueCodec` reported `ValueErased`).
     pub decoded_input: Option<Vec<u8>>,
     pub options_encoded: Vec<u8>,
@@ -155,8 +160,10 @@ pub struct ReadAttempt {
     pub trace_id: Option<Uuid>,
     pub trace_carrier: Option<String>,
     pub rerun_root_task_run_id: Option<Uuid>,
+    /// The rerun epoch, the origin and the root origin of the task run.
+    pub lineage: AttemptLineage,
     /// The codec root of the task run's tree.
-    pub tree_root: Uuid,
+    pub tree_root: CodecRoot,
     pub step_seq: Option<i32>,
     /// The attempt that this attempt replaces, as its superseded attempt
     /// row stores it.
@@ -283,6 +290,10 @@ pub struct ClaimPassOutcome {
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
     /// Entries reconciled cleanly without dispatch (lost claim, expired, paused, etc.).
     pub reconciled_without_dispatch: usize,
+    /// Attempts whose begin batch begun others but failed to classify them
+    /// (the failure is logged). They stay claimed and not begun, and their
+    /// claims expire without a spent attempt.
+    pub left_claimed_after_failed_classification: usize,
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
@@ -425,6 +436,7 @@ pub(crate) async fn run_claim_and_begin_pass(
             trace_id: input_row.trace_id,
             trace_carrier: input_row.trace_carrier.clone(),
             rerun_root_task_run_id: input_row.rerun_root_task_run_id,
+            lineage: input_row.lineage.clone(),
             tree_root: input_row.tree_root,
             step_seq: input_row.step_seq,
             replaced_attempt: input_row.replaced_attempt,
@@ -489,9 +501,24 @@ async fn begin_and_route(
         .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
         .collect();
     let begun_batch = begin_attempt_batch(pool, log, worker_id, &begin_items, drain).await?;
+    if let UnbegunClassification::Failed(failure) = &begun_batch.unbegun {
+        tracing::warn!(
+            worker_id,
+            not_classified = failure.not_classified.len(),
+            error = %failure.cause,
+            "the classification of the attempts that the begin batch did not begin failed ({}); \
+             the begun attempts run, the others stay claimed and not begun, and their claims expire",
+            failure.cause
+        );
+        outcome.left_claimed_after_failed_classification += failure.not_classified.len();
+    }
     if !begin_items.is_empty() {
         crash_site(CrashPoint::AfterBeginCommit);
     }
+    let failed_ids: HashSet<Uuid> = match &begun_batch.unbegun {
+        UnbegunClassification::Complete => HashSet::new(),
+        UnbegunClassification::Failed(failure) => failure.not_classified.iter().copied().collect(),
+    };
     for item in ready {
         let id = item.read.claimed.task_run_id;
         match begun_batch.outcomes.get(&id) {
@@ -536,7 +563,11 @@ async fn begin_and_route(
                     .push((id, leaf_name.clone()));
                 outcome.reconciled_without_dispatch += 1;
             }
-            Some(_) | None => {
+            Some(_) => {
+                outcome.reconciled_without_dispatch += 1;
+            }
+            None if failed_ids.contains(&id) => {}
+            None => {
                 outcome.reconciled_without_dispatch += 1;
             }
         }
@@ -707,6 +738,7 @@ fn build_prepared(
         trace_id,
         trace_carrier,
         rerun_root_task_run_id,
+        lineage,
         tree_root,
         step_seq,
         replaced_attempt,
@@ -743,6 +775,7 @@ fn build_prepared(
         trace_id,
         trace_carrier,
         rerun_root_task_run_id,
+        lineage,
         tree_root,
         decoded_input,
         options_encoded,
@@ -773,6 +806,9 @@ pub(crate) async fn begin_attempt_confirmation(
     let id = read.claimed.task_run_id;
     let batch =
         begin_attempt_batch(pool, log, worker_id, std::slice::from_ref(&item), drain).await?;
+    if let UnbegunClassification::Failed(failure) = batch.unbegun {
+        return Err(failure.cause);
+    }
     let Some(outcome) = batch.outcomes.get(&id) else {
         panic!("the begin of the task confirmation of task run {id} gave no outcome for it");
     };

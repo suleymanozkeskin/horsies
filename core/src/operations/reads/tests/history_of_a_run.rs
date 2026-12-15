@@ -16,14 +16,15 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::support::run;
-use super::workflow_world::{durable_turn, run_id, world, yields};
+use super::workflow_world::{completes, durable_turn, run_id, world, yields};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{WorkflowRunStateCode, WorkflowStateChangeCause};
-use crate::events::{FeedEventNotice, StateField, WorkflowRunNotice};
+use crate::events::{FeedEventNotice, WorkflowRunNotice};
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::*;
+use crate::operations::wire::families::reads::PageSize;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
 use crate::workflow_engine::signals::{request_end, EndRequestCommand, EndRequestIssuer};
@@ -54,7 +55,10 @@ fn label(event: &HistoryEventRead) -> &'static str {
 }
 
 fn page(size: usize, after: Option<crate::broker::repeat::PageCursorText>) -> PageAsked {
-    PageAsked { size, after }
+    PageAsked {
+        size: PageSize(size),
+        after,
+    }
 }
 
 fn history_of(id: Uuid, page: PageAsked) -> ReadHistory {
@@ -127,13 +131,13 @@ async fn a_state_change_reads_back_the_state_after_it_and_its_cause() {
     let all = run(&on, history_of(id, page(1_000, None)))
         .await
         .expect("the history");
-    let changes: Vec<(WorkflowStateChangeCause, StateField)> = all
+    let changes: Vec<(WorkflowStateChangeCause, WorkflowRunStateCode)> = all
         .items
         .iter()
         .filter_map(|event| match &event.notice.event {
             FeedEventNotice::WorkflowRun {
                 event: WorkflowRunNotice::StateChanged { cause, state, .. },
-            } => Some((*cause, state.clone())),
+            } => Some((*cause, *state)),
             FeedEventNotice::WorkflowRun { .. }
             | FeedEventNotice::TaskRun { .. }
             | FeedEventNotice::ChildProcessIncident { .. }
@@ -145,15 +149,11 @@ async fn a_state_change_reads_back_the_state_after_it_and_its_cause() {
         vec![
             (
                 WorkflowStateChangeCause::PausedByOperator,
-                StateField::Known {
-                    value: WorkflowRunStateCode::Paused
-                }
+                WorkflowRunStateCode::Paused,
             ),
             (
                 WorkflowStateChangeCause::ResumedByOperator,
-                StateField::Known {
-                    value: WorkflowRunStateCode::Active
-                }
+                WorkflowRunStateCode::Active,
             ),
         ]
     );
@@ -191,5 +191,23 @@ async fn pages_of_every_size_cut_the_history_into_the_same_list() {
         }
         assert_eq!(collected, all.items, "pages of {size}");
     }
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_durable_run_that_returns_with_no_open_step_has_an_ended_event_in_its_history() {
+    let (h, on) = world().await;
+    let id = h.start_graph("dur.w", 1, b"{}").await;
+    durable_turn(&h, completes).await;
+    let all = run(&on, history_of(id, page(1_000, None)))
+        .await
+        .expect("the history");
+    let labels: Vec<&str> = all.items.iter().map(label).collect();
+    assert_eq!(
+        labels.iter().filter(|label| **label == "ended").count(),
+        1,
+        "{labels:?}"
+    );
+    assert!(!labels.contains(&"state_changed"), "{labels:?}");
     h.teardown().await;
 }

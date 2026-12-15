@@ -166,7 +166,7 @@ pub fn attempt_of_frame(
     claim_generation: i64,
     worker_id: i32,
     attempt: AttemptNumber,
-    tree_root: uuid::Uuid,
+    tree_root: crate::core::value_codec::CodecRoot,
 ) -> Result<QueuedAttempt, AttemptFenceError> {
     let number = i16::try_from(attempt.get()).map_err(|_over| {
         AttemptFenceError::AttemptOutOfRange(i16::try_from(attempt.get()).unwrap_or(i16::MAX))
@@ -182,7 +182,7 @@ pub struct RunFenceFacts {
     pub claim_generation: i64,
     pub worker_id: i32,
     pub attempt: AttemptNumber,
-    pub tree_root: uuid::Uuid,
+    pub tree_root: crate::core::value_codec::CodecRoot,
 }
 
 /// `held` with the calls of the run admitted for as long as `held` lives.
@@ -207,6 +207,7 @@ pub fn admit_run(
         Err(refused) => {
             tracing::error!(
                 task_id = %task_id,
+                attempt = facts.attempt.get(),
                 refused = %refused,
                 "the claim of a run is outside the range of a fence; its relayed calls are not run",
             );
@@ -303,6 +304,8 @@ impl<L: ReplyLine> ChannelRelay<L> {
         tracing::warn!(
             pid = self.pid,
             task_id = %call.occupant.task_id(),
+            // The worker holds no run for this call, and the frame names no attempt.
+            attempt = tracing::field::Empty,
             call_id = call.call_id.get(),
             "a child made a relayed call for a run that the worker does not hold; \
              nothing ran, and the child got a parent defect",
@@ -345,6 +348,7 @@ impl<L: ReplyLine> RunningCall<L> {
             tracing::warn!(
                 pid = self.pid,
                 task_id = %task_id,
+                attempt = self.admitted.attempt.fence.attempt,
                 call_id = call_id.get(),
                 "the run of a relayed call ended before its reply; the reply is dropped",
             );
@@ -355,6 +359,7 @@ impl<L: ReplyLine> RunningCall<L> {
             tracing::warn!(
                 pid = self.pid,
                 task_id = %task_id,
+                attempt = self.admitted.attempt.fence.attempt,
                 call_id = call_id.get(),
                 not_sent = ?not_sent,
                 "the child of a relayed call is gone; the reply is dropped",
@@ -422,6 +427,7 @@ impl WorkerAttemptCalls {
             Err(panicked) => {
                 tracing::error!(
                     task_id = %attempt.fence.task_run_id,
+                    attempt = attempt.fence.attempt,
                     defect = %panicked.0,
                     "a relayed call ended in a defect; the child gets a parent defect",
                 );

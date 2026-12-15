@@ -216,21 +216,28 @@ pub fn task_run_end_cause(
     }
 }
 
+/// The cancel cause of a task run that `ended_by` cancelled. `None`: `ended_by`
+/// is a path that writes no cancelled end (the worker, recovery or the
+/// deadline expiry). Pure.
+pub fn cancel_cause_of_stopper(ended_by: AttemptEndedBy) -> Option<CancelCause> {
+    match ended_by {
+        AttemptEndedBy::TaskRunCancel => Some(CancelCause::TaskRunCancelledByOperator),
+        AttemptEndedBy::WorkflowRunEnding => Some(CancelCause::CancelledByWorkflowEnding),
+        AttemptEndedBy::StoppedByWorkflowCode => Some(CancelCause::StoppedByWorkflowCode),
+        AttemptEndedBy::TaskRunCancelByRun => Some(CancelCause::CancelledByRun),
+        AttemptEndedBy::RefusedByRunLimit => Some(CancelCause::RefusedByRunLimit),
+        AttemptEndedBy::Worker | AttemptEndedBy::Recovery | AttemptEndedBy::DeadlineExpiry => None,
+    }
+}
+
 /// The cancel cause of a task run that `ended_by` cancelled.
 fn stopper_cancel_cause(task_run: Uuid, ended_by: AttemptEndedBy) -> CancelCause {
-    match ended_by {
-        AttemptEndedBy::TaskRunCancel => CancelCause::TaskRunCancelledByOperator,
-        AttemptEndedBy::WorkflowRunEnding => CancelCause::CancelledByWorkflowEnding,
-        AttemptEndedBy::StoppedByWorkflowCode => CancelCause::StoppedByWorkflowCode,
-        AttemptEndedBy::TaskRunCancelByRun => CancelCause::CancelledByRun,
-        AttemptEndedBy::RefusedByRunLimit => CancelCause::RefusedByRunLimit,
-        AttemptEndedBy::Worker | AttemptEndedBy::Recovery | AttemptEndedBy::DeadlineExpiry => {
-            panic!(
-                "task run {task_run} ended cancelled by {}, which writes no cancelled end",
-                ended_by.as_str()
-            )
-        }
-    }
+    cancel_cause_of_stopper(ended_by).unwrap_or_else(|| {
+        panic!(
+            "task run {task_run} ended cancelled by {}, which writes no cancelled end",
+            ended_by.as_str()
+        )
+    })
 }
 
 /// Reads the ending event of the ended run `run` from its events leaf

@@ -20,7 +20,8 @@ use crate::check::{
     BuiltBlueprint, CheckPassed, CheckProblem, CheckedClient, ClientInputs, DurableBodyScan,
     InvalidConfig, ProblemList, TaskCheckDeclaration, WakeUpTimeLimit,
 };
-use crate::client::{ClientConfig, ClientConfigData, WorkerChoice};
+use crate::client::config::CheckedWorker;
+use crate::client::ClientConfig;
 use crate::host::AppCode;
 use crate::worker::from_manifest::AppDefinitions;
 
@@ -47,13 +48,15 @@ fn invalid_config_of(problems: Vec<CheckProblem>) -> Option<InvalidConfig> {
         .map(|(list, _omitted)| InvalidConfig { problems: list })
 }
 
-/// The wake-up time limit of the worker of `config`, or none without a worker.
-fn wake_up_time_limit_of(config: &ClientConfigData) -> WakeUpTimeLimit {
-    match &config.worker {
-        WorkerChoice::Worker(manifest) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
+/// The wake-up time limit of the worker that the check built, or none
+/// without a worker (or with a worker whose settings were refused: the
+/// check reports those).
+fn wake_up_time_limit_of(worker: Option<&CheckedWorker>) -> WakeUpTimeLimit {
+    match worker {
+        Some(CheckedWorker::Worker(manifest)) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
             u64::from(manifest.recovery.wake_up_time_limit_ms.0.get()),
         )),
-        WorkerChoice::NoWorker => WakeUpTimeLimit::NoWorker,
+        Some(CheckedWorker::NoWorker) | None => WakeUpTimeLimit::NoWorker,
     }
 }
 
@@ -118,7 +121,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         task_checks,
         body_scans,
     } = inputs;
-    let (connect, mut problems) = config_problems(&config, &definitions);
+    let (built, mut problems) = config_problems(&config, &definitions);
     problems.extend(definition_problems(&DefinitionsUnderCheck {
         family,
         definitions: &definitions,
@@ -126,15 +129,15 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         blueprints: &blueprints,
         task_checks: &task_checks,
         body_scans: &body_scans,
-        wake_up_time_limit: wake_up_time_limit_of(&config),
+        wake_up_time_limit: wake_up_time_limit_of(built.worker.as_ref()),
     }));
     let merged = merge_problems(problems, host_problems);
     if let Some(invalid) = invalid_config_of(merged) {
         return Err(invalid);
     }
-    let Some(connect) = connect else {
-        panic!("the database settings parse when the check found no problem");
+    let (Some(connect), Some(worker)) = (built.connect, built.worker) else {
+        panic!("the database and worker settings parse when the check found no problem");
     };
-    let checked = ClientConfig::of_checked(config, connect);
+    let checked = ClientConfig::of_checked(config, connect, worker);
     Ok(CheckedClient::new(family, checked, definitions, code))
 }

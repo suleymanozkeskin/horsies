@@ -30,15 +30,25 @@ struct CodedVariant {
 
 fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let Data::Enum(data) = &input.data else {
-        return Err(syn::Error::new_spanned(&input.ident, "HorsiesError is derived only for an enum"));
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "HorsiesError is derived only for an enum",
+        ));
     };
     let mut coded: Vec<CodedVariant> = Vec::with_capacity(data.variants.len());
     for variant in &data.variants {
         let code = code_of(variant)?;
         if coded.iter().any(|seen| seen.code.value() == code.value()) {
-            return Err(syn::Error::new_spanned(&code, "this error code is named twice"));
+            return Err(syn::Error::new_spanned(
+                &code,
+                "this error code is named twice",
+            ));
         }
-        coded.push(CodedVariant { variant: variant.ident.clone(), fields: variant.fields.clone(), code });
+        coded.push(CodedVariant {
+            variant: variant.ident.clone(),
+            fields: variant.fields.clone(),
+            code,
+        });
     }
     let name = &input.ident;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
@@ -63,12 +73,6 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             fn code(&self) -> &'static str {
                 match self { #(#arms,)* }
             }
-            fn encode_error(&self) -> ::core::result::Result<::std::string::String, ::std::string::String> {
-                ::horsies::__private::encode_error(self)
-            }
-            fn decode_error(text: &str) -> ::core::result::Result<Self, ::std::string::String> {
-                ::horsies::__private::decode_error(text)
-            }
         }
         #[allow(dead_code)]
         impl #impl_generics #name #type_generics #where_clause {
@@ -79,7 +83,11 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
 fn code_of(variant: &syn::Variant) -> syn::Result<LitStr> {
     let mut found: Option<LitStr> = None;
-    for attribute in variant.attrs.iter().filter(|a| a.path().is_ident("horsies")) {
+    for attribute in variant
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("horsies"))
+    {
         attribute.parse_nested_meta(|meta| {
             if meta.path.is_ident("code") {
                 found = Some(meta.value()?.parse::<LitStr>()?);
@@ -89,11 +97,16 @@ fn code_of(variant: &syn::Variant) -> syn::Result<LitStr> {
             }
         })?;
     }
-    let code = found.ok_or_else(|| syn::Error::new_spanned(&variant.ident, "missing #[horsies(code = \"CODE\")]"))?;
+    let code = found.ok_or_else(|| {
+        syn::Error::new_spanned(&variant.ident, "missing #[horsies(code = \"CODE\")]")
+    })?;
     if is_valid_code(&code.value()) {
         Ok(code)
     } else {
-        Err(syn::Error::new_spanned(&code, "an error code is A-Z first, then A-Z, 0-9 or _, 1 to 64 bytes"))
+        Err(syn::Error::new_spanned(
+            &code,
+            "an error code is A-Z first, then A-Z, 0-9 or _, 1 to 64 bytes",
+        ))
     }
 }
 

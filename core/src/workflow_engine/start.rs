@@ -28,7 +28,7 @@ use crate::core::history::identity::uuid7::{
 };
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::core::workflow::definition::{
     MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
@@ -52,10 +52,11 @@ pub enum WorkflowStartDue {
 /// The deadline that a start names (strictly after `due_at`). A named
 /// deadline is the run's deadline, earlier or later than the version's run
 /// deadline; with none named, the run takes the version's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WorkflowStartDeadline {
     /// The run deadline of the started version (its row): its due time plus
     /// the version's length, or no deadline.
+    #[default]
     OfVersion,
     /// Absolute UTC instant (`must be strictly after effective due_at`).
     At(DateTime<Utc>),
@@ -241,8 +242,8 @@ pub enum WorkflowStartValidationError {
          1..={KEY_TEXT_STORED_MAXIMUM} stored bytes"
     )]
     InvalidKey { actual_bytes: usize },
-    #[error("idempotency keep window of {keep_secs}s overflows representable interval")]
-    KeyWindowOutOfRange { keep_secs: u64 },
+    #[error("idempotency keep window of {keep_micros}us overflows representable interval")]
+    KeyWindowOutOfRange { keep_micros: u64 },
     #[error("delay of {delay_secs}s overflows representable timestamp duration")]
     DueTimeOverMaximum { delay_secs: u64 },
     #[error("deadline must be strictly after due time")]
@@ -366,12 +367,13 @@ fn prepare_single_item(
                 KeyKeepWindowError::MicrosOverflow
                 | KeyKeepWindowError::NotWholeMicroseconds { .. } => {
                     WorkflowStartValidationError::KeyWindowOutOfRange {
-                        keep_secs: once.keep_secs.unwrap_or(u64::MAX),
+                        keep_micros: once.keep_micros.unwrap_or(u64::MAX),
                     }
                 }
             })?;
             let key_digest = workflow_key_digest(&item.workflow_name, &once.key);
-            let key_ctx = CodecContext::new(CodecRole::KeyText, workflow_run_id);
+            let key_ctx =
+                CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(workflow_run_id));
             let encoded_key_text = encode_stored_bytes(
                 config.codec,
                 once.key.as_bytes(),
@@ -399,7 +401,7 @@ fn prepare_single_item(
 
     // 3. Encode input bytes through ValueCodec with role Input and root = workflow_run_id.
     let effective_limit = config.stored_value_limit.min(STORED_VALUE_MAXIMUM as usize);
-    let input_ctx = CodecContext::new(CodecRole::Input, workflow_run_id);
+    let input_ctx = CodecContext::new(CodecRole::Input, CodecRoot::workflow_run(workflow_run_id));
     let encoded_input = encode_stored_bytes(
         config.codec,
         &item.plain_input,
@@ -537,7 +539,10 @@ mod tests {
         assert_eq!(k_codec.keep_micros, None);
         assert_ne!(p_plain.encoded_input, p_codec.encoded_input);
 
-        let ctx = CodecContext::new(CodecRole::Input, p_codec.workflow_run_id);
+        let ctx = CodecContext::new(
+            CodecRole::Input,
+            CodecRoot::workflow_run(p_codec.workflow_run_id),
+        );
         let decoded = decode_stored_bytes(Some(&codec), &p_codec.encoded_input, &ctx).unwrap();
         assert_eq!(decoded, br#"{"x":1}"#);
     }

@@ -62,11 +62,12 @@ use std::fmt;
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tokio::sync::Notify;
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
@@ -174,7 +175,7 @@ pub fn run_fencing_token() -> Result<FencingToken, FencingTokenRefused> {
 /// Errors: [`TaskAttemptRefused::NotInARun`].
 pub fn run_task_attempt() -> Result<TaskAttempt, TaskAttemptRefused> {
     RUN_SCOPE
-        .try_with(|scope| scope.attempt)
+        .try_with(|scope| scope.attempt.clone())
         .or_else(|_outside_async_run| blocking_run_attempt())
 }
 
@@ -255,6 +256,27 @@ impl TestRunFacts {
 /// starts no child.
 pub async fn with_test_run_scope<F: Future>(facts: TestRunFacts, future: F) -> F::Output {
     let scope = facts.scope();
+    let output = RUN_SCOPE.scope(scope.clone(), future).await;
+    scope.close();
+    scope.abort_alive();
+    output
+}
+
+/// Run `future` as an inline step body with cancel signal `cancel` so the body
+/// can read `run_cancel_signal()` and `run_cancel_state()` (for example
+/// [`CancelCause::WakeUpTimeLimit`]).
+pub(crate) async fn with_inline_step_scope<F: Future>(
+    task_run_id: uuid::Uuid,
+    attempt: crate::events::AttemptNumber,
+    max_retries: crate::events::MaxRetries,
+    cancel: RunCancelSignal,
+    future: F,
+) -> F::Output {
+    let scope = RunScope::with_timing(
+        PollTiming::Untimed,
+        TaskAttempt::new(task_run_id, task_run_id, attempt, max_retries),
+        cancel,
+    );
     let output = RUN_SCOPE.scope(scope.clone(), future).await;
     scope.close();
     scope.abort_alive();
@@ -363,6 +385,12 @@ pub enum CancelCause {
     /// the writes of the run are refused. An `ISOLATED` run is killed after
     /// its `cancel_grace_ms` when it declares one, else at once.
     ClaimLost,
+    /// The wake-up reached its `wake_up_time_limit`.
+    WakeUpTimeLimit,
+    /// The worker is draining: cooperative task code may finish cleanly
+    /// before `shutdown_wait_limit`; a result returned before the drain
+    /// deadline is still recorded.
+    WorkerDraining,
 }
 
 /// The body returned: ask whether the end path of the current run may run.
@@ -439,17 +467,60 @@ pub fn run_cancel_state() -> RunCancelState {
     }
 }
 
+/// A stop request that reached the current run, as task code reads it
+/// (v9 `attempt.stop_request()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunStopRequest {
+    /// The run runs, and no stop reached it.
+    NotRequested,
+    /// A stop reached the run: `cause` is the first one, and `requested_at`
+    /// is the time at which it reached the run.
+    Requested {
+        cause: CancelCause,
+        requested_at: DateTime<Utc>,
+    },
+    /// The caller is not in a run, as [`RunCancelState::NotInARun`].
+    NotInARun,
+}
+
+/// The stop request of the current run, read by its async body, by work that
+/// the body started with [`spawn_in_run`], or on the thread of its blocking
+/// body. Pure read.
+pub fn run_stop_request() -> RunStopRequest {
+    match run_cancel_signal() {
+        Ok(signal) => match (signal.state(), signal.requested_at()) {
+            (SignalState::Fired { cause }, Some(requested_at)) => RunStopRequest::Requested {
+                cause,
+                requested_at,
+            },
+            (SignalState::Fired { cause: _ }, None) => {
+                unreachable!("a signal that fired holds the time of its stop")
+            }
+            (SignalState::NotFired | SignalState::EndPath, _) => RunStopRequest::NotRequested,
+        },
+        Err(RunSignalRefused::NotInARun) => RunStopRequest::NotInARun,
+    }
+}
+
 /// The stored state of a signal that has not fired.
-const SIGNAL_NOT_FIRED: u8 = 0;
+const SIGNAL_NOT_FIRED: u64 = 0;
+/// The bits of the state word that hold the state.
+const STATE_BITS: u32 = 8;
+/// The mask of the state in the state word.
+const STATE_MASK: u64 = 0xFF;
 /// The stored state of a signal fired at the deadline.
-const SIGNAL_DEADLINE: u8 = 1;
+const SIGNAL_DEADLINE: u64 = 1;
 /// The stored state of a signal fired at an operator cancel.
-const SIGNAL_OPERATOR: u8 = 2;
+const SIGNAL_OPERATOR: u64 = 2;
 /// The stored state of a signal fired at the loss of the claim.
-const SIGNAL_CLAIM_LOST: u8 = 3;
+const SIGNAL_CLAIM_LOST: u64 = 3;
 /// The stored state of a signal of a run whose body returned before any
 /// stop: its end path runs. The signal has not fired.
-const SIGNAL_END_PATH: u8 = 4;
+const SIGNAL_END_PATH: u64 = 4;
+/// The stored state of a signal fired at the wake-up time limit.
+const SIGNAL_WAKE_UP_TIME_LIMIT: u64 = 5;
+/// The stored state of a signal fired when the worker begins draining.
+const SIGNAL_WORKER_DRAINING: u64 = 6;
 
 /// Whether a cancel signal fired, and for which cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -466,7 +537,7 @@ pub(super) enum SignalState {
 
 /// What one fire of a signal did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Fire {
+pub(crate) enum Fire {
     /// This fire fired the signal, with its cause.
     Won,
     /// The signal had fired already; its cause stays the first one.
@@ -478,9 +549,14 @@ pub(super) enum Fire {
 
 /// The state that every copy of one run's cancel signal shares.
 struct CancelShared {
-    /// [`SIGNAL_NOT_FIRED`], [`SIGNAL_END_PATH`], [`SIGNAL_DEADLINE`],
-    /// [`SIGNAL_OPERATOR`] or [`SIGNAL_CLAIM_LOST`].
-    state: AtomicU8,
+    /// One word that holds the state and, once a stop fired the signal, the
+    /// time of that stop: the low [`STATE_BITS`] bits are [`SIGNAL_NOT_FIRED`],
+    /// [`SIGNAL_END_PATH`], [`SIGNAL_DEADLINE`], [`SIGNAL_OPERATOR`],
+    /// [`SIGNAL_CLAIM_LOST`], [`SIGNAL_WAKE_UP_TIME_LIMIT`] or
+    /// [`SIGNAL_WORKER_DRAINING`]; the bits above are the whole microseconds since
+    /// the Unix epoch at which the stop reached the run (0 while no stop
+    /// fired). One word, so the state and its time change in one step.
+    state: AtomicU64,
     /// Woken once, when the signal fires.
     woken: Notify,
     /// Woken once, when the run enters its end path.
@@ -518,8 +594,8 @@ pub struct RunCancelSignal {
 }
 
 /// The state that a stored signal value stands for.
-fn signal_state_of(stored: u8) -> SignalState {
-    match stored {
+fn signal_state_of(word: u64) -> SignalState {
+    match word & STATE_MASK {
         SIGNAL_NOT_FIRED => SignalState::NotFired,
         SIGNAL_END_PATH => SignalState::EndPath,
         SIGNAL_DEADLINE => SignalState::Fired {
@@ -531,13 +607,19 @@ fn signal_state_of(stored: u8) -> SignalState {
         SIGNAL_CLAIM_LOST => SignalState::Fired {
             cause: CancelCause::ClaimLost,
         },
+        SIGNAL_WAKE_UP_TIME_LIMIT => SignalState::Fired {
+            cause: CancelCause::WakeUpTimeLimit,
+        },
+        SIGNAL_WORKER_DRAINING => SignalState::Fired {
+            cause: CancelCause::WorkerDraining,
+        },
         other => unreachable!("a cancel signal holds the unknown state {other}"),
     }
 }
 
 impl RunCancelSignal {
     /// A signal that has not fired, for one run.
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_latch_report(LatchReport::NotReported)
     }
 
@@ -551,7 +633,7 @@ impl RunCancelSignal {
     fn with_latch_report(latch_report: LatchReport) -> Self {
         Self {
             shared: Arc::new(CancelShared {
-                state: AtomicU8::new(SIGNAL_NOT_FIRED),
+                state: AtomicU64::new(SIGNAL_NOT_FIRED),
                 woken: Notify::new(),
                 end_path_entered: Notify::new(),
                 end_work: AtomicU64::new(0),
@@ -578,7 +660,7 @@ impl RunCancelSignal {
     /// not fired it.
     pub fn is_cancelled(&self) -> bool {
         !matches!(
-            self.shared.state.load(Ordering::Acquire),
+            self.shared.state.load(Ordering::Acquire) & STATE_MASK,
             SIGNAL_NOT_FIRED | SIGNAL_END_PATH
         )
     }
@@ -586,6 +668,25 @@ impl RunCancelSignal {
     /// Whether the signal fired, and its cause. Pure read.
     pub(super) fn state(&self) -> SignalState {
         signal_state_of(self.shared.state.load(Ordering::Acquire))
+    }
+
+    /// The time at which the stop that fired the signal reached the run, or
+    /// none while the signal has not fired. Pure read.
+    pub fn requested_at(&self) -> Option<DateTime<Utc>> {
+        let word = self.shared.state.load(Ordering::Acquire);
+        match signal_state_of(word) {
+            SignalState::NotFired | SignalState::EndPath => None,
+            SignalState::Fired { cause: _ } => {
+                let micros = i64::try_from(word >> STATE_BITS).unwrap_or_else(|outside| {
+                    unreachable!("the stop time of a fired signal fits an i64: {outside}")
+                });
+                Some(
+                    DateTime::<Utc>::from_timestamp_micros(micros).unwrap_or_else(|| {
+                        unreachable!("the stop time {micros} of a fired signal is a time")
+                    }),
+                )
+            }
+        }
     }
 
     /// The first cause of the signal, once it fires; at once when it fired
@@ -600,6 +701,26 @@ impl RunCancelSignal {
             match self.state() {
                 SignalState::Fired { cause } => return cause,
                 SignalState::NotFired | SignalState::EndPath => woken.await,
+            }
+        }
+    }
+
+    /// The first cancelling cause of the signal (any cause other than advisory
+    /// [`CancelCause::WorkerDraining`]). A draining worker notifies the body
+    /// without forcing cancellation so the body may finish cleanly before the
+    /// drain deadline.
+    pub(super) async fn cancelling_cause(&self) -> CancelCause {
+        loop {
+            let woken = self.shared.woken.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            match self.state() {
+                SignalState::Fired {
+                    cause: CancelCause::WorkerDraining,
+                }
+                | SignalState::NotFired
+                | SignalState::EndPath => woken.await,
+                SignalState::Fired { cause } => return cause,
             }
         }
     }
@@ -622,48 +743,75 @@ impl RunCancelSignal {
     /// Fire the signal with `cause` and wake every waiter. A later fire
     /// changes nothing: the first cause stays. A deadline does not fire the
     /// signal of a run in its end path ([`Fire::EndPath`]); a stop does.
-    pub(super) fn fire(&self, cause: CancelCause) -> Fire {
-        let stored = match cause {
-            CancelCause::Deadline => SIGNAL_DEADLINE,
-            CancelCause::Operator => SIGNAL_OPERATOR,
-            CancelCause::ClaimLost => SIGNAL_CLAIM_LOST,
-        };
-        let changed =
-            self.shared
-                .state
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                    match (cause, state) {
-                        (_, SIGNAL_NOT_FIRED) => Some(stored),
-                        (CancelCause::Operator | CancelCause::ClaimLost, SIGNAL_END_PATH) => {
-                            Some(stored)
-                        }
-                        // A deadline in the end path, or a signal fired already.
-                        (_, _) => None,
-                    }
-                });
+    pub(crate) fn fire(&self, cause: CancelCause) -> Fire {
+        self.fire_at(cause, Utc::now())
+    }
+
+    /// As [`RunCancelSignal::fire`], for a stop that reached the run at `at`.
+    /// A fire that wins keeps `at` as [`RunCancelSignal::requested_at`].
+    pub(super) fn fire_at(&self, cause: CancelCause, at: DateTime<Utc>) -> Fire {
+        let micros = u64::try_from(at.timestamp_micros()).unwrap_or_else(|outside| {
+            unreachable!("a stop does not reach a run before the Unix epoch: {outside}")
+        });
+        assert!(
+            micros >> (u64::BITS - STATE_BITS) == 0,
+            "the time of a stop fits the bits above the state"
+        );
+        let stored = (micros << STATE_BITS)
+            | match cause {
+                CancelCause::Deadline => SIGNAL_DEADLINE,
+                CancelCause::Operator => SIGNAL_OPERATOR,
+                CancelCause::ClaimLost => SIGNAL_CLAIM_LOST,
+                CancelCause::WakeUpTimeLimit => SIGNAL_WAKE_UP_TIME_LIMIT,
+                CancelCause::WorkerDraining => SIGNAL_WORKER_DRAINING,
+            };
+        let changed = self
+            .shared
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                match (cause, word & STATE_MASK) {
+                    (_, SIGNAL_NOT_FIRED) => Some(stored),
+                    // Cancelling stops supersede the end path and an advisory worker drain.
+                    (
+                        CancelCause::Operator
+                        | CancelCause::ClaimLost
+                        | CancelCause::WakeUpTimeLimit,
+                        SIGNAL_END_PATH | SIGNAL_WORKER_DRAINING,
+                    ) => Some(stored),
+                    // A deadline supersedes an advisory worker drain, but not the end path.
+                    (CancelCause::Deadline, SIGNAL_WORKER_DRAINING) => Some(stored),
+                    // A deadline or worker drain in the end path, or a signal fired already.
+                    (_, _) => None,
+                }
+            });
         match (changed, cause) {
             (Ok(_), _) => {
                 self.shared.woken.notify_waiters();
                 self.shared.end_path_entered.notify_waiters();
                 Fire::Won
             }
-            (Err(SIGNAL_END_PATH), CancelCause::Deadline) => Fire::EndPath,
+            (Err(SIGNAL_END_PATH), CancelCause::Deadline | CancelCause::WorkerDraining) => {
+                Fire::EndPath
+            }
             (Err(_), _) => Fire::AlreadyFired,
         }
     }
 
     /// The body returned: the latch of a run whose signal is its latch (an
     /// async run, an isolated run, a test run). The signal moves from not
-    /// fired to the end path in one step. A signal that fired already
-    /// answers with its cause: the end path does not run. A second call
-    /// answers [`EndPathEntry::Latched`] again.
+    /// fired (or advisory worker drain) to the end path in one step. A signal
+    /// that fired with a cancelling cause answers with its cause: the end path
+    /// does not run. A second call answers [`EndPathEntry::Latched`] again.
     pub(super) fn enter_end_path(&self) -> EndPathEntry {
-        let changed = self.shared.state.compare_exchange(
-            SIGNAL_NOT_FIRED,
-            SIGNAL_END_PATH,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        let changed = self
+            .shared
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                match word & STATE_MASK {
+                    SIGNAL_NOT_FIRED | SIGNAL_WORKER_DRAINING => Some(SIGNAL_END_PATH),
+                    _ => None,
+                }
+            });
         match changed {
             Ok(_) => {
                 self.report_latch();
@@ -1178,7 +1326,7 @@ impl RunScope {
 
     /// The attempt facts of the run.
     pub(super) fn task_attempt(&self) -> TaskAttempt {
-        self.attempt
+        self.attempt.clone()
     }
 
     /// The cancel signal of the run, for the thread of a blocking body.
@@ -2030,7 +2178,7 @@ mod tests {
             AttemptNumber::try_from(2).expect("2 is an attempt"),
             MaxRetries::try_from(3).expect("3 is a retry budget"),
         );
-        let scope = RunScope::new(attempt);
+        let scope = RunScope::new(attempt.clone());
         let body = scope.spawn_body("app.tasks.body", async {
             let from_body = run_task_attempt();
             let work = spawn_in_run("reader", async { run_task_attempt() })
@@ -2038,8 +2186,8 @@ mod tests {
             (from_body, work.await.expect("the work ends"))
         });
         let (from_body, from_work) = body.await.expect("the body ends");
-        assert_eq!(from_body, Ok(attempt));
-        assert_eq!(from_work, Ok(attempt));
+        assert_eq!(from_body, Ok(attempt.clone()));
+        assert_eq!(from_work, Ok(attempt.clone()));
         assert_eq!(attempt.attempt().get(), 2);
         assert_eq!(attempt.retries_left().get(), 2);
     }
@@ -2095,16 +2243,24 @@ mod tests {
         let token = attempt.fencing_token();
         let signal = RunCancelSignal::new();
         assert_eq!(run_fencing_token(), Err(FencingTokenRefused::NotInARun));
-        let inside = in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
-            (run_fencing_token(), run_fencing_token())
-        });
+        let inside = in_blocking_run(
+            attempt.clone(),
+            signal.clone(),
+            BlockingLatch::Signal,
+            || (run_fencing_token(), run_fencing_token()),
+        );
         assert_eq!(inside, (Ok(token), Ok(token)));
         assert_eq!(run_fencing_token(), Err(FencingTokenRefused::NotInARun));
-        let other_thread = in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
-            std::thread::spawn(run_fencing_token)
-                .join()
-                .expect("the thread ends")
-        });
+        let other_thread = in_blocking_run(
+            attempt.clone(),
+            signal.clone(),
+            BlockingLatch::Signal,
+            || {
+                std::thread::spawn(run_fencing_token)
+                    .join()
+                    .expect("the thread ends")
+            },
+        );
         assert_eq!(other_thread, Err(FencingTokenRefused::NotInARun));
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             in_blocking_run(attempt, signal.clone(), BlockingLatch::Signal, || {
@@ -2430,5 +2586,152 @@ mod tests {
             RunSignalRefused::NotInARun.to_string(),
             "run_cancel_signal was called outside the body of a task run in a child"
         );
+    }
+
+    #[tokio::test]
+    async fn wake_up_time_limit_and_worker_draining_stop_causes_follow_their_signal_rules() {
+        // WakeUpTimeLimit cancels a running body and supersedes an end path.
+        let wake_signal = RunCancelSignal::new();
+        assert_eq!(wake_signal.enter_end_path(), EndPathEntry::Latched);
+        assert_eq!(wake_signal.fire(CancelCause::WakeUpTimeLimit), Fire::Won);
+        assert_eq!(
+            wake_signal.state(),
+            SignalState::Fired {
+                cause: CancelCause::WakeUpTimeLimit
+            }
+        );
+
+        // WorkerDraining notifies a body without blocking enter_end_path, and
+        // a later Operator cancel or ClaimLost supersedes it.
+        let drain_signal = RunCancelSignal::new();
+        assert_eq!(drain_signal.fire(CancelCause::WorkerDraining), Fire::Won);
+        assert!(drain_signal.is_cancelled());
+        assert_eq!(
+            drain_signal.state(),
+            SignalState::Fired {
+                cause: CancelCause::WorkerDraining
+            }
+        );
+        // Body finishes cleanly and latches its end path despite WorkerDraining.
+        assert_eq!(drain_signal.enter_end_path(), EndPathEntry::Latched);
+        // A late WorkerDraining in EndPath does not abort it.
+        assert_eq!(
+            drain_signal.fire(CancelCause::WorkerDraining),
+            Fire::EndPath
+        );
+
+        // Operator cancel supersedes WorkerDraining.
+        let upgraded = RunCancelSignal::new();
+        assert_eq!(upgraded.fire(CancelCause::WorkerDraining), Fire::Won);
+        assert_eq!(upgraded.fire(CancelCause::Operator), Fire::Won);
+        assert_eq!(upgraded.cancelling_cause().await, CancelCause::Operator);
+
+        // Inline step scope exposes WakeUpTimeLimit via run_cancel_state().
+        let inline_signal = RunCancelSignal::new();
+        let seen = with_inline_step_scope(
+            uuid::Uuid::from_u128(99),
+            AttemptNumber::SMALLEST,
+            MaxRetries::SMALLEST,
+            inline_signal.clone(),
+            async move {
+                let _ = inline_signal.fire(CancelCause::WakeUpTimeLimit);
+                run_cancel_state()
+            },
+        )
+        .await;
+        assert_eq!(
+            seen,
+            RunCancelState::Requested {
+                cause: CancelCause::WakeUpTimeLimit
+            }
+        );
+    }
+}
+
+#[cfg(test)]
+mod stop_request_tests {
+    use chrono::{Duration as TimeSpan, TimeZone};
+
+    use super::*;
+
+    fn test_facts() -> TestRunFacts {
+        TestRunFacts::new(
+            uuid::Uuid::from_u128(11),
+            AttemptNumber::try_from(1).expect("an attempt number"),
+            MaxRetries::try_from(0).expect("a retry budget"),
+        )
+    }
+
+    fn at() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 16, 9, 30, 0)
+            .single()
+            .expect("a time")
+    }
+
+    #[tokio::test]
+    async fn a_run_that_no_stop_reached_has_no_stop_request() {
+        with_test_run_scope(test_facts(), async {
+            assert_eq!(run_stop_request(), RunStopRequest::NotRequested);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_first_stop_keeps_its_cause_and_the_time_at_which_it_reached_the_run() {
+        with_test_run_scope(test_facts(), async {
+            let signal = run_cancel_signal().expect("a run");
+            assert_eq!(signal.fire_at(CancelCause::Operator, at()), Fire::Won);
+            let later = at() + TimeSpan::hours(1);
+            assert_eq!(
+                signal.fire_at(CancelCause::ClaimLost, later),
+                Fire::AlreadyFired
+            );
+            assert_eq!(
+                run_stop_request(),
+                RunStopRequest::Requested {
+                    cause: CancelCause::Operator,
+                    requested_at: at(),
+                }
+            );
+            assert_eq!(signal.requested_at(), Some(at()));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_test_run_with_a_requested_cancel_gives_the_time_of_its_install() {
+        let facts = test_facts().with_cancel(TestRunCancel::Requested {
+            cause: CancelCause::Deadline,
+        });
+        let before = Utc::now();
+        with_test_run_scope(facts, async move {
+            let RunStopRequest::Requested {
+                cause,
+                requested_at,
+            } = run_stop_request()
+            else {
+                panic!("the stop of the facts reached the run");
+            };
+            assert_eq!(cause, CancelCause::Deadline);
+            assert!(requested_at >= before && requested_at <= Utc::now());
+        })
+        .await;
+    }
+
+    #[test]
+    fn outside_a_run_there_is_no_stop_request_to_read() {
+        assert_eq!(run_stop_request(), RunStopRequest::NotInARun);
+    }
+
+    #[tokio::test]
+    async fn a_deadline_in_the_end_path_fires_no_stop_and_keeps_no_time() {
+        with_test_run_scope(test_facts(), async {
+            let signal = run_cancel_signal().expect("a run");
+            assert_eq!(enter_end_path(), Ok(EndPathEntry::Latched));
+            assert_eq!(signal.fire_at(CancelCause::Deadline, at()), Fire::EndPath);
+            assert_eq!(signal.requested_at(), None);
+            assert_eq!(run_stop_request(), RunStopRequest::NotRequested);
+        })
+        .await;
     }
 }

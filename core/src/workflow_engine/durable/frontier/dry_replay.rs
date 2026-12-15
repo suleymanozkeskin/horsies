@@ -64,12 +64,43 @@ pub(crate) enum DryReplayEnd {
         step_seq: Option<i32>,
         text: String,
     },
-    /// The body failed with an error that is no replay difference (a call
-    /// refused, a failed read); `cause` says which. `steps_replayed` recorded
-    /// steps were met before it.
-    Failed { cause: String, steps_replayed: i32 },
-    /// The run is gone, has no live record, or its version has no row.
-    NotReplayable { cause: String },
+    /// The body failed with an error that is no replay difference; `kind`
+    /// says which and `cause` has its words. `steps_replayed` recorded steps
+    /// were met before it.
+    Failed {
+        kind: DryReplayFailure,
+        cause: String,
+        steps_replayed: i32,
+    },
+    /// The run cannot be replayed at all; `kind` says why and `cause` has the
+    /// words.
+    NotReplayable {
+        kind: NotReplayableKind,
+        cause: String,
+    },
+}
+
+/// Why the body of a dry replay failed with no replay difference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DryReplayFailure {
+    /// The run, its version or its leaf is gone: the run ended or was dropped
+    /// while the replay ran.
+    RunGone,
+    /// A call of the body was refused (an invalid argument, a refused new
+    /// segment, a call that the next wake-up makes again, a failure that the
+    /// body returned).
+    BodyCallRefused,
+    /// A read of the database failed.
+    ReadFailed,
+}
+
+/// Why a run cannot be replayed at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotReplayableKind {
+    /// The run, its version or its retention class has no record.
+    RunGone,
+    /// A stored value of the run (its input) does not read.
+    RecordUnreadable,
 }
 
 /// What a dry replay reads.
@@ -101,6 +132,28 @@ fn leaves_of(
     })
 }
 
+/// A run that cannot be replayed, with the words of the cause.
+struct NotReplayable {
+    kind: NotReplayableKind,
+    cause: String,
+}
+
+impl NotReplayable {
+    fn gone(cause: &str) -> Self {
+        Self {
+            kind: NotReplayableKind::RunGone,
+            cause: cause.to_owned(),
+        }
+    }
+
+    fn end(self) -> DryReplayEnd {
+        DryReplayEnd::NotReplayable {
+            kind: self.kind,
+            cause: self.cause,
+        }
+    }
+}
+
 /// Everything that the body of the replay runs over.
 struct Loaded {
     context: DurableContext,
@@ -108,7 +161,9 @@ struct Loaded {
 
 /// Reads the run and builds the dry context, or says why the run cannot be
 /// replayed.
-async fn load_context(inputs: &DryReplayInputs<'_>) -> Result<Result<Loaded, String>, BrokerError> {
+async fn load_context(
+    inputs: &DryReplayInputs<'_>,
+) -> Result<Result<Loaded, NotReplayable>, BrokerError> {
     let run = inputs.run;
     let log = inputs.log;
     let deadline = inputs.pool.worker_parent_work_deadline();
@@ -116,16 +171,18 @@ async fn load_context(inputs: &DryReplayInputs<'_>) -> Result<Result<Loaded, Str
     let classes =
         load_retention_classes_on(&mut conn, log, &[run.retention_class_id], deadline).await?;
     let Some(&meta) = classes.get(&run.retention_class_id) else {
-        return Ok(Err(
-            "the retention class of the run is not registered".to_owned()
-        ));
+        return Ok(Err(NotReplayable::gone(
+            "the retention class of the run is not registered",
+        )));
     };
     let leaves = leaves_of(run, meta)?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let loaded = read_journal(&mut tx, inputs, &leaves).await;
     drop(tx);
     let Some((row, version_meta, steps, outcomes, stored_value_limit)) = loaded? else {
-        return Ok(Err("the run or its version has no record".to_owned()));
+        return Ok(Err(NotReplayable::gone(
+            "the run or its version has no record",
+        )));
     };
     let origin = row.run_origin();
     let root_origin = match row.root_workflow_run_id == row.id {
@@ -139,7 +196,12 @@ async fn load_context(inputs: &DryReplayInputs<'_>) -> Result<Result<Loaded, Str
     let decoded_input =
         match durable_run_input(inputs.pool, log, &row, inputs.codec.as_ref()).await? {
             Ok(bytes) => bytes,
-            Err(cause) => return Ok(Err(format!("the run input does not read: {cause}"))),
+            Err(cause) => {
+                return Ok(Err(NotReplayable {
+                    kind: NotReplayableKind::RecordUnreadable,
+                    cause: format!("the run input does not read: {cause}"),
+                }))
+            }
         };
     let cursor = ReplayCursor::new(
         row.segment,
@@ -210,6 +272,9 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         notice_pump: Arc::clone(&inputs.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::new(HookTargetCache::new()),
+        registry_cache: Arc::new(
+            crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
+        ),
         version_move: super::MoveReplay::OwnVersion,
         dry_replay: true,
         pending_record: None,
@@ -345,7 +410,7 @@ where
 {
     let mut loaded = match load_context(inputs).await? {
         Ok(loaded) => loaded,
-        Err(cause) => return Ok(DryReplayEnd::NotReplayable { cause }),
+        Err(not_replayable) => return Ok(not_replayable.end()),
     };
     let result = legacy_result(CaughtBody::new(body(&mut loaded.context)).await);
     Ok(end_of(result, &loaded.context))
@@ -365,7 +430,7 @@ pub(crate) async fn dry_replay_hosted(
 ) -> Result<DryReplayEnd, BrokerError> {
     let loaded = match load_context(inputs).await? {
         Ok(loaded) => loaded,
-        Err(cause) => return Ok(DryReplayEnd::NotReplayable { cause }),
+        Err(not_replayable) => return Ok(not_replayable.end()),
     };
     let handle = DurableContextHandle::new(loaded.context);
     let raw_end = CaughtBody::watching(body.run(handle.clone()), handle.clone()).await;
@@ -388,9 +453,36 @@ fn end_of(
         Err(DurableBodyError::Suspend(_signal)) => DryReplayEnd::Matched { steps_replayed },
         Err(DurableBodyError::Quarantine(detail)) => differs(&detail),
         Err(other) => DryReplayEnd::Failed {
+            kind: failure_kind_of(&other),
             cause: other.to_string(),
             steps_replayed,
         },
+    }
+}
+
+/// The kind of a body error that is no suspension and no quarantine. Pure.
+///
+/// Panics for an error that a dry replay cannot raise: it runs no step, holds
+/// no claim and moves no version, so a wake-up time limit, a lost claim and a
+/// version move are defects of the replay, not states of a run.
+fn failure_kind_of(error: &DurableBodyError) -> DryReplayFailure {
+    match error {
+        DurableBodyError::RunAbsent => DryReplayFailure::RunGone,
+        DurableBodyError::NewSegment(_)
+        | DurableBodyError::WorkflowFailed { .. }
+        | DurableBodyError::InvalidCall(_)
+        | DurableBodyError::CallDeferred { .. } => DryReplayFailure::BodyCallRefused,
+        DurableBodyError::Broker(_) | DurableBodyError::DatabaseFailureOfCall { .. } => {
+            DryReplayFailure::ReadFailed
+        }
+        DurableBodyError::Suspend(_)
+        | DurableBodyError::Quarantine(_)
+        | DurableBodyError::WakeUpTimeLimit { .. }
+        | DurableBodyError::LostClaim
+        | DurableBodyError::VersionMoveRefused(_)
+        | DurableBodyError::VersionMoveSuperseded => {
+            panic!("a dry replay cannot end with the body error: {error}")
+        }
     }
 }
 

@@ -22,7 +22,7 @@ use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowReadError};
 use crate::broker::workflow_waits::{ChangeWaitError, WorkflowWaitError};
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::history::reads::{DecodedValue, PageRequestError, TaskAbsenceReason};
-use crate::core::value_codec::{CodecRole, ValueCodecError, ValueErased};
+use crate::core::value_codec::{CodecRole, CodecRoot, ValueCodecError, ValueErased};
 use crate::operations::reads::context::{read_failure, read_site};
 use crate::operations::reads::convert::{
     codec_failure, page_failure, plain_of, plain_of_published, task_absent_failure,
@@ -53,7 +53,7 @@ fn defect_cause(failure: Failure) -> DefectCause {
 fn erased() -> ValueErased {
     ValueErased {
         role: CodecRole::Input,
-        root: Uuid::nil(),
+        root: CodecRoot::task_run(Uuid::nil()),
     }
 }
 
@@ -137,7 +137,7 @@ fn an_erased_value_is_value_erased_and_a_decoded_value_is_plain() {
 
 #[test]
 fn each_failure_of_the_value_codec_has_its_own_answer() {
-    let root = Uuid::nil();
+    let root = CodecRoot::task_run(Uuid::nil());
     assert_eq!(
         refused_kind(codec_failure(&ValueCodecError::Erased(erased()))),
         RefusalKind::ValueErased

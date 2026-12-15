@@ -228,12 +228,22 @@ impl Schedules {
         pattern: SchedulePattern,
         timezone: Tz,
         catch_up: u32,
-        retention: Retention,
+        retention: Option<Retention>,
         deadline_after: Option<Duration>,
         priority: Option<u8>,
         reason: &str,
     ) -> Result<ScheduleCreated, ScheduleCreateError> {
-        todo!()
+        self.shared.block(self.shared.client.schedules().create(
+            name,
+            target,
+            pattern,
+            timezone,
+            catch_up,
+            retention,
+            deadline_after,
+            priority,
+            reason,
+        ))
     }
     pub fn change(
         &self,
@@ -242,7 +252,7 @@ impl Schedules {
         pattern: SchedulePattern,
         timezone: Tz,
         catch_up: u32,
-        retention: Retention,
+        retention: Option<Retention>,
         deadline_after: Option<Duration>,
         priority: Option<u8>,
         reason: &str,
@@ -493,6 +503,30 @@ pub struct Client {
     ops: Ops,
 }
 
+impl Clone for Client {
+    fn clone(&self) -> Self {
+        let shared = std::sync::Arc::clone(&self.shared);
+        Client {
+            schedules: Schedules {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            queues: Queues {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            limits: Limits {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            feed: Feed {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            ops: Ops {
+                shared: std::sync::Arc::clone(&shared),
+            },
+            shared,
+        }
+    }
+}
+
 impl Client {
     /// Checks the configuration and the definitions, with no I/O.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
@@ -533,17 +567,9 @@ impl Client {
     }
     /// Closes the connections of the client.
     pub fn close(self) {
-        let Client { shared, .. } = self;
-        match std::sync::Arc::try_unwrap(shared) {
-            Ok(shared) => {
-                let Shared { client, runtime } = shared;
-                runtime.block_on(client.close());
-            }
-            Err(_still_shared) => crate::link::defect(
-                "blocking client".to_owned(),
-                "close was called while a sub-surface of the client is still held".to_owned(),
-            ),
-        }
+        self.shared
+            .runtime
+            .block_on(self.shared.client.clone().close());
     }
     pub fn schedules(&self) -> &Schedules {
         &self.schedules
@@ -720,7 +746,7 @@ impl Client {
     pub fn wait_output<In, T, E>(
         &self,
         run: &TaskRunRef<In, T, E>,
-        after: u32,
+        after: Option<OutputPosition>,
         max_wait: Duration,
     ) -> Result<OutputRead, OutputWaitError> {
         self.shared
@@ -1094,13 +1120,13 @@ impl WorkflowContext {
     }
     pub fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: InlineStepCall<In, T, E>,
     ) -> Result<T, StepError<E>> {
         todo!()
     }
     pub fn run_inline_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
-        call: TaskCall<In, T, E>,
+        call: InlineStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Result<T, StepError<E>> {
         todo!()

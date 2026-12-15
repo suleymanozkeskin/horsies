@@ -19,7 +19,7 @@ use crate::link::Link;
 use crate::refusal_map::{
     any_refusal_of_struct, refusal_of, refusal_of_repairable, AnyRefusal, FromAnyRefusal,
 };
-use crate::registry::{PatternData, ScheduleTargetKind};
+use crate::registry::{PatternData, Registry, ScheduleTargetKind};
 use crate::repair;
 use crate::results::*;
 use crate::runs::*;
@@ -43,12 +43,13 @@ fn retention_member(retention: Retention) -> Value {
 )]
 fn definition_request(
     call: CallName,
+    registry: &Registry,
     name: &str,
     target: &impl ScheduleTarget,
     pattern: &SchedulePattern,
     timezone: Tz,
     catch_up: u32,
-    retention: Retention,
+    retention: Option<Retention>,
     deadline_after: Option<Duration>,
     priority: Option<u8>,
     reason: &str,
@@ -70,6 +71,12 @@ fn definition_request(
             ))
         }
     };
+    let resolved_retention = retention.unwrap_or_else(|| match target.kind {
+        ScheduleTargetKind::Task => registry
+            .task(target.name)
+            .map_or(Retention::forever(), |entry| entry.spec.retention),
+        ScheduleTargetKind::Workflow => Retention::forever(),
+    });
     let target_member = match target.kind {
         ScheduleTargetKind::Task => {
             let mut members = serde_json::Map::new();
@@ -91,7 +98,8 @@ fn definition_request(
                         .to_owned(),
                 )
             }
-            json!({"kind": "workflow", "name": target.name})
+            let version = target.workflow_version.unwrap_or(1);
+            json!({"kind": "workflow", "name": target.name, "version": version})
         }
     };
     let pattern_member = match pattern.data() {
@@ -112,7 +120,7 @@ fn definition_request(
         .plain("pattern", pattern_member)
         .plain("timezone", json!(timezone.name()))
         .plain("catch_up", json!(catch_up))
-        .plain("retention", retention_member(retention))
+        .plain("retention", retention_member(resolved_retention))
         .plain("reason", json!(reason))
         .read::<DefinitionArgs>(call)
 }
@@ -137,12 +145,13 @@ fn created_repair(call: CallName) -> repair::Repair<ScheduleCreated> {
 )]
 pub(crate) async fn create(
     link: &Link,
+    registry: &Registry,
     name: &str,
     target: impl ScheduleTarget,
     pattern: SchedulePattern,
     timezone: Tz,
     catch_up: u32,
-    retention: Retention,
+    retention: Option<Retention>,
     deadline_after: Option<Duration>,
     priority: Option<u8>,
     reason: &str,
@@ -150,6 +159,7 @@ pub(crate) async fn create(
     let call = CallName::CreateSchedule;
     let request = match definition_request(
         call,
+        registry,
         name,
         &target,
         &pattern,
@@ -177,12 +187,13 @@ pub(crate) async fn create(
 )]
 pub(crate) async fn change(
     link: &Link,
+    registry: &Registry,
     name: &str,
     target: impl ScheduleTarget,
     pattern: SchedulePattern,
     timezone: Tz,
     catch_up: u32,
-    retention: Retention,
+    retention: Option<Retention>,
     deadline_after: Option<Duration>,
     priority: Option<u8>,
     reason: &str,
@@ -190,6 +201,7 @@ pub(crate) async fn change(
     let call = CallName::ChangeSchedule;
     let request = match definition_request(
         call,
+        registry,
         name,
         &target,
         &pattern,
@@ -204,9 +216,7 @@ pub(crate) async fn change(
         Err(refused) => return Err(invalid(refused)),
     };
     match link.run::<ChangeSchedule>(request).await {
-        Ok(applied) => Ok(CommandApplied {
-            applied_at: applied.applied_at,
-        }),
+        Ok(applied) => Ok(crate::convert::command_applied_of(applied)),
         Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(call))),
     }
 }
@@ -227,9 +237,7 @@ where
     let name = wire::registered_name(call, "name", name).map_err(invalid::<E>)?;
     let reason = wire::operator_reason(call, reason).map_err(invalid::<E>)?;
     match link.run::<O>(NamedCommandArgs { name, reason }).await {
-        Ok(applied) => Ok(CommandApplied {
-            applied_at: applied.applied_at,
-        }),
+        Ok(applied) => Ok(crate::convert::command_applied_of(applied)),
         Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(call))),
     }
 }

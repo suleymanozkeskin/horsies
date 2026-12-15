@@ -393,3 +393,443 @@ async fn a_handler_serves_through_a_client_that_it_shares_with_the_app() {
         "the web call connected the client: {closed:?}"
     );
 }
+
+#[tokio::test]
+async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
+    use crate::db::{RefusalCause, StatementFailure};
+    use crate::operations::{CallSite, StatementAccess};
+    use crate::refusal::convert::database::database_failure;
+
+    let database = TestDatabase::create().await;
+    let state = state_on(database.url());
+    for call in [
+        CallName::CancelRun,
+        CallName::PauseWorkflowRun,
+        CallName::ResumeWorkflowRun,
+    ] {
+        let site = CallSite {
+            call,
+            access: StatementAccess::Writes,
+            lost_reply: LostReplyRepair::CallAgain,
+        };
+        for (sqlstate, expected_status, expected_code) in [
+            (
+                "40001",
+                StatusCode::SERVICE_UNAVAILABLE,
+                ApiCode::DatabaseUnavailable,
+            ),
+            (
+                "55P03",
+                StatusCode::SERVICE_UNAVAILABLE,
+                ApiCode::DatabaseUnavailable,
+            ),
+            (
+                "57014",
+                StatusCode::SERVICE_UNAVAILABLE,
+                ApiCode::DatabaseUnavailable,
+            ),
+            (
+                "42501",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiCode::ReadFailed,
+            ),
+            (
+                "42P01",
+                StatusCode::CONFLICT,
+                ApiCode::DatabaseSchemaObjectMissing,
+            ),
+            (
+                "53100",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiCode::ReadFailed,
+            ),
+            (
+                "25006",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiCode::ReadFailed,
+            ),
+        ] {
+            let server = crate::test_support::raised_server_error(sqlstate, "test refusal").await;
+            let failure = database_failure(
+                &StatementFailure::StatementRefused {
+                    statement: "web_command",
+                    cause: RefusalCause::Server(Box::new(server)),
+                },
+                &site,
+            );
+            let Failure::Refused { kind, .. } = failure else {
+                panic!("{call:?} {sqlstate}: expected a refusal, got {failure:?}");
+            };
+            let error = state
+                .run(ScriptedCall(Script::Refuses(kind)))
+                .await
+                .expect_err("the scripted refusal");
+            assert_eq!(error.status(), expected_status, "{call:?} {sqlstate}");
+            assert_eq!(error.code(), expected_code, "{call:?} {sqlstate}");
+        }
+        for sqlstate in ["23514", "22023", "XX000"] {
+            let server = crate::test_support::raised_server_error(sqlstate, "test defect").await;
+            let failure = database_failure(
+                &StatementFailure::StatementRefused {
+                    statement: "web_command",
+                    cause: RefusalCause::Server(Box::new(server)),
+                },
+                &site,
+            );
+            let Failure::Defect(defect) = failure else {
+                panic!("{call:?} {sqlstate}: expected a defect, got {failure:?}");
+            };
+            let unwound = std::panic::AssertUnwindSafe(
+                state.run(ScriptedCall(Script::MeetsDefect(defect.cause))),
+            )
+            .catch_unwind()
+            .await;
+            let payload = unwound.expect_err("an unrecognized SQLSTATE unwinds");
+            let raised = payload
+                .downcast::<HorsiesDefect>()
+                .expect("the payload is the defect");
+            assert!(
+                matches!(raised.cause, DefectCause::UnrecognizedSqlState { .. }),
+                "{call:?} {sqlstate}: {raised:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_task_cancel_diagnoses_running_ended_and_workflow_step_runs() {
+    use crate::test_support::sql;
+    use crate::workflow_engine::graph_runtime::{
+        GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    };
+    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+
+    // Running task with ONLY_IF_NOT_RUNNING answers 409 and keeps running.
+    let running = super::db_tests::send_plain_task(&fx).await;
+    sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 3, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1",
+    )
+    .bind(running)
+    .bind(fx.ids.worker_id)
+    .execute(&fx.pool)
+    .await
+    .expect("mark the task begun");
+    let (status, body) = post(
+        &handler,
+        &format!("/api/tasks/{running}/cancel"),
+        r#"{"reason":"stop","scope":"ONLY_IF_NOT_RUNNING"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "COMMAND_NOT_ALLOWED_IN_STATE", "{body}");
+    let live_state: i16 =
+        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
+            .bind(running)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("the task stays live");
+    assert_eq!(live_state, 3);
+
+    // Live and ended workflow step tasks answer 409 TASK_RUN_IS_STEP_OF_WORKFLOW_RUN.
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "only",
+                GraphTaskNodeSpec::new("t.echo"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let wf_live = h.start_graph("wf.main", 1, b"{}").await;
+    let _dispatched = h.pump_one_wake_up(None).await;
+    let wf_client = crate::test_support::connect(h.db.url()).await;
+    let step_live: uuid::Uuid = sql::query_scalar(
+        "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE workflow_run_id = $1",
+    )
+    .bind(wf_live)
+    .fetch_one(&wf_client)
+    .await
+    .expect("the live step task");
+    let wf_handler = handler_on(h.db.url());
+    let (live_status, live_body) = post(
+        &wf_handler,
+        &format!("/api/tasks/{step_live}/cancel"),
+        r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#,
+    )
+    .await;
+    assert_eq!(live_status, StatusCode::CONFLICT, "{live_body}");
+    assert_eq!(live_body["code"], "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN");
+    let still_waiting: i16 =
+        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
+            .bind(step_live)
+            .fetch_one(&wf_client)
+            .await
+            .expect("the step stays waiting");
+    assert_eq!(still_waiting, 1);
+
+    h.drive_until_quiescent(None, 20).await;
+    let (ended_status, ended_body) = post(
+        &wf_handler,
+        &format!("/api/tasks/{step_live}/cancel"),
+        r#"{"reason":"stop","scope":"STOP_IF_RUNNING"}"#,
+    )
+    .await;
+    assert_eq!(ended_status, StatusCode::CONFLICT, "{ended_body}");
+    assert_eq!(ended_body["code"], "RUN_ALREADY_ENDED");
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn workflow_commands_answer_applied_already_applied_already_in_target_state_and_ended_conflict(
+) {
+    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::workflow_engine::graph_runtime::{
+        GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    };
+    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "only",
+                GraphTaskNodeSpec::new("t.echo"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let handler = handler_on(h.db.url());
+
+    // Pause -> APPLIED, repeat same command_id -> ALREADY_APPLIED, new id -> ALREADY_IN_TARGET_STATE,
+    // resume -> APPLIED, resume again -> ALREADY_IN_TARGET_STATE, cancel -> APPLIED.
+    let active = h.start_graph("wf.main", 1, b"{}").await;
+    let pause_cmd = mint_workflow_id().expect("command id");
+    let pause_body = format!(r#"{{"reason":"hold","command_id":"{pause_cmd}"}}"#);
+    let pause_path = format!("/api/workflows/{active}/commands/pause");
+    let resume_path = format!("/api/workflows/{active}/commands/resume");
+    let cancel_path = format!("/api/workflows/{active}/commands/cancel");
+
+    let (s1, b1) = post(&handler, &pause_path, &pause_body).await;
+    assert_eq!(
+        (s1, b1["outcome"].as_str()),
+        (StatusCode::OK, Some("APPLIED")),
+        "{b1}"
+    );
+    let (s2, b2) = post(&handler, &pause_path, &pause_body).await;
+    assert_eq!(
+        (s2, b2["outcome"].as_str()),
+        (StatusCode::OK, Some("ALREADY_APPLIED")),
+        "{b2}"
+    );
+    let (s3, b3) = post(&handler, &pause_path, r#"{"reason":"hold again"}"#).await;
+    assert_eq!(
+        (s3, b3["outcome"].as_str()),
+        (StatusCode::OK, Some("ALREADY_IN_TARGET_STATE")),
+        "{b3}"
+    );
+    let (s4, b4) = post(&handler, &resume_path, r#"{"reason":"go"}"#).await;
+    assert_eq!(
+        (s4, b4["outcome"].as_str()),
+        (StatusCode::OK, Some("APPLIED")),
+        "{b4}"
+    );
+    let (s5, b5) = post(&handler, &resume_path, r#"{"reason":"go again"}"#).await;
+    assert_eq!(
+        (s5, b5["outcome"].as_str()),
+        (StatusCode::OK, Some("ALREADY_IN_TARGET_STATE")),
+        "{b5}"
+    );
+    let (s6, b6) = post(
+        &handler,
+        &cancel_path,
+        r#"{"reason":"stop","running_steps":"WAITING_OR_CLAIMED_ONLY"}"#,
+    )
+    .await;
+    assert_eq!(
+        (s6, b6["outcome"].as_str()),
+        (StatusCode::OK, Some("APPLIED")),
+        "{b6}"
+    );
+
+    // Ended workflow refuses pause, resume and cancel with 409 RUN_ALREADY_ENDED.
+    let completed = h.start_graph("wf.main", 1, b"{}").await;
+    h.drive_until_quiescent(None, 20).await;
+    for (command, body) in [
+        ("pause", r#"{"reason":"stop"}"#),
+        ("resume", r#"{"reason":"stop"}"#),
+        (
+            "cancel",
+            r#"{"reason":"stop","running_steps":"WAITING_OR_CLAIMED_ONLY"}"#,
+        ),
+    ] {
+        let (status, answer) = post(
+            &handler,
+            &format!("/api/workflows/{completed}/commands/{command}"),
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{command}: {answer}");
+        assert_eq!(answer["code"], "RUN_ALREADY_ENDED", "{command}: {answer}");
+    }
+    h.teardown().await;
+}
+
+#[test]
+fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
+    use super::refusal_answer::api_error_of_kind;
+    use crate::catalog::{DeployCode, RunEndKind, WorkflowRunStateCode};
+    use crate::operations::{LostCallRecord, LostCallText};
+    use crate::refusal::{
+        BoundedRunIds, CurrentQuarantine, RegisteredName, RunStateCode, RunsToReconcile,
+        WorkflowRunId,
+    };
+    use crate::workflow_engine::quarantine::QuarantineId;
+
+    let wf_id = WorkflowRunId::new(uuid::Uuid::nil());
+    let lost = LostCallRecord::new(
+        CallName::CancelRun,
+        BoundedRunIds::new(vec![]).expect("empty run ids"),
+        LostCallText::new("{}".to_owned()).expect("lost call text"),
+    );
+    let cases = [
+        (
+            RefusalKind::RunNotFound,
+            StatusCode::NOT_FOUND,
+            ApiCode::RunNotFound,
+        ),
+        (
+            RefusalKind::RunDroppedByRetention,
+            StatusCode::NOT_FOUND,
+            ApiCode::RunDroppedByRetention,
+        ),
+        (
+            RefusalKind::RunNotFoundMayStillCommit,
+            StatusCode::NOT_FOUND,
+            ApiCode::RunNotFoundMayStillCommit,
+        ),
+        (
+            RefusalKind::WorkerNotFound,
+            StatusCode::NOT_FOUND,
+            ApiCode::ObjectNotFound,
+        ),
+        (
+            RefusalKind::RunAlreadyEnded {
+                end: RunEndKind::Completed,
+                ended_at: chrono::Utc::now(),
+            },
+            StatusCode::CONFLICT,
+            ApiCode::RunAlreadyEnded,
+        ),
+        (
+            RefusalKind::CancelRefusedTaskRunning,
+            StatusCode::CONFLICT,
+            ApiCode::CommandNotAllowedInState,
+        ),
+        (
+            RefusalKind::CommandNotAllowedInState {
+                state: RunStateCode::Workflow(WorkflowRunStateCode::Ending),
+            },
+            StatusCode::CONFLICT,
+            ApiCode::CommandNotAllowedInState,
+        ),
+        (
+            RefusalKind::TaskRunIsStepOfWorkflowRun {
+                workflow_run: wf_id,
+            },
+            StatusCode::CONFLICT,
+            ApiCode::TaskRunIsStepOfWorkflowRun,
+        ),
+        (
+            RefusalKind::CommandOnOwnRun,
+            StatusCode::CONFLICT,
+            ApiCode::CommandOnOwnRun,
+        ),
+        (
+            RefusalKind::NotQuarantined,
+            StatusCode::CONFLICT,
+            ApiCode::NotQuarantined,
+        ),
+        (
+            RefusalKind::QuarantineNotCurrent {
+                current: CurrentQuarantine::Quarantine(QuarantineId::from_event_seq(2)),
+            },
+            StatusCode::CONFLICT,
+            ApiCode::QuarantineNotCurrent,
+        ),
+        (
+            RefusalKind::VersionMoveOfGraphRun,
+            StatusCode::CONFLICT,
+            ApiCode::VersionMoveOfGraphRun,
+        ),
+        (
+            RefusalKind::VersionMoveChangesRunLimit,
+            StatusCode::CONFLICT,
+            ApiCode::VersionMoveChangesRunLimit,
+        ),
+        (
+            RefusalKind::VersionMoveDropsBufferedSignal {
+                signal: RegisteredName::new("s".to_owned()).expect("signal name"),
+            },
+            StatusCode::CONFLICT,
+            ApiCode::VersionMoveDropsBufferedSignal,
+        ),
+        (
+            RefusalKind::OutcomeUnknowable {
+                run_ids: RunsToReconcile::NoRunExists,
+            },
+            StatusCode::CONFLICT,
+            ApiCode::RequestRecordLostToRetention,
+        ),
+        (
+            RefusalKind::WorkerAlreadyDeclaredDead {
+                dead_at: chrono::Utc::now(),
+            },
+            StatusCode::CONFLICT,
+            ApiCode::WorkerDeclaredDead,
+        ),
+        (
+            RefusalKind::ScheduleWasRemoved,
+            StatusCode::CONFLICT,
+            ApiCode::ScheduleWasRemoved,
+        ),
+        (
+            RefusalKind::OutcomeUnknown { lost_call: lost },
+            StatusCode::SERVICE_UNAVAILABLE,
+            ApiCode::OutcomeUnknown,
+        ),
+        (
+            RefusalKind::Deploy(DeployCode::QueueNotRegistered),
+            StatusCode::NOT_FOUND,
+            ApiCode::ObjectNotFound,
+        ),
+        (
+            RefusalKind::Deploy(DeployCode::ScheduleNotRegistered),
+            StatusCode::NOT_FOUND,
+            ApiCode::ObjectNotFound,
+        ),
+        (
+            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+            StatusCode::CONFLICT,
+            ApiCode::VersionNotRegistered,
+        ),
+    ];
+    for (kind, expected_status, expected_code) in cases {
+        let answer = api_error_of_kind(&kind, "detail");
+        assert_eq!(answer.status(), expected_status, "{kind:?}");
+        assert_eq!(answer.code(), expected_code, "{kind:?}");
+        assert_ne!(answer.code(), ApiCode::UnexpectedRefusal, "{kind:?}");
+    }
+}

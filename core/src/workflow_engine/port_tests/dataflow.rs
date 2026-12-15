@@ -10,7 +10,9 @@ use serde_json::json;
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, WorkflowStepState};
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec, CODEC_HEADER_CUSTOM};
+use crate::core::value_codec::{
+    CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM,
+};
 use crate::workflow_engine::args_merge::{NodeInputBinding, UpstreamStepOutcome};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -40,38 +42,38 @@ async fn outcome_inspector_receives_node_skipped_without_skipping() {
             .input_bindings
             .push(NodeInputBinding::NodeOutcome {
                 field: "fail_out".to_owned(),
-                source_step_seq: 0,
+                source_step_seq: 1,
             });
         inspector
             .input_bindings
             .push(NodeInputBinding::NodeOutcome {
                 field: "skip_out".to_owned(),
-                source_step_seq: 1,
+                source_step_seq: 2,
             });
         inspector.input_bindings.push(NodeInputBinding::OutcomesOf {
             field: "all_outs".to_owned(),
-            source_step_seqs: vec![0, 1],
+            source_step_seqs: vec![1, 2],
         });
 
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "failing", GraphTaskNodeSpec::new("t.fail"), vec![]),
+                GraphNodeSpec::task(1, "failing", GraphTaskNodeSpec::new("t.fail"), vec![]),
                 // Requires failing to succeed -> SKIPPED!
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "skipped_mid",
                     GraphTaskNodeSpec::new("t.a"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
                 // Uses .ended() on both -> runs and inspects err + skipped!
                 GraphNodeSpec::task(
-                    2,
+                    3,
                     "inspector",
                     inspector,
-                    vec![GraphEdge::ended(0), GraphEdge::ended(1)],
+                    vec![GraphEdge::ended(1), GraphEdge::ended(2)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
         })
     });
 
@@ -125,14 +127,14 @@ async fn plain_json_dataflow_preserves_arbitrary_precision_number_bytes_verbatim
         consumer.static_input = Some(plain_stored(br#"{"tag":"keep"}"#));
         consumer.input_bindings.push(NodeInputBinding::NodeValue {
             field: "upstream".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "producer", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "consumer", consumer, vec![GraphEdge::succeeded(0)]),
+                GraphNodeSpec::task(1, "producer", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "consumer", consumer, vec![GraphEdge::succeeded(1)]),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
 
@@ -190,14 +192,14 @@ async fn custom_value_codec_bytes_are_copied_opaquely_without_engine_decoding() 
         let mut consumer = GraphTaskNodeSpec::new("t.b");
         consumer.input_bindings.push(NodeInputBinding::NodeValue {
             field: "upstream".to_owned(),
-            source_step_seq: 0,
+            source_step_seq: 1,
         });
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "producer", GraphTaskNodeSpec::new("t.a"), vec![]),
-                GraphNodeSpec::task(1, "consumer", consumer, vec![GraphEdge::succeeded(0)]),
+                GraphNodeSpec::task(1, "producer", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "consumer", consumer, vec![GraphEdge::succeeded(1)]),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
 
@@ -215,7 +217,7 @@ async fn custom_value_codec_bytes_are_copied_opaquely_without_engine_decoding() 
         .expect("consumer observed opaque bytes");
     let expected_cipher = codec.encode(
         secret_payload,
-        &CodecContext::new(CodecRole::Output, run_id),
+        &CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(run_id)),
     );
     assert_eq!(copied[0], CODEC_HEADER_CUSTOM);
     assert_eq!(&copied[1..], expected_cipher.as_slice());
@@ -248,8 +250,8 @@ async fn a_node_that_publishes_under_an_undeclared_name_refuses_the_build() {
         let mut step_a = GraphTaskNodeSpec::new("t.a");
         step_a.publish_as = Some("not_declared".to_owned());
         Ok(GraphBlueprint {
-            nodes: vec![GraphNodeSpec::task(0, "a", step_a, vec![])],
-            end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+            nodes: vec![GraphNodeSpec::task(1, "a", step_a, vec![])],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
 
@@ -301,15 +303,15 @@ async fn publish_as_records_published_value_atomically_on_step_success() {
         step_a.publish_as = Some("stage_result".to_owned());
         Ok(GraphBlueprint {
             nodes: vec![
-                GraphNodeSpec::task(0, "a", step_a, vec![]),
+                GraphNodeSpec::task(1, "a", step_a, vec![]),
                 GraphNodeSpec::task(
-                    1,
+                    2,
                     "b",
                     GraphTaskNodeSpec::new("t.b"),
-                    vec![GraphEdge::succeeded(0)],
+                    vec![GraphEdge::succeeded(1)],
                 ),
             ],
-            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
         })
     });
 
@@ -319,7 +321,7 @@ async fn publish_as_records_published_value_atomically_on_step_success() {
     let detail = h.read_run(run_id, None).await;
     assert_eq!(detail.run.state, WorkflowRunState::Completed);
 
-    // Verify published value row points to step_seq = 0!
+    // Verify published value row points to step_seq = 1!
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
@@ -333,7 +335,7 @@ async fn publish_as_records_published_value_atomically_on_step_success() {
         .expect("published value row missing");
     let step_seq: i32 = row.get("step_seq");
     let val_name: String = row.get("name");
-    assert_eq!(step_seq, 0);
+    assert_eq!(step_seq, 1);
     assert_eq!(val_name, "stage_result");
 
     h.teardown().await;

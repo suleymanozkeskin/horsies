@@ -139,7 +139,7 @@ static READ_READERS: TypedStatement = TypedStatement::new(
     "feed_health_read_readers",
     "SELECT name, position, moved_at, \
             extract(epoch FROM horsies.horsies_now() - moved_at)::float8 AS age_seconds, \
-            extract(epoch FROM max_lag)::float8 AS max_lag_seconds \
+            round(extract(epoch FROM max_lag)::numeric * 1000000)::int8 AS max_lag_micros \
      FROM horsies.horsies_feed_readers ORDER BY name LIMIT $1",
     &[ParameterType::Int8],
 );
@@ -186,6 +186,11 @@ pub(crate) async fn read_pending(
     })
 }
 
+/// A stored `max_lag` in whole microseconds; a negative count is no lag.
+fn micros(value: i64) -> Duration {
+    Duration::from_micros(u64::try_from(value).unwrap_or(0))
+}
+
 fn seconds(value: f64) -> Duration {
     Duration::try_from_secs_f64(value.max(0.0)).unwrap_or(Duration::MAX)
 }
@@ -224,7 +229,7 @@ pub(crate) async fn read_lag_facts(
             next_position: column(reader, &READ_READERS, "position")?,
             moved_at: column(reader, &READ_READERS, "moved_at")?,
             position_age: seconds(column(reader, &READ_READERS, "age_seconds")?),
-            max_lag: seconds(column(reader, &READ_READERS, "max_lag_seconds")?),
+            max_lag: micros(column(reader, &READ_READERS, "max_lag_micros")?),
         });
     }
     let readers_truncated = i64::try_from(readers.len()).is_ok_and(|count| count > READER_LIST_CAP);

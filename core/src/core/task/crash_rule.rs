@@ -144,7 +144,7 @@ mod tests {
     use super::*;
     use crate::core::task::error::{BuiltInTaskCode, OperationalCode, OutcomeCode, TaskErrorCode};
     use crate::core::task::options::RetryPolicy;
-    use crate::core::task::Execution;
+    use crate::core::task::ExecutionMode;
 
     fn options(
         retry_policy: Option<RetryPolicy>,
@@ -157,7 +157,7 @@ mod tests {
             retry_for,
             retry_policy,
             timeout_ms: None,
-            execution: Execution::Isolated,
+            execution: ExecutionMode::Isolated,
             cancel_grace_ms: None,
         }
     }
@@ -172,8 +172,8 @@ mod tests {
 
     fn policy_text(retry_for: &str, max_retries: u32) -> String {
         format!(
-            r#"{{"retry_policy": {{"max_retries": {max_retries}, "intervals_seconds": [1],
-            "backoff_strategy": "exponential", "jitter": false, "retry_for": [{retry_for}]}}}}"#
+            r#"{{"retry_policy": {{"max_retries": {max_retries}, "intervals_micros": [1000000],
+            "backoff_strategy": "exponential", "jitter_percent": 0, "retry_for": [{retry_for}]}}}}"#
         )
     }
 
@@ -246,7 +246,17 @@ mod tests {
 
     #[test]
     fn typed_options_give_the_rule_of_their_stored_text() {
-        let policy = RetryPolicy::fixed(vec![1, 2, 3], false).unwrap();
+        use std::time::Duration;
+
+        let policy = RetryPolicy::fixed_intervals(
+            vec![
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(3),
+            ],
+            0,
+        )
+        .unwrap();
         let listed = options(Some(policy.clone()), Some(vec![timeout(), crashed()]));
         assert_eq!(
             CrashRule::of_options(&listed),
@@ -258,7 +268,7 @@ mod tests {
             CrashRule::of_options(&options(None, Some(vec![crashed()]))),
             CrashRule::EndsFailed
         );
-        let no_codes = RetryPolicy::exponential(1, 2, false).unwrap();
+        let no_codes = RetryPolicy::exponential(Duration::from_secs(1), 2, 0).unwrap();
         assert_eq!(
             CrashRule::of_options(&options(Some(no_codes), None)),
             CrashRule::EndsFailed

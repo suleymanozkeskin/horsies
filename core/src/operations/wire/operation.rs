@@ -20,6 +20,7 @@ use crate::operations::wire::read::ReadWire;
 use crate::operations::wire::write::WriteWire;
 use crate::operations::{CallerOperation, CoreOperation};
 use crate::refusal::{Failure, Refusal};
+use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// Who may run an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +38,10 @@ pub struct BuildContext<'a> {
     pub connected: &'a Connected,
     pub checked: &'a CheckedClient,
     pub ids: IdClock,
+    /// The run that makes the call: the task run of an attempt or an inline
+    /// step; none for a call of the app. A run limit keyed by the creating run
+    /// counts it.
+    pub creating_run: Option<uuid::Uuid>,
 }
 
 /// Why a build did not give an operation.
@@ -118,6 +123,9 @@ pub trait AttemptAppOperation:
 /// The future of an operation that runs as an attempt.
 pub type AttemptRunFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Refusal>> + Send + 'a>>;
 
+/// The future of a caller operation running inside a database step's transaction.
+pub type StepCallerFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Refusal>> + Send + 'a>>;
+
 /// An operation inside the caller's transaction that crosses the wire.
 pub trait WireCallerOperation: CallerOperation<Answer: WriteWire> {
     /// The wire name: the `op` member of the metadata.
@@ -129,6 +137,16 @@ pub trait WireCallerOperation: CallerOperation<Answer: WriteWire> {
     ///
     /// Errors: the failure of the build (a refusal of the call, or a defect).
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self>;
+
+    /// Builds and runs this operation inside the database step's open
+    /// transaction `tx`. Sealed: only the core implements this trait.
+    fn run_in_database_step<'a, 'step, 'tx>(
+        request: Self::Request,
+        tx: &'a mut DatabaseStepTx<'step, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>
+    where
+        'step: 'a,
+        'tx: 'a;
 }
 
 /// The result of one operation on the wire: the answer JSON and its value

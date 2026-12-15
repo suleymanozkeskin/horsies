@@ -18,8 +18,13 @@ pub mod neg_02 {
     use horsies::{DurableFunctionDefinitionSpec, EndHook, Task};
     use std::time::Duration;
     /// A run end hook's input is the `RunEndHookInput` of that workflow (E0308).
-    pub fn case(spec: DurableFunctionDefinitionSpec<Fulfill>) -> DurableFunctionDefinitionSpec<Fulfill> {
-        spec.end_hook(EndHook::task(BatchEnded::definition(), Some(Duration::from_secs(60))))
+    pub fn case(
+        spec: DurableFunctionDefinitionSpec<Fulfill>,
+    ) -> DurableFunctionDefinitionSpec<Fulfill> {
+        spec.end_hook(EndHook::task(
+            BatchEnded::definition(),
+            Some(Duration::from_secs(60)),
+        ))
     }
 }
 
@@ -39,7 +44,11 @@ pub mod neg_04 {
     use horsies::{SignalReceived, WorkflowContext};
     use std::convert::Infallible;
     /// A signal with no reply (`Infallible`) takes no reply (E0277).
-    pub async fn case(ctx: WorkflowContext, received: SignalReceived<Nudge, Infallible>, value: Infallible) {
+    pub async fn case(
+        ctx: WorkflowContext,
+        received: SignalReceived<Nudge, Infallible>,
+        value: Infallible,
+    ) {
         let _ = ctx.reply(&received, value).await;
     }
 }
@@ -101,7 +110,9 @@ pub mod neg_10 {
     use horsies::{Task, TaskCall};
     /// A call takes the task's own input type (E0308).
     pub fn case() -> TaskCall<Order, Receipt, ChargeError> {
-        Charge::call(Nudge { text: "x".to_string() })
+        Charge::call(Nudge {
+            text: "x".to_string(),
+        })
     }
 }
 
@@ -121,7 +132,14 @@ pub mod neg_12 {
     use horsies::{SignalReceived, WorkflowContext};
     /// A reply has the signal's reply type (E0308).
     pub async fn case(ctx: WorkflowContext, received: SignalReceived<Approval, Ack>) {
-        let _ = ctx.reply(&received, Nudge { text: "x".to_string() }).await;
+        let _ = ctx
+            .reply(
+                &received,
+                Nudge {
+                    text: "x".to_string(),
+                },
+            )
+            .await;
     }
 }
 
@@ -130,7 +148,10 @@ pub mod neg_13 {
     use horsies::{RefusalSubject, RunNotFound};
     /// Only horsies makes a refusal (E0639).
     pub fn case(subject: RefusalSubject) -> RunNotFound {
-        RunNotFound { subject, detail: String::new() }
+        RunNotFound {
+            subject,
+            detail: String::new(),
+        }
     }
 }
 
@@ -160,7 +181,12 @@ pub mod neg_16 {
     /// `wait_first` takes at most 8 members (the arity bound; E0277).
     pub async fn case(ctx: WorkflowContext) {
         let a = || NUDGE.arrival();
-        let _ = ctx.wait_first((a(), a(), a(), a(), a(), a(), a(), a(), a()), Duration::from_secs(1)).await;
+        let _ = ctx
+            .wait_first(
+                (a(), a(), a(), a(), a(), a(), a(), a(), a()),
+                Duration::from_secs(1),
+            )
+            .await;
     }
 }
 
@@ -171,7 +197,9 @@ pub mod neg_17 {
     use std::time::Duration;
     /// A wait member is an arrival, a `ChangeOf` or a pending step, not a call (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let _ = ctx.wait_first((Charge::call(order),), Duration::from_secs(1)).await;
+        let _ = ctx
+            .wait_first((Charge::call(order),), Duration::from_secs(1))
+            .await;
     }
 }
 
@@ -200,7 +228,10 @@ pub mod neg_19 {
     /// A keyed call in a caller's transaction is deferred: it has no run until `call_answer` (E0609).
     pub async fn case(app: &Client, connection: &mut TestConnection, order: Order) {
         let mut tx = app.transaction(connection);
-        if let Ok(call) = tx.send_keyed(Charge::call(order), Once::new("k", Duration::ZERO)).await {
+        if let Ok(call) = tx
+            .send_keyed(Charge::call(order), Once::new("k", Duration::ZERO))
+            .await
+        {
             let _ = call.run;
         }
     }
@@ -266,9 +297,12 @@ pub mod neg_25 {
     use crate::fixtures::*;
     use horsies::{EndHook, GraphDefinitionSpec, Task};
     use std::time::Duration;
-    /// A graph declares no error: its end hook input has `Infallible` (E0308).
+    /// A graph declares no error: its end hook input has `NoError` (E0308).
     pub fn case(spec: GraphDefinitionSpec<Batch>) -> GraphDefinitionSpec<Batch> {
-        spec.end_hook(EndHook::task(FulfillEnded::definition(), Some(Duration::from_secs(60))))
+        spec.end_hook(EndHook::task(
+            FulfillEnded::definition(),
+            Some(Duration::from_secs(60)),
+        ))
     }
 }
 
@@ -341,7 +375,9 @@ pub mod neg_33 {
     use horsies::SignalCall;
     /// A signal takes its own payload type (E0308).
     pub fn case() -> SignalCall<Approval, Ack> {
-        APPROVAL.with(Nudge { text: "x".to_string() })
+        APPROVAL.with(Nudge {
+            text: "x".to_string(),
+        })
     }
 }
 
@@ -382,8 +418,13 @@ pub mod neg_37 {
     use std::time::Duration;
     /// An async task does not run on a thread seat (E0277).
     pub fn case() -> TaskDefinitionSpec<Notify> {
-        let thread = Execution::shared_thread(QUEUE, Duration::from_secs(1));
-        TaskDefinitionSpec::new(thread, Duration::from_secs(1), Retry::none(), Retention::days(1))
+        let thread = Execution::shared_thread(QUEUE);
+        TaskDefinitionSpec::new(
+            thread,
+            Duration::from_secs(1),
+            Retry::none(),
+            Retention::days(1),
+        )
     }
 }
 
@@ -395,14 +436,21 @@ pub mod neg_38 {
     /// A blocking task does not run on an async seat (E0277).
     pub fn case() -> TaskDefinitionSpec<Resize, BlockingBody> {
         let seat = Execution::shared_async(QUEUE, Duration::from_secs(1));
-        TaskDefinitionSpec::new_blocking(seat, Duration::from_secs(1), Retry::none(), Retention::days(1))
+        TaskDefinitionSpec::new_blocking(
+            seat,
+            Duration::from_secs(1),
+            Retry::none(),
+            Retention::days(1),
+        )
     }
 }
 
 #[cfg(feature = "neg_39_blocking_body_as_async")]
 pub mod neg_39 {
     use crate::fixtures::*;
-    use horsies::{blocking, BlockingBody, BlockingTask, Execution, Retention, Retry, TaskDefinitionSpec};
+    use horsies::{
+        blocking, BlockingBody, BlockingTask, Execution, Retention, Retry, TaskDefinitionSpec,
+    };
     use std::time::Duration;
     /// A blocking task body is a plain `fn` (E0053).
     pub struct Wrong;
@@ -412,8 +460,13 @@ pub mod neg_39 {
         type Output = Receipt;
         type Error = ChargeError;
         fn spec() -> TaskDefinitionSpec<Self, BlockingBody> {
-            let thread = Execution::shared_thread(QUEUE, Duration::from_secs(1));
-            TaskDefinitionSpec::new_blocking(thread, Duration::from_secs(1), Retry::none(), Retention::days(1))
+            let thread = Execution::shared_thread(QUEUE);
+            TaskDefinitionSpec::new_blocking(
+                thread,
+                Duration::from_secs(1),
+                Retry::none(),
+                Retention::days(1),
+            )
         }
         async fn run(attempt: blocking::Attempt, input: Order) -> Result<Receipt, ChargeError> {
             Err(ChargeError::GatewayTimeout)
@@ -449,7 +502,9 @@ pub mod neg_42 {
     /// A step end hook's input is the `StepEndHookInput` of that step (E0308).
     pub async fn case(ctx: WorkflowContext, order: Order) {
         let hook = EndHook::task(FulfillEnded::definition(), Some(Duration::from_secs(60)));
-        let _ = ctx.run_step_with_end_hooks(Charge::call(order), [hook]).await;
+        let _ = ctx
+            .run_step_with_end_hooks(Charge::call(order), [hook])
+            .await;
     }
 }
 
@@ -491,7 +546,19 @@ pub mod neg_46 {
     /// `wait_all` takes at most 8 members; `wait_all_list` takes more (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
         let p = ctx.start_step(Charge::call(order)).await;
-        let _ = ctx.wait_all((p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p)).await;
+        let _ = ctx
+            .wait_all((
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p,
+            ))
+            .await;
     }
 }
 
@@ -582,7 +649,9 @@ pub mod neg_55 {
     use crate::fixtures::*;
     use horsies::{ChangeOf, ChangeOfStateError, Seen, TaskRunRef, WaitMember, WorkflowRunState};
     /// `ChangeOf::state` takes only a workflow run: a task run has no state wait (E0308).
-    pub fn case(run: TaskRunRef<Order, Receipt, ChargeError>) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateError>> {
+    pub fn case(
+        run: TaskRunRef<Order, Receipt, ChargeError>,
+    ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateError>> {
         ChangeOf::state(&run)
     }
 }
@@ -602,8 +671,13 @@ pub mod neg_57 {
     use crate::fixtures::*;
     use horsies::{Client, KeyedRun, Task, WorkflowRunRef};
     /// A key read answers a ref of its definition's run kind (E0308).
-    pub async fn case(app: &Client) -> Option<KeyedRun<WorkflowRunRef<Order, Receipt, OrderError>>> {
-        app.run_for_key(Charge::definition(), "k").await.ok().flatten()
+    pub async fn case(
+        app: &Client,
+    ) -> Option<KeyedRun<WorkflowRunRef<Order, Receipt, OrderError>>> {
+        app.run_for_key(Charge::definition(), "k")
+            .await
+            .ok()
+            .flatten()
     }
 }
 
@@ -612,7 +686,10 @@ pub mod neg_58 {
     use crate::fixtures::*;
     use horsies::{Client, NodeOutcome, StepState, Task, WorkflowRunRef};
     /// A step read is typed by the definition that it names (E0308).
-    pub async fn case(app: &Client, run: WorkflowRunRef<Order, Receipt, OrderError>) -> Option<StepState<NodeOutcome<String, ChargeError>>> {
+    pub async fn case(
+        app: &Client,
+        run: WorkflowRunRef<Order, Receipt, OrderError>,
+    ) -> Option<StepState<NodeOutcome<String, ChargeError>>> {
         app.step(&run, 1, Charge::definition()).await.ok()
     }
 }
@@ -622,7 +699,11 @@ pub mod neg_59 {
     use crate::fixtures::*;
     use horsies::{Client, DurableFunction, Started, WorkflowRunRef};
     /// Every workflow start in a caller's transaction is deferred, never inline (E0308).
-    pub async fn case(app: &Client, connection: &mut TestConnection, order: Order) -> Option<Started<WorkflowRunRef<Order, Receipt, OrderError>>> {
+    pub async fn case(
+        app: &Client,
+        connection: &mut TestConnection,
+        order: Order,
+    ) -> Option<Started<WorkflowRunRef<Order, Receipt, OrderError>>> {
         let mut tx = app.transaction(connection);
         tx.start(Fulfill::call(order)).await.ok()
     }
@@ -635,7 +716,9 @@ pub mod neg_60 {
     use std::time::Duration;
     /// A ref by id leaves values encoded (E0308).
     pub async fn case(app: &Client, id: TaskRunId) -> Option<Receipt> {
-        app.wait(&TaskRunRef::of_id(id), Duration::from_secs(1)).await.ok()
+        app.wait(&TaskRunRef::of_id(id), Duration::from_secs(1))
+            .await
+            .ok()
     }
 }
 
@@ -646,7 +729,13 @@ pub mod neg_61 {
     use horsies::{DatabaseStepTask, Retention, Schedule, SchedulePattern};
     /// A schedule fires a task or a workflow, not a database step (E0277).
     pub fn case(order: Order) -> Schedule {
-        Schedule::new("s", Ledger::call(order), SchedulePattern::daily(1, 0), Tz::UTC, 1, Retention::days(1))
+        Schedule::new(
+            "s",
+            Ledger::call(order),
+            SchedulePattern::daily(1, 0),
+            Tz::UTC,
+            1,
+        )
     }
 }
 
@@ -656,7 +745,14 @@ pub mod neg_62 {
     use horsies::{BatchItem, Client, Task};
     /// A batch holds calls of one definition (E0308).
     pub async fn case(app: &Client, order: Order) {
-        let _ = app.send_batch(vec![BatchItem::new(Charge::call(order)), BatchItem::new(Notify::call(Nudge { text: "x".to_string() }))]).await;
+        let _ = app
+            .send_batch(vec![
+                BatchItem::new(Charge::call(order)),
+                BatchItem::new(Notify::call(Nudge {
+                    text: "x".to_string(),
+                })),
+            ])
+            .await;
     }
 }
 
@@ -698,7 +794,10 @@ pub mod neg_65 {
     use crate::fixtures::*;
     use horsies::{Client, OutcomeUnknown, Repaired, Sent, Started, TaskRunRef, WorkflowRunRef};
     /// A repair answers the type of the lost call (E0308).
-    pub async fn case(app: &Client, lost: OutcomeUnknown<Sent<TaskRunRef<Order, Receipt, ChargeError>>>) -> Option<Repaired<Started<WorkflowRunRef<Order, Receipt, OrderError>>>> {
+    pub async fn case(
+        app: &Client,
+        lost: OutcomeUnknown<Sent<TaskRunRef<Order, Receipt, ChargeError>>>,
+    ) -> Option<Repaired<Started<WorkflowRunRef<Order, Receipt, OrderError>>>> {
         app.repeat(lost).await.ok()
     }
 }
@@ -710,7 +809,7 @@ pub mod neg_66 {
     use std::time::Duration;
     /// Live output belongs to a task run (E0308).
     pub async fn case(app: &Client, run: WorkflowRunRef<Order, Receipt, OrderError>) {
-        let _ = app.wait_output(&run, 0, Duration::from_secs(1)).await;
+        let _ = app.wait_output(&run, None, Duration::from_secs(1)).await;
     }
 }
 
@@ -729,7 +828,9 @@ pub mod neg_68 {
     use crate::fixtures::*;
     use horsies::{InvalidCall, OutcomeUnknown, Sent, TaskRunRef};
     /// An untyped stored lost reply leaves its answer encoded (E0308).
-    pub fn case(text: &str) -> Result<OutcomeUnknown<Sent<TaskRunRef<Order, Receipt, ChargeError>>>, InvalidCall> {
+    pub fn case(
+        text: &str,
+    ) -> Result<OutcomeUnknown<Sent<TaskRunRef<Order, Receipt, ChargeError>>>, InvalidCall> {
         OutcomeUnknown::parse(text)
     }
 }
@@ -769,8 +870,13 @@ pub mod neg_72 {
     use horsies::{DurableFunctionDefinitionSpec, EndHook, Task};
     use std::time::Duration;
     /// A run end hook does not take a step end hook's input (E0308).
-    pub fn case(spec: DurableFunctionDefinitionSpec<Fulfill>) -> DurableFunctionDefinitionSpec<Fulfill> {
-        spec.end_hook(EndHook::task(ChargeStepEnded::definition(), Some(Duration::from_secs(60))))
+    pub fn case(
+        spec: DurableFunctionDefinitionSpec<Fulfill>,
+    ) -> DurableFunctionDefinitionSpec<Fulfill> {
+        spec.end_hook(EndHook::task(
+            ChargeStepEnded::definition(),
+            Some(Duration::from_secs(60)),
+        ))
     }
 }
 
@@ -785,8 +891,8 @@ pub mod neg_73 {
 
 #[cfg(feature = "neg_74_history_row_position")]
 pub mod neg_74 {
-    use horsies::{Page, WorkflowRunEvent};
     use chrono::{DateTime, Utc};
+    use horsies::{Page, WorkflowRunEvent};
     /// A history row has no feed position: only the feed gives positions (E0609).
     pub fn case(page: Page<(DateTime<Utc>, WorkflowRunEvent)>) {
         for row in page.items {
@@ -881,10 +987,19 @@ pub mod neg_81 {
             C::PausedByOperator | C::PausedByRun | C::PausedByParent => "pause",
             C::ResumedByOperator | C::ResumedByRun | C::ResumedByParent => "resume",
             C::UnblockedByOperator | C::UnblockedByRun => "unblock",
-            C::EndingByReturn | C::EndingByCodeAfterEndRequest | C::EndingByOperatorFail | C::EndingByOperatorCancel
-            | C::EndingByRunFail | C::EndingByRunCancel | C::EndingByParentCancel | C::EndingByEndWindow
-            | C::EndingByEndWindowWaitingForLimitPlace | C::EndingByEndWindowWhileQueuePaused | C::EndingByDeadline
-            | C::EndingByDeadlineWaitingForLimitPlace | C::EndingByDeadlineWhileQueuePaused => "ending",
+            C::EndingByReturn
+            | C::EndingByCodeAfterEndRequest
+            | C::EndingByOperatorFail
+            | C::EndingByOperatorCancel
+            | C::EndingByRunFail
+            | C::EndingByRunCancel
+            | C::EndingByParentCancel
+            | C::EndingByEndWindow
+            | C::EndingByEndWindowWaitingForLimitPlace
+            | C::EndingByEndWindowWhileQueuePaused
+            | C::EndingByDeadline
+            | C::EndingByDeadlineWaitingForLimitPlace
+            | C::EndingByDeadlineWhileQueuePaused => "ending",
             C::RefusedByRunLimit => "refused",
             C::Ended => "ended",
         }
@@ -967,5 +1082,27 @@ pub mod neg_87 {
             StateWaitError::TokenOfAnotherRun(_) => "token",
             StateWaitError::Refused(_) => "refused",
         }
+    }
+}
+
+#[cfg(feature = "neg_88_inline_step_call_has_no_deadline")]
+pub mod neg_88 {
+    use crate::fixtures::*;
+    use horsies::{Deadline, Task};
+    use std::time::Duration;
+    /// An inline step call has no `deadline` method (E0599).
+    pub fn case(order: Order) {
+        let _ =
+            Charge::inline_call(order).deadline(Deadline::first_attempt(Duration::from_secs(60)));
+    }
+}
+
+#[cfg(feature = "neg_89_inline_step_call_has_no_priority")]
+pub mod neg_89 {
+    use crate::fixtures::*;
+    use horsies::Task;
+    /// An inline step call has no `priority` method (E0599).
+    pub fn case(order: Order) {
+        let _ = Charge::inline_call(order).priority(1);
     }
 }

@@ -509,6 +509,9 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::WaitAllSignalNotEarly => {
             horsies_core::catalog::InvalidCallCode::WaitAllSignalNotEarly
         }
+        InvalidCallCode::TimeBeforeMinimum => {
+            horsies_core::catalog::InvalidCallCode::TimeBeforeMinimum
+        }
     }
 }
 
@@ -629,6 +632,9 @@ pub(crate) fn invalid_call_code_of_core(
         horsies_core::catalog::InvalidCallCode::WaitNeedsUntil => InvalidCallCode::WaitNeedsUntil,
         horsies_core::catalog::InvalidCallCode::WaitAllSignalNotEarly => {
             InvalidCallCode::WaitAllSignalNotEarly
+        }
+        horsies_core::catalog::InvalidCallCode::TimeBeforeMinimum => {
+            InvalidCallCode::TimeBeforeMinimum
         }
     }
 }
@@ -1139,6 +1145,7 @@ pub(crate) fn limit_place_to_core(value: LimitPlace) -> horsies_core::catalog::L
         LimitPlace::HoldsPlace => horsies_core::catalog::LimitPlace::HoldsPlace,
         LimitPlace::WaitsForPlace => horsies_core::catalog::LimitPlace::WaitsForPlace,
         LimitPlace::ArrivesWhenDue => horsies_core::catalog::LimitPlace::ArrivesWhenDue,
+        LimitPlace::PlaceReleased => horsies_core::catalog::LimitPlace::PlaceReleased,
     }
 }
 
@@ -1148,6 +1155,7 @@ pub(crate) fn limit_place_of_core(value: horsies_core::catalog::LimitPlace) -> L
         horsies_core::catalog::LimitPlace::HoldsPlace => LimitPlace::HoldsPlace,
         horsies_core::catalog::LimitPlace::WaitsForPlace => LimitPlace::WaitsForPlace,
         horsies_core::catalog::LimitPlace::ArrivesWhenDue => LimitPlace::ArrivesWhenDue,
+        horsies_core::catalog::LimitPlace::PlaceReleased => LimitPlace::PlaceReleased,
     }
 }
 
@@ -1510,6 +1518,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::SignalNameRepeated => {
             horsies_core::check::CheckProblemCode::SignalNameRepeated
         }
+        CheckProblemCode::SignalBufferLimitConflict => {
+            horsies_core::check::CheckProblemCode::SignalBufferLimitConflict
+        }
         CheckProblemCode::PublishedValueNameRepeated => {
             horsies_core::check::CheckProblemCode::PublishedValueNameRepeated
         }
@@ -1594,6 +1605,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::CertainCrashRetryWithoutLossCodes => {
             horsies_core::check::CheckProblemCode::CertainCrashRetryWithoutLossCodes
         }
+        CheckProblemCode::RetryPolicyHasNoCodes => {
+            horsies_core::check::CheckProblemCode::RetryPolicyHasNoCodes
+        }
         CheckProblemCode::DefinitionNotListed => {
             horsies_core::check::CheckProblemCode::DefinitionNotListed
         }
@@ -1603,8 +1617,11 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::InlineStepOfLimitedTask => {
             horsies_core::check::CheckProblemCode::InlineStepOfLimitedTask
         }
-        CheckProblemCode::DatabaseStepConnectionsAbovePoolSize => {
-            horsies_core::check::CheckProblemCode::DatabaseStepConnectionsAbovePoolSize
+        CheckProblemCode::InlineStepHasDeadline => {
+            horsies_core::check::CheckProblemCode::InlineStepHasDeadline
+        }
+        CheckProblemCode::InlineStepHasPriority => {
+            horsies_core::check::CheckProblemCode::InlineStepHasPriority
         }
         CheckProblemCode::DurableBodyReadsEnvironment => {
             horsies_core::check::CheckProblemCode::DurableBodyReadsEnvironment
@@ -1755,395 +1772,392 @@ pub(crate) fn check_problem_code_to_core(
     }
 }
 
-/// `None` for a core code that the Rust client does not list (a code of another client family).
 pub(crate) fn check_problem_code_of_core(
     value: horsies_core::check::CheckProblemCode,
-) -> Option<CheckProblemCode> {
+) -> CheckProblemCode {
     match value {
-        horsies_core::check::CheckProblemCode::NodeIdRepeated => {
-            Some(CheckProblemCode::NodeIdRepeated)
-        }
-        horsies_core::check::CheckProblemCode::NodeIdInvalid => {
-            Some(CheckProblemCode::NodeIdInvalid)
-        }
+        horsies_core::check::CheckProblemCode::NodeIdRepeated => CheckProblemCode::NodeIdRepeated,
+        horsies_core::check::CheckProblemCode::NodeIdInvalid => CheckProblemCode::NodeIdInvalid,
         horsies_core::check::CheckProblemCode::NodeInputTypeMismatch => {
-            Some(CheckProblemCode::NodeInputTypeMismatch)
+            CheckProblemCode::NodeInputTypeMismatch
         }
         horsies_core::check::CheckProblemCode::NodeValueUsedOutsideInput => {
-            Some(CheckProblemCode::NodeValueUsedOutsideInput)
+            CheckProblemCode::NodeValueUsedOutsideInput
         }
         horsies_core::check::CheckProblemCode::NodeInputNotADependency => {
-            Some(CheckProblemCode::NodeInputNotADependency)
+            CheckProblemCode::NodeInputNotADependency
         }
         horsies_core::check::CheckProblemCode::NodeValueNotRequiredByWaitsFor => {
-            Some(CheckProblemCode::NodeValueNotRequiredByWaitsFor)
+            CheckProblemCode::NodeValueNotRequiredByWaitsFor
         }
         horsies_core::check::CheckProblemCode::NodeOfAnotherBuilder => {
-            Some(CheckProblemCode::NodeOfAnotherBuilder)
+            CheckProblemCode::NodeOfAnotherBuilder
         }
         horsies_core::check::CheckProblemCode::QuorumAboveDependencyCount => {
-            Some(CheckProblemCode::QuorumAboveDependencyCount)
+            CheckProblemCode::QuorumAboveDependencyCount
         }
         horsies_core::check::CheckProblemCode::QuorumNotAboveZero => {
-            Some(CheckProblemCode::QuorumNotAboveZero)
+            CheckProblemCode::QuorumNotAboveZero
         }
         horsies_core::check::CheckProblemCode::GraphTooManyNodes => {
-            Some(CheckProblemCode::GraphTooManyNodes)
+            CheckProblemCode::GraphTooManyNodes
         }
-        horsies_core::check::CheckProblemCode::GraphTooLarge => {
-            Some(CheckProblemCode::GraphTooLarge)
-        }
+        horsies_core::check::CheckProblemCode::GraphTooLarge => CheckProblemCode::GraphTooLarge,
         horsies_core::check::CheckProblemCode::GraphBuilderReadsClock => {
-            Some(CheckProblemCode::GraphBuilderReadsClock)
+            CheckProblemCode::GraphBuilderReadsClock
         }
         horsies_core::check::CheckProblemCode::GraphBuilderRaisedOnCheckInput => {
-            Some(CheckProblemCode::GraphBuilderRaisedOnCheckInput)
+            CheckProblemCode::GraphBuilderRaisedOnCheckInput
         }
         horsies_core::check::CheckProblemCode::BuilderBranchNotRunByCheckInputs => {
-            Some(CheckProblemCode::BuilderBranchNotRunByCheckInputs)
+            CheckProblemCode::BuilderBranchNotRunByCheckInputs
         }
         horsies_core::check::CheckProblemCode::SinkNodeNotInEndJoin => {
-            Some(CheckProblemCode::SinkNodeNotInEndJoin)
+            CheckProblemCode::SinkNodeNotInEndJoin
         }
         horsies_core::check::CheckProblemCode::OutputNodeNotRequiredByEndJoin => {
-            Some(CheckProblemCode::OutputNodeNotRequiredByEndJoin)
+            CheckProblemCode::OutputNodeNotRequiredByEndJoin
         }
         horsies_core::check::CheckProblemCode::RunLimitKeyOfAnotherInput => {
-            Some(CheckProblemCode::RunLimitKeyOfAnotherInput)
+            CheckProblemCode::RunLimitKeyOfAnotherInput
         }
         horsies_core::check::CheckProblemCode::RunLimitWaitCycle => {
-            Some(CheckProblemCode::RunLimitWaitCycle)
+            CheckProblemCode::RunLimitWaitCycle
         }
         horsies_core::check::CheckProblemCode::LimitedWorkflowWithoutDeadline => {
-            Some(CheckProblemCode::LimitedWorkflowWithoutDeadline)
+            CheckProblemCode::LimitedWorkflowWithoutDeadline
         }
         horsies_core::check::CheckProblemCode::SignalNameReserved => {
-            Some(CheckProblemCode::SignalNameReserved)
+            CheckProblemCode::SignalNameReserved
         }
         horsies_core::check::CheckProblemCode::SignalReplyOnGraph => {
-            Some(CheckProblemCode::SignalReplyOnGraph)
+            CheckProblemCode::SignalReplyOnGraph
         }
         horsies_core::check::CheckProblemCode::GraphSignalWaitOfEndRequest => {
-            Some(CheckProblemCode::GraphSignalWaitOfEndRequest)
+            CheckProblemCode::GraphSignalWaitOfEndRequest
         }
         horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid => {
-            Some(CheckProblemCode::ErrorCodeTextInvalid)
+            CheckProblemCode::ErrorCodeTextInvalid
         }
         horsies_core::check::CheckProblemCode::ErrorCodeRepeated => {
-            Some(CheckProblemCode::ErrorCodeRepeated)
+            CheckProblemCode::ErrorCodeRepeated
         }
         horsies_core::check::CheckProblemCode::ErrorCodeReserved => {
-            Some(CheckProblemCode::ErrorCodeReserved)
+            CheckProblemCode::ErrorCodeReserved
         }
         horsies_core::check::CheckProblemCode::TypeCannotCrossWire => {
-            Some(CheckProblemCode::TypeCannotCrossWire)
+            CheckProblemCode::TypeCannotCrossWire
         }
         horsies_core::check::CheckProblemCode::RetryCodeNotDeclaredByTask => {
-            Some(CheckProblemCode::RetryCodeNotDeclaredByTask)
+            CheckProblemCode::RetryCodeNotDeclaredByTask
         }
         horsies_core::check::CheckProblemCode::RetryCodeNamedTwice => {
-            Some(CheckProblemCode::RetryCodeNamedTwice)
+            CheckProblemCode::RetryCodeNamedTwice
         }
-        horsies_core::check::CheckProblemCode::ValueOutOfBound => {
-            Some(CheckProblemCode::ValueOutOfBound)
-        }
+        horsies_core::check::CheckProblemCode::ValueOutOfBound => CheckProblemCode::ValueOutOfBound,
         horsies_core::check::CheckProblemCode::DurationNotWholeMicroseconds => {
-            Some(CheckProblemCode::DurationNotWholeMicroseconds)
+            CheckProblemCode::DurationNotWholeMicroseconds
         }
-        horsies_core::check::CheckProblemCode::NameInvalid => Some(CheckProblemCode::NameInvalid),
+        horsies_core::check::CheckProblemCode::NameInvalid => CheckProblemCode::NameInvalid,
         horsies_core::check::CheckProblemCode::DefinitionReferencedNotListed => {
-            Some(CheckProblemCode::DefinitionReferencedNotListed)
+            CheckProblemCode::DefinitionReferencedNotListed
         }
         horsies_core::check::CheckProblemCode::EndHookTargetNotQueuedTask => {
-            Some(CheckProblemCode::EndHookTargetNotQueuedTask)
+            CheckProblemCode::EndHookTargetNotQueuedTask
         }
         horsies_core::check::CheckProblemCode::ScheduleTargetNotQueuedTask => {
-            Some(CheckProblemCode::ScheduleTargetNotQueuedTask)
+            CheckProblemCode::ScheduleTargetNotQueuedTask
         }
         horsies_core::check::CheckProblemCode::DefinitionListAboveMaximum => {
-            Some(CheckProblemCode::DefinitionListAboveMaximum)
+            CheckProblemCode::DefinitionListAboveMaximum
         }
         horsies_core::check::CheckProblemCode::DatabaseUrlMalformed => {
-            Some(CheckProblemCode::DatabaseUrlMalformed)
+            CheckProblemCode::DatabaseUrlMalformed
         }
         horsies_core::check::CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl => {
-            Some(CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl)
+            CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl
         }
         horsies_core::check::CheckProblemCode::WorkflowPolicyMissing => {
-            Some(CheckProblemCode::WorkflowPolicyMissing)
+            CheckProblemCode::WorkflowPolicyMissing
         }
         horsies_core::check::CheckProblemCode::WorkerHasNoChildProcesses => {
-            Some(CheckProblemCode::WorkerHasNoChildProcesses)
+            CheckProblemCode::WorkerHasNoChildProcesses
         }
         horsies_core::check::CheckProblemCode::WorkerServesNoQueue => {
-            Some(CheckProblemCode::WorkerServesNoQueue)
+            CheckProblemCode::WorkerServesNoQueue
         }
         horsies_core::check::CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit => {
-            Some(CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit)
+            CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit
         }
         horsies_core::check::CheckProblemCode::SelfStopNotAboveBeatInterval => {
-            Some(CheckProblemCode::SelfStopNotAboveBeatInterval)
+            CheckProblemCode::SelfStopNotAboveBeatInterval
         }
         horsies_core::check::CheckProblemCode::ClusterCapWithPrefetch => {
-            Some(CheckProblemCode::ClusterCapWithPrefetch)
+            CheckProblemCode::ClusterCapWithPrefetch
         }
         horsies_core::check::CheckProblemCode::TaskNameRepeated => {
-            Some(CheckProblemCode::TaskNameRepeated)
+            CheckProblemCode::TaskNameRepeated
         }
         horsies_core::check::CheckProblemCode::WorkflowVersionListedTwice => {
-            Some(CheckProblemCode::WorkflowVersionListedTwice)
+            CheckProblemCode::WorkflowVersionListedTwice
         }
         horsies_core::check::CheckProblemCode::QueueNameRepeated => {
-            Some(CheckProblemCode::QueueNameRepeated)
+            CheckProblemCode::QueueNameRepeated
         }
         horsies_core::check::CheckProblemCode::SignalNameRepeated => {
-            Some(CheckProblemCode::SignalNameRepeated)
+            CheckProblemCode::SignalNameRepeated
+        }
+        horsies_core::check::CheckProblemCode::SignalBufferLimitConflict => {
+            CheckProblemCode::SignalBufferLimitConflict
         }
         horsies_core::check::CheckProblemCode::PublishedValueNameRepeated => {
-            Some(CheckProblemCode::PublishedValueNameRepeated)
+            CheckProblemCode::PublishedValueNameRepeated
         }
         horsies_core::check::CheckProblemCode::RunLimitNameRepeated => {
-            Some(CheckProblemCode::RunLimitNameRepeated)
+            CheckProblemCode::RunLimitNameRepeated
         }
         horsies_core::check::CheckProblemCode::ScheduleNameRepeated => {
-            Some(CheckProblemCode::ScheduleNameRepeated)
+            CheckProblemCode::ScheduleNameRepeated
         }
         horsies_core::check::CheckProblemCode::WorkflowNameRepeated => {
-            Some(CheckProblemCode::WorkflowNameRepeated)
+            CheckProblemCode::WorkflowNameRepeated
         }
         horsies_core::check::CheckProblemCode::WorkflowFormMismatch => {
-            Some(CheckProblemCode::WorkflowFormMismatch)
+            CheckProblemCode::WorkflowFormMismatch
         }
         horsies_core::check::CheckProblemCode::ScheduleInputDoesNotFit => {
-            Some(CheckProblemCode::ScheduleInputDoesNotFit)
+            CheckProblemCode::ScheduleInputDoesNotFit
         }
         horsies_core::check::CheckProblemCode::DurableBodyReadsClock => {
-            Some(CheckProblemCode::DurableBodyReadsClock)
+            CheckProblemCode::DurableBodyReadsClock
         }
         horsies_core::check::CheckProblemCode::DurableBodyReadsRandomness => {
-            Some(CheckProblemCode::DurableBodyReadsRandomness)
+            CheckProblemCode::DurableBodyReadsRandomness
         }
         horsies_core::check::CheckProblemCode::DurableBodyCallsNetwork => {
-            Some(CheckProblemCode::DurableBodyCallsNetwork)
+            CheckProblemCode::DurableBodyCallsNetwork
         }
         horsies_core::check::CheckProblemCode::DurableBodyCallsDatabase => {
-            Some(CheckProblemCode::DurableBodyCallsDatabase)
+            CheckProblemCode::DurableBodyCallsDatabase
         }
         horsies_core::check::CheckProblemCode::EndHookInputTypeMismatch => {
-            Some(CheckProblemCode::EndHookInputTypeMismatch)
+            CheckProblemCode::EndHookInputTypeMismatch
         }
         horsies_core::check::CheckProblemCode::EndHookCountAboveMaximum => {
-            Some(CheckProblemCode::EndHookCountAboveMaximum)
+            CheckProblemCode::EndHookCountAboveMaximum
         }
         horsies_core::check::CheckProblemCode::SignalNotDeclared => {
-            Some(CheckProblemCode::SignalNotDeclared)
+            CheckProblemCode::SignalNotDeclared
         }
         horsies_core::check::CheckProblemCode::PublishedValueNotDeclared => {
-            Some(CheckProblemCode::PublishedValueNotDeclared)
+            CheckProblemCode::PublishedValueNotDeclared
         }
         horsies_core::check::CheckProblemCode::SleepLongerThanDeadline => {
-            Some(CheckProblemCode::SleepLongerThanDeadline)
+            CheckProblemCode::SleepLongerThanDeadline
         }
         horsies_core::check::CheckProblemCode::AppCallInsideWorkerChildProcess => {
-            Some(CheckProblemCode::AppCallInsideWorkerChildProcess)
+            CheckProblemCode::AppCallInsideWorkerChildProcess
         }
         horsies_core::check::CheckProblemCode::ExecutionModeNotSupportedByClient => {
-            Some(CheckProblemCode::ExecutionModeNotSupportedByClient)
+            CheckProblemCode::ExecutionModeNotSupportedByClient
         }
         horsies_core::check::CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind => {
-            Some(CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind)
+            CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind
         }
         horsies_core::check::CheckProblemCode::ImplementationNotListed => {
-            Some(CheckProblemCode::ImplementationNotListed)
+            CheckProblemCode::ImplementationNotListed
         }
         horsies_core::check::CheckProblemCode::NodeDefinitionNotInDefinitions => {
-            Some(CheckProblemCode::NodeDefinitionNotInDefinitions)
+            CheckProblemCode::NodeDefinitionNotInDefinitions
         }
         horsies_core::check::CheckProblemCode::GraphNestsItselfWithoutWaitsFor => {
-            Some(CheckProblemCode::GraphNestsItselfWithoutWaitsFor)
+            CheckProblemCode::GraphNestsItselfWithoutWaitsFor
         }
         horsies_core::check::CheckProblemCode::ChildNestingCannotEnd => {
-            Some(CheckProblemCode::ChildNestingCannotEnd)
+            CheckProblemCode::ChildNestingCannotEnd
         }
         horsies_core::check::CheckProblemCode::RunLimitScopeInvalid => {
-            Some(CheckProblemCode::RunLimitScopeInvalid)
+            CheckProblemCode::RunLimitScopeInvalid
         }
         horsies_core::check::CheckProblemCode::RunLimitKeyIsNodeReference => {
-            Some(CheckProblemCode::RunLimitKeyIsNodeReference)
+            CheckProblemCode::RunLimitKeyIsNodeReference
         }
         horsies_core::check::CheckProblemCode::NodeInputTooLarge => {
-            Some(CheckProblemCode::NodeInputTooLarge)
+            CheckProblemCode::NodeInputTooLarge
         }
         horsies_core::check::CheckProblemCode::DurationNotAboveZero => {
-            Some(CheckProblemCode::DurationNotAboveZero)
+            CheckProblemCode::DurationNotAboveZero
         }
         horsies_core::check::CheckProblemCode::ExecutionModeBodyKindMismatch => {
-            Some(CheckProblemCode::ExecutionModeBodyKindMismatch)
+            CheckProblemCode::ExecutionModeBodyKindMismatch
         }
         horsies_core::check::CheckProblemCode::CertainCrashRetryWithoutLossCodes => {
-            Some(CheckProblemCode::CertainCrashRetryWithoutLossCodes)
+            CheckProblemCode::CertainCrashRetryWithoutLossCodes
+        }
+        horsies_core::check::CheckProblemCode::RetryPolicyHasNoCodes => {
+            CheckProblemCode::RetryPolicyHasNoCodes
         }
         horsies_core::check::CheckProblemCode::DefinitionNotListed => {
-            Some(CheckProblemCode::DefinitionNotListed)
+            CheckProblemCode::DefinitionNotListed
         }
         horsies_core::check::CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit => {
-            Some(CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit)
+            CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit
         }
         horsies_core::check::CheckProblemCode::InlineStepOfLimitedTask => {
-            Some(CheckProblemCode::InlineStepOfLimitedTask)
+            CheckProblemCode::InlineStepOfLimitedTask
         }
-        horsies_core::check::CheckProblemCode::DatabaseStepConnectionsAbovePoolSize => {
-            Some(CheckProblemCode::DatabaseStepConnectionsAbovePoolSize)
+        horsies_core::check::CheckProblemCode::InlineStepHasDeadline => {
+            CheckProblemCode::InlineStepHasDeadline
+        }
+        horsies_core::check::CheckProblemCode::InlineStepHasPriority => {
+            CheckProblemCode::InlineStepHasPriority
         }
         horsies_core::check::CheckProblemCode::DurableBodyReadsEnvironment => {
-            Some(CheckProblemCode::DurableBodyReadsEnvironment)
+            CheckProblemCode::DurableBodyReadsEnvironment
         }
         horsies_core::check::CheckProblemCode::DurableBodyReadsFile => {
-            Some(CheckProblemCode::DurableBodyReadsFile)
+            CheckProblemCode::DurableBodyReadsFile
         }
         horsies_core::check::CheckProblemCode::DurableBodyUnorderedIteration => {
-            Some(CheckProblemCode::DurableBodyUnorderedIteration)
+            CheckProblemCode::DurableBodyUnorderedIteration
         }
         horsies_core::check::CheckProblemCode::DurableBodyConcurrencyPrimitive => {
-            Some(CheckProblemCode::DurableBodyConcurrencyPrimitive)
+            CheckProblemCode::DurableBodyConcurrencyPrimitive
         }
         horsies_core::check::CheckProblemCode::DurableBodySwallowsSuspend => {
-            Some(CheckProblemCode::DurableBodySwallowsSuspend)
+            CheckProblemCode::DurableBodySwallowsSuspend
         }
         horsies_core::check::CheckProblemCode::StepCallNotInDefinitions => {
-            Some(CheckProblemCode::StepCallNotInDefinitions)
+            CheckProblemCode::StepCallNotInDefinitions
         }
         horsies_core::check::CheckProblemCode::InlineStepIsolationRefused => {
-            Some(CheckProblemCode::InlineStepIsolationRefused)
+            CheckProblemCode::InlineStepIsolationRefused
         }
         horsies_core::check::CheckProblemCode::ObservedRunNotInDefinitions => {
-            Some(CheckProblemCode::ObservedRunNotInDefinitions)
+            CheckProblemCode::ObservedRunNotInDefinitions
         }
         horsies_core::check::CheckProblemCode::SentRunNotInDefinitions => {
-            Some(CheckProblemCode::SentRunNotInDefinitions)
+            CheckProblemCode::SentRunNotInDefinitions
         }
-        horsies_core::check::CheckProblemCode::EndHookCycle => Some(CheckProblemCode::EndHookCycle),
+        horsies_core::check::CheckProblemCode::EndHookCycle => CheckProblemCode::EndHookCycle,
         horsies_core::check::CheckProblemCode::EndHookTargetMaximumReached => {
-            Some(CheckProblemCode::EndHookTargetMaximumReached)
+            CheckProblemCode::EndHookTargetMaximumReached
         }
         horsies_core::check::CheckProblemCode::RunLimitKeyOnEndHookTarget => {
-            Some(CheckProblemCode::RunLimitKeyOnEndHookTarget)
+            CheckProblemCode::RunLimitKeyOnEndHookTarget
         }
         horsies_core::check::CheckProblemCode::RecordFunctionCallsHorsies => {
-            Some(CheckProblemCode::RecordFunctionCallsHorsies)
+            CheckProblemCode::RecordFunctionCallsHorsies
         }
         horsies_core::check::CheckProblemCode::RecordFunctionDoesIo => {
-            Some(CheckProblemCode::RecordFunctionDoesIo)
+            CheckProblemCode::RecordFunctionDoesIo
         }
         horsies_core::check::CheckProblemCode::PatchNotDeclared => {
-            Some(CheckProblemCode::PatchNotDeclared)
+            CheckProblemCode::PatchNotDeclared
         }
         horsies_core::check::CheckProblemCode::NewSegmentOfAnotherWorkflow => {
-            Some(CheckProblemCode::NewSegmentOfAnotherWorkflow)
+            CheckProblemCode::NewSegmentOfAnotherWorkflow
         }
         horsies_core::check::CheckProblemCode::InlineStepTaskPublishesValue => {
-            Some(CheckProblemCode::InlineStepTaskPublishesValue)
+            CheckProblemCode::InlineStepTaskPublishesValue
         }
-        horsies_core::check::CheckProblemCode::AppImportRaised => {
-            Some(CheckProblemCode::AppImportRaised)
-        }
+        horsies_core::check::CheckProblemCode::AppImportRaised => CheckProblemCode::AppImportRaised,
         horsies_core::check::CheckProblemCode::ScheduleInputTooLarge => {
-            Some(CheckProblemCode::ScheduleInputTooLarge)
+            CheckProblemCode::ScheduleInputTooLarge
         }
         horsies_core::check::CheckProblemCode::SignalPayloadIsEndRequest => {
-            Some(CheckProblemCode::SignalPayloadIsEndRequest)
+            CheckProblemCode::SignalPayloadIsEndRequest
         }
         horsies_core::check::CheckProblemCode::VersionDefinitionConflict => {
-            Some(CheckProblemCode::VersionDefinitionConflict)
+            CheckProblemCode::VersionDefinitionConflict
         }
         horsies_core::check::CheckProblemCode::VersionWithOpenRunsRemoved => {
-            Some(CheckProblemCode::VersionWithOpenRunsRemoved)
+            CheckProblemCode::VersionWithOpenRunsRemoved
         }
         horsies_core::check::CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit => {
-            Some(CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit)
+            CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
         }
         horsies_core::check::CheckProblemCode::StoredOutcomeTypeChanged => {
-            Some(CheckProblemCode::StoredOutcomeTypeChanged)
+            CheckProblemCode::StoredOutcomeTypeChanged
         }
         horsies_core::check::CheckProblemCode::AwaitedSignalRemoved => {
-            Some(CheckProblemCode::AwaitedSignalRemoved)
+            CheckProblemCode::AwaitedSignalRemoved
         }
         horsies_core::check::CheckProblemCode::ReferencedTaskRemoved => {
-            Some(CheckProblemCode::ReferencedTaskRemoved)
+            CheckProblemCode::ReferencedTaskRemoved
         }
         horsies_core::check::CheckProblemCode::BuilderWithPendingChildChanged => {
-            Some(CheckProblemCode::BuilderWithPendingChildChanged)
+            CheckProblemCode::BuilderWithPendingChildChanged
         }
         horsies_core::check::CheckProblemCode::AppDatabaseOutboxMissing => {
-            Some(CheckProblemCode::AppDatabaseOutboxMissing)
+            CheckProblemCode::AppDatabaseOutboxMissing
         }
         horsies_core::check::CheckProblemCode::AppDatabaseOutboxSchemaOld => {
-            Some(CheckProblemCode::AppDatabaseOutboxSchemaOld)
+            CheckProblemCode::AppDatabaseOutboxSchemaOld
         }
         horsies_core::check::CheckProblemCode::ConnectionsAboveServerLimit => {
-            Some(CheckProblemCode::ConnectionsAboveServerLimit)
+            CheckProblemCode::ConnectionsAboveServerLimit
         }
         horsies_core::check::CheckProblemCode::WorkersDisagreeOnTaskMode => {
-            Some(CheckProblemCode::WorkersDisagreeOnTaskMode)
+            CheckProblemCode::WorkersDisagreeOnTaskMode
         }
         horsies_core::check::CheckProblemCode::WorkersDisagreeOnTaskQueueOrOptions => {
-            Some(CheckProblemCode::WorkersDisagreeOnTaskQueueOrOptions)
+            CheckProblemCode::WorkersDisagreeOnTaskQueueOrOptions
         }
         horsies_core::check::CheckProblemCode::WaitingWorkOnUnservedRoute => {
-            Some(CheckProblemCode::WaitingWorkOnUnservedRoute)
+            CheckProblemCode::WaitingWorkOnUnservedRoute
         }
         horsies_core::check::CheckProblemCode::WorkersDisagreeOnClusterSettings => {
-            Some(CheckProblemCode::WorkersDisagreeOnClusterSettings)
+            CheckProblemCode::WorkersDisagreeOnClusterSettings
         }
         horsies_core::check::CheckProblemCode::RunLimitDefinitionConflict => {
-            Some(CheckProblemCode::RunLimitDefinitionConflict)
+            CheckProblemCode::RunLimitDefinitionConflict
         }
         horsies_core::check::CheckProblemCode::RunLimitLiveMaxOpenDiffersFromInitial => {
-            Some(CheckProblemCode::RunLimitLiveMaxOpenDiffersFromInitial)
+            CheckProblemCode::RunLimitLiveMaxOpenDiffersFromInitial
         }
         horsies_core::check::CheckProblemCode::TaskRunLimitConflict => {
-            Some(CheckProblemCode::TaskRunLimitConflict)
+            CheckProblemCode::TaskRunLimitConflict
         }
         horsies_core::check::CheckProblemCode::ScheduleNameOwnedByData => {
-            Some(CheckProblemCode::ScheduleNameOwnedByData)
+            CheckProblemCode::ScheduleNameOwnedByData
         }
         horsies_core::check::CheckProblemCode::ChildProcessExitNotSeen => {
-            Some(CheckProblemCode::ChildProcessExitNotSeen)
+            CheckProblemCode::ChildProcessExitNotSeen
         }
         horsies_core::check::CheckProblemCode::SynchronousReplicationOff => {
-            Some(CheckProblemCode::SynchronousReplicationOff)
+            CheckProblemCode::SynchronousReplicationOff
         }
         horsies_core::check::CheckProblemCode::IdleTransactionTimeoutOff => {
-            Some(CheckProblemCode::IdleTransactionTimeoutOff)
+            CheckProblemCode::IdleTransactionTimeoutOff
         }
         horsies_core::check::CheckProblemCode::SharedLockTableSmallForBatches => {
-            Some(CheckProblemCode::SharedLockTableSmallForBatches)
+            CheckProblemCode::SharedLockTableSmallForBatches
         }
         horsies_core::check::CheckProblemCode::ValueCodecCannotDecode => {
-            Some(CheckProblemCode::ValueCodecCannotDecode)
+            CheckProblemCode::ValueCodecCannotDecode
         }
         horsies_core::check::CheckProblemCode::TaskRunsWithoutLiveWorker => {
-            Some(CheckProblemCode::TaskRunsWithoutLiveWorker)
+            CheckProblemCode::TaskRunsWithoutLiveWorker
         }
         horsies_core::check::CheckProblemCode::AutovacuumNaptimeAboveOneSecond => {
-            Some(CheckProblemCode::AutovacuumNaptimeAboveOneSecond)
+            CheckProblemCode::AutovacuumNaptimeAboveOneSecond
         }
         horsies_core::check::CheckProblemCode::ScheduleStoredInputDoesNotFit => {
-            Some(CheckProblemCode::ScheduleStoredInputDoesNotFit)
+            CheckProblemCode::ScheduleStoredInputDoesNotFit
         }
         horsies_core::check::CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns => {
-            Some(CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns)
+            CheckProblemCode::GraphBuilderRemovedWithUnbuiltRuns
         }
         horsies_core::check::CheckProblemCode::AppDatabaseIsHorsiesDatabase => {
-            Some(CheckProblemCode::AppDatabaseIsHorsiesDatabase)
+            CheckProblemCode::AppDatabaseIsHorsiesDatabase
         }
         horsies_core::check::CheckProblemCode::AppDatabaseUnreadable => {
-            Some(CheckProblemCode::AppDatabaseUnreadable)
+            CheckProblemCode::AppDatabaseUnreadable
         }
         horsies_core::check::CheckProblemCode::ServerConnectionLimitUnreadable => {
-            Some(CheckProblemCode::ServerConnectionLimitUnreadable)
+            CheckProblemCode::ServerConnectionLimitUnreadable
         }
-        _ => None,
     }
 }
 
@@ -2212,6 +2226,9 @@ pub(crate) fn refusal_code_to_core(value: RefusalCode) -> horsies_core::refusal:
         }
         RefusalCode::AttemptLostClaim => horsies_core::refusal::RefusalCode::AttemptLostClaim,
         RefusalCode::OutputAfterLimit => horsies_core::refusal::RefusalCode::OutputAfterLimit,
+        RefusalCode::InlineStepHasNoOutput => {
+            horsies_core::refusal::RefusalCode::InlineStepHasNoOutput
+        }
         RefusalCode::SignalAlreadyReplied => {
             horsies_core::refusal::RefusalCode::SignalAlreadyReplied
         }

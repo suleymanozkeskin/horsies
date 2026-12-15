@@ -34,6 +34,7 @@ use super::{
     INSERT_IDEMPOTENCY_KEYS, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSIONS, LOCK_CONFLICTING_KEYS,
     MOVE_EXPIRED_KEYS, READ_CLOCK_AND_SETTINGS, RESOLVE_PERIOD_RANGES, UPSERT_ROUTE_PRIORITIES,
 };
+use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
     column, execute_in, one_row, query_in, RowDecodeError, StatementLog,
 };
@@ -154,22 +155,13 @@ impl EngineRun {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let statement = &LOAD_RETENTION_CLASSES;
-        let rows = query_in(
-            tx,
-            self.log,
-            &statement.bind().value(&classes).finish(),
-            self.deadline,
-        )
-        .await
-        .map_err(broker)?;
-        let mut class_kinds: ClassKinds = HashMap::with_capacity(rows.len());
-        for row in &rows {
-            let id: i16 = column(row, statement, "retention_class_id").map_err(broker)?;
-            let family: i16 = column(row, statement, "family").map_err(broker)?;
-            let kind: i16 = column(row, statement, "kind").map_err(broker)?;
-            class_kinds.insert(id, (family, kind));
-        }
+        let loaded = load_classes_in(tx, self.log, &classes, self.deadline)
+            .await
+            .map_err(broker)?;
+        let class_kinds: ClassKinds = loaded
+            .iter()
+            .map(|(&id, class)| (id, (class.family.as_i16(), class.meta.kind_code())))
+            .collect();
         let entries = period_entries(items, &class_kinds)?;
         match entries.indexes.is_empty() {
             true => range_assignments(items, &[]),

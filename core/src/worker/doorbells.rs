@@ -49,7 +49,7 @@ use std::task::Poll;
 use crate::broker::process_listener::{fixed_channel, ChannelSubscriptionRefused, ProcessListener};
 use crate::broker::queue_pauses::QUEUE_PAUSE_NOTICE_CHANNEL;
 use crate::db::{ChannelName, PayloadFilter, PendingWake, WakeEvent, WakeSubscription};
-use crate::worker::executor::slots::ExecutionClass;
+use crate::worker::executor::slots::ExecutionMode;
 
 #[cfg(test)]
 mod tests;
@@ -70,7 +70,7 @@ pub(crate) fn route_doorbell_channel(route_id: i32) -> ChannelName {
 pub(crate) enum RingDemand {
     /// The doorbell of a task route that the budget claims: an attempt of
     /// that budget waits to be claimed (a send, a retry, a queue resume).
-    AttemptOf(ExecutionClass),
+    AttemptOf(ExecutionMode),
     /// The doorbell of a wake-up route (a due wake-up, or the linger notice
     /// of a claimed one), or the queue pause notice: no attempt waits.
     NoAttempt,
@@ -79,7 +79,7 @@ pub(crate) enum RingDemand {
 /// The budgets whose task route doorbells rang since the last claim step:
 /// at most the three budgets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct RungBudgets(BTreeSet<ExecutionClass>);
+pub(crate) struct RungBudgets(BTreeSet<ExecutionMode>);
 
 impl RungBudgets {
     /// Notes the ring of a subscription of `demand`.
@@ -93,7 +93,7 @@ impl RungBudgets {
     }
 
     /// Whether a doorbell of a task route of `budget` rang. Pure.
-    pub(crate) fn rang(&self, budget: ExecutionClass) -> bool {
+    pub(crate) fn rang(&self, budget: ExecutionMode) -> bool {
         self.0.contains(&budget)
     }
 }

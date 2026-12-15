@@ -25,10 +25,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
-use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{
-    AttemptEndedBy, BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, LimitPlace,
-    RunEndKind, TaskRunStateCode,
+    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, EndedBy, LimitPlace, RunEndKind,
+    TaskRunStateCode,
 };
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
@@ -41,21 +40,24 @@ use crate::core::lifecycle::attempt::{AttemptQueueState, MAX_TASK_ATTEMPTS};
 use crate::core::task::error::ErrorCodeText as CoreErrorCodeText;
 use crate::core::task::info::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 use crate::core::task::send_types::DeadlineScope;
-use crate::core::value_codec::{CodecRole, ValueErased};
+use crate::core::value_codec::{CodecRole, CodecRoot, ValueErased};
 use crate::feed::event::{DeclaredErrorCode, TaskRunEndCause};
 use crate::operations::reads::public_state::{
-    OperationKey, PublicLiveAttempt, PublicTaskAttempt, PublicTaskAttempts, PublicTaskRunEnd,
-    PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState,
+    OperationKey, PublicLiveAttempt, PublicRunOrigin, PublicTaskAttempt, PublicTaskAttempts,
+    PublicTaskRunEnd, PublicTaskRunFacts, PublicTaskRunLifecycle, PublicTaskRunState,
 };
 use crate::operations::reads::PlainValue;
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Items, RawBytes, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::refusal::{RunId, TaskRunId, WorkflowRunId};
+use crate::telemetry::trace_carrier::TraceIdHex;
 use crate::{wire_answer, wire_answer_rw, wire_union_rw};
 
 use super::codes::{
-    bigint, int_of, integer, small_of, smallint, Code, StoredBigint, StoredInteger, StoredSmallint,
+    bigint, count_of, int_of, integer, small_of, smallint, unsigned, Code, StoredBigint,
+    StoredInteger, StoredSmallint, UnsignedCount,
 };
 
 /// The name of a task or a workflow.
@@ -69,6 +71,9 @@ pub type ErrorMessageText = Text<ERROR_MESSAGE_MAXIMUM>;
 
 /// The bytes of an operation key: a hyphenated uuid.
 const OPERATION_KEY_BYTES: usize = 36;
+
+/// The bytes of a trace id: 32 hex digits.
+const TRACE_ID_TEXT_BYTES: usize = 32;
 
 /// The most attempts of a task run.
 const ATTEMPTS_MAXIMUM: usize = MAX_TASK_ATTEMPTS as usize;
@@ -98,14 +103,55 @@ impl ReadWire for OperationKeyText {
     }
 }
 
+/// The text of a trace id on the wire: 32 lowercase hex digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceIdText(pub TraceIdHex);
+
+impl WireShape for TraceIdText {
+    const SHAPE: WireType = WireType::Text {
+        max_bytes: TRACE_ID_TEXT_BYTES,
+    };
+}
+
+impl WriteWire for TraceIdText {
+    fn write(&self, _out: &mut WireOut) -> serde_json::Value {
+        serde_json::Value::String(self.0.to_string())
+    }
+}
+
+impl ReadWire for TraceIdText {
+    /// The trace id of the text. A text that is no 32-digit lowercase hex
+    /// id is a shape failure: the writer of an answer writes that form only.
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        TraceIdHex::parse(from.text()?)
+            .map(Self)
+            .ok_or_else(|| from.shape(ShapeCause::TextNotOfItsType))
+    }
+}
+
 /// The wire text of `value`.
 pub fn text<const MAX: usize>(value: &str) -> Text<MAX> {
     Text(value.to_owned())
 }
 
+wire_union_rw!(CodecRoot, "kind", {
+    CodecRoot::TaskRun(id) => "task_run" {
+        id: TaskRunId = *id,
+    } => CodecRoot::TaskRun(id),
+    CodecRoot::WorkflowRun(id) => "workflow_run" {
+        id: WorkflowRunId = *id,
+    } => CodecRoot::WorkflowRun(id),
+    CodecRoot::Schedule(id) => "schedule" {
+        id: Uuid = *id,
+    } => CodecRoot::Schedule(id),
+    CodecRoot::HeldCall(id) => "held_call" {
+        id: Uuid = *id,
+    } => CodecRoot::HeldCall(id),
+});
+
 wire_answer_rw!(ValueErased {
     role: Code<CodecRole> = |erased| Code(erased.role),
-    root: Uuid = |erased| erased.root,
+    root: CodecRoot = |erased| erased.root,
 } reads ValueErased { role: role.0, root });
 
 wire_union_rw!(DecodedValue, "kind", {
@@ -168,6 +214,25 @@ wire_union_rw!(TaskRunEndCause, "kind", {
     } => TaskRunEndCause::DeclaredError(error),
 });
 
+wire_union_rw!(PublicRunOrigin, "kind", {
+    PublicRunOrigin::SentByCaller => "sent_by_caller" {} => PublicRunOrigin::SentByCaller,
+    PublicRunOrigin::ScheduledFire { schedule, fire_time } => "scheduled_fire" {
+        schedule: DefinitionNameText = text(schedule),
+        fire_time: DateTime<Utc> = *fire_time,
+    } => PublicRunOrigin::ScheduledFire { schedule: schedule.0, fire_time },
+    PublicRunOrigin::SentByRun { run, step } => "sent_by_run" {
+        run: RunId = *run,
+        step: Option<UnsignedCount> = step.map(unsigned),
+    } => PublicRunOrigin::SentByRun { run, step: step.map(count_of) },
+    PublicRunOrigin::RerunOf { source } => "rerun_of" {
+        source: RunId = *source,
+    } => PublicRunOrigin::RerunOf { source },
+    PublicRunOrigin::EndHookOf { run, step } => "end_hook_of" {
+        run: WorkflowRunId = *run,
+        step: Option<UnsignedCount> = step.map(unsigned),
+    } => PublicRunOrigin::EndHookOf { run, step: step.map(count_of) },
+});
+
 wire_answer_rw!(PublicTaskRunFacts {
     task_run_id: Uuid = |run| run.task_run_id,
     task_name: DefinitionNameText = |run| text(&run.task_name),
@@ -176,21 +241,9 @@ wire_answer_rw!(PublicTaskRunFacts {
     idempotency_key: Option<RunKeyText> = |run| run.idempotency_key.clone(),
     priority: StoredSmallint = |run| smallint(run.priority),
     max_attempts: StoredSmallint = |run| smallint(run.max_attempts),
-    origin: Code<TaskRunOrigin> = |run| Code(run.origin),
+    origin: PublicRunOrigin = |run| run.origin.clone(),
     invocation: Code<InvocationKind> = |run| Code(run.invocation),
-    workflow_run_id: Option<Uuid> = |run| run.workflow_run_id,
-    step_seq: Option<StoredInteger> = |run| run.step_seq.map(integer),
-    hook_index: Option<StoredSmallint> = |run| run.hook_index.map(smallint),
-    sent_by_workflow_run_id: Option<Uuid> = |run| run.sent_by_workflow_run_id,
-    sent_by_step_seq: Option<StoredInteger> = |run| run.sent_by_step_seq.map(integer),
-    schedule_name: Option<DefinitionNameText> = |run| run.schedule_name.as_deref().map(text),
-    fire_time: Option<DateTime<Utc>> = |run| run.fire_time,
-    fired_by: Option<Code<ScheduleFiredBy>> = |run| run.fired_by.map(Code),
-    fire_command_id: Option<Uuid> = |run| run.fire_command_id,
-    skipped_before: Option<StoredInteger> = |run| run.skipped_before.map(integer),
-    rerun_of_task_run_id: Option<Uuid> = |run| run.rerun_of_task_run_id,
-    rerun_root_task_run_id: Option<Uuid> = |run| run.rerun_root_task_run_id,
-    trace_id: Option<Uuid> = |run| run.trace_id,
+    trace_id: Option<TraceIdText> = |run| run.trace_id.map(TraceIdText),
     sent_at: DateTime<Utc> = |run| run.sent_at,
     due_at: DateTime<Utc> = |run| run.due_at,
     deadline: Option<DateTime<Utc>> = |run| run.deadline,
@@ -203,21 +256,9 @@ wire_answer_rw!(PublicTaskRunFacts {
     idempotency_key,
     priority: small_of(priority),
     max_attempts: small_of(max_attempts),
-    origin: origin.0,
+    origin,
     invocation: invocation.0,
-    workflow_run_id,
-    step_seq: step_seq.map(int_of),
-    hook_index: hook_index.map(small_of),
-    sent_by_workflow_run_id,
-    sent_by_step_seq: sent_by_step_seq.map(int_of),
-    schedule_name: schedule_name.map(|name| name.0),
-    fire_time,
-    fired_by: fired_by.map(|code| code.0),
-    fire_command_id,
-    skipped_before: skipped_before.map(int_of),
-    rerun_of_task_run_id,
-    rerun_root_task_run_id,
-    trace_id,
+    trace_id: trace_id.map(|id| id.0),
     sent_at,
     due_at,
     deadline,
@@ -227,7 +268,6 @@ wire_answer_rw!(PublicTaskRunFacts {
 wire_answer_rw!(PublicLiveAttempt {
     state: Code<AttemptQueueState> = |live| Code(live.state),
     state_code: Code<TaskRunStateCode> = |live| Code(live.state_code),
-    limit_place: Code<LimitPlace> = |live| Code(live.limit_place),
     attempt: StoredSmallint = |live| smallint(live.attempt),
     claims: StoredSmallint = |live| smallint(live.claims),
     suspect_count: StoredSmallint = |live| smallint(live.suspect_count),
@@ -244,7 +284,6 @@ wire_answer_rw!(PublicLiveAttempt {
 } reads PublicLiveAttempt {
     state: state.0,
     state_code: state_code.0,
-    limit_place: limit_place.0,
     attempt: small_of(attempt),
     claims: small_of(claims),
     suspect_count: small_of(suspect_count),
@@ -264,7 +303,7 @@ wire_answer_rw!(PublicTaskRunEnd {
     task_run_id: Uuid = |end| end.task_run_id,
     origin: Code<TaskRunOrigin> = |end| Code(end.origin),
     outcome: Code<RunEndKind> = |end| Code(end.outcome),
-    ended_by: Code<AttemptEndedBy> = |end| Code(end.ended_by),
+    ended_by: Code<EndedBy> = |end| Code(end.ended_by),
     ended_at: DateTime<Utc> = |end| end.ended_at,
     final_attempt: Option<StoredSmallint> = |end| end.final_attempt.map(smallint),
     claims: Option<StoredSmallint> = |end| end.claims.map(smallint),
@@ -312,7 +351,8 @@ wire_union_rw!(PublicTaskRunLifecycle, "kind", {
 wire_answer_rw!(PublicTaskRunState {
     run: PublicTaskRunFacts = |detail| detail.run.clone(),
     state: PublicTaskRunLifecycle = |detail| detail.state.clone(),
-} reads PublicTaskRunState { run, state });
+    limit_place: Code<LimitPlace> = |detail| Code(detail.limit_place),
+} reads PublicTaskRunState { run, state, limit_place: limit_place.0 });
 
 wire_union_rw!(TaskAttemptEntryStatus, "kind", {
     TaskAttemptEntryStatus::Live(state) => "live" {
@@ -333,7 +373,7 @@ wire_answer_rw!(PublicTaskAttempt {
     began_at: Option<DateTime<Utc>> = |entry| entry.began_at,
     ended_at: Option<DateTime<Utc>> = |entry| entry.ended_at,
     retry_due_at: Option<DateTime<Utc>> = |entry| entry.retry_due_at,
-    ended_by: Option<Code<AttemptEndedBy>> = |entry| entry.ended_by.map(Code),
+    ended_by: Option<Code<EndedBy>> = |entry| entry.ended_by.map(Code),
     ended_how: Option<Code<BuiltInCode>> = |entry| entry.ended_how.map(Code),
     exit_kind: Option<Code<ChildProcessExitKind>> = |entry| entry.exit_kind.map(Code),
     exit_value: Option<StoredInteger> = |entry| entry.exit_value.map(integer),

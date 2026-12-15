@@ -180,12 +180,49 @@ impl CoreOperation for RerunWorkflowRun {
 
 /// Whether the answer of a repeat is the answer of a first call that had
 /// committed: a repeat that finds the stored command answers
-/// `AlreadyApplied`; a repeat that starts the run answers `Started`.
+/// `AlreadyApplied`. A repeat that starts the run answers `Started`, and a
+/// repeat that finds the run of its key answers `KeyReplayed`: a first copy
+/// writes its command row also when it finds the run of its key, so a repeat
+/// that reaches the key replay proves that the first call did not commit.
 fn answer_was_committed_before(answer: &WorkflowRerunAnswer) -> bool {
     match answer {
-        WorkflowRerunAnswer::AlreadyApplied { .. } | WorkflowRerunAnswer::KeyReplayed { .. } => {
-            true
-        }
-        WorkflowRerunAnswer::Started { .. } => false,
+        WorkflowRerunAnswer::AlreadyApplied { .. } => true,
+        WorkflowRerunAnswer::Started { .. } | WorkflowRerunAnswer::KeyReplayed { .. } => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::broker::enqueue_task::ReplayedRunEnd;
+    use crate::workflow_engine::start_statement::StartLimitDisposition;
+
+    #[test]
+    fn a_repeat_that_reaches_the_key_replay_of_a_workflow_rerun_proves_the_first_call_did_not_commit(
+    ) {
+        let run = Uuid::from_u128(1);
+        assert!(answer_was_committed_before(
+            &WorkflowRerunAnswer::AlreadyApplied {
+                workflow_run_id: run,
+                replayed: true,
+            }
+        ));
+        assert!(!answer_was_committed_before(
+            &WorkflowRerunAnswer::KeyReplayed {
+                workflow_run_id: run,
+                end_kind: ReplayedRunEnd::NotEnded,
+                kept_until: None,
+            }
+        ));
+        assert!(!answer_was_committed_before(
+            &WorkflowRerunAnswer::Started {
+                workflow_run_id: run,
+                rerun_root_workflow_run_id: run,
+                due_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                limit: StartLimitDisposition::Unlimited,
+            }
+        ));
     }
 }

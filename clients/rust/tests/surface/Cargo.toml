@@ -2,7 +2,7 @@
 name = "horsies-surface-tests"
 version = "0.9.0"
 edition = "2021"
-description = "Surface mechanism tests and the 88 negative compile cases of the v9 Rust client"
+description = "Surface mechanism tests and the 90 negative compile cases of the v9 Rust client"
 publish = false
 
 [dependencies]
@@ -100,4 +100,6 @@ neg_84_signal_or_start_error_misses_key_kept_forever = []
 neg_85_key_kept_forever_has_no_window_end = []
 neg_86_step_end_hooks_never_answers_value_erased = []
 neg_87_state_wait_never_answers_token_of_another_run = []
+neg_88_inline_step_call_has_no_deadline = []
+neg_89_inline_step_call_has_no_priority = []
 

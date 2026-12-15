@@ -46,12 +46,12 @@ fn request(filter: RunFilter, size: usize) -> RunListRequest {
 fn one_task_graph() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![GraphNodeSpec::task(
-            0,
+            1,
             "only",
             GraphTaskNodeSpec::new("t.echo"),
             vec![],
         )],
-        end: GraphEndRule::all_of(Some(0), vec![GraphEdge::succeeded(0)]),
+        end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
     }
 }
 
@@ -586,4 +586,94 @@ async fn the_live_scan_stops_at_its_bound_and_continues_after_the_last_scanned_e
         "one entry is left: under the bound"
     );
     assert_eq!(second.next_after, None);
+}
+
+/// The `before` bound of the task run list is upper-bound exclusive: a run
+/// strictly before the bound is listed, and one at or after it is left out
+/// (both open and ended not-completed task runs).
+#[tokio::test]
+async fn task_runs_before_excludes_runs_at_or_after_its_upper_bound() {
+    let fixture = TaskSendFixture::new().await;
+    let first_open = send_plain(&fixture, "plain_task").await;
+    tick().await;
+    let second_open = send_plain(&fixture, "plain_task").await;
+    let second_birth: chrono::DateTime<chrono::Utc> =
+        crate::test_support::sql::query_scalar("SELECT horsies.horsies_uuid_time($1)")
+            .bind(second_open)
+            .fetch_one(&fixture.pool)
+            .await
+            .expect("birth time of the second run");
+
+    let open_before = page_of(
+        &fixture.core,
+        RunFilter::TaskRuns {
+            target: TaskTarget::EveryTask,
+            scope: TaskRunScope::OpenInState(OpenTaskState::Waiting),
+            before: RunsBefore::Before(second_birth),
+        },
+        10,
+    )
+    .await;
+    assert_eq!(ids(&open_before), [first_open]);
+
+    let ended_first = send_plain(&fixture, "plain_task").await;
+    let ended_second = send_plain(&fixture, "plain_task").await;
+    for id in [ended_first, ended_second] {
+        let cancel = TaskRunCancel {
+            task_run_id: id,
+            retention_class_id: Some(fixture.period_14d_class),
+            scope: CancelScope::StopIfRunning,
+            command_id: mint_workflow_id().expect("command id"),
+            issuer: CommandIssuer::Operator,
+            operator_reason: "end for before bound".to_owned(),
+        };
+        let _ended = cancel_task_run(&fixture.core, StatementLog::Off, &cancel, None)
+            .await
+            .expect("cancel");
+        tick().await;
+    }
+    let second_ended_at: chrono::DateTime<chrono::Utc> = crate::test_support::sql::query_scalar(
+        "SELECT ended_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+    )
+    .bind(ended_second)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("ended_at of the second ended run");
+
+    let ended_before = page_of(
+        &fixture.core,
+        RunFilter::TaskRuns {
+            target: TaskTarget::EveryTask,
+            scope: TaskRunScope::NotCompleted(Some(NotCompletedEnd::Cancelled)),
+            before: RunsBefore::Before(second_ended_at),
+        },
+        10,
+    )
+    .await;
+    assert_eq!(ids(&ended_before), [ended_first]);
+}
+
+/// The `before` bound of the workflow run list is upper-bound exclusive.
+#[tokio::test]
+async fn workflow_runs_before_excludes_runs_at_or_after_its_upper_bound() {
+    let (h, [wf_first, wf_second, _, _]) = four_runs().await;
+    let client = crate::test_support::connect(h.db.url()).await;
+    let wf_second_birth: chrono::DateTime<chrono::Utc> =
+        crate::test_support::sql::query_scalar("SELECT horsies.horsies_uuid_time($1)")
+            .bind(wf_second)
+            .fetch_one(&client)
+            .await
+            .expect("birth time of the second workflow run");
+    let wf_before = page_of(
+        &h.pool,
+        RunFilter::WorkflowRuns {
+            target: WorkflowTarget::EveryWorkflow,
+            scope: WorkflowRunScope::EveryRun,
+            before: RunsBefore::Before(wf_second_birth),
+        },
+        10,
+    )
+    .await;
+    assert_eq!(ids(&wf_before), [wf_first]);
+    h.teardown().await;
 }

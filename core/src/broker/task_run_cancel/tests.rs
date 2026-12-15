@@ -536,3 +536,92 @@ async fn a_refused_or_repeated_cancel_owes_no_notice() {
         "a cancel of a task run that had not begun owes no notice"
     );
 }
+
+async fn assert_cancelled_without_begin(fx: &TaskSendFixture, task_id: Uuid, round: usize) {
+    let live: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count live entries");
+    assert_eq!(live, 0, "round {round}: no live entry remains after cancel");
+    let end_outcome: i16 = sql::query_scalar(
+        "SELECT outcome FROM horsies.horsies_task_run_ends \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+    )
+    .bind(task_id)
+    .bind(fx.period_14d_class)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("end row exists");
+    assert_eq!(end_outcome, RunEndKind::Cancelled.to_db_code());
+    let superseded: i64 = sql::query_scalar(
+        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+         WHERE task_run_id = $1 AND retention_class_id = $2",
+    )
+    .bind(task_id)
+    .bind(fx.period_14d_class)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count superseded attempts");
+    assert_eq!(superseded, 0, "round {round}: no attempt began");
+}
+
+#[tokio::test]
+async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
+    use crate::broker::claims::{
+        claim_attempts, ClaimAttemptsRequest, ClaimRouteInput, SkippedTaskNameIds,
+    };
+    use crate::core::task::ExecutionMode;
+
+    let fx = fixture().await;
+    let default_qid = fx.ids.queues["default"];
+    let route_id: i32 = sql::query_scalar(
+        "SELECT route_id FROM horsies.horsies_claim_routes \
+         WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+    )
+    .bind(default_qid)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("default isolated route");
+
+    for round in 0..10 {
+        let task_id = send_plain(&fx, &format!("race-{round}")).await;
+        let cancel_req = cancel(&fx, task_id, OPERATOR, NOT_RUNNING);
+        let claim_req = ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id,
+                queue_id: default_qid,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            limit: 1,
+            lease: std::time::Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+        };
+        let (cancelled, claimed) = tokio::join!(
+            cancel_task_run(&fx.core, StatementLog::Off, &cancel_req, None),
+            claim_attempts(&fx.core, StatementLog::Off, &claim_req),
+        );
+        let cancelled = cancelled.expect("cancel succeeds without deadlock");
+        let claimed = claimed.expect("claim succeeds without deadlock");
+        assert!(
+            matches!(
+                cancelled,
+                CancelTaskRunOutcome::Cancelled {
+                    prior_state: AttemptQueueState::Waiting | AttemptQueueState::Claimed,
+                    ..
+                }
+            ),
+            "round {round}: {cancelled:?}"
+        );
+        let claimed_ids: Vec<Uuid> = claimed.claimed.iter().map(|c| c.task_run_id).collect();
+        assert!(
+            claimed_ids.is_empty() || claimed_ids == [task_id],
+            "round {round}: {claimed_ids:?}"
+        );
+        assert_cancelled_without_begin(&fx, task_id, round).await;
+    }
+}

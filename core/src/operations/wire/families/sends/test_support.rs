@@ -21,6 +21,8 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, empty_definitions, small_config};
+use crate::client::config::CheckedWorker;
+use crate::client::SchedulerSettings;
 use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, FaultSeam, IdClock,
     LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
@@ -32,7 +34,6 @@ use crate::operations::wire::{WireCall, WireReply};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::from_manifest::AppCodec;
-use crate::worker_manifest::SchedulerChoice;
 
 /// A client of the family Rust on the database `url`, with the app databases
 /// `app_databases`, no worker and plain values.
@@ -53,7 +54,7 @@ pub(crate) fn client_with_faults(
         ),
         app_databases,
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerChoice::NoScheduler,
+        scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,
@@ -61,13 +62,14 @@ pub(crate) fn client_with_faults(
         },
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
+        process_exit: crate::process_exit::ProcessExit::default(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
     ClientCore::create_with(
         CheckedClient::for_test(
             ClientFamily::Rust,
-            ClientConfig::of_checked(data, connect),
+            ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
             empty_definitions(),
             app_code(),
         ),
@@ -133,9 +135,9 @@ pub(crate) fn whole(values: &[u8]) -> Value {
     slot(0, values.len())
 }
 
-/// The task `name` with one attempt and the queue of its definition.
+/// The task `name`: its queue and attempts are the ones that it registered.
 pub(crate) fn task(name: &str) -> Value {
-    json!({ "name": name, "max_attempts": 1 })
+    json!({ "name": name })
 }
 
 /// A task item with the input `input`, priority 50, the 14-day retention of

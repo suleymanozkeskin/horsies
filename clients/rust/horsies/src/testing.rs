@@ -98,14 +98,18 @@ impl TestClock {
         use horsies_core::testing::ClockError;
         match crate::link::with_v9_defects(self.runtime.clock().advance(by)).await {
             Ok(now) => Ok(now),
-            Err(error @ (ClockError::NoAdvance | ClockError::AdvanceOverMaximum { .. })) => Err(
-                InfrastructureRefusal::InvalidCall(crate::wire::invalid_call(
+            Err(
+                error @ (ClockError::NoAdvance
+                | ClockError::AdvanceOverMaximum { .. }
+                | ClockError::AdvanceHasPartBelowMicrosecond { .. }),
+            ) => Err(InfrastructureRefusal::InvalidCall(
+                crate::wire::invalid_call(
                     CallName::TestRuntime,
                     crate::results::InvalidCallCode::DurationOutOfRange,
                     "by",
                     error.to_string(),
-                )),
-            ),
+                ),
+            )),
             Err(
                 error @ (ClockError::Statement { .. }
                 | ClockError::Coverage { .. }
@@ -123,8 +127,9 @@ impl TestClock {
 
 /// The creation of a test runtime: `TestRuntime::create(definitions, url).await`. Its in-process worker uses the
 /// engine defaults and a test wake-up crash limit of 3 (a test value, not a production default);
-/// `.wake_up_crash_limit(n)` changes it.
+/// `.wake_up_crash_limit(n)` changes it (1 to 1,000).
 #[derive(Debug)]
+#[must_use]
 pub struct CreateTestRuntime {
     definitions: Definitions,
     url: String,
@@ -355,7 +360,7 @@ impl TestRuntime {
                         Err(error) => stand_in_failure(
                             error.code(),
                             format!("the stand-in failed with {}", error.code()),
-                            error.encode_error().ok(),
+                            serde_json::to_string(&error).ok(),
                         ),
                     }
                 })

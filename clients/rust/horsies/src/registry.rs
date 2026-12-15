@@ -19,14 +19,14 @@ pub enum Bound {
 }
 
 /// The key of a keyed run limit, computed from the typed input of a call.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum KeyFn {
-    Text(&'static (dyn Fn(&dyn Any) -> Option<String> + Send + Sync)),
-    Int(&'static (dyn Fn(&dyn Any) -> Option<i64> + Send + Sync)),
+    Text(Arc<dyn Fn(&dyn Any) -> Option<String> + Send + Sync>),
+    Int(Arc<dyn Fn(&dyn Any) -> Option<i64> + Send + Sync>),
 }
 
 /// What a run limit counts.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum ScopeData {
     WholeLimit,
     InputField { field: &'static str, key: KeyFn },
@@ -34,7 +34,7 @@ pub(crate) enum ScopeData {
 }
 
 /// A run limit of a definition.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct RunLimitData {
     pub(crate) name: &'static str,
     pub(crate) initial_max_open: u32,
@@ -91,7 +91,7 @@ impl RetryData {
 pub(crate) struct ExecutionData {
     pub(crate) queue: Queue,
     pub(crate) kind: ExecutionKind,
-    pub(crate) cancel_grace: Duration,
+    pub(crate) cancel_grace: Option<Duration>,
     pub(crate) on_stop_request: OnStopRequest,
 }
 
@@ -200,12 +200,14 @@ pub(crate) struct WorkflowCallOptions {
     pub(crate) deadline: Option<Duration>,
     pub(crate) delay: Option<Bound>,
     pub(crate) priority: Option<u8>,
+    pub(crate) retention: Option<Retention>,
 }
 
 /// What a schedule fires, as a schedule target call gives it.
 pub struct ScheduleTargetData {
     pub(crate) kind: ScheduleTargetKind,
     pub(crate) name: &'static str,
+    pub(crate) workflow_version: Option<u16>,
     /// The input as the JSON the core stores, or the reason it does not encode.
     pub(crate) input: Result<Vec<u8>, String>,
 }

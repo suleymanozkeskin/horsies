@@ -78,6 +78,7 @@ use super::statement::{
 };
 use super::transaction::TransactionCommand;
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
+use crate::broker::retention_class_cache::RetentionClassCache;
 use crate::process_runtime::spawn_on_process_runtime;
 
 /// PostgreSQL's upper limit of `max_connections`; no pool can be larger.
@@ -787,6 +788,12 @@ pub struct CorePool {
     /// The tap of the feed events that the transactions of this pool commit,
     /// when the process wants them ([`CorePool::tap_feed`]).
     feed_tap: OnceLock<Arc<FeedTap>>,
+    /// The statements that the connections of this pool sent, for the tests
+    /// that pin the round trips of a path.
+    #[cfg(test)]
+    statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    /// The retention classes that the connections of this pool read.
+    retention_classes: Arc<RetentionClassCache>,
 }
 
 /// What [`CorePool::tap_feed`] did.
@@ -878,6 +885,9 @@ impl CorePool {
             pooling_check_passed: OnceCell::new(),
             evictions: Arc::new(OversizedEvictions::default()),
             feed_tap: OnceLock::new(),
+            #[cfg(test)]
+            statements_sent: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            retention_classes: Arc::new(RetentionClassCache::default()),
         }
     }
 
@@ -905,6 +915,20 @@ impl CorePool {
     #[cfg(test)]
     pub(crate) fn oversized_evictions(&self) -> u64 {
         self.evictions.total()
+    }
+
+    /// The retention classes that the connections of this pool read.
+    #[cfg(test)]
+    pub(crate) fn retention_class_cache(&self) -> &RetentionClassCache {
+        &self.retention_classes
+    }
+
+    /// The statements that the connections of this pool sent so far: each
+    /// query, execute, transaction command, script and DDL is one round trip.
+    #[cfg(test)]
+    pub(crate) fn statements_sent(&self) -> u64 {
+        self.statements_sent
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The deadline of a unit of work for a caller that starts now, before
@@ -1021,6 +1045,9 @@ impl CorePool {
             connect: Arc::clone(&self.connect),
             plan: self.plan,
             feed_tap: self.feed_tap.get().cloned(),
+            #[cfg(test)]
+            statements_sent: Arc::clone(&self.statements_sent),
+            retention_classes: Arc::clone(&self.retention_classes),
             _permit: permit,
         };
         let role = self.plan.role;
@@ -1207,6 +1234,9 @@ pub struct PooledConnection {
     plan: PoolPlan,
     /// The tap of the pool at the checkout of this connection.
     pub(super) feed_tap: Option<Arc<FeedTap>>,
+    #[cfg(test)]
+    statements_sent: Arc<std::sync::atomic::AtomicU64>,
+    retention_classes: Arc<RetentionClassCache>,
     /// Released after the connection went back to the pool (fields drop in
     /// order).
     _permit: GatePermit,
@@ -1276,6 +1306,11 @@ impl PooledConnection {
         &self.pooled().client
     }
 
+    /// The retention classes that the connections of this pool read.
+    pub(crate) fn retention_class_cache(&self) -> &RetentionClassCache {
+        &self.retention_classes
+    }
+
     /// The driver client, mutable: the registration of a worker runs its
     /// statements in one driver transaction on it
     /// ([`crate::broker::registries::register_worker`]). The caller bounds
@@ -1322,6 +1357,9 @@ impl PooledConnection {
     /// settles ([`Self::settle`]), and its notice slot is empty, so a mark
     /// read after the reply belongs to this run.
     fn start_run(&mut self) {
+        #[cfg(test)]
+        self.statements_sent
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.disposition = Disposition::Discard;
         self.pooled().notices.clear();
     }

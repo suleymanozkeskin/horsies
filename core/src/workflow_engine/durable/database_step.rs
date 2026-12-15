@@ -73,7 +73,7 @@ use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::SqlStateOf;
 use crate::core::task::error::{ErrorCodeText, ErrorCodeTextRefusal};
 use crate::core::value_codec::{
-    encode_stored_bytes, CodecContext, CodecRole, ValueCodec, ValueCodecError,
+    encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
@@ -274,7 +274,8 @@ pub(crate) struct DatabaseStepCall<'a> {
 ///
 /// Wraps the active PostgreSQL transaction with `SET LOCAL statement_timeout`
 /// and `SET LOCAL lock_timeout` already applied inside `SAVEPOINT horsies_db_step_body`,
-/// and exposes atomic caller-transaction task sends (`send_task`).
+/// and exposes caller-transaction operations (`run_caller`, `run_caller_wire`)
+/// that commit or roll back atomically with the step.
 pub struct DatabaseStepTx<'a, 'tx> {
     tx: &'a mut Transaction<'tx>,
     log: StatementLog,
@@ -284,6 +285,10 @@ pub struct DatabaseStepTx<'a, 'tx> {
     /// The app database entry on the horsies database whose calls the
     /// step's task sends are.
     app_database: AppDatabaseName,
+    codec: &'a dyn ValueCodec,
+    stored_value_limit: usize,
+    creating_run: Uuid,
+    pool: &'a CorePool,
 }
 
 impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
@@ -300,6 +305,74 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
     /// Server-side `SET LOCAL` timeout budget (ms) applied to this transaction.
     pub const fn remaining_ms(&self) -> u64 {
         self.remaining_ms
+    }
+
+    pub(crate) fn caller_parts(
+        &mut self,
+    ) -> (
+        &mut Transaction<'tx>,
+        StatementLog,
+        WorkDeadline,
+        &dyn ValueCodec,
+        usize,
+        Uuid,
+        &CorePool,
+    ) {
+        (
+            self.tx,
+            self.log,
+            self.deadline,
+            self.codec,
+            self.stored_value_limit,
+            self.creating_run,
+            self.pool,
+        )
+    }
+
+    /// Runs one caller-transaction operation inside this database step's
+    /// transaction from its wire form (`{"op", "args"}` plus value bytes). A
+    /// send, a start or a signal commits or rolls back with the step's own
+    /// transaction. A refusal is a [`crate::operations::wire::WireReply::Refused`].
+    /// A defect panics with a [`crate::refusal::HorsiesDefect`] payload.
+    pub async fn run_caller_wire(
+        &mut self,
+        call: crate::operations::wire::WireCall,
+        family: crate::broker::client_family::ClientFamily,
+    ) -> crate::operations::wire::WireReply {
+        use crate::operations::list::caller_operation_of;
+        use crate::operations::wire::families::caller;
+        use crate::operations::wire::read::{ShapeCause, ShapeRefused, ValueArea};
+        use crate::operations::wire::run::{parse_meta, raise_shape, reply_of};
+        use crate::operations::wire::WIRE_META_MAXIMUM;
+
+        let meta = parse_meta(&call.meta, WIRE_META_MAXIMUM);
+        let (op, args) = meta.op_and_args();
+        let area = ValueArea::new(&call.values);
+        let result = match caller_operation_of(op) {
+            Some(name) => caller::run_in_database_step(name, args, area, self).await,
+            None => raise_shape(
+                None,
+                &ShapeRefused {
+                    path: "meta.op".to_owned(),
+                    cause: ShapeCause::VariantUnknown,
+                },
+            ),
+        };
+        reply_of(result, family)
+    }
+
+    /// Runs the typed caller-transaction operation `O` from its request inside
+    /// this database step's transaction. A send, a start or a signal commits
+    /// or rolls back with the step's own transaction.
+    ///
+    /// Errors: the refusal of the call (or of its wire bounds / build). A
+    /// defect panics with a [`crate::refusal::HorsiesDefect`] payload.
+    pub async fn run_caller<O: crate::operations::wire::operation::WireCallerOperation>(
+        &mut self,
+        request: O::Request,
+    ) -> Result<O::Answer, crate::refusal::Refusal> {
+        let request = crate::operations::wire::run::read_back(O::CALL, O::REFUSALS, &request)?;
+        O::run_in_database_step(request, self).await
     }
 
     /// Executes an arbitrary SQL query inside the database step transaction.
@@ -631,7 +704,7 @@ async fn prepare_step(
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
     let input_context = CodecContext {
-        root: req.root_workflow_run_id,
+        root: CodecRoot::workflow_run(req.root_workflow_run_id),
         role: CodecRole::Input,
     };
     let encoded_input = encode_stored_bytes(
@@ -993,6 +1066,10 @@ where
             backend_pid: open.backend_pid,
             remaining_ms: budget.millis,
             app_database: call.target.app_database.clone(),
+            codec: call.codec,
+            stored_value_limit: call.req.config.stored_value_limit,
+            creating_run: call.req.workflow_run_id,
+            pool: &call.target.pool,
         };
         body(step_tx).await
     };
@@ -1353,7 +1430,7 @@ async fn end_returned(
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
     let context = CodecContext {
-        root: call.req.root_workflow_run_id,
+        root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
         role: CodecRole::Output,
     };
     let limit = Some(call.req.config.stored_value_limit);
@@ -1504,7 +1581,7 @@ fn stored_error_data(
         return Ok(None);
     };
     let context = CodecContext {
-        root: call.req.root_workflow_run_id,
+        root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
         role: CodecRole::ErrorData,
     };
     let limit = Some(call.req.config.stored_value_limit);

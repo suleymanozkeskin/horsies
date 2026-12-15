@@ -338,7 +338,7 @@ impl RefusalOf for TaskRerunError {
 }
 
 /// The failure of a source run that no read found.
-fn absent_source_failure(reason: TaskAbsenceReason) -> Failure {
+pub(crate) fn absent_source_failure(reason: TaskAbsenceReason) -> Failure {
     match reason {
         TaskAbsenceReason::RunNotFound => {
             Failure::refused(RefusalKind::RunNotFound, "no task run has the source id")

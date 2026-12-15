@@ -609,14 +609,15 @@ mod unit_tests {
         FailureDetail, ResultEnvelopeText, TaskOrigin, TaskTimeoutMs,
     };
     use crate::worker::executor::slots::dispatch::{
-        ExecutionClass, RetryFacts, TimeoutCancel, TimeoutSeen,
+        ExecutionMode, RetryFacts, TimeoutCancel, TimeoutSeen,
     };
 
     fn sample_task() -> ClaimedTask {
         ClaimedTask {
             task_id: Uuid::new_v4(),
-            tree_root: Uuid::new_v4(),
+            tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::new_v4()),
             operation_chain_root: Uuid::new_v4(),
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
             task_name: "demo.task".to_owned(),
             queue_name: "default".to_owned(),
             claimed_at: Utc::now(),
@@ -624,7 +625,7 @@ mod unit_tests {
             begun_at: Utc::now(),
             retention_class_id: 1,
             origin: 1,
-            execution: ExecutionClass::Isolated,
+            execution: ExecutionMode::Isolated,
             task_origin: TaskOrigin::Plain,
             retry: RetryFacts {
                 retry_count: 0,

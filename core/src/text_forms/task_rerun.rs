@@ -48,6 +48,43 @@ fn write_option_uuid(buf: &mut Vec<u8>, value: Option<Uuid>) {
     }
 }
 
+fn write_option_codec_root(buf: &mut Vec<u8>, value: Option<crate::core::value_codec::CodecRoot>) {
+    match value {
+        None => buf.push(0),
+        Some(root) => {
+            let kind: u8 = match root {
+                crate::core::value_codec::CodecRoot::TaskRun(_) => 1,
+                crate::core::value_codec::CodecRoot::WorkflowRun(_) => 2,
+                crate::core::value_codec::CodecRoot::Schedule(_) => 3,
+                crate::core::value_codec::CodecRoot::HeldCall(_) => 4,
+            };
+            buf.push(kind);
+            buf.extend_from_slice(root.uuid().as_bytes());
+        }
+    }
+}
+
+fn read_option_codec_root(
+    reader: &mut BinaryReader<'_>,
+) -> Result<Option<crate::core::value_codec::CodecRoot>, TextFormError> {
+    match reader.read_u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(crate::core::value_codec::CodecRoot::task_run(
+            reader.read_uuid()?,
+        ))),
+        2 => Ok(Some(crate::core::value_codec::CodecRoot::workflow_run(
+            reader.read_uuid()?,
+        ))),
+        3 => Ok(Some(crate::core::value_codec::CodecRoot::Schedule(
+            reader.read_uuid()?,
+        ))),
+        4 => Ok(Some(crate::core::value_codec::CodecRoot::HeldCall(
+            reader.read_uuid()?,
+        ))),
+        _ => Err(malformed("unknown codec root kind")),
+    }
+}
+
 fn write_option_i16(buf: &mut Vec<u8>, value: Option<i16>) {
     match value {
         None => buf.push(0),
@@ -75,11 +112,11 @@ fn write_once(buf: &mut Vec<u8>, once: Option<&SendOnce>) -> Result<(), TextForm
         Some(once) => {
             buf.push(1);
             write_len_prefixed(buf, once.key.as_bytes())?;
-            match once.keep_secs {
+            match once.keep_micros {
                 None => buf.push(0),
-                Some(secs) => {
+                Some(micros) => {
                     buf.push(1);
-                    buf.extend_from_slice(&secs.to_be_bytes());
+                    buf.extend_from_slice(&micros.to_be_bytes());
                 }
             }
         }
@@ -124,12 +161,13 @@ fn read_once(reader: &mut BinaryReader<'_>) -> Result<Option<SendOnce>, TextForm
         0 => Ok(None),
         1 => {
             let key = reader.read_string()?;
-            let keep_secs = match reader.read_u8()? {
-                0 => None,
-                1 => Some(reader.read_u64()?),
+            let once = match reader.read_u8()? {
+                0 => SendOnce::forever(key),
+                1 => SendOnce::from_micros(key, reader.read_u64()?),
                 _ => return Err(malformed("invalid once keep tag")),
             };
-            Ok(Some(SendOnce { key, keep_secs }))
+            once.map(Some)
+                .map_err(|_| malformed("invalid once key in rerun payload"))
         }
         _ => Err(malformed("invalid once key tag")),
     }
@@ -158,7 +196,7 @@ impl OutcomeUnknownTaskRerun {
         write_option_uuid(&mut buf, request.new_task_run_id);
         buf.extend_from_slice(request.source_task_run_id.as_bytes());
         write_option_i16(&mut buf, request.source_retention_class_id);
-        write_option_uuid(&mut buf, request.source_codec_root_override);
+        write_option_codec_root(&mut buf, request.source_codec_root_override);
         buf.extend_from_slice(&request.retention_class_id.to_be_bytes());
         write_len_prefixed(&mut buf, request.operator_reason.as_bytes())?;
         write_option_bytes(&mut buf, request.input_override.as_deref())?;
@@ -197,7 +235,7 @@ impl OutcomeUnknownTaskRerun {
         let new_task_run_id = read_option_uuid(&mut reader)?;
         let source_task_run_id = reader.read_uuid()?;
         let source_retention_class_id = read_option_i16(&mut reader)?;
-        let source_codec_root_override = read_option_uuid(&mut reader)?;
+        let source_codec_root_override = read_option_codec_root(&mut reader)?;
         let retention_class_id = reader.read_i16()?;
         let operator_reason = reader.read_string()?;
         let input_override = read_option_bytes(&mut reader)?;
@@ -232,5 +270,70 @@ impl OutcomeUnknownTaskRerun {
                 sent_at,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::workflow_reads::WorkflowRunLocation;
+    use crate::core::history::enqueue::TaskSendDue;
+    use crate::core::history::rerun::{RerunKey, WorkflowRerunRequest};
+    use crate::text_forms::workflow_rerun::LostWorkflowRerun;
+
+    #[test]
+    fn lost_rerun_text_forms_preserve_subsecond_once_keep_micros() {
+        let once = SendOnce::from_micros("subsec-key", 1_500_000).expect("1.5 s is valid");
+        let task_rerun = OutcomeUnknownTaskRerun {
+            request: TaskRerunRequest {
+                command_id: Some(Uuid::from_u128(1)),
+                new_task_run_id: Some(Uuid::from_u128(2)),
+                source_task_run_id: Uuid::from_u128(3),
+                source_retention_class_id: Some(1),
+                source_codec_root_override: None,
+                retention_class_id: 1,
+                operator_reason: "retry".to_owned(),
+                input_override: None,
+                queue_override: None,
+                priority: None,
+                max_attempts: None,
+                due: TaskSendDue::Immediate,
+                deadline: None,
+                once: Some(once.clone()),
+                declared_run_limit: None,
+                trace: None,
+                sent_at: None,
+            },
+        };
+        let encoded_task = task_rerun.to_text().expect("encode task rerun");
+        let decoded_task =
+            OutcomeUnknownTaskRerun::parse(&encoded_task).expect("decode task rerun");
+        assert_eq!(
+            decoded_task
+                .request
+                .once
+                .as_ref()
+                .and_then(|o| o.keep_micros),
+            Some(1_500_000)
+        );
+
+        let wf_rerun = LostWorkflowRerun {
+            request: WorkflowRerunRequest {
+                command_id: Uuid::from_u128(4),
+                source: WorkflowRunLocation {
+                    workflow_run_id: Uuid::from_u128(5),
+                    retention_class_id: 2,
+                },
+                operator_reason: "retry".to_owned(),
+                key: RerunKey::Keyed(once),
+                trace: None,
+            },
+        };
+        let encoded_wf = wf_rerun.to_text().expect("encode workflow rerun");
+        let decoded_wf = LostWorkflowRerun::parse(&encoded_wf).expect("decode workflow rerun");
+        assert_eq!(
+            decoded_wf.request.key,
+            RerunKey::Keyed(SendOnce::from_micros("subsec-key", 1_500_000).unwrap())
+        );
     }
 }

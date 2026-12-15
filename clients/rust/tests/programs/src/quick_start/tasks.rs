@@ -1,9 +1,8 @@
 //! Queue and welcome-email task of quick-start task.
 
-use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{Attempt, Execution, Queue, Retention, Retry, Task, TaskDefinitionSpec};
+use horsies::{Attempt, Execution, NoError, Queue, Retention, Retry, Task, TaskDefinitionSpec};
 
 use crate::quick_start::clients::MAILER;
 use crate::quick_start::domain::{WelcomeEmailInput, WelcomeEmailReceipt};
@@ -16,7 +15,7 @@ impl Task for SendWelcomeEmail {
     const NAME: &'static str = "send_welcome_email";
     type Input = WelcomeEmailInput;
     type Output = WelcomeEmailReceipt;
-    type Error = Infallible;
+    type Error = NoError;
 
     fn spec() -> TaskDefinitionSpec<Self> {
         let execution = Execution::shared_async(EMAILS, Duration::from_secs(1));
@@ -27,7 +26,7 @@ impl Task for SendWelcomeEmail {
     async fn run(
         _attempt: Attempt,
         input: WelcomeEmailInput,
-    ) -> Result<WelcomeEmailReceipt, Infallible> {
+    ) -> Result<WelcomeEmailReceipt, NoError> {
         let message_id = MAILER
             .send_welcome(&input.user_name, &input.email_address)
             .await;

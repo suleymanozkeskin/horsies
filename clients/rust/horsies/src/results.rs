@@ -11,7 +11,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::runs::{
-    EncodedValue, FeedPosition, QuarantineId, RunEndKind, TaskRunId, TaskRunStateCode,
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunKey, TaskRunId, TaskRunStateCode,
     WorkflowRunId, WorkflowRunStateCode,
 };
 
@@ -233,6 +233,7 @@ pub enum InvalidCallCode {
     RunLimitKeyOnEndHookTarget,
     WaitNeedsUntil,
     WaitAllSignalNotEarly,
+    TimeBeforeMinimum,
 }
 
 /// Every refusal code. A kind's causes live in the kind's own enum, so each code has one home.
@@ -267,6 +268,7 @@ pub enum RefusalCode {
     SignalRefusedWorkflowRunEnded,
     AttemptLostClaim,
     OutputAfterLimit,
+    InlineStepHasNoOutput,
     SignalAlreadyReplied,
     ScheduleWasRemoved,
     RepeatRefusedFirstCallNotCommitted,
@@ -414,6 +416,21 @@ impl RunId {
 impl std::fmt::Display for RunId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.to_text())
+    }
+}
+
+impl std::str::FromStr for RunId {
+    type Err = InvalidCall;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let task_err = match TaskRunId::parse(s) {
+            Ok(id) => return Ok(RunId::Task(id)),
+            Err(err) => err,
+        };
+        match WorkflowRunId::parse(s) {
+            Ok(id) => Ok(RunId::Workflow(id)),
+            Err(_) => Err(task_err),
+        }
     }
 }
 
@@ -709,11 +726,11 @@ pub struct SignalRefusedWorkflowRunEnding {
     pub detail: String,
 }
 
-/// The run has ended; `run_key` is its idempotency key (`None`: none).
+/// The run has ended; `run_key` is its idempotency key (`None`: none; `RunKey::Erased`: its codec key was destroyed).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SignalRefusedWorkflowRunEnded {
-    pub run_key: Option<String>,
+    pub run_key: Option<RunKey>,
     pub subject: RefusalSubject,
     pub detail: String,
 }
@@ -730,6 +747,14 @@ pub struct AttemptLostClaim {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct OutputAfterLimit {
+    pub subject: RefusalSubject,
+    pub detail: String,
+}
+
+/// The task body runs as an inline step of a workflow wake-up, which has no live output; the write is refused.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct InlineStepHasNoOutput {
     pub subject: RefusalSubject,
     pub detail: String,
 }
@@ -1162,6 +1187,7 @@ refusal_table!(
     SignalRefusedWorkflowRunEnded => Never,
     AttemptLostClaim => Never,
     OutputAfterLimit => Never,
+    InlineStepHasNoOutput => Never,
     SignalAlreadyReplied => Never,
     ScheduleWasRemoved => Never,
     RepeatRefusedFirstCallNotCommitted => Never,
@@ -1232,12 +1258,3 @@ refusal_enum!(ApplyRefusedCause {
     DeployError,
     InvalidCall
 });
-
-/// The code under which a core check problem that the Rust client does not list is reported (its own text stays in
-/// the detail).
-pub(crate) struct CheckProblemCodeFallback;
-
-impl CheckProblemCodeFallback {
-    pub(crate) const CODE: crate::app::CheckProblemCode =
-        crate::app::CheckProblemCode::DefinitionNotListed;
-}

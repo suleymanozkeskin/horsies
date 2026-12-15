@@ -257,8 +257,11 @@ impl ScheduleDefinition {
                 member::PRIORITY: priority,
                 member::DEADLINE_AFTER_MICROSECONDS: deadline_after.map(|after| after.micros().to_string()),
             }),
-            ScheduleTarget::Workflow { workflow_name } => {
-                json!({ member::WORKFLOW: workflow_name })
+            ScheduleTarget::Workflow {
+                workflow_name,
+                version,
+            } => {
+                json!({ member::WORKFLOW: workflow_name, member::WORKFLOW_VERSION: version })
             }
         };
         json!({
@@ -372,7 +375,7 @@ impl CreateSchedule {
 }
 
 fn applied(applied_at: DateTime<Utc>, effect: CommandEffect) -> CommandApplied {
-    CommandApplied { applied_at, effect }
+    CommandApplied::of_effect(effect, applied_at)
 }
 
 /// Changes a data-owned schedule.
@@ -731,7 +734,7 @@ impl CoreOperation for ReadScheduleState {
                 .map_err(|error| error.failure(&site))?;
             let target = match record.target {
                 ScheduleTarget::Task { task_name, .. } => task_name,
-                ScheduleTarget::Workflow { workflow_name } => workflow_name,
+                ScheduleTarget::Workflow { workflow_name, .. } => workflow_name,
             };
             let next_fire_at = match record.firing_state {
                 ScheduleFiringState::Firing => Some(record.next_fire_at),

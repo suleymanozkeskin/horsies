@@ -92,7 +92,7 @@ async fn route_cancel_when_held(live: &LiveDispatches, task: &ClaimedTask) {
 
 fn seat(work: RunWork, report: RunStopReport) -> SeatRun<()> {
     SeatRun {
-        run: run_ref(&task(1, ExecutionClass::SharedAsync), 1),
+        run: run_ref(&task(1, ExecutionMode::SharedAsync), 1),
         work,
         sent_at: tokio::time::Instant::now(),
         report,
@@ -392,7 +392,7 @@ async fn an_isolated_child_gets_the_cancel_and_ends_the_run_cancelled() {
         (CancelledBody::Ran, OperatorCancelEnd::ReturnedAfterSignal),
         (CancelledBody::NotStarted, OperatorCancelEnd::BeforeBody),
     ] {
-        let first = task(1, ExecutionClass::Isolated);
+        let first = task(1, ExecutionMode::Isolated);
         let script = isolated_child_answering_the_cancel(
             &first,
             &send(&[run_cancelled(
@@ -426,7 +426,7 @@ async fn an_isolated_child_gets_the_cancel_and_ends_the_run_cancelled() {
 /// as without a cancel (its write finds the row moved).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_sent_before_the_cancel_was_read_is_the_end() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = isolated_child_answering_the_cancel(
         &first,
         &send(&[super::scripted::result_frame(&first, 3)]),
@@ -448,7 +448,7 @@ async fn a_result_sent_before_the_cancel_was_read_is_the_end() {
 /// cancel.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_hard_stop_kills_a_child_that_ignores_the_cancel_after_the_grace() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = isolated_child_answering_the_cancel(&first, "sleep 60");
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
@@ -477,7 +477,7 @@ async fn the_hard_stop_kills_a_child_that_ignores_the_cancel_after_the_grace() {
 /// not killed, and its end is cancelled after the signal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_no_hard_stop_a_slow_body_is_not_killed() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = isolated_child_answering_the_cancel(
         &first,
         &format!(
@@ -508,7 +508,7 @@ async fn with_no_hard_stop_a_slow_body_is_not_killed() {
 /// at it ends the run as killed after the cancel, not as a timeout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_after_the_cancel_kills_with_a_cancelled_end() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = isolated_child_answering_the_cancel(&first, "sleep 60");
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
@@ -529,7 +529,7 @@ async fn a_deadline_after_the_cancel_kills_with_a_cancelled_end() {
 /// a timeout, and a cancel after it finds no held run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_before_the_cancel_is_a_timeout() {
-    let first = task(1, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
     let script = format!("{}{}sleep 60", boot(&isolated_init()), read_frame());
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
@@ -559,8 +559,8 @@ async fn a_deadline_before_the_cancel_is_a_timeout() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn work_left_by_a_cancelled_body_retires_the_child() {
     let dir = TestDir::new();
-    let first = task(1, ExecutionClass::Isolated);
-    let second = task(2, ExecutionClass::Isolated);
+    let first = task(1, ExecutionMode::Isolated);
+    let second = task(2, ExecutionMode::Isolated);
     let left =
         LoopHoldsTasks::new(NonZeroU64::MIN, vec![LeftoverName::cut("_write_after")]).unwrap();
     let first_child = isolated_child_answering_the_cancel(
@@ -625,15 +625,15 @@ async fn stop_shared(pool: SharedPool, spawner: Spawner) {
 /// A shared pool of one child of `kind` with `seats` seats, on `live`.
 fn shared_pool(
     spawner: &Spawner,
-    kind: ExecutionClass,
+    kind: ExecutionMode,
     seats: u64,
     script: &str,
     live: &LiveDispatches,
 ) -> (SharedPool, Arc<PoolBoard>) {
     let (board_layout, init) = match kind {
-        ExecutionClass::SharedAsync => (layout(0, 1, 0), shared_async_init(seats)),
-        ExecutionClass::SharedThread => (layout(0, 0, 1), shared_thread_init(seats)),
-        ExecutionClass::Isolated => panic!("a shared pool has a shared kind"),
+        ExecutionMode::SharedAsync => (layout(0, 1, 0), shared_async_init(seats)),
+        ExecutionMode::SharedThread => (layout(0, 0, 1), shared_thread_init(seats)),
+        ExecutionMode::Isolated => panic!("a shared pool has a shared kind"),
     };
     let board = Arc::new(PoolBoard::new(board_layout));
     let pool = start_shared_with_live(
@@ -645,11 +645,11 @@ fn shared_pool(
     (pool, board)
 }
 
-fn work_of(kind: ExecutionClass) -> crate::worker::executor::protocol::SharedWork {
+fn work_of(kind: ExecutionMode) -> crate::worker::executor::protocol::SharedWork {
     match kind {
-        ExecutionClass::SharedAsync => super::scripted::async_work(LONG_MS, 100),
-        ExecutionClass::SharedThread => super::scripted::thread_work(LONG_MS),
-        ExecutionClass::Isolated => panic!("a shared run has a shared kind"),
+        ExecutionMode::SharedAsync => super::scripted::async_work(LONG_MS, 100),
+        ExecutionMode::SharedThread => super::scripted::thread_work(LONG_MS),
+        ExecutionMode::Isolated => panic!("a shared run has a shared kind"),
     }
 }
 
@@ -658,7 +658,7 @@ fn work_of(kind: ExecutionClass) -> crate::worker::executor::protocol::SharedWor
 /// in an async and a thread child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_child_gets_the_cancel_and_ends_the_run_cancelled() {
-    for kind in [ExecutionClass::SharedAsync, ExecutionClass::SharedThread] {
+    for kind in [ExecutionMode::SharedAsync, ExecutionMode::SharedThread] {
         for (body, end) in [
             (CancelledBody::Ran, OperatorCancelEnd::ReturnedAfterSignal),
             (CancelledBody::NotStarted, OperatorCancelEnd::BeforeBody),
@@ -666,8 +666,8 @@ async fn a_shared_child_gets_the_cancel_and_ends_the_run_cancelled() {
             let first = task(1, kind);
             let run = run_ref(&first, 1);
             let init = match kind {
-                ExecutionClass::SharedThread => shared_thread_init(2),
-                ExecutionClass::SharedAsync | ExecutionClass::Isolated => shared_async_init(2),
+                ExecutionMode::SharedThread => shared_thread_init(2),
+                ExecutionMode::SharedAsync | ExecutionMode::Isolated => shared_async_init(2),
             };
             let script = format!(
                 "{}{}",
@@ -698,7 +698,7 @@ async fn a_shared_child_gets_the_cancel_and_ends_the_run_cancelled() {
 /// cancel, and the end is dropped after the grace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_async_run_alive_after_the_grace_ends_dropped() {
-    let first = task(1, ExecutionClass::SharedAsync);
+    let first = task(1, ExecutionMode::SharedAsync);
     let run = run_ref(&first, 1);
     let script = format!(
         "{}{}",
@@ -717,9 +717,9 @@ async fn an_async_run_alive_after_the_grace_ends_dropped() {
     );
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
-    let (pool, _board) = shared_pool(&spawner, ExecutionClass::SharedAsync, 2, &script, &live);
+    let (pool, _board) = shared_pool(&spawner, ExecutionMode::SharedAsync, 2, &script, &live);
 
-    let receiver = submit_shared(&pool, &first, work_of(ExecutionClass::SharedAsync));
+    let receiver = submit_shared(&pool, &first, work_of(ExecutionMode::SharedAsync));
     route_cancel_when_held(&live, &first).await;
 
     assert_eq!(
@@ -735,7 +735,7 @@ async fn an_async_run_alive_after_the_grace_ends_dropped() {
 /// request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancelled_end_without_cancel_fired_is_a_violation() {
-    let first = task(1, ExecutionClass::SharedAsync);
+    let first = task(1, ExecutionMode::SharedAsync);
     let run = run_ref(&first, 1);
     let script = format!(
         "{}{}",
@@ -753,9 +753,9 @@ async fn a_cancelled_end_without_cancel_fired_is_a_violation() {
     );
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
-    let (pool, _board) = shared_pool(&spawner, ExecutionClass::SharedAsync, 2, &script, &live);
+    let (pool, _board) = shared_pool(&spawner, ExecutionMode::SharedAsync, 2, &script, &live);
 
-    let receiver = submit_shared(&pool, &first, work_of(ExecutionClass::SharedAsync));
+    let receiver = submit_shared(&pool, &first, work_of(ExecutionMode::SharedAsync));
     route_cancel_when_held(&live, &first).await;
 
     let end = answer_of(receiver).await;
@@ -775,8 +775,8 @@ async fn a_cancelled_end_without_cancel_fired_is_a_violation() {
 /// stop request (the end statement ends it cancelled).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
-    let stuck_task = task(1, ExecutionClass::SharedAsync);
-    let neighbour = task(2, ExecutionClass::SharedAsync);
+    let stuck_task = task(1, ExecutionMode::SharedAsync);
+    let neighbour = task(2, ExecutionMode::SharedAsync);
     let stuck = run_ref(&stuck_task, 1);
     let script = format!(
         "{}{}",
@@ -802,10 +802,10 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     );
     let spawner = Spawner::start().unwrap();
     let live = LiveDispatches::default();
-    let (pool, _board) = shared_pool(&spawner, ExecutionClass::SharedAsync, 2, &script, &live);
+    let (pool, _board) = shared_pool(&spawner, ExecutionMode::SharedAsync, 2, &script, &live);
 
-    let stuck_answer = submit_shared(&pool, &stuck_task, work_of(ExecutionClass::SharedAsync));
-    let neighbour_answer = submit_shared(&pool, &neighbour, work_of(ExecutionClass::SharedAsync));
+    let stuck_answer = submit_shared(&pool, &stuck_task, work_of(ExecutionMode::SharedAsync));
+    let neighbour_answer = submit_shared(&pool, &neighbour, work_of(ExecutionMode::SharedAsync));
     until("both runs are held", STATE_WAIT, &[], || {
         live.held_task_ids().len() == 2
     })
@@ -830,4 +830,73 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
         SeatEndCode::StuckChildKilled
     );
     stop_shared(pool, spawner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_live_dispatches_refuses_the_task_at_its_child() {
+    use crate::worker::runner_beats::{ChildKillHook, ChildKillOutcome, SelfStopReason};
+
+    let claimed = task(1, ExecutionMode::Isolated);
+    let script = format!(
+        "{}{}",
+        boot(&isolated_init()),
+        act_on_runs(&[(&claimed, "sleep 60".to_owned())], 1),
+    );
+    let spawner = Spawner::start().expect("spawner starts");
+    let live = LiveDispatches::default();
+    assert_eq!(
+        live.kill_held_children(&SelfStopReason::BeatWriterDied, Duration::from_secs(1)),
+        ChildKillOutcome::AllExited { killed: 0 }
+    );
+    let (pool, _board) =
+        start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
+
+    let receiver = submit_isolated(&pool, &claimed, IsolatedDeadline::NoDeadline);
+
+    assert_eq!(
+        answer_of(receiver).await,
+        AttemptEnd::NotDispatched(NotRunCause::RunnerBeatsFailedClosed)
+    );
+    assert!(live.held_task_ids().is_empty());
+    let _report = pool.stop(Duration::from_secs(5)).await;
+    let _spawner = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_killed_at_its_deadline_is_no_longer_held() {
+    use crate::worker::executor::slots::{RetryPlacement, TimeoutSeen};
+
+    let claimed = task(1, ExecutionMode::Isolated);
+    let script = format!(
+        "{}{}",
+        boot(&isolated_init()),
+        act_on_runs(&[(&claimed, "exec sleep 60".to_owned())], 1),
+    );
+    let spawner = Spawner::start().expect("spawner starts");
+    let live = LiveDispatches::default();
+    let (pool, _board) =
+        start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
+    let timeout = timeout_ms(1_000);
+    let receiver = submit_isolated(&pool, &claimed, IsolatedDeadline::After(timeout));
+
+    until("the task is held while running", STATE_WAIT, &[], || {
+        live.held_task_ids().contains(&claimed.task_id)
+    })
+    .await;
+    let end = answer_of(receiver).await;
+    assert_eq!(
+        end,
+        AttemptEnd::TimedOut {
+            timeout,
+            retry: RetryPlacement::SameClass,
+            cancel: TimeoutCancel::NoSignal,
+            seen: TimeoutSeen::AtKill,
+        }
+    );
+    assert!(
+        live.held_task_ids().is_empty(),
+        "killed task must leave LiveDispatches"
+    );
+    let _report = pool.stop(Duration::from_secs(5)).await;
+    let _spawner = spawner.stop(SPAWNER_STOP_WAIT);
 }
