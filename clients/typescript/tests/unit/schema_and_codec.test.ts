@@ -235,6 +235,9 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       kind: "FAILED",
       error_code: "TASK_TIMEOUT",
       error_message: "attempt exceeded timeout",
+      ended_at: "2026-06-15T10:04:00.000000Z",
+      cancel_cause: null,
+      deadline_cause: null,
     });
 
     assert.equal(systemFailure.ok, false);
@@ -242,7 +245,24 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     if (systemFailure.kind === "SYSTEM_FAILURE") {
       assert.equal(systemFailure.code, "TASK_TIMEOUT");
+      assert.equal(systemFailure.detail, "attempt exceeded timeout");
+      assert.equal(systemFailure.endedAt.toISOString(), "2026-06-15T10:04:00.000Z");
     }
+
+    assert.throws(
+      () => fromWireJsonValue(outcomeSchema, { kind: "err", code: "TASK_TIMEOUT", message: null, ended_at: null }),
+      /core gave no ended_at for a failed step \(TASK_TIMEOUT\)/,
+    );
+
+    const cancelledByDeadline = fromWireJsonValue(outcomeSchema, {
+      kind: "cancelled",
+      ended_at: "2026-06-15T10:04:30.000000Z",
+      cancel_cause: null,
+      deadline_cause: "WORKFLOW_RUN_DEADLINE_PASSED",
+    });
+
+    assert.equal(cancelledByDeadline.ok, false);
+    assert.equal(cancelledByDeadline.kind, "DEADLINE_PASSED");
 
     const skipped = fromWireJsonValue(outcomeSchema, {
       kind: "SKIPPED",
@@ -253,7 +273,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     const cancelled = fromWireJsonValue(outcomeSchema, {
       kind: "CANCELLED",
-      cause: "CANCELLED_BY_OPERATOR",
+      cancel_cause: "CANCELLED_BY_OPERATOR",
       ended_at: "2026-06-15T10:05:00.000Z",
     });
 

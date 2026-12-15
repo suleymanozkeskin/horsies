@@ -10,6 +10,7 @@ import {
   EndHook,
   Execution,
   Horsies,
+  HorsiesDefect,
   Once,
   Queue,
   Retention,
@@ -1325,6 +1326,65 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           await roClient.close();
         }
       } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("CallerTransaction.sendBatchKeyed: an item without a key is a type error and a named defect before any write", async () => {
+    await withTempDatabase("caller_tx_batch_keyed_unkeyed", async (dbUrl) => {
+      const workTask = defineTask({
+        name: "tx_keyed_batch_task",
+        signature: {
+          input: h.object({ label: h.string() }),
+          output: h.object({ ok: h.bool() }),
+        },
+        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        timeout: Duration.seconds(30),
+        retry: Retry.none(),
+        retention: Retention.days(7),
+      });
+
+      const defs = Definitions({
+        tasks: [implement(workTask, async () => ok({ ok: true }))],
+        workflows: [],
+      });
+
+      const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
+      const pg = new Client({ connectionString: dbUrl });
+      await pg.connect();
+
+      try {
+        await pg.query("BEGIN");
+        const tx = rt.app.transaction(pg);
+
+        const unkeyedItems = [{ input: { label: "no_key" } }];
+
+        // @ts-expect-error a keyed batch item needs `key`
+        const call = tx.sendBatchKeyed(workTask, unkeyedItems);
+
+        const defect = await call.then(
+          () => undefined,
+          (rejection: HorsiesDefect) => rejection,
+        );
+
+        assert.ok(defect instanceof HorsiesDefect);
+        assert.equal(defect.subject, "tx.sendBatchKeyed");
+        assert.match(defect.cause, /item 0 has no key/);
+
+        const keyed = assertOk(
+          await tx.sendBatchKeyed(workTask, [
+            { input: { label: "with_key" }, key: Once.forever("tx-keyed-batch-only") },
+          ]),
+        );
+
+        await pg.query("COMMIT");
+        await runIdle(rt);
+
+        const answer = assertOk(await rt.app.callAnswer(keyed));
+        assert.equal(answer.answers.length, 1);
+      } finally {
+        await pg.end();
         await rt.close();
       }
     });

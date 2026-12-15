@@ -252,7 +252,9 @@ export type InvalidCallCode =
   | "RUN_LIMIT_KEY_ON_END_HOOK_TARGET"
   | "WAIT_NEEDS_UNTIL"
   | "WAIT_ALL_SIGNAL_NOT_EARLY"
-  | "TIME_BEFORE_MINIMUM";
+  | "TIME_BEFORE_MINIMUM"
+  | "TIME_NOT_WHOLE_MICROSECONDS"
+  | "DURATION_NOT_WHOLE_MICROSECONDS";
 
 /** Every refusal code in horsies. No two causes share a code. */
 export type RefusalCode = Refusal["code"];
@@ -330,10 +332,18 @@ export interface NamedTarget {
   readonly name: string;
 }
 
+/** Schema versions carried as the refusal target on schema refusals (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`). */
+export interface SchemaVersions {
+  readonly kind: "SCHEMA_VERSIONS";
+  readonly found: number;
+  readonly build: number;
+  readonly oldestServed?: number | undefined;
+}
+
 /** What was refused: the call, and the target that it named (absent: the call names no target). */
 export interface RefusalSubject {
   readonly call: CallName;
-  readonly target?: TaskRunId | WorkflowRunId | NamedTarget | undefined;
+  readonly target?: TaskRunId | WorkflowRunId | NamedTarget | SchemaVersions | undefined;
 }
 
 interface RefusalBase<K extends string, C extends string, R extends RetryCondition> {
@@ -3419,6 +3429,10 @@ export type CheckProblemCode =
   | "GRAPH_TOO_MANY_NODES"
   /** A graph that a builder gave is too large to store: its stored text is over 64 MiB. */
   | "GRAPH_TOO_LARGE"
+  /** A join tree of a graph is nested deeper than 16 levels. */
+  | "GRAPH_JOIN_TREE_TOO_DEEP"
+  /** A join tree of a graph holds more than 16384 items. */
+  | "GRAPH_JOIN_TREE_TOO_LARGE"
   | "GRAPH_BUILDER_READS_CLOCK"
   | "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"
   | "BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS"
@@ -3625,6 +3639,9 @@ export interface BatchItem<I, D = Deadline> {
 
 type UnkeyedBatchItem<I, D = Deadline> = Omit<BatchItem<I, D>, "key"> & { readonly key?: never };
 
+/** One item of a keyed batch: the item carries its `key`. */
+export type KeyedBatchItem<I, D = Deadline> = BatchItem<I, D> & { readonly key: Once };
+
 /** `TransientError` (retry `LATER`): the lazy connect, or a short read on the client's own pool, failed before the
  * caller's statements ran. The caller's own transaction is untouched; the same call can run again in it. */
 type CallerTransactionRefusal = CallerTransactionFailed | InvalidCall | DeployError | TransientError;
@@ -3761,10 +3778,10 @@ export interface CallerTransaction<Conn extends CallerConnection = CallerConnect
     task: TaskDefinition<I, O, E>,
     items: readonly UnkeyedBatchItem<NoInfer<I>, Deadline>[],
   ): Promise<Ok<BatchSent<Sent<TaskRunRef<I, O, E>>>> | TxBatchRefusal>;
-  /** Task batch with one or more keyed items (1 to 1,000 items): deferred and applied after commit (`app.callAnswer`). */
+  /** Task batch with a key on every item (1 to 1,000 items): deferred and applied after commit (`app.callAnswer`). */
   sendBatchKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
-    items: readonly BatchItem<NoInfer<I>, Deadline>[],
+    items: readonly KeyedBatchItem<NoInfer<I>, Deadline>[],
   ): Promise<Ok<DeferredCall<BatchSent<Sent<TaskRunRef<I, O, E>>>, BatchApplyRefusal>> | TxBatchRefusal>;
   /** Workflow start batch (1 to 1,000 items): deferred and applied after commit (`app.callAnswer`). */
   startBatch<I, O, E>(

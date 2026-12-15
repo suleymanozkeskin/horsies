@@ -16,11 +16,16 @@ import type {
   WorkflowEndCauseNotice,
   WorkflowRunNotice,
 } from "../_catalog/events.ts";
+import type {
+  ReadTaskStateAns,
+  ReadTaskStateAnsRunOrigin,
+  ReadWorkflowStateAns,
+  ReadWorkflowStateAnsRunOrigin,
+} from "../_catalog/wire_ops.ts";
 import {
   makeEncodedError,
   makeEncodedValue,
   makeFeedPosition,
-  makeQuarantineId,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeTaskRunIdFromWire,
@@ -54,26 +59,20 @@ import type {
   FeedEvent,
   LimitPlace,
   Origin,
-  Quarantine,
-  QuarantineReason,
   RunEnd,
   RunEndKind,
   Schema,
-  StateChangeCause,
   StepKind,
   StoppedAtStopRequest,
   SuspectGroup,
   TaskRunId,
   TaskRunState,
-  TaskRunStateCode,
   ValueCodec,
   ValueErased,
-  WorkflowCommand,
   WorkflowFailureCause,
   WorkflowRunEvent,
   WorkflowRunId,
   WorkflowRunState,
-  WorkflowRunStateCode,
 } from "./types.ts";
 
 /** Convert epoch microseconds (wire number) to JS `Date`. */
@@ -89,20 +88,6 @@ export function dateToMicros(date: Date): number {
 /** Convert epoch nanoseconds (event wire bigint) to JS `Date`. */
 export function nanosToDate(ns: bigint): Date {
   return new Date(Number(ns / 1_000_000n));
-}
-
-/**
- * Translate core's `WorkflowStateChangeCause` wire value to v9 `StateChangeCause`.
- * Core emits `ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL` while frozen v9 names it
- * `REFUSED_BY_RUN_LIMIT`.
- */
-export function translateStateChangeCause(raw: string): StateChangeCause {
-  if (raw === "ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL") {
-    return "REFUSED_BY_RUN_LIMIT";
-  }
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return raw as StateChangeCause;
 }
 
 /** Parse origin JSON returned by the native bridge (`CoreAttempt`, `CoreDurableContext`, `GraphBuilder`). */
@@ -574,179 +559,130 @@ function isKnownBuiltInOrWfFailureCode(code: string): boolean {
   return KNOWN_WF_FAILURE_CODES.has(code);
 }
 
-function decodeWireIdempotencyKey(raw: unknown): string | ValueErased | undefined {
-  if (raw === null || raw === undefined) {
-    return undefined;
-  }
+// ---- Run state wire answers ----
 
-  if (typeof raw === "string") {
-    return raw;
-  }
-
-  if (typeof raw === "object") {
-    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-    const obj = raw as Record<string, unknown>;
-
-    if (obj["kind"] === "decoded" && typeof obj["text"] === "string") {
-      return obj["text"];
-    }
-
-    if (obj["kind"] === "erased") {
-      return {
-        ok: false,
-        kind: "VALUE_ERASED",
-        code: "VALUE_ERASED",
-        retry: "NEVER",
-        subject: { call: "STATE" },
-        detail: "idempotency key value was erased",
-      };
-    }
-  }
-
-  return undefined;
-}
-
-/** Decode a `ReadTaskStateAns` record into v9 `TaskRunState`. */
-export function convertTaskRunState(ans: Record<string, unknown>): TaskRunState {
-  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-  const runObj = (ans["run"] ?? ans) as Record<string, unknown>;
-  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-  const stateObj = (ans["state"] ?? {}) as Record<string, unknown>;
-  let stateCode: TaskRunStateCode;
-  let endKind: RunEndKind | undefined;
-
-  if (stateObj["kind"] === "live" && stateObj["facts"] !== null && typeof stateObj["facts"] === "object") {
-    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-    const facts = stateObj["facts"] as Record<string, unknown>;
-
-    stateCode = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ String(facts["stateCode"] ?? "WAITING") as TaskRunStateCode;
-  } else if (stateObj["kind"] === "ended") {
-    stateCode = "ENDED";
-    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-    const endObj = stateObj["end"] as Record<string, unknown> | undefined;
-
-    if (endObj !== undefined && typeof endObj["outcome"] === "string") {
-      endKind = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ endObj["outcome"] as RunEndKind;
-    }
-  } else {
-    stateCode = /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ String(stateObj["stateCode"] ?? stateObj["tag"] ?? stateObj["state"] ?? "WAITING") as TaskRunStateCode;
-  }
-
-  const queueRaw = runObj["queue"] ?? runObj["queueName"];
-  let queue: string | undefined;
-
-  if (typeof queueRaw === "string" && queueRaw.length > 0) {
-    queue = queueRaw;
-  } else if (queueRaw !== null && typeof queueRaw === "object") {
-    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-    const qObj = queueRaw as Record<string, unknown>;
-
-    if (qObj["kind"] === "named" && typeof qObj["name"] === "string") {
-      queue = qObj["name"];
-    }
-  }
-
-  const sentAt = microsToDate(Number(runObj["sentAt"] ?? runObj["enqueuedAt"] ?? 0));
-  const dueAt = microsToDate(Number(runObj["dueAt"] ?? runObj["sentAt"] ?? 0));
-  const deadlineRaw = runObj["deadline"];
-  const traceIdRaw = runObj["traceId"];
-  const idempotencyKey = decodeWireIdempotencyKey(runObj["idempotencyKey"]);
-
+function erasedIdempotencyKey(): ValueErased {
   return {
-    state: stateCode,
-    taskName: String(runObj["taskName"] ?? runObj["task"] ?? ""),
-    ...(queue !== undefined ? { queue } : {}),
-    origin: convertWireOrigin(runObj["origin"]),
-    sentAt,
-    dueAt,
-    ...(typeof deadlineRaw === "number" ? { deadline: microsToDate(deadlineRaw) } : {}),
-    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    operationKey: String(runObj["operationKey"] ?? ""),
-    priority: Number(runObj["priority"] ?? 1),
-    limitPlace: convertLimitPlace(ans["limitPlace"] ?? runObj["limitPlace"]),
-    ...(typeof traceIdRaw === "string" ? { traceId: traceIdRaw } : {}),
-    ...(endKind !== undefined ? { end: endKind } : {}),
+    ok: false,
+    kind: "VALUE_ERASED",
+    code: "VALUE_ERASED",
+    retry: "NEVER",
+    subject: { call: "STATE" },
+    detail: "idempotency key erased by value codec",
   };
 }
 
-/** Decode a `ReadWorkflowStateAns` record into v9 `WorkflowRunState`. */
-export function convertWorkflowRunState(ans: Record<string, unknown>): WorkflowRunState {
-  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-  const runObj = (ans["run"] ?? ans) as Record<string, unknown>;
-  const runIdText = String(runObj["workflowRunId"] ?? runObj["id"] ?? "");
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const stateCode = String(runObj["stateCode"] ?? runObj["state"] ?? "ACTIVE") as WorkflowRunStateCode;
-  const startedAt = microsToDate(Number(runObj["startedAt"] ?? 0));
-  const dueAt = microsToDate(Number(runObj["dueAt"] ?? runObj["startedAt"] ?? 0));
-  const deadlineRaw = runObj["deadline"];
-  const pauseReasonRaw = runObj["pauseReason"];
-  const endRequestedAtRaw = runObj["endRequestedAt"];
-  const endWindowEndsAtRaw = runObj["endWindowEndsAt"];
-  const pendingVersionRaw = runObj["pendingVersion"] ?? runObj["pendingVersionMove"];
-  const traceIdRaw = runObj["traceId"];
-  const endKindRaw = runObj["endKind"] ?? runObj["end"];
-  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-  const quarantineRaw = runObj["quarantine"] as Record<string, unknown> | null | undefined;
-  const idempotencyKey = decodeWireIdempotencyKey(runObj["idempotencyKey"]);
-  const allowedRaw = runObj["allowedCommands"];
+export function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflowStateAnsRunOrigin): Origin {
+  switch (origin.kind) {
+    case "sent_by_caller":
+      return { kind: "SENT_BY_CALLER" };
+    case "scheduled_fire":
+      return {
+        kind: "SCHEDULED_FIRE",
+        schedule: origin.schedule,
+        fireTime: microsToDate(origin.fireTime),
+      };
+    case "sent_by_run": {
+      const run =
+        origin.run.kind === "task"
+          ? makeTaskRunIdFromUuid(origin.run.id)
+          : makeWorkflowRunIdFromUuid(origin.run.id);
 
-  const allowedCommands = new Set<WorkflowCommand>(
-    Array.isArray(allowedRaw) ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ allowedRaw as WorkflowCommand[]) : [],
-  );
+      return origin.step !== null
+        ? { kind: "SENT_BY_RUN", run, step: origin.step }
+        : { kind: "SENT_BY_RUN", run };
+    }
 
-  let quarantine: Quarantine | undefined;
+    case "rerun_of": {
+      const source =
+        origin.source.kind === "task"
+          ? makeTaskRunIdFromUuid(origin.source.id)
+          : makeWorkflowRunIdFromUuid(origin.source.id);
 
-  if (quarantineRaw !== null && quarantineRaw !== undefined) {
-    const rawId = quarantineRaw["id"] ?? quarantineRaw["quarantineId"];
+      return { kind: "RERUN_OF", source };
+    }
 
-    const qId =
-      typeof rawId === "string" && rawId.length > 0
-        ? makeQuarantineId(rawId)
-        : makeQuarantineIdFromParts(
-            typeof rawId === "bigint" || typeof rawId === "number"
-              ? rawId
-              : Number(quarantineRaw["eventSeq"] ?? 0),
-            runIdText,
-          );
+    case "end_hook_of": {
+      const run = makeWorkflowRunIdFromUuid(origin.run);
 
-    quarantine = {
-      id: qId,
-      reason: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ String(quarantineRaw["reason"] ?? "JOURNAL_MISMATCH") as QuarantineReason,
-      detail: String(quarantineRaw["detail"] ?? ""),
-      since: microsToDate(
-        Number(quarantineRaw["since"] ?? quarantineRaw["at"] ?? quarantineRaw["quarantinedAt"] ?? 0),
-      ),
-    };
+      return origin.step !== null
+        ? { kind: "END_HOOK_OF", run, step: origin.step }
+        : { kind: "END_HOOK_OF", run };
+    }
   }
+}
 
-  const formRaw = String(runObj["form"] ?? "DURABLE_FUNCTION");
-  const form: "GRAPH" | "DURABLE_FUNCTION" = formRaw === "GRAPH" ? "GRAPH" : "DURABLE_FUNCTION";
+/** Decode a task run state wire answer (plain read or durable read) into the public state. */
+export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
+  const run = ans.run;
+  const state = ans.state.kind === "live" ? ans.state.facts.stateCode : "ENDED";
+  const end = ans.state.kind === "ended" ? ans.state.end.outcome : undefined;
+  const queue = run.queue.kind === "named" ? run.queue.name : undefined;
+
+  const idempotencyKey =
+    run.idempotencyKey === null
+      ? undefined
+      : run.idempotencyKey.kind === "decoded"
+        ? run.idempotencyKey.text
+        : erasedIdempotencyKey();
 
   return {
-    state: stateCode,
-    allowedCommands,
-    workflowName: String(runObj["workflowName"] ?? runObj["workflow"] ?? ""),
-    workflowVersion: Number(runObj["version"] ?? runObj["workflowVersion"] ?? 1),
-    form,
-    origin: convertWireOrigin(runObj["origin"]),
-    startedAt,
-    dueAt,
-    ...(typeof deadlineRaw === "number" ? { deadline: microsToDate(deadlineRaw) } : {}),
-    limitPlace: convertLimitPlace(runObj["limitPlace"] ?? ans["limitPlace"]),
+    state,
+    taskName: run.taskName,
+    ...(queue !== undefined ? { queue } : {}),
+    origin: convertOpsOrigin(run.origin),
+    sentAt: microsToDate(run.sentAt),
+    dueAt: microsToDate(run.dueAt),
+    ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    ...(pauseReasonRaw === "OPERATOR" || pauseReasonRaw === "RUN" || pauseReasonRaw === "PARENT"
-      ? { pauseReason: pauseReasonRaw }
-      : {}),
+    operationKey: run.operationKey,
+    priority: run.priority,
+    limitPlace: ans.limitPlace,
+    ...(run.traceId !== null ? { traceId: run.traceId } : {}),
+    ...(end !== undefined ? { end } : {}),
+  };
+}
+
+/** Decode a workflow run state wire answer (plain read or durable read) into the public state. */
+export function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunState {
+  const run = ans.run;
+
+  const idempotencyKey =
+    run.idempotencyKey === null
+      ? undefined
+      : run.idempotencyKey.kind === "decoded"
+        ? run.idempotencyKey.text
+        : erasedIdempotencyKey();
+
+  const quarantine =
+    run.quarantine !== null
+      ? {
+          id: makeQuarantineIdFromParts(run.quarantine.id, run.workflowRunId),
+          reason: run.quarantine.reason,
+          detail: run.quarantine.detail,
+          since: microsToDate(run.quarantine.since),
+        }
+      : undefined;
+
+  return {
+    state: run.stateCode,
+    allowedCommands: new Set(run.allowedCommands),
+    workflowName: run.workflowName,
+    workflowVersion: run.version,
+    form: run.form,
+    origin: convertOpsOrigin(run.origin),
+    startedAt: microsToDate(run.startedAt),
+    dueAt: microsToDate(run.dueAt),
+    ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
+    limitPlace: run.limitPlace,
+    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    ...(run.pauseReason !== null ? { pauseReason: run.pauseReason } : {}),
     ...(quarantine !== undefined ? { quarantine } : {}),
-    ...(typeof endRequestedAtRaw === "number"
-      ? { endRequestedAt: microsToDate(endRequestedAtRaw) }
-      : {}),
-    ...(typeof endWindowEndsAtRaw === "number"
-      ? { endWindowEndsAt: microsToDate(endWindowEndsAtRaw) }
-      : {}),
-    ...(typeof pendingVersionRaw === "number" ? { pendingVersionMove: pendingVersionRaw } : {}),
-    ...(typeof traceIdRaw === "string" ? { traceId: traceIdRaw } : {}),
-    ...(typeof endKindRaw === "string" ? { end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ endKindRaw as RunEndKind } : {}),
+    ...(run.endRequestedAt !== null ? { endRequestedAt: microsToDate(run.endRequestedAt) } : {}),
+    ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToDate(run.endWindowEndsAt) } : {}),
+    ...(run.pendingVersion !== null ? { pendingVersionMove: run.pendingVersion } : {}),
+    ...(run.traceId !== null ? { traceId: run.traceId } : {}),
+    ...(run.endKind !== null ? { end: run.endKind } : {}),
   };
 }
 
@@ -1014,7 +950,7 @@ function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
         kind: "WORKFLOW_RUN_STATE_CHANGED_EVENT",
         run,
         state: notice.state,
-        cause: translateStateChangeCause(notice.cause),
+        cause: notice.cause,
       };
     case "Quarantined":
       return {

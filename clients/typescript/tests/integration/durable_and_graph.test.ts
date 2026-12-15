@@ -205,35 +205,44 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         });
       });
 
-      // Lead ruling [20695]: DurableStepOutcome::Failed / Cancelled lack ended_at / cause in core;
-      // client MUST throw HorsiesDefect (quarantining the run) rather than fabricating placeholder values.
-      const defectBoundaryFlow = defineDurableFunction({
-        name: "step_defect_boundary_flow",
+      // A failed or stopped durable step carries `endedAt` and its cause from the core.
+      const endedFactsFlow = defineDurableFunction({
+        name: "step_ended_facts_flow",
         version: 1,
         signature: {
           input: h.object({ mode: h.enumOf(["THROW", "STOP"] as const) }),
-          output: h.object({ neverReached: h.bool() }),
+          output: h.object({ kind: h.string(), detail: h.string(), hasEndedAt: h.bool() }),
         },
         execution: WorkflowExecution.sharedAsync(WF_QUEUE),
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
 
-      const defectBoundaryBody = implement(defectBoundaryFlow, async (ctx, input) => {
+      const endedFactsBody = implement(endedFactsFlow, async (ctx, input) => {
         if (input.mode === "THROW") {
-          void (await ctx.runStep(computeTask, { mode: "THROW", value: 9 }));
-        } else {
-          const toCancel = await ctx.startStep(computeTask, { mode: "OK", value: 99 });
-          await ctx.stopSteps([toCancel]);
-          void (await ctx.waitAll([toCancel]));
+          const failed = await ctx.runStep(computeTask, { mode: "THROW", value: 9 });
+
+          if (!failed.ok && failed.kind === "SYSTEM_FAILURE") {
+            return ok({ kind: failed.kind, detail: failed.code, hasEndedAt: failed.endedAt instanceof Date });
+          }
+
+          return ok({ kind: failed.ok ? "OK" : failed.kind, detail: "", hasEndedAt: false });
         }
 
-        return ok({ neverReached: true });
+        const toCancel = await ctx.startStep(computeTask, { mode: "OK", value: 99 });
+        await ctx.stopSteps([toCancel]);
+        const [stopped] = await ctx.waitAll([toCancel]);
+
+        if (!stopped.ok && stopped.kind === "CANCELLED") {
+          return ok({ kind: stopped.kind, detail: stopped.cause, hasEndedAt: stopped.endedAt instanceof Date });
+        }
+
+        return ok({ kind: stopped.ok ? "OK" : stopped.kind, detail: "", hasEndedAt: false });
       });
 
       const defs = Definitions({
         tasks: [computeBody, flakyBody],
-        workflows: [stepShowcaseBody, defectBoundaryBody],
+        workflows: [stepShowcaseBody, endedFactsBody],
       });
 
       const rt = assertOk(await TestRuntime.create(defs, { url: dbUrl }));
@@ -258,18 +267,18 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           parallelSum: 12,
         });
 
-        // Verify [20695] no-placeholder-field invariant on Failed & Cancelled durable step outcomes
-        const throwRun = assertOk(await rt.app.start(defectBoundaryFlow, { mode: "THROW" }));
+        const throwRun = assertOk(await rt.app.start(endedFactsFlow, { mode: "THROW" }));
         await runIdle(rt);
-        const throwState = assertOk(await rt.app.state(throwRun.run));
-        assert.equal(throwState.state, "QUARANTINED");
-        assert.ok(throwState.quarantine?.detail.includes("HorsiesDefect"));
+        const throwOutcome = assertOk(await rt.app.wait(throwRun.run, { maxWait: Duration.seconds(5) }));
+        assert.equal(throwOutcome.kind, "SYSTEM_FAILURE");
+        assert.equal(throwOutcome.hasEndedAt, true);
 
-        const stopRun = assertOk(await rt.app.start(defectBoundaryFlow, { mode: "STOP" }));
+        const stopRun = assertOk(await rt.app.start(endedFactsFlow, { mode: "STOP" }));
         await runIdle(rt);
-        const stopState = assertOk(await rt.app.state(stopRun.run));
-        assert.equal(stopState.state, "QUARANTINED");
-        assert.ok(stopState.quarantine?.detail.includes("HorsiesDefect"));
+        const stopOutcome = assertOk(await rt.app.wait(stopRun.run, { maxWait: Duration.seconds(5) }));
+        assert.equal(stopOutcome.kind, "CANCELLED");
+        assert.equal(stopOutcome.detail, "STOPPED_BY_WORKFLOW_CODE");
+        assert.equal(stopOutcome.hasEndedAt, true);
       } finally {
         await rt.close();
       }
@@ -917,8 +926,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
       });
 
       // Extra path: verify waitSig unblocks downstream node via waitsFor + childNode.value()
-      // (while the dedicated v9 signalWait.value() downstream dataflow test below is skipped
-      // for core follow-ups item 10).
+      // (the dedicated signalWait.value() downstream dataflow test is below).
       const approveFinalizeTask = defineTask({
         name: "graph_approve_finalize_task",
         signature: {
@@ -1409,7 +1417,6 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
   test(
     "graphs (blueprint v2): downstream node receives signalWait.value() payload",
-    { skip: "core: build_upstream_outcome_map ignores signal_seq (core follow-ups item 10)" },
     async () => {
       await withTempDatabase("graphs_v2_sig_value", async (dbUrl) => {
         const consumeApprovalTask = defineTask({
