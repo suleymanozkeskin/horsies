@@ -841,6 +841,10 @@ CREATE INDEX horsies_attempt_queue_arrival_due ON horsies_attempt_queue (arrives
     WHERE arrives_at IS NOT NULL;
 CREATE INDEX horsies_attempt_queue_arrival_by_key ON horsies_attempt_queue
     (run_limit_id, limit_key_digest, arrives_at, task_run_id) WHERE arrives_at IS NOT NULL AND run_limit_id IS NOT NULL;
+-- The fleet read of parked attempt queue entries (states 4, 6, 7): one bounded index-only probe per (route, state)
+-- so fleet reads never scan the parked backlog or touch waiting/claimed rows.
+CREATE INDEX horsies_attempt_queue_parked ON horsies_attempt_queue (route_id, state)
+    WHERE parked_at IS NOT NULL;
 -- no index serves the run list LiveTaskRuns(task). The list reads the live attempts by a bounded scan; a cheaper path
 -- is work of.
 

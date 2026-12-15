@@ -902,6 +902,119 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
 }
 
 #[tokio::test]
+async fn read_other_tasks_probes_the_parked_and_lease_indexes_without_scanning_a_parked_backlog() {
+    use crate::telemetry::fleet::{render_fleet, FleetErrors, FLEET_COUNT_LIMIT, READ_OTHER_TASKS};
+    use crate::test_support::sql;
+
+    let fx = TaskSendFixture::new().await;
+    let default_qid = fx.ids.queues["default"];
+    let default_route: i32 = sql::query_scalar(
+        "SELECT route_id FROM horsies.horsies_claim_routes \
+         WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
+    )
+    .bind(default_qid)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("default route");
+    let task_name_id = fx.ids.task_names["plain_task"];
+
+    // Seed 15,000 parked (state 4) rows + 2,000 waiting rows + 3 claimed rows.
+    sql::query(
+        "INSERT INTO horsies.horsies_attempt_queue ( \
+             task_run_id, workflow_run_id, due_at, parked_at, route_id, task_name_id, priority, \
+             state, attempt, claims, origin, suspect_count, retention_class_id \
+         ) \
+         SELECT gen_random_uuid(), gen_random_uuid(), horsies.horsies_now(), horsies.horsies_now(), \
+                $1, $2, 50, 4, 1, 0, 4, 0, $3 \
+         FROM generate_series(1, 15000)",
+    )
+    .bind(default_route)
+    .bind(task_name_id)
+    .bind(fx.period_14d_class)
+    .execute(&fx.pool)
+    .await
+    .expect("seed parked rows");
+    sql::query(
+        "INSERT INTO horsies.horsies_attempt_queue ( \
+             task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+             origin, suspect_count, retention_class_id \
+         ) \
+         SELECT gen_random_uuid(), horsies.horsies_now(), $1, $2, 50, 1, 1, 0, 1, 0, $3 \
+         FROM generate_series(1, 2000)",
+    )
+    .bind(default_route)
+    .bind(task_name_id)
+    .bind(fx.period_14d_class)
+    .execute(&fx.pool)
+    .await
+    .expect("seed waiting rows");
+    sql::query(
+        "INSERT INTO horsies.horsies_attempt_queue ( \
+             task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+             origin, suspect_count, retention_class_id, worker_id, claim_generation, \
+             claimed_at, lease_until \
+         ) \
+         SELECT gen_random_uuid(), horsies.horsies_now(), $1, $2, 50, 2, 1, 1, 1, 0, $3, $4, \
+                nextval('horsies.horsies_claim_generation'), \
+                horsies.horsies_now(), horsies.horsies_now() + interval '60 seconds' \
+         FROM generate_series(1, 3)",
+    )
+    .bind(default_route)
+    .bind(task_name_id)
+    .bind(fx.period_14d_class)
+    .bind(fx.ids.worker_id)
+    .execute(&fx.pool)
+    .await
+    .expect("seed claimed rows");
+    sql::query("VACUUM ANALYZE horsies.horsies_attempt_queue")
+        .execute(&fx.pool)
+        .await
+        .expect("vacuum analyze");
+
+    let other_sql = READ_OTHER_TASKS
+        .sql()
+        .replace("$1", &(FLEET_COUNT_LIMIT + 1).to_string());
+    let plan: serde_json::Value = sql::query_scalar(&format!("EXPLAIN (FORMAT JSON) {other_sql}"))
+        .fetch_one(&fx.pool)
+        .await
+        .expect("explain");
+    let text = plan.to_string();
+    assert!(
+        text.contains("horsies_attempt_queue_parked"),
+        "READ_OTHER_TASKS must probe horsies_attempt_queue_parked: {text}"
+    );
+    assert!(
+        text.contains("horsies_attempt_queue_lease"),
+        "READ_OTHER_TASKS must probe horsies_attempt_queue_lease: {text}"
+    );
+    assert!(
+        !text.contains("\"Node Type\":\"Seq Scan\",\"Relation Name\":\"horsies_attempt_queue\""),
+        "READ_OTHER_TASKS must not seq scan horsies_attempt_queue: {text}"
+    );
+
+    // Pin the rendered fleet counts for both claimed (3) and parked (capped at FLEET_COUNT_LIMIT + 1).
+    let reading = read_fleet(&fx.core).await;
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    let rendered = render_fleet(&reading, &FleetErrors::default()).expect("render");
+    assert!(
+        rendered.contains(
+            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"CLAIMED\"} 3\n"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITS_FOR_WORKFLOW_RUN\"} 15000\n"
+        ),
+        "{rendered}"
+    );
+}
+
+#[tokio::test]
 async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots() {
     use crate::telemetry::fleet::{render_fleet, FleetErrors};
     use crate::test_support::sql;
