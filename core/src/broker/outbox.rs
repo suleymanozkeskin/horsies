@@ -2988,9 +2988,7 @@ mod tests {
     #[test]
     fn key_conflict_refusals_reject_unknown_end_kind_codes_on_decode() {
         for tag in [REFUSAL_TAG_KEY_CONFLICT, REFUSAL_TAG_WORKFLOW_KEY_CONFLICT] {
-            let mut buf = Vec::new();
-            buf.push(ANSWER_TAG_REFUSED);
-            buf.push(tag);
+            let mut buf = vec![ANSWER_DETAIL_VERSION, ANSWER_TAG_REFUSED, tag];
             buf.extend_from_slice(&0_u32.to_be_bytes());
             buf.extend_from_slice(Uuid::nil().as_bytes());
             buf.extend_from_slice(Uuid::nil().as_bytes());
@@ -3003,8 +3001,12 @@ mod tests {
             )
             .expect_err("unknown existing_end_kind code must be refused");
             assert!(
-                matches!(err, OutboxError::CorruptCommandRecord { .. }),
-                "expected CorruptCommandRecord, got {err:?}"
+                matches!(
+                    &err,
+                    OutboxError::CorruptCommandRecord { reason }
+                        if reason.contains("unknown replayed run end_kind 99")
+                ),
+                "expected CorruptCommandRecord for the end kind, got {err:?}"
             );
         }
     }
