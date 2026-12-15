@@ -609,9 +609,7 @@ fn state_change_cause_of(cause: CoreStateChangeCause) -> StateChangeCause {
         CoreStateChangeCause::EndingByDeadlineWhileQueuePaused => {
             StateChangeCause::EndingByDeadlineWhileQueuePaused
         }
-        CoreStateChangeCause::EndingByRunLimitRefusalAtArrival => {
-            StateChangeCause::RefusedByRunLimit
-        }
+        CoreStateChangeCause::RefusedByRunLimit => StateChangeCause::RefusedByRunLimit,
         CoreStateChangeCause::Ended => StateChangeCause::Ended,
         CoreStateChangeCause::QuarantineLiftedByOperatorCancel => {
             StateChangeCause::QuarantineLiftedByOperatorCancel

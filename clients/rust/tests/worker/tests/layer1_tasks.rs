@@ -373,7 +373,6 @@ async fn test_idempotency_keys_batches_delays_cancel_and_task_sends() {
 
 #[tokio::test]
 #[serial]
-#[ignore = "core: a fallback-served claim is held forever (core follow-ups part 2, item 11)"]
 async fn test_fencing_tokens_across_execution_modes_and_retry() {
     let suite = Suite::start(BIN, Instance::Default).await;
     let _w1 = suite.worker(Profile::SplitShared1x4).await;

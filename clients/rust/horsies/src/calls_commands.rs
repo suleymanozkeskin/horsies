@@ -410,7 +410,8 @@ pub(crate) async fn request_end_on<In, T, E, Err: FromAnyRefusal>(
     reason: &str,
 ) -> Result<EndRequestRecorded, Err> {
     let call = CallName::RequestWorkflowEnd;
-    let args = workflow_args(run, reason).plain("window", wire::duration_micros(window));
+    let window = wire::duration_micros(call, "window", window).map_err(invalid::<Err>)?;
+    let args = workflow_args(run, reason).plain("window", window);
     let request = request_of::<_, Err>(args.read::<RequestEndArgs>(call))?;
     match runner.run::<RequestWorkflowEnd>(request).await {
         Ok(CoreEndRequestRecorded {

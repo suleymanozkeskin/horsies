@@ -19,7 +19,10 @@ use horsies_core::operations::wire::families::sends::values::{
     SendOnce, TaskDeadlineWire, TaskSendDeadline, TaskSendDue, WorkflowDeadlineWire,
     WorkflowStartDeadline,
 };
-use horsies_core::operations::wire::scalars::{Int, Items, Text, UserJson};
+use horsies_core::operations::wire::scalars::{
+    micros_of_instant, Int, Items, Span, Text, UserJson,
+};
+use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::RegisteredName;
 
 use crate::definitions::{Deadline, Once, SignalCall, TaskCall, Value, WorkflowCall};
@@ -256,10 +259,71 @@ pub(crate) fn core_run_id(run: &crate::results::RunId) -> horsies_core::refusal:
     }
 }
 
-/// A duration as the JSON integer of microseconds that the wire holds. A length above 64 bits of microseconds is
-/// written as the largest 64-bit number; the core refuses it, as it refuses every length above its own bound.
-pub(crate) fn duration_micros(duration: std::time::Duration) -> serde_json::Value {
-    serde_json::Value::from(u64::try_from(duration.as_micros()).unwrap_or(u64::MAX))
+/// A length of time that the wire holds. Nothing is cut off or replaced.
+///
+/// Errors: `InvalidCall` with `DURATION_NOT_WHOLE_MICROSECONDS` for a part below one microsecond, and with
+/// `DURATION_OUT_OF_RANGE` for a length above the wire range. Pure.
+pub(crate) fn wire_span(
+    call: CallName,
+    field: &str,
+    duration: std::time::Duration,
+) -> Result<Span<JSON_INTEGER_MAXIMUM>, InvalidCall> {
+    Span::new(duration).map_err(|refused| {
+        invalid_call(
+            call,
+            crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+            field,
+            refused.to_string(),
+        )
+    })
+}
+
+/// An instant that the wire holds. Nothing is cut off or replaced.
+///
+/// Errors: `InvalidCall` with `TIME_NOT_WHOLE_MICROSECONDS` for a part below one microsecond, `TIME_BEFORE_MINIMUM`
+/// before the Unix epoch, and `DUE_TIME_OVER_MAXIMUM` above the wire range. Pure.
+pub(crate) fn wire_instant(
+    call: CallName,
+    field: &str,
+    instant: chrono::DateTime<chrono::Utc>,
+) -> Result<chrono::DateTime<chrono::Utc>, InvalidCall> {
+    micros_of_instant(instant)
+        .map(|_| instant)
+        .map_err(|refused| {
+            invalid_call(
+                call,
+                crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+                field,
+                refused.to_string(),
+            )
+        })
+}
+
+/// A length of time as the JSON integer of microseconds that the wire holds.
+///
+/// Errors: the refusals of [`wire_span`]. Pure.
+pub(crate) fn duration_micros(
+    call: CallName,
+    field: &str,
+    duration: std::time::Duration,
+) -> Result<serde_json::Value, InvalidCall> {
+    let span = wire_span(call, field, duration)?;
+    Ok(serde_json::Value::from(crate::link::narrowed::<u128, u64>(
+        field,
+        span.get().as_micros(),
+    )))
+}
+
+/// A time bound whose length or instant the wire holds.
+///
+/// Errors: the refusals of [`wire_span`] and [`wire_instant`]. Pure.
+pub(crate) fn wire_bound(call: CallName, field: &str, bound: Bound) -> Result<Bound, InvalidCall> {
+    match bound {
+        Bound::After(duration) => {
+            wire_span(call, field, duration).map(|span| Bound::After(span.get()))
+        }
+        Bound::At(instant) => wire_instant(call, field, instant).map(Bound::At),
+    }
 }
 
 /// A count of the core as the 32-bit count of v9. A count above 32 bits is a defect of the call: v9 has no value
@@ -334,22 +398,8 @@ fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidCall> {
     let once = match key.keep() {
         None => SendOnce::forever(key.key()),
         Some(keep) => {
-            if keep.subsec_nanos() % 1_000 != 0 {
-                return Err(invalid_call(
-                    call,
-                    InvalidCallCode::DurationOutOfRange,
-                    "key.keep",
-                    "a key window has a part below one microsecond",
-                ));
-            }
-            let micros = u64::try_from(keep.as_micros()).map_err(|_| {
-                invalid_call(
-                    call,
-                    InvalidCallCode::DurationOutOfRange,
-                    "key.keep",
-                    "key window is above the maximum",
-                )
-            })?;
+            let span = wire_span(call, "key.keep", keep)?;
+            let micros = crate::link::narrowed::<u128, u64>("key.keep", span.get().as_micros());
             SendOnce::from_micros(key.key(), micros)
         }
     };
@@ -374,23 +424,50 @@ fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidCall> {
     }
 }
 
-fn deadline_wire(deadline: &Deadline) -> TaskDeadlineWire {
+/// The deadline of a task call as the core holds it.
+///
+/// Errors: the refusals of [`wire_bound`] for the field `deadline`. Pure.
+pub(crate) fn task_send_deadline_of(
+    call: CallName,
+    deadline: &Deadline,
+) -> Result<TaskSendDeadline, InvalidCall> {
     let scope = match deadline.covers_every_attempt() {
         true => DeadlineScope::BeforeEveryAttempt,
         false => DeadlineScope::BeforeFirstAttempt,
     };
-    TaskDeadlineWire(match deadline.start_by() {
+    Ok(match wire_bound(call, "deadline", deadline.start_by())? {
         Bound::After(duration) => TaskSendDeadline::AfterDue { duration, scope },
         Bound::At(instant) => TaskSendDeadline::At { instant, scope },
     })
 }
 
-fn due_wire(delay: Option<Bound>) -> DueWire {
-    DueWire(match delay {
+fn deadline_wire(call: CallName, deadline: &Deadline) -> Result<TaskDeadlineWire, InvalidCall> {
+    task_send_deadline_of(call, deadline).map(TaskDeadlineWire)
+}
+
+fn due_wire(call: CallName, delay: Option<Bound>) -> Result<DueWire, InvalidCall> {
+    let due = match delay {
         None => TaskSendDue::Immediate,
-        Some(Bound::After(delay)) => TaskSendDue::AfterDelay(delay),
-        Some(Bound::At(instant)) => TaskSendDue::At(instant),
-    })
+        Some(bound) => match wire_bound(call, "delay", bound)? {
+            Bound::After(delay) => TaskSendDue::AfterDelay(delay),
+            Bound::At(instant) => TaskSendDue::At(instant),
+        },
+    };
+    Ok(DueWire(due))
+}
+
+/// The length of a workflow deadline as the core holds it.
+///
+/// Errors: the refusals of [`wire_span`] for the field `deadline`. Pure.
+pub(crate) fn workflow_start_deadline_of(
+    call: CallName,
+    after: Option<std::time::Duration>,
+) -> Result<WorkflowStartDeadline, InvalidCall> {
+    match after {
+        Some(after) => wire_span(call, "deadline", after)
+            .map(|span| WorkflowStartDeadline::AfterDue(span.get())),
+        None => Ok(WorkflowStartDeadline::OfVersion),
+    }
 }
 
 pub(crate) fn run_limit_wire_of(
@@ -496,8 +573,12 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
         priority,
         queue,
         retention,
-        due: due_wire(options.delay),
-        deadline: options.deadline.as_ref().map(deadline_wire),
+        due: due_wire(name_of_call, options.delay)?,
+        deadline: options
+            .deadline
+            .as_ref()
+            .map(|deadline| deadline_wire(name_of_call, deadline))
+            .transpose()?,
         key: key.map(|key| once_wire(name_of_call, key)).transpose()?,
         run_limit,
         sent_at: None,
@@ -608,15 +689,13 @@ pub(crate) fn workflow_target_and_item<In: 'static, T, E>(
         name: registered_name(name_of_call, "workflow", call.workflow_name())?,
         version: Some(version),
     };
-    let deadline = WorkflowDeadlineWire(match options.deadline {
-        Some(after) => WorkflowStartDeadline::AfterDue(after),
-        None => WorkflowStartDeadline::OfVersion,
-    });
+    let deadline =
+        WorkflowDeadlineWire(workflow_start_deadline_of(name_of_call, options.deadline)?);
     let item = WorkflowItem {
         input,
         priority,
         retention,
-        due: due_wire(options.delay),
+        due: due_wire(name_of_call, options.delay)?,
         deadline,
         key: key.map(|key| once_wire(name_of_call, key)).transpose()?,
         run_limit,
@@ -784,4 +863,114 @@ pub(crate) fn rerun_workflow_request<In, T, E>(
         trace: None,
         run: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use chrono::{DateTime, TimeZone, Utc};
+
+    use super::*;
+    use crate::definitions::Deadline;
+
+    const CALL: CallName = CallName::Send;
+
+    fn code_of<A: std::fmt::Debug>(refused: Result<A, InvalidCall>) -> InvalidCallCode {
+        match refused {
+            Err(invalid) => invalid.code,
+            Ok(accepted) => panic!("the value was accepted: {accepted:?}"),
+        }
+    }
+
+    fn above_wire_range() -> Duration {
+        let micros = u64::try_from(JSON_INTEGER_MAXIMUM).expect("the maximum is positive") + 1;
+        Duration::from_micros(micros)
+    }
+
+    fn instant_with_nanos(nanos: u32) -> DateTime<Utc> {
+        Utc.timestamp_opt(1_800_000_000, nanos)
+            .single()
+            .expect("a valid instant")
+    }
+
+    #[test]
+    fn duration_micros_writes_a_whole_microsecond_length() {
+        let written = duration_micros(CALL, "window", Duration::from_micros(1_500_000));
+        assert_eq!(written.expect("accepted"), serde_json::json!(1_500_000_u64));
+    }
+
+    #[test]
+    fn duration_micros_refuses_a_part_below_one_microsecond() {
+        let refused = duration_micros(CALL, "window", Duration::new(1, 1_500));
+        assert_eq!(
+            code_of(refused),
+            InvalidCallCode::DurationNotWholeMicroseconds
+        );
+    }
+
+    #[test]
+    fn duration_micros_refuses_a_length_above_the_wire_range() {
+        let refused = duration_micros(CALL, "window", above_wire_range());
+        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+    }
+
+    #[test]
+    fn duration_micros_refuses_a_whole_second_length_over_64_bits_of_microseconds() {
+        let refused = duration_micros(CALL, "window", Duration::from_secs(u64::MAX));
+        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+    }
+
+    #[test]
+    fn wire_instant_keeps_a_whole_microsecond_instant() {
+        let instant = instant_with_nanos(123_456_000);
+        assert_eq!(
+            wire_instant(CALL, "delay", instant).expect("accepted"),
+            instant
+        );
+    }
+
+    #[test]
+    fn wire_instant_refuses_a_part_below_one_microsecond() {
+        let refused = wire_instant(CALL, "delay", instant_with_nanos(123_456_789));
+        assert_eq!(code_of(refused), InvalidCallCode::TimeNotWholeMicroseconds);
+    }
+
+    #[test]
+    fn a_task_deadline_of_a_length_with_a_part_below_one_microsecond_is_refused() {
+        let deadline = Deadline::first_attempt(Duration::new(5, 7));
+        let refused = task_send_deadline_of(CALL, &deadline);
+        assert_eq!(
+            code_of(refused),
+            InvalidCallCode::DurationNotWholeMicroseconds
+        );
+    }
+
+    #[test]
+    fn a_task_deadline_of_an_instant_with_a_part_below_one_microsecond_is_refused() {
+        let deadline = Deadline::every_attempt(instant_with_nanos(1));
+        let refused = task_send_deadline_of(CALL, &deadline);
+        assert_eq!(code_of(refused), InvalidCallCode::TimeNotWholeMicroseconds);
+    }
+
+    #[test]
+    fn a_delay_above_the_wire_range_is_refused() {
+        let refused = due_wire(CALL, Some(Bound::After(above_wire_range())));
+        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+    }
+
+    #[test]
+    fn a_key_window_with_a_part_below_one_microsecond_is_refused() {
+        let refused = once_wire(CALL, &Once::new("key", Duration::new(1, 1)));
+        assert_eq!(
+            code_of(refused),
+            InvalidCallCode::DurationNotWholeMicroseconds
+        );
+    }
+
+    #[test]
+    fn a_workflow_deadline_above_the_wire_range_is_refused() {
+        let refused = workflow_start_deadline_of(CALL, Some(above_wire_range()));
+        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
+    }
 }

@@ -98,6 +98,7 @@ pub enum DeployCode {
     DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
+    SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
@@ -234,6 +235,8 @@ pub enum InvalidCallCode {
     WaitNeedsUntil,
     WaitAllSignalNotEarly,
     TimeBeforeMinimum,
+    TimeNotWholeMicroseconds,
+    DurationNotWholeMicroseconds,
 }
 
 /// Every refusal code. A kind's causes live in the kind's own enum, so each code has one home.
@@ -434,10 +437,20 @@ impl std::str::FromStr for RunId {
     }
 }
 
+/// Schema versions carried as the refusal target on schema refusals (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`,
+/// `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaVersions {
+    pub found: i64,
+    pub build: i64,
+    pub oldest_served: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefusalTarget {
     Run(RunId),
     Named(NamedTarget),
+    SchemaVersions(SchemaVersions),
 }
 
 /// What was refused: the call, and the target that it named (`None`: the call names no target).

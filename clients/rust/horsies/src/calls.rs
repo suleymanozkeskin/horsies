@@ -361,7 +361,7 @@ pub(crate) async fn state_task_on<In, T, E>(
     }
 }
 
-fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
+pub(crate) fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
     let facts = &state.run;
     let (code, end) = match &state.state {
         PublicTaskRunLifecycle::Live(live) => (

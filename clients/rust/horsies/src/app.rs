@@ -105,6 +105,11 @@ pub(crate) mod sealed {
             value: PublishedValue<V>,
         ) -> BoxedCall<'a, Result<Option<V>, ValueReadError<RecordedReadRefusal>>>;
 
+        fn state_in_durable<'a>(
+            &'a self,
+            inner: &'a crate::calls_durable::DurableInner,
+        ) -> BoxedCall<'a, Result<Self::AttemptState, RecordedReadRefusal>>;
+
         fn cancel_in_durable<'a>(
             &'a self,
             inner: &'a crate::calls_durable::DurableInner,
@@ -1324,6 +1329,12 @@ impl<In, T, E> sealed::RunRefAttemptOps for TaskRunRef<In, T, E> {
     ) -> BoxedCall<'a, Result<Option<V>, ValueReadError<RecordedReadRefusal>>> {
         Box::pin(crate::calls_durable::published_task(inner, self, value))
     }
+    fn state_in_durable<'a>(
+        &'a self,
+        inner: &'a crate::calls_durable::DurableInner,
+    ) -> BoxedCall<'a, Result<TaskRunState, RecordedReadRefusal>> {
+        Box::pin(crate::calls_durable::state_task(inner, self))
+    }
     fn cancel_in_durable<'a>(
         &'a self,
         inner: &'a crate::calls_durable::DurableInner,
@@ -1577,6 +1588,12 @@ impl<In, T, E> sealed::RunRefAttemptOps for WorkflowRunRef<In, T, E> {
         value: PublishedValue<V>,
     ) -> BoxedCall<'a, Result<Option<V>, ValueReadError<RecordedReadRefusal>>> {
         Box::pin(crate::calls_durable::published_workflow(inner, self, value))
+    }
+    fn state_in_durable<'a>(
+        &'a self,
+        inner: &'a crate::calls_durable::DurableInner,
+    ) -> BoxedCall<'a, Result<WorkflowRunState, RecordedReadRefusal>> {
+        Box::pin(crate::calls_durable::state_workflow(inner, self))
     }
     fn cancel_in_durable<'a>(
         &'a self,
@@ -2351,6 +2368,10 @@ pub enum CheckProblemCode {
     GraphTooManyNodes,
     /// A graph that a builder gave is too large to store: its stored text is over 64 MiB.
     GraphTooLarge,
+    /// A join tree of a graph is nested deeper than 16 levels.
+    GraphJoinTreeTooDeep,
+    /// A join tree of a graph holds more than 16384 items.
+    GraphJoinTreeTooLarge,
     GraphBuilderReadsClock,
     GraphBuilderRaisedOnCheckInput,
     BuilderBranchNotRunByCheckInputs,

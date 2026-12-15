@@ -101,7 +101,10 @@ fn definition_request(
                 members.insert("priority".to_owned(), json!(priority));
             }
             if let Some(after) = deadline_after {
-                members.insert("deadline_after".to_owned(), wire::duration_micros(after));
+                members.insert(
+                    "deadline_after".to_owned(),
+                    wire::duration_micros(call, "deadline_after", after)?,
+                );
             }
             Value::Object(members)
         }

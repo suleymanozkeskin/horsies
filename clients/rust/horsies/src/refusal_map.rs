@@ -521,6 +521,13 @@ fn subject_of(subject: &core_refusal::RefusalSubject) -> RefusalSubject {
             SubjectTarget::NoTarget => None,
             SubjectTarget::Run(run) => Some(RefusalTarget::Run(run_id_of(*run))),
             SubjectTarget::Named(named) => Some(RefusalTarget::Named(named_target_of(named))),
+            SubjectTarget::SchemaVersions(versions) => {
+                Some(RefusalTarget::SchemaVersions(SchemaVersions {
+                    found: versions.found,
+                    build: versions.build,
+                    oldest_served: versions.oldest_served,
+                }))
+            }
         },
     }
 }

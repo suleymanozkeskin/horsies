@@ -119,6 +119,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::DatabaseSchemaOlderThanClient => {
             horsies_core::catalog::DeployCode::DatabaseSchemaOlderThanClient
         }
+        DeployCode::SchemaMigrationBlockedByOlderWorkers => {
+            horsies_core::catalog::DeployCode::SchemaMigrationBlockedByOlderWorkers
+        }
         DeployCode::DatabaseSchemaNotOwnChain => {
             horsies_core::catalog::DeployCode::DatabaseSchemaNotOwnChain
         }
@@ -264,6 +267,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::DatabaseSchemaOlderThanClient => {
             DeployCode::DatabaseSchemaOlderThanClient
+        }
+        horsies_core::catalog::DeployCode::SchemaMigrationBlockedByOlderWorkers => {
+            DeployCode::SchemaMigrationBlockedByOlderWorkers
         }
         horsies_core::catalog::DeployCode::DatabaseSchemaNotOwnChain => {
             DeployCode::DatabaseSchemaNotOwnChain
@@ -512,6 +518,12 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::TimeBeforeMinimum => {
             horsies_core::catalog::InvalidCallCode::TimeBeforeMinimum
         }
+        InvalidCallCode::TimeNotWholeMicroseconds => {
+            horsies_core::catalog::InvalidCallCode::TimeNotWholeMicroseconds
+        }
+        InvalidCallCode::DurationNotWholeMicroseconds => {
+            horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds
+        }
     }
 }
 
@@ -635,6 +647,12 @@ pub(crate) fn invalid_call_code_of_core(
         }
         horsies_core::catalog::InvalidCallCode::TimeBeforeMinimum => {
             InvalidCallCode::TimeBeforeMinimum
+        }
+        horsies_core::catalog::InvalidCallCode::TimeNotWholeMicroseconds => {
+            InvalidCallCode::TimeNotWholeMicroseconds
+        }
+        horsies_core::catalog::InvalidCallCode::DurationNotWholeMicroseconds => {
+            InvalidCallCode::DurationNotWholeMicroseconds
         }
     }
 }
@@ -1414,6 +1432,12 @@ pub(crate) fn check_problem_code_to_core(
             horsies_core::check::CheckProblemCode::GraphTooManyNodes
         }
         CheckProblemCode::GraphTooLarge => horsies_core::check::CheckProblemCode::GraphTooLarge,
+        CheckProblemCode::GraphJoinTreeTooDeep => {
+            horsies_core::check::CheckProblemCode::GraphJoinTreeTooDeep
+        }
+        CheckProblemCode::GraphJoinTreeTooLarge => {
+            horsies_core::check::CheckProblemCode::GraphJoinTreeTooLarge
+        }
         CheckProblemCode::GraphBuilderReadsClock => {
             horsies_core::check::CheckProblemCode::GraphBuilderReadsClock
         }
@@ -1803,6 +1827,12 @@ pub(crate) fn check_problem_code_of_core(
             CheckProblemCode::GraphTooManyNodes
         }
         horsies_core::check::CheckProblemCode::GraphTooLarge => CheckProblemCode::GraphTooLarge,
+        horsies_core::check::CheckProblemCode::GraphJoinTreeTooDeep => {
+            CheckProblemCode::GraphJoinTreeTooDeep
+        }
+        horsies_core::check::CheckProblemCode::GraphJoinTreeTooLarge => {
+            CheckProblemCode::GraphJoinTreeTooLarge
+        }
         horsies_core::check::CheckProblemCode::GraphBuilderReadsClock => {
             CheckProblemCode::GraphBuilderReadsClock
         }

@@ -48,7 +48,7 @@ use horsies_core::operations::wire::context::scalars::{
     EngineList, Int32, SignedMicros, Small, StepPriority, TextSlot,
 };
 use horsies_core::operations::wire::families::sends::values::{
-    DeadlineScope as CoreDeadlineScope, RetentionWire, TaskSendDeadline, WorkflowStartDeadline,
+    DeadlineScope as CoreDeadlineScope, RetentionWire, TaskSendDeadline,
 };
 use horsies_core::operations::wire::scalars::{Decimal, Span};
 use horsies_core::text_forms::ChangeTokenText;
@@ -86,7 +86,7 @@ use crate::results::{
     VersionMoveDropsBufferedSignal, VersionMoveOfGraphRun, WaitTargetRunsInsideWakeUp,
 };
 use crate::runs::{
-    BuiltInCode, CancelScope, ChangeToken, CommandApplied, DeadlineCause, DeadlinePassed,
+    BuiltInCode, CancelScope, Cancelled, ChangeToken, CommandApplied, DeadlinePassed,
     EndJoinNotMet, EndRequestRecorded, FailureCode, Origin, QuarantineId, RefCodec, ReplyNotComing,
     ReplyNotComingCause, RunEndKind, RunningSteps, Seen, Sent, SignalDelivery, SignalSent, Started,
     SystemFailure, TaskRunId, TaskRunRef, VersionMoveRecorded, WorkflowFailureCause, WorkflowRunId,
@@ -336,21 +336,46 @@ fn workflow_failure_from_str(code: &str) -> Option<WorkflowFailureCause> {
     }
 }
 
-fn deadline_cause_from_str(code: &str) -> Option<DeadlineCause> {
-    match code {
-        "DEADLINE_PASSED_BEFORE_ATTEMPT" => Some(DeadlineCause::DeadlinePassedBeforeAttempt),
-        "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" => {
-            Some(DeadlineCause::DeadlinePassedWaitingForLimitPlace)
-        }
-        "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" => Some(DeadlineCause::DeadlinePassedWhileQueuePaused),
-        "WORKFLOW_RUN_DEADLINE_PASSED" => Some(DeadlineCause::WorkflowRunDeadlinePassed),
-        "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" => {
-            Some(DeadlineCause::WorkflowRunDeadlinePassedWaitingForLimitPlace)
-        }
-        "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED" => {
-            Some(DeadlineCause::WorkflowRunDeadlinePassedWhileQueuePaused)
-        }
-        _ => None,
+/// The `ended_at` of a durable end. A durable end without one is a defect of the core's answer.
+fn ended_at_of_durable_end(subject: &str, ended_at: Option<DateTime<Utc>>) -> DateTime<Utc> {
+    match ended_at {
+        Some(ended_at) => ended_at,
+        None => crate::link::defect(
+            subject.to_owned(),
+            "the core answered a durable end with no ended_at".to_owned(),
+        ),
+    }
+}
+
+/// How a cancelled or expired durable end reads: a cancel with its cause, or a deadline that passed with its cause.
+enum CancelledEnd {
+    Cancelled(Cancelled),
+    DeadlinePassed(DeadlinePassed),
+}
+
+/// The end of a durable run or step that the core marked cancelled. A deadline cause makes it a deadline that passed;
+/// otherwise the cancel cause says why. An end with neither cause is a defect of the core's answer.
+fn cancelled_end_of(
+    subject: &str,
+    ended_at: Option<DateTime<Utc>>,
+    cancel_cause: Option<horsies_core::catalog::CancelCause>,
+    deadline_cause: Option<horsies_core::catalog::DeadlineCause>,
+) -> CancelledEnd {
+    let ended_at = ended_at_of_durable_end(subject, ended_at);
+    match (deadline_cause, cancel_cause) {
+        (Some(cause), _) => CancelledEnd::DeadlinePassed(DeadlinePassed {
+            cause: crate::mirror::deadline_cause_of_core(cause),
+            ended_at,
+        }),
+        (None, Some(cause)) => CancelledEnd::Cancelled(Cancelled {
+            cause: crate::mirror::cancel_cause_of_core(cause),
+            ended_at,
+        }),
+        (None, None) => crate::link::defect(
+            subject.to_owned(),
+            "the core answered a cancelled end with no cancel cause and no deadline cause"
+                .to_owned(),
+        ),
     }
 }
 
@@ -380,6 +405,8 @@ pub(crate) fn decode_task_step_outcome<T: Value, E: HorsiesError>(
             error_code,
             error_message,
             error_data,
+            ended_at,
+            deadline_cause,
         } => {
             if E::CODES.contains(&error_code.as_str()) {
                 let data = error_data.unwrap_or_default();
@@ -392,36 +419,32 @@ pub(crate) fn decode_task_step_outcome<T: Value, E: HorsiesError>(
                 };
                 return Err(StepError::Failed(decoded));
             }
-            if let Some(cause) = deadline_cause_from_str(&error_code) {
+            if let Some(cause) = deadline_cause {
                 return Err(StepError::DeadlinePassed(DeadlinePassed {
-                    cause,
-                    ended_at: crate::link::missing_core_fact(
-                        "durable ended fact",
-                        "ended_at of a durable end",
-                    ),
+                    cause: crate::mirror::deadline_cause_of_core(cause),
+                    ended_at: ended_at_of_durable_end("step outcome", ended_at),
                 }));
             }
-            if error_code == "STOPPED_BY_WORKFLOW_CODE"
-                || error_code == "CANCELLED_BY_WORKFLOW_ENDING"
-            {
-                return crate::link::missing_core_fact(
-                    "durable ended fact",
-                    "ended_at and cancel or deadline cause of a durable end",
-                );
+            if let Some(cause) = crate::error_codec::cancel_cause_from_str(&error_code) {
+                return Err(StepError::Cancelled(Cancelled {
+                    cause,
+                    ended_at: ended_at_of_durable_end("step outcome", ended_at),
+                }));
             }
             Err(StepError::SystemFailure(SystemFailure {
                 code: decode_failure_code(&error_code),
                 detail: error_message.unwrap_or(error_code),
-                ended_at: crate::link::missing_core_fact(
-                    "durable ended fact",
-                    "ended_at of a durable end",
-                ),
+                ended_at: ended_at_of_durable_end("step outcome", ended_at),
             }))
         }
-        DurableStepOutcome::Cancelled => crate::link::missing_core_fact(
-            "durable ended fact",
-            "ended_at and cancel or deadline cause of a durable end",
-        ),
+        DurableStepOutcome::Cancelled {
+            ended_at,
+            cancel_cause,
+            deadline_cause,
+        } => match cancelled_end_of("step outcome", ended_at, cancel_cause, deadline_cause) {
+            CancelledEnd::Cancelled(cancelled) => Err(StepError::Cancelled(cancelled)),
+            CancelledEnd::DeadlinePassed(passed) => Err(StepError::DeadlinePassed(passed)),
+        },
         DurableStepOutcome::Released => crate::link::defect(
             "step outcome".to_owned(),
             "task step ended as Released".to_owned(),
@@ -451,6 +474,8 @@ pub(crate) fn decode_child_step_outcome<T: Value, E: HorsiesError>(
             error_code,
             error_message,
             error_data,
+            ended_at,
+            deadline_cause,
         } => {
             if error_code == "END_JOIN_NOT_MET" {
                 let (not_completed, total) = error_data
@@ -468,10 +493,7 @@ pub(crate) fn decode_child_step_outcome<T: Value, E: HorsiesError>(
                 return RunEnd::EndJoinNotMet(EndJoinNotMet {
                     not_completed,
                     total,
-                    ended_at: crate::link::missing_core_fact(
-                        "durable ended fact",
-                        "ended_at of a durable end",
-                    ),
+                    ended_at: ended_at_of_durable_end("child outcome", ended_at),
                 });
             }
             if E::CODES.contains(&error_code.as_str()) {
@@ -485,30 +507,36 @@ pub(crate) fn decode_child_step_outcome<T: Value, E: HorsiesError>(
                 };
                 return RunEnd::Failed(decoded);
             }
-            if let Some(cause) = deadline_cause_from_str(&error_code) {
+            if let Some(cause) = deadline_cause {
                 return RunEnd::DeadlinePassed(DeadlinePassed {
+                    cause: crate::mirror::deadline_cause_of_core(cause),
+                    ended_at: ended_at_of_durable_end("child outcome", ended_at),
+                });
+            }
+            if let Some(cause) = crate::error_codec::cancel_cause_from_str(&error_code) {
+                return RunEnd::Cancelled(Cancelled {
                     cause,
-                    ended_at: crate::link::missing_core_fact(
-                        "durable ended fact",
-                        "ended_at of a durable end",
-                    ),
+                    ended_at: ended_at_of_durable_end("child outcome", ended_at),
                 });
             }
             RunEnd::SystemFailure(SystemFailure {
                 code: decode_failure_code(&error_code),
                 detail: error_message.unwrap_or(error_code),
-                ended_at: crate::link::missing_core_fact(
-                    "durable ended fact",
-                    "ended_at of a durable end",
-                ),
+                ended_at: ended_at_of_durable_end("child outcome", ended_at),
             })
         }
-        DurableStepOutcome::Cancelled | DurableStepOutcome::Released => {
-            crate::link::missing_core_fact(
-                "durable ended fact",
-                "ended_at and cancel or deadline cause of a durable end",
-            )
-        }
+        DurableStepOutcome::Cancelled {
+            ended_at,
+            cancel_cause,
+            deadline_cause,
+        } => match cancelled_end_of("child outcome", ended_at, cancel_cause, deadline_cause) {
+            CancelledEnd::Cancelled(cancelled) => RunEnd::Cancelled(cancelled),
+            CancelledEnd::DeadlinePassed(passed) => RunEnd::DeadlinePassed(passed),
+        },
+        DurableStepOutcome::Released => crate::link::defect(
+            "child outcome".to_owned(),
+            "child step ended as Released".to_owned(),
+        ),
     }
 }
 
@@ -573,20 +601,10 @@ fn bound_to_timer(
     field: &str,
     bound: Bound,
 ) -> Result<GraphTimerTarget, InvalidCall> {
-    match bound {
-        Bound::After(duration) => {
-            let micros = i64::try_from(duration.as_micros()).map_err(|_| {
-                crate::wire::invalid_call(
-                    call,
-                    InvalidCallCode::DurationOutOfRange,
-                    field,
-                    "duration exceeds i64 microseconds".to_owned(),
-                )
-            })?;
-            Ok(GraphTimerTarget::AfterDuration {
-                duration_micros: micros,
-            })
-        }
+    match crate::wire::wire_bound(call, field, bound)? {
+        Bound::After(duration) => Ok(GraphTimerTarget::AfterDuration {
+            duration_micros: crate::link::narrowed::<u128, i64>(field, duration.as_micros()),
+        }),
         Bound::At(instant) => Ok(GraphTimerTarget::Until(instant)),
     }
 }
@@ -605,14 +623,7 @@ fn duration_micros(
     field: &str,
     duration: Duration,
 ) -> Result<Span<{ horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM }>, InvalidCall> {
-    Span::new(duration).map_err(|refused| {
-        crate::wire::invalid_call(
-            call,
-            crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
-            field,
-            refused.to_string(),
-        )
-    })
+    crate::wire::wire_span(call, field, duration)
 }
 
 fn decimal_wire<const MIN: i64, const MAX: i64>(
@@ -654,14 +665,19 @@ fn task_deadline_wire_of(
             duration: duration_micros(call, "deadline", duration)?,
             scope,
         }),
-        Bound::At(instant) => Ok(TaskDeadlineWire::At { instant, scope }),
+        Bound::At(instant) => Ok(TaskDeadlineWire::At {
+            instant: crate::wire::wire_instant(call, "deadline", instant)?,
+            scope,
+        }),
     }
 }
 
 fn due_wire_of(call: CallName, delay: Option<Bound>) -> Result<DueWire, InvalidCall> {
     match delay {
         None => Ok(DueWire::Immediate {}),
-        Some(Bound::At(instant)) => Ok(DueWire::At { instant }),
+        Some(Bound::At(instant)) => Ok(DueWire::At {
+            instant: crate::wire::wire_instant(call, "delay", instant)?,
+        }),
         Some(Bound::After(delay)) => Ok(DueWire::AfterDelay {
             delay: duration_micros(call, "delay", delay)?,
         }),
@@ -672,14 +688,8 @@ fn once_wire_of(call: CallName, key: &Once) -> Result<OnceWire, InvalidCall> {
     let keep = match key.keep() {
         None => KeepWire::Forever {},
         Some(duration) => {
-            let micros = i64::try_from(duration.as_micros()).map_err(|_| {
-                crate::wire::invalid_call(
-                    call,
-                    InvalidCallCode::DurationOutOfRange,
-                    "key",
-                    "idempotency key retention exceeds i64 microseconds".to_owned(),
-                )
-            })?;
+            let span = crate::wire::wire_span(call, "key", duration)?;
+            let micros = crate::link::narrowed::<u128, i64>("key", span.get().as_micros());
             KeepWire::AfterEnd {
                 micros: decimal_wire(call, "key", micros)?,
             }
@@ -1046,7 +1056,11 @@ fn build_task_step_request<In: Value, T: Value, E: HorsiesError>(
         max_attempts,
         limit_key_text,
         end_hooks,
-        deadline: options.deadline.as_ref().map(task_deadline_of),
+        deadline: options
+            .deadline
+            .as_ref()
+            .map(|deadline| crate::wire::task_send_deadline_of(name, deadline))
+            .transpose()?,
     })
 }
 
@@ -1188,10 +1202,7 @@ fn build_child_request<In: Value, T: Value, E: HorsiesError>(
         },
         limit_key_text,
         end_hooks,
-        deadline: match options.deadline {
-            Some(duration) => WorkflowStartDeadline::AfterDue(duration),
-            None => WorkflowStartDeadline::OfVersion,
-        },
+        deadline: crate::wire::workflow_start_deadline_of(name, options.deadline)?,
     })
 }
 
@@ -2909,6 +2920,25 @@ pub(crate) fn wait_member_wire_of(
                 after: horsies_core::operations::wire::context::request_members::SeenTokenWire::NotSeenYet {},
             },
         }),
+        WaitMemberKind::ChangeWorkflowState {
+            id,
+            workflow_name,
+            workflow_version,
+            after_seq,
+        } => Ok(WaitMemberWire::Change {
+            member: ChangeOfWire::Observe {
+                watched: WatchedFactWire::WorkflowRun {
+                    run: run_location_wire(call, specs, *id, workflow_name, *workflow_version)?,
+                    fact: WorkflowFactWire::State {},
+                },
+                after: match after_seq {
+                    None => horsies_core::operations::wire::context::request_members::SeenTokenWire::NotSeenYet {},
+                    Some(seq) => horsies_core::operations::wire::context::request_members::SeenTokenWire::StateChangeSeq {
+                        seq: Int32(*seq),
+                    },
+                },
+            },
+        }),
         WaitMemberKind::ChangeTaskPublished {
             id,
             task_name,
@@ -3143,6 +3173,9 @@ fn decode_change_task_end_with<T, E>(
         )),
         ChangeAnswer::Observed(ObservedFact::TaskEnded {
             outcome,
+            ended_at,
+            cancel_cause,
+            deadline_cause,
             error_code,
             stored_result,
         }) => match outcome {
@@ -3180,16 +3213,22 @@ fn decode_change_task_end_with<T, E>(
                 Ok(Err(StepError::SystemFailure(SystemFailure {
                     code: decode_failure_code(&code),
                     detail: code,
-                    ended_at: crate::link::missing_core_fact(
-                        "durable ended fact",
-                        "ended_at of a durable end",
-                    ),
+                    ended_at,
                 })))
             }
-            TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => crate::link::missing_core_fact(
-                "durable ended fact",
-                "ended_at and cancel or deadline cause of a durable end",
-            ),
+            TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => {
+                match cancelled_end_of(
+                    "ChangeOf::end",
+                    Some(ended_at),
+                    cancel_cause,
+                    deadline_cause,
+                ) {
+                    CancelledEnd::Cancelled(cancelled) => Ok(Err(StepError::Cancelled(cancelled))),
+                    CancelledEnd::DeadlinePassed(passed) => {
+                        Ok(Err(StepError::DeadlinePassed(passed)))
+                    }
+                }
+            }
         },
         other => crate::link::defect(
             "ChangeOf::end".to_owned(),
@@ -3277,6 +3316,9 @@ fn decode_change_workflow_end_with<T, E>(
         )),
         ChangeAnswer::Observed(ObservedFact::WorkflowEnded {
             state,
+            ended_at,
+            cancel_cause,
+            deadline_cause,
             stored_result,
             codec_root,
         }) => match state {
@@ -3316,17 +3358,19 @@ fn decode_change_workflow_end_with<T, E>(
                 Ok(RunEnd::SystemFailure(SystemFailure {
                     code: FailureCode::Workflow(WorkflowFailureCause::FailedByRun),
                     detail: "workflow failed".to_owned(),
-                    ended_at: crate::link::missing_core_fact(
-                        "durable ended fact",
-                        "ended_at of a durable end",
-                    ),
+                    ended_at,
                 }))
             }
             CoreWorkflowRunState::Cancelled | CoreWorkflowRunState::Expired => {
-                crate::link::missing_core_fact(
-                    "durable ended fact",
-                    "ended_at and cancel or deadline cause of a durable end",
-                )
+                match cancelled_end_of(
+                    "ChangeOf::end",
+                    Some(ended_at),
+                    cancel_cause,
+                    deadline_cause,
+                ) {
+                    CancelledEnd::Cancelled(cancelled) => Ok(RunEnd::Cancelled(cancelled)),
+                    CancelledEnd::DeadlinePassed(passed) => Ok(RunEnd::DeadlinePassed(passed)),
+                }
             }
             other => crate::link::defect(
                 "ChangeOf::end".to_owned(),
@@ -3616,6 +3660,225 @@ fn decode_change_published<V: Value>(
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Recorded reads and change waits of a state
+// ---------------------------------------------------------------------------------------------------------------------
+
+pub(crate) async fn state_task<In, T, E>(
+    inner: &DurableInner,
+    run: &TaskRunRef<In, T, E>,
+) -> Result<crate::runs::TaskRunState, RecordedReadRefusal> {
+    let call = CallName::State;
+    let id = run.id().to_core().uuid();
+    let target = task_location_wire(call, &inner.specs, id, run.task_name())
+        .map_err(RecordedReadRefusal::InvalidCall)?;
+    let wire = ReadOtherRunCall {
+        target: ReadTargetWire::TaskRun {
+            run: target,
+            task_name: crate::wire::text(call, "task", run.task_name())
+                .map_err(RecordedReadRefusal::InvalidCall)?,
+        },
+        what: ReadWhatWire::State {},
+    };
+    let answer = inner
+        .dispatch_named(call, WireContextCall::ReadOtherRun(wire))
+        .await
+        .map_err(RecordedReadRefusal::InvalidCall)?;
+    match answer {
+        ContextAnswer::Read(RecordedRead::TaskState { state }) => {
+            Ok(crate::calls::task_run_state_of(&state))
+        }
+        ContextAnswer::Read(RecordedRead::Refused(refusal)) => {
+            Err(read_refusal_of_core(call, subject_task(call, id), refusal))
+        }
+        other => unexpected_answer(call, &other),
+    }
+}
+
+pub(crate) async fn state_workflow<In, T, E>(
+    inner: &DurableInner,
+    run: &WorkflowRunRef<In, T, E>,
+) -> Result<crate::runs::WorkflowRunState, RecordedReadRefusal> {
+    let call = CallName::State;
+    let id = run.id().to_core().uuid();
+    let target = run_location_wire(
+        call,
+        &inner.specs,
+        id,
+        run.workflow_name(),
+        run.workflow_version(),
+    )
+    .map_err(RecordedReadRefusal::InvalidCall)?;
+    let wire = ReadOtherRunCall {
+        target: ReadTargetWire::WorkflowRun {
+            run: target,
+            workflow_name: crate::wire::text(call, "workflow", run.workflow_name())
+                .map_err(RecordedReadRefusal::InvalidCall)?,
+        },
+        what: ReadWhatWire::State {},
+    };
+    let answer = inner
+        .dispatch_named(call, WireContextCall::ReadOtherRun(wire))
+        .await
+        .map_err(RecordedReadRefusal::InvalidCall)?;
+    match answer {
+        ContextAnswer::Read(RecordedRead::WorkflowState { state }) => {
+            Ok(crate::calls_workflow::state_of(&state))
+        }
+        ContextAnswer::Read(RecordedRead::Refused(refusal)) => {
+            Err(read_refusal_of_core(call, subject_wf(call, id), refusal))
+        }
+        other => unexpected_answer(call, &other),
+    }
+}
+
+fn change_of_workflow_state_member<In, T, E, A>(
+    run: &WorkflowRunRef<In, T, E>,
+    after_seq: Option<i32>,
+    token_error: Option<TokenOfAnotherRun>,
+    decode: crate::context::ChangeDecodeFn<A>,
+) -> WaitMember<A> {
+    let id = run.id().to_core().uuid();
+    WaitMember::of_change(
+        WaitMemberKind::ChangeWorkflowState {
+            id,
+            workflow_name: run.workflow_name().to_owned(),
+            workflow_version: run.workflow_version(),
+            after_seq,
+        },
+        id,
+        after_seq.unwrap_or(0),
+        token_error,
+        decode,
+    )
+}
+
+pub(crate) fn change_of_workflow_state<In, T, E>(
+    run: &WorkflowRunRef<In, T, E>,
+) -> WaitMember<Result<Seen<crate::runs::WorkflowRunState>, crate::context::ChangeOfStateError>> {
+    change_of_workflow_state_member(run, None, None, decode_change_state_first)
+}
+
+pub(crate) fn change_of_workflow_state_after<In, T, E>(
+    run: &WorkflowRunRef<In, T, E>,
+    after: &ChangeToken,
+) -> WaitMember<Result<Seen<crate::runs::WorkflowRunState>, ChangeOfAfterError>> {
+    let call = CallName::Wait;
+    let id = run.id().to_core().uuid();
+    let token_error = |detail: &str| TokenOfAnotherRun {
+        subject: subject_wf(call, id),
+        detail: detail.to_owned(),
+    };
+    let (after_seq, mismatch) = match CoreChangeToken::from_bytes(&after.to_core().0) {
+        Ok(token) if token.workflow_run_id() == id => match token.seen() {
+            ChangeSeen::StateChangeSeq(seq) => (Some(seq), None),
+            ChangeSeen::Published { .. } => (
+                None,
+                Some(token_error(
+                    "change token is a published-value token, not a state token",
+                )),
+            ),
+        },
+        Ok(_) | Err(_) => (
+            None,
+            Some(token_error("change token belongs to another run")),
+        ),
+    };
+    change_of_workflow_state_member(run, after_seq, mismatch, decode_change_state_after)
+}
+
+fn decode_change_state_first(
+    target_id: Uuid,
+    seen_before: i32,
+    _token_error: Option<&TokenOfAnotherRun>,
+    answer: ChangeAnswer,
+    _codec: &dyn CoreValueCodec,
+) -> Result<Seen<crate::runs::WorkflowRunState>, crate::context::ChangeOfStateError> {
+    decode_change_state(target_id, seen_before, answer).map_err(|error| match error {
+        ChangeOfAfterError::WaitTargetRunsInsideWakeUp(refused) => {
+            crate::context::ChangeOfStateError::WaitTargetRunsInsideWakeUp(refused)
+        }
+        ChangeOfAfterError::Refused(refused) => {
+            crate::context::ChangeOfStateError::Refused(refused)
+        }
+        ChangeOfAfterError::TokenOfAnotherRun(_) => crate::link::defect(
+            "ChangeOf::state".to_owned(),
+            "unbounded ChangeOf::state returned TokenOfAnotherRun".to_owned(),
+        ),
+    })
+}
+
+fn decode_change_state_after(
+    target_id: Uuid,
+    seen_before: i32,
+    token_error: Option<&TokenOfAnotherRun>,
+    answer: ChangeAnswer,
+    _codec: &dyn CoreValueCodec,
+) -> Result<Seen<crate::runs::WorkflowRunState>, ChangeOfAfterError> {
+    if let Some(mismatch) = token_error {
+        return Err(ChangeOfAfterError::TokenOfAnotherRun(mismatch.clone()));
+    }
+    decode_change_state(target_id, seen_before, answer)
+}
+
+/// The state answer of a change wait. `seen_before` is the `state_change_seq` of the token, or 0 for a wait with no
+/// token (a stored `state_change_seq` is at least 1).
+fn decode_change_state(
+    target_id: Uuid,
+    seen_before: i32,
+    answer: ChangeAnswer,
+) -> Result<Seen<crate::runs::WorkflowRunState>, ChangeOfAfterError> {
+    let call = CallName::Wait;
+    match answer {
+        ChangeAnswer::Refused(refusal) => Err(
+            match change_refusal_parts(call, subject_wf(call, target_id), refusal) {
+                Ok(read) => ChangeOfAfterError::Refused(read),
+                Err(inside) => ChangeOfAfterError::WaitTargetRunsInsideWakeUp(inside),
+            },
+        ),
+        ChangeAnswer::Observed(ObservedFact::WorkflowState {
+            state,
+            state_change_seq,
+        }) => {
+            let skipped = match seen_before {
+                0 => 0,
+                seen => state_change_seq.saturating_sub(seen).saturating_sub(1),
+            };
+            Ok(Seen {
+                value: crate::calls_workflow::state_of(&state),
+                token: ChangeToken::of_core(ChangeTokenText(
+                    CoreChangeToken::of_state_change_seq(target_id, state_change_seq)
+                        .to_bytes()
+                        .to_vec(),
+                )),
+                skipped: crate::link::narrowed::<_, u32>("calls_durable.rs", skipped),
+            })
+        }
+        other => crate::link::defect(
+            "ChangeOf::state".to_owned(),
+            format!("unexpected change answer for a state: {other:?}"),
+        ),
+    }
+}
+
+/// The refusal of a change member as the refusal of a read, or as a target that runs inside a wake-up.
+fn change_refusal_parts(
+    call: CallName,
+    subject: RefusalSubject,
+    refusal: ChangeMemberRefusal,
+) -> Result<RecordedReadRefusal, WaitTargetRunsInsideWakeUp> {
+    match change_member_refusal_of(call, subject, refusal) {
+        ChangeOfEndError::Refused(read) => Ok(read),
+        ChangeOfEndError::WaitTargetRunsInsideWakeUp(inside) => Err(inside),
+        ChangeOfEndError::RunEndedValueTooLarge(_) | ChangeOfEndError::ValueErased(_) => {
+            crate::link::defect(
+                format!("{call:?}"),
+                "a change member refusal mapped to a value refusal".to_owned(),
+            )
+        }
+    }
+}
+
 pub(crate) fn change_of_reply<R: Value>(
     sent: &SignalSent<R>,
 ) -> WaitMember<Result<R, ChangeOfReplyError>> {
@@ -3765,5 +4028,225 @@ pub(crate) fn decode_early_member<S>(
 pub(crate) fn pending_handle_wire<A>(pending: &Pending<A>) -> WaitMemberWire {
     WaitMemberWire::Step {
         handle: HandleWire::from(pending.core_handle()),
+    }
+}
+
+#[cfg(test)]
+mod ended_fact_tests {
+    use chrono::TimeZone;
+    use horsies_core::catalog::{
+        CancelCause as CoreCancelCause, DeadlineCause as CoreDeadlineCause,
+    };
+    use horsies_core::values::NoValueCodec;
+
+    use super::*;
+    use crate::definitions::NoError;
+    use crate::results::HorsiesDefect;
+    use crate::runs::{CancelCause, DeadlineCause};
+
+    fn ended_at() -> DateTime<Utc> {
+        Utc.timestamp_opt(1_800_000_000, 0)
+            .single()
+            .expect("a valid instant")
+    }
+
+    fn failed(
+        code: &str,
+        ended_at: Option<DateTime<Utc>>,
+        deadline_cause: Option<CoreDeadlineCause>,
+    ) -> DurableStepOutcome {
+        DurableStepOutcome::Failed {
+            error_code: code.to_owned(),
+            error_message: None,
+            error_data: None,
+            ended_at,
+            deadline_cause,
+        }
+    }
+
+    fn task_step(outcome: DurableStepOutcome) -> Result<i64, StepError<NoError>> {
+        decode_task_step_outcome::<i64, NoError>(outcome)
+    }
+
+    fn defect_of<A>(run: impl FnOnce() -> A + std::panic::UnwindSafe) -> HorsiesDefect {
+        match std::panic::catch_unwind(run) {
+            Ok(_) => panic!("the call returned; it must raise a defect"),
+            Err(payload) => match payload.downcast::<HorsiesDefect>() {
+                Ok(defect) => *defect,
+                Err(_) => panic!("the panic is not a HorsiesDefect"),
+            },
+        }
+    }
+
+    #[test]
+    fn a_failed_step_with_a_deadline_cause_is_a_passed_deadline_with_its_ended_at() {
+        let outcome = failed(
+            "WORKFLOW_RUN_DEADLINE_PASSED",
+            Some(ended_at()),
+            Some(CoreDeadlineCause::WorkflowRunDeadlinePassed),
+        );
+        match task_step(outcome) {
+            Err(StepError::DeadlinePassed(passed)) => {
+                assert_eq!(passed.cause, DeadlineCause::WorkflowRunDeadlinePassed);
+                assert_eq!(passed.ended_at, ended_at());
+            }
+            other => panic!("expected DeadlinePassed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_step_with_a_cancel_code_is_a_cancel_with_its_ended_at() {
+        let outcome = failed("STOPPED_BY_WORKFLOW_CODE", Some(ended_at()), None);
+        match task_step(outcome) {
+            Err(StepError::Cancelled(cancelled)) => {
+                assert_eq!(cancelled.cause, CancelCause::StoppedByWorkflowCode);
+                assert_eq!(cancelled.ended_at, ended_at());
+            }
+            other => panic!("expected Cancelled, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_step_with_a_system_code_is_a_system_failure_with_its_ended_at() {
+        match task_step(failed("TASK_TIMEOUT", Some(ended_at()), None)) {
+            Err(StepError::SystemFailure(failure)) => assert_eq!(failure.ended_at, ended_at()),
+            other => panic!("expected SystemFailure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failed_step_without_ended_at_is_a_defect_that_names_the_fact() {
+        let defect = defect_of(|| task_step(failed("TASK_TIMEOUT", None, None)));
+        assert_eq!(defect.subject, "step outcome");
+        assert!(defect.cause.contains("no ended_at"), "{}", defect.cause);
+    }
+
+    #[test]
+    fn a_cancelled_step_with_a_cancel_cause_is_a_cancel() {
+        let outcome = DurableStepOutcome::Cancelled {
+            ended_at: Some(ended_at()),
+            cancel_cause: Some(CoreCancelCause::CancelledByWorkflowEnding),
+            deadline_cause: None,
+        };
+        match task_step(outcome) {
+            Err(StepError::Cancelled(cancelled)) => {
+                assert_eq!(cancelled.cause, CancelCause::CancelledByWorkflowEnding);
+                assert_eq!(cancelled.ended_at, ended_at());
+            }
+            other => panic!("expected Cancelled, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cancelled_step_with_a_deadline_cause_is_a_passed_deadline() {
+        let outcome = DurableStepOutcome::Cancelled {
+            ended_at: Some(ended_at()),
+            cancel_cause: None,
+            deadline_cause: Some(CoreDeadlineCause::DeadlinePassedBeforeAttempt),
+        };
+        match task_step(outcome) {
+            Err(StepError::DeadlinePassed(passed)) => {
+                assert_eq!(passed.cause, DeadlineCause::DeadlinePassedBeforeAttempt);
+            }
+            other => panic!("expected DeadlinePassed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_cancelled_step_with_no_cause_is_a_defect() {
+        let outcome = DurableStepOutcome::Cancelled {
+            ended_at: Some(ended_at()),
+            cancel_cause: None,
+            deadline_cause: None,
+        };
+        let defect = defect_of(|| task_step(outcome));
+        assert!(defect.cause.contains("no cancel cause"), "{}", defect.cause);
+    }
+
+    #[test]
+    fn a_cancelled_child_is_a_cancelled_run_end() {
+        let outcome = DurableStepOutcome::Cancelled {
+            ended_at: Some(ended_at()),
+            cancel_cause: Some(CoreCancelCause::CancelledByParent),
+            deadline_cause: None,
+        };
+        match decode_child_step_outcome::<i64, NoError>(outcome) {
+            RunEnd::Cancelled(cancelled) => {
+                assert_eq!(cancelled.cause, CancelCause::CancelledByParent);
+            }
+            other => panic!("expected Cancelled, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_child_end_join_not_met_carries_its_ended_at() {
+        let outcome = failed("END_JOIN_NOT_MET", Some(ended_at()), None);
+        match decode_child_step_outcome::<i64, NoError>(outcome) {
+            RunEnd::EndJoinNotMet(not_met) => assert_eq!(not_met.ended_at, ended_at()),
+            other => panic!("expected EndJoinNotMet, got {other:?}"),
+        }
+    }
+
+    fn task_end_answer(
+        outcome: TaskEndOutcome,
+        cancel_cause: Option<CoreCancelCause>,
+        deadline_cause: Option<CoreDeadlineCause>,
+    ) -> ChangeAnswer {
+        ChangeAnswer::Observed(ObservedFact::TaskEnded {
+            outcome,
+            ended_at: ended_at(),
+            cancel_cause,
+            deadline_cause,
+            error_code: None,
+            stored_result: None,
+        })
+    }
+
+    fn change_of_task_end(
+        answer: ChangeAnswer,
+    ) -> Result<Result<i64, StepError<NoError>>, ChangeOfEndError> {
+        decode_change_task_end_typed::<i64, NoError>(Uuid::nil(), 0, None, answer, &NoValueCodec)
+    }
+
+    #[test]
+    fn a_change_of_a_cancelled_task_end_gives_the_cancel_cause_and_ended_at() {
+        let answer = task_end_answer(
+            TaskEndOutcome::Cancelled,
+            Some(CoreCancelCause::TaskRunCancelledByOperator),
+            None,
+        );
+        match change_of_task_end(answer) {
+            Ok(Err(StepError::Cancelled(cancelled))) => {
+                assert_eq!(cancelled.cause, CancelCause::TaskRunCancelledByOperator);
+                assert_eq!(cancelled.ended_at, ended_at());
+            }
+            other => panic!("expected Cancelled, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_change_of_an_expired_task_end_gives_the_deadline_cause_and_ended_at() {
+        let answer = task_end_answer(
+            TaskEndOutcome::Expired,
+            None,
+            Some(CoreDeadlineCause::DeadlinePassedWhileQueuePaused),
+        );
+        match change_of_task_end(answer) {
+            Ok(Err(StepError::DeadlinePassed(passed))) => {
+                assert_eq!(passed.cause, DeadlineCause::DeadlinePassedWhileQueuePaused);
+                assert_eq!(passed.ended_at, ended_at());
+            }
+            other => panic!("expected DeadlinePassed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_change_of_a_failed_task_end_gives_the_ended_at() {
+        match change_of_task_end(task_end_answer(TaskEndOutcome::Failed, None, None)) {
+            Ok(Err(StepError::SystemFailure(failure))) => {
+                assert_eq!(failure.ended_at, ended_at());
+            }
+            other => panic!("expected SystemFailure, got {other:?}"),
+        }
     }
 }

@@ -716,6 +716,12 @@ pub(crate) enum WaitMemberKind {
         workflow_name: String,
         workflow_version: u16,
     },
+    ChangeWorkflowState {
+        id: uuid::Uuid,
+        workflow_name: String,
+        workflow_version: u16,
+        after_seq: Option<i32>,
+    },
     ChangeTaskPublished {
         id: uuid::Uuid,
         task_name: String,
@@ -1080,16 +1086,16 @@ impl ChangeOf {
     /// Returns a workflow run's current state immediately with its change token. A task run has no state wait: wait for
     /// its end (`ChangeOf::end`) or a published value (`ChangeOf::published`).
     pub fn state<In, T, E>(
-        _run: &WorkflowRunRef<In, T, E>,
+        run: &WorkflowRunRef<In, T, E>,
     ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateError>> {
-        crate::link::missing_core_fact("durable state read", "full run state in a durable read")
+        crate::calls_durable::change_of_workflow_state(run)
     }
     /// Waits for a workflow run's next state change after `after`.
     pub fn state_after<In, T, E>(
-        _run: &WorkflowRunRef<In, T, E>,
-        _after: ChangeToken,
+        run: &WorkflowRunRef<In, T, E>,
+        after: ChangeToken,
     ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfAfterError>> {
-        crate::link::missing_core_fact("durable state read", "full run state in a durable read")
+        crate::calls_durable::change_of_workflow_state_after(run, &after)
     }
     /// Returns the latest published value immediately if one exists, or waits for the first publication.
     pub fn published<R: RunRef, V: Value>(
@@ -1608,8 +1614,8 @@ impl WorkflowContext {
     > {
         crate::calls_durable::signal_or_start(&self.inner, call, key, signal).await
     }
-    pub async fn state<R: RunRef>(&self, _run: &R) -> Result<R::State, RecordedReadRefusal> {
-        crate::link::missing_core_fact("durable state read", "full run state in a durable read")
+    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadRefusal> {
+        run.state_in_durable(&self.inner).await
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
