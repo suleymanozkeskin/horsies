@@ -38,6 +38,8 @@ mod config_data;
 mod context;
 mod convert;
 mod definitions;
+mod error_codec;
+mod graph_build;
 mod link;
 mod mirror;
 mod refusal_map;

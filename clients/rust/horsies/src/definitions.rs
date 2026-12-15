@@ -1934,6 +1934,7 @@ impl Definitions {
         }
     }
     pub fn task<D: Task>(mut self) -> Definitions {
+        crate::error_codec::register_error::<D::Error>();
         self.names.push(D::NAME);
         self.registry.tasks.push(crate::registry::TaskEntry {
             name: D::NAME,
@@ -1947,6 +1948,7 @@ impl Definitions {
         self
     }
     pub fn blocking_task<D: BlockingTask>(mut self) -> Definitions {
+        crate::error_codec::register_error::<D::Error>();
         self.names.push(D::NAME);
         self.registry.tasks.push(crate::registry::TaskEntry {
             name: D::NAME,
@@ -1960,6 +1962,7 @@ impl Definitions {
         self
     }
     pub fn database_step_task<D: DatabaseStepTask>(mut self) -> Definitions {
+        crate::error_codec::register_error::<D::Error>();
         self.names.push(D::NAME);
         self.registry
             .database_steps
@@ -1975,6 +1978,7 @@ impl Definitions {
         self
     }
     pub fn blocking_database_step_task<D: BlockingDatabaseStepTask>(mut self) -> Definitions {
+        crate::error_codec::register_error::<D::Error>();
         self.names.push(D::NAME);
         self.registry
             .database_steps
@@ -1990,6 +1994,7 @@ impl Definitions {
         self
     }
     pub fn durable_function<D: DurableFunction>(mut self) -> Definitions {
+        crate::error_codec::register_error::<D::Error>();
         self.names.push(D::NAME);
         self.registry
             .workflows
@@ -2008,6 +2013,7 @@ impl Definitions {
         self
     }
     pub fn blocking_durable_function<D: BlockingDurableFunction>(mut self) -> Definitions {
+        crate::error_codec::register_error::<D::Error>();
         self.names.push(D::NAME);
         self.registry
             .workflows
@@ -2026,6 +2032,7 @@ impl Definitions {
         self
     }
     pub fn graph<D: Graph>(mut self) -> Definitions {
+        crate::error_codec::register_error::<NoError>();
         self.names.push(D::NAME);
         self.registry
             .workflows
@@ -2034,7 +2041,8 @@ impl Definitions {
                 version: D::VERSION,
                 kind: crate::registry::WorkflowKindEntry::Graph {
                     spec: D::spec().into_data(),
-                    builder: crate::bodies::graph_builder::<D>(),
+                    builder: std::sync::Arc::new(crate::bodies::graph_builder::<D>),
+                    build_check: std::sync::Arc::new(crate::graph_build::run_graph_build::<D>),
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),

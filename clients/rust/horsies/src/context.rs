@@ -43,6 +43,10 @@ pub(crate) mod sealed {
 
     pub trait Sealed {}
 
+    pub trait NodeOps {
+        fn node_ref(&self) -> (u64, i32);
+    }
+
     pub trait AnyWaitMemberOps {
         type MemberAnswer;
 
@@ -1976,13 +1980,13 @@ pub enum NodeOutcome<T, E> {
 
 impl<T: Serialize, E: Send + Sync + 'static> Serialize for NodeOutcome<T, E> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        todo!()
+        crate::error_codec::serialize_node_outcome(self, serializer)
     }
 }
 
 impl<'de, T: Deserialize<'de>, E: Send + Sync + 'static> Deserialize<'de> for NodeOutcome<T, E> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        todo!()
+        crate::error_codec::deserialize_node_outcome(deserializer)
     }
 }
 
@@ -1994,25 +1998,48 @@ pub enum ChildError<E> {
 }
 
 /// A node of a graph that is being built.
-pub trait Node: sealed::Sealed {
+pub trait Node: sealed::Sealed + sealed::NodeOps {
     fn id(&self) -> &str;
 }
 
 /// A node that runs a task or a child workflow. A child node's error side is [`ChildError`].
 #[derive(Debug)]
 pub struct WorkNode<T, E> {
+    builder_id: u64,
+    step_seq: i32,
     id: String,
     types: PhantomData<fn() -> (T, E)>,
 }
 
 impl<T, E> WorkNode<T, E> {
+    pub(crate) fn new(builder_id: u64, step_seq: i32, id: String) -> WorkNode<T, E> {
+        WorkNode {
+            builder_id,
+            step_seq,
+            id,
+            types: PhantomData,
+        }
+    }
+
+    pub(crate) fn builder_id(&self) -> u64 {
+        self.builder_id
+    }
+
+    pub(crate) fn step_seq(&self) -> i32 {
+        self.step_seq
+    }
+
+    pub(crate) fn node_id(&self) -> &str {
+        &self.id
+    }
+
     /// A stand-in for the node's value, only for a field of another node's input.
     pub fn value(&self) -> T {
-        todo!()
+        todo!("awaiting owner decision on graph value placeholders [20692]/[20693]")
     }
     /// A stand-in for the node's outcome, only for a field of another node's input.
     pub fn outcome(&self) -> NodeOutcome<T, E> {
-        todo!()
+        crate::error_codec::placeholder_outcome(self.builder_id, self.step_seq)
     }
 }
 
@@ -2020,48 +2047,103 @@ impl<T, E> WorkNode<T, E> {
 /// node fails (`BuiltInCode::SignalWaitTimedOut`); downstream nodes using `value()` are `NodeSkipped` while `.ended()` joins proceed.
 #[derive(Debug)]
 pub struct SignalWaitNode<P> {
+    builder_id: u64,
+    step_seq: i32,
     id: String,
     payload: PhantomData<fn() -> P>,
 }
 
 impl<P> SignalWaitNode<P> {
+    pub(crate) fn new(builder_id: u64, step_seq: i32, id: String) -> SignalWaitNode<P> {
+        SignalWaitNode {
+            builder_id,
+            step_seq,
+            id,
+            payload: PhantomData,
+        }
+    }
+
     /// A stand-in for the signal's payload, only for a field of another node's input (runs only if the signal arrived before `until`).
     pub fn value(&self) -> P {
-        todo!()
+        todo!("awaiting owner decision on graph value placeholders [20692]/[20693]")
     }
 }
 
 /// A node that waits until a time.
 #[derive(Debug)]
 pub struct SleepNode {
+    builder_id: u64,
+    step_seq: i32,
     id: String,
+}
+
+impl SleepNode {
+    pub(crate) fn new(builder_id: u64, step_seq: i32, id: String) -> SleepNode {
+        SleepNode {
+            builder_id,
+            step_seq,
+            id,
+        }
+    }
 }
 
 /// A node that holds a join and runs no work. It completes when its join holds.
 #[derive(Debug)]
 pub struct JoinNode {
+    builder_id: u64,
+    step_seq: i32,
     id: String,
 }
 
+impl JoinNode {
+    pub(crate) fn new(builder_id: u64, step_seq: i32, id: String) -> JoinNode {
+        JoinNode {
+            builder_id,
+            step_seq,
+            id,
+        }
+    }
+}
+
 impl<T, E> sealed::Sealed for WorkNode<T, E> {}
+impl<T, E> sealed::NodeOps for WorkNode<T, E> {
+    fn node_ref(&self) -> (u64, i32) {
+        (self.builder_id, self.step_seq)
+    }
+}
 impl<T, E> Node for WorkNode<T, E> {
     fn id(&self) -> &str {
         &self.id
     }
 }
 impl<P> sealed::Sealed for SignalWaitNode<P> {}
+impl<P> sealed::NodeOps for SignalWaitNode<P> {
+    fn node_ref(&self) -> (u64, i32) {
+        (self.builder_id, self.step_seq)
+    }
+}
 impl<P> Node for SignalWaitNode<P> {
     fn id(&self) -> &str {
         &self.id
     }
 }
 impl sealed::Sealed for SleepNode {}
+impl sealed::NodeOps for SleepNode {
+    fn node_ref(&self) -> (u64, i32) {
+        (self.builder_id, self.step_seq)
+    }
+}
 impl Node for SleepNode {
     fn id(&self) -> &str {
         &self.id
     }
 }
 impl sealed::Sealed for JoinNode {}
+impl sealed::NodeOps for JoinNode {
+    fn node_ref(&self) -> (u64, i32) {
+        (self.builder_id, self.step_seq)
+    }
+}
 impl Node for JoinNode {
     fn id(&self) -> &str {
         &self.id
@@ -2071,73 +2153,98 @@ impl Node for JoinNode {
 /// A join: the rule of `waits_for` and `completes_when`. Made from [`AllOf`], [`AnyOf`] or [`QuorumOf`].
 #[derive(Debug)]
 pub struct Join {
-    members: Vec<String>,
+    data: crate::graph_build::JoinData,
+}
+
+impl Join {
+    pub(crate) fn into_data(self) -> crate::graph_build::JoinData {
+        self.data
+    }
 }
 
 /// Holds when every member holds. A member is a node that completed (`completed`) or that ended in any way (`ended`).
 #[derive(Debug)]
 pub struct AllOf {
-    members: Vec<String>,
+    data: crate::graph_build::JoinData,
 }
 
 /// Holds when one member holds.
 #[derive(Debug)]
 pub struct AnyOf {
-    members: Vec<String>,
+    data: crate::graph_build::JoinData,
 }
 
 macro_rules! join_member_builders {
     ($name:ident) => {
         impl $name {
-            pub fn completed(self, node: &impl Node) -> $name {
-                todo!()
+            pub fn completed(mut self, node: &impl Node) -> $name {
+                self.data.push_node(node.node_ref(), false);
+                self
             }
-            pub fn ended(self, node: &impl Node) -> $name {
-                todo!()
+            pub fn ended(mut self, node: &impl Node) -> $name {
+                self.data.push_node(node.node_ref(), true);
+                self
             }
-            pub fn all_completed<T, E>(self, nodes: &[WorkNode<T, E>]) -> $name {
-                todo!()
+            pub fn all_completed<T, E>(mut self, nodes: &[WorkNode<T, E>]) -> $name {
+                for node in nodes {
+                    self.data.push_node((node.builder_id, node.step_seq), false);
+                }
+                self
             }
-            pub fn all_ended<T, E>(self, nodes: &[WorkNode<T, E>]) -> $name {
-                todo!()
+            pub fn all_ended<T, E>(mut self, nodes: &[WorkNode<T, E>]) -> $name {
+                for node in nodes {
+                    self.data.push_node((node.builder_id, node.step_seq), true);
+                }
+                self
             }
             /// A nested join as one member.
-            pub fn join(self, join: impl Into<Join>) -> $name {
-                todo!()
+            pub fn join(mut self, join: impl Into<Join>) -> $name {
+                self.data.push_nested(join.into().into_data());
+                self
             }
         }
         impl From<$name> for Join {
             fn from(join: $name) -> Join {
-                todo!()
+                Join { data: join.data }
             }
         }
     };
 }
 
 macro_rules! join_members {
-    ($name:ident) => {
+    ($name:ident, $rule:expr) => {
         impl $name {
             pub fn new() -> $name {
-                todo!()
+                $name {
+                    data: crate::graph_build::JoinData::new($rule),
+                }
+            }
+        }
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
             }
         }
         join_member_builders!($name);
     };
 }
 
-join_members!(AllOf);
-join_members!(AnyOf);
+join_members!(AllOf, crate::graph_build::JoinRuleData::AllOf);
+join_members!(AnyOf, crate::graph_build::JoinRuleData::AnyOf);
 
 /// Holds when at least `min_completed` members hold (for `ended` or nested `join` members, counts members that hold).
 #[derive(Debug)]
 pub struct QuorumOf {
-    min_completed: usize,
-    members: Vec<String>,
+    data: crate::graph_build::JoinData,
 }
 
 impl QuorumOf {
     pub fn new(min_completed: usize) -> QuorumOf {
-        todo!()
+        QuorumOf {
+            data: crate::graph_build::JoinData::new(crate::graph_build::JoinRuleData::QuorumOf(
+                min_completed,
+            )),
+        }
     }
 }
 
@@ -2145,34 +2252,67 @@ join_member_builders!(QuorumOf);
 
 /// A stand-in for the outcomes of `nodes`, in order, only for a field of another node's input.
 pub fn outcomes_of<T, E>(nodes: &[WorkNode<T, E>]) -> Vec<NodeOutcome<T, E>> {
-    todo!()
+    nodes.iter().map(WorkNode::outcome).collect()
 }
 
 /// A stand-in for the values of `nodes`, in order (every node must complete), only for a field of another node's input.
-pub fn values_of<T, E>(nodes: &[WorkNode<T, E>]) -> Vec<T> {
-    todo!()
+pub fn values_of<T, E>(_nodes: &[WorkNode<T, E>]) -> Vec<T> {
+    todo!("awaiting owner decision on graph value placeholders [20692]/[20693]")
 }
 
 /// The end rule of a graph: its output node and its end join.
 #[derive(Debug)]
 pub struct GraphEnd<T> {
-    output: String,
+    builder_id: u64,
+    output_step_seq: i32,
     value: PhantomData<fn() -> T>,
+}
+
+impl<T> GraphEnd<T> {
+    pub(crate) fn new(builder_id: u64, output_step_seq: i32) -> GraphEnd<T> {
+        GraphEnd {
+            builder_id,
+            output_step_seq,
+            value: PhantomData,
+        }
+    }
+
+    pub(crate) fn builder_id(&self) -> u64 {
+        self.builder_id
+    }
 }
 
 /// Builds the nodes of one graph run from its input (at most 10,000 nodes; node ids unique, 1 to 255 bytes).
 #[derive(Debug)]
 pub struct GraphBuilder {
-    nodes: Vec<String>,
+    inner: crate::graph_build::GraphBuilderInner,
 }
 
 impl GraphBuilder {
+    pub(crate) fn new(
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        origin: Origin,
+        root_origin: Origin,
+    ) -> GraphBuilder {
+        GraphBuilder {
+            inner: crate::graph_build::GraphBuilderInner::new(specs, origin, root_origin),
+        }
+    }
+
+    pub(crate) fn finish<T>(
+        &mut self,
+        end: GraphEnd<T>,
+    ) -> Result<horsies_core::host::GraphBlueprint, horsies_core::host::GraphBuildUserError> {
+        self.inner.finish(end)
+    }
+
     pub fn task<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
         call: TaskCall<In, T, E>,
     ) -> WorkNode<T, E> {
-        todo!()
+        self.inner
+            .add_task(node_id.into(), call, None, std::iter::empty())
     }
     /// As `task`, with 1 to 8 end hooks that start when the node ends.
     pub fn task_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -2181,7 +2321,7 @@ impl GraphBuilder {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
-        todo!()
+        self.inner.add_task(node_id.into(), call, None, hooks)
     }
     /// A node that runs when `waits_for` holds; a node whose join can no longer hold ends `NodeSkipped`.
     pub fn task_after<In: Value, T: Value, E: HorsiesError>(
@@ -2190,7 +2330,12 @@ impl GraphBuilder {
         call: TaskCall<In, T, E>,
         waits_for: impl Into<Join>,
     ) -> WorkNode<T, E> {
-        todo!()
+        self.inner.add_task(
+            node_id.into(),
+            call,
+            Some(waits_for.into()),
+            std::iter::empty(),
+        )
     }
     /// As `task_after`, with 1 to 8 end hooks.
     pub fn task_after_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -2200,14 +2345,16 @@ impl GraphBuilder {
         waits_for: impl Into<Join>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
-        todo!()
+        self.inner
+            .add_task(node_id.into(), call, Some(waits_for.into()), hooks)
     }
     pub fn child<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
         call: WorkflowCall<In, T, E>,
     ) -> WorkNode<T, ChildError<E>> {
-        todo!()
+        self.inner
+            .add_child(node_id.into(), call, None, std::iter::empty())
     }
     /// As `child`, with 1 to 8 end hooks (hook error type is `ChildError<E>`).
     pub fn child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -2216,7 +2363,7 @@ impl GraphBuilder {
         call: WorkflowCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> WorkNode<T, ChildError<E>> {
-        todo!()
+        self.inner.add_child(node_id.into(), call, None, hooks)
     }
     pub fn child_after<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -2224,7 +2371,12 @@ impl GraphBuilder {
         call: WorkflowCall<In, T, E>,
         waits_for: impl Into<Join>,
     ) -> WorkNode<T, ChildError<E>> {
-        todo!()
+        self.inner.add_child(
+            node_id.into(),
+            call,
+            Some(waits_for.into()),
+            std::iter::empty(),
+        )
     }
     /// As `child_after`, with 1 to 8 end hooks (hook error type is `ChildError<E>`).
     pub fn child_after_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -2234,7 +2386,8 @@ impl GraphBuilder {
         waits_for: impl Into<Join>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> WorkNode<T, ChildError<E>> {
-        todo!()
+        self.inner
+            .add_child(node_id.into(), call, Some(waits_for.into()), hooks)
     }
     /// Waits for a signal with no reply (`Signal<P, Infallible>`), or fails `SignalWaitTimedOut` when `until` passes;
     /// downstream `.value()` consumers are `NodeSkipped` on timeout while `.ended()` joins proceed.
@@ -2244,7 +2397,8 @@ impl GraphBuilder {
         arrival: WaitMember<SignalReceived<P, Infallible>>,
         until: impl TimeBound,
     ) -> SignalWaitNode<P> {
-        todo!()
+        self.inner
+            .add_signal_wait(node_id.into(), arrival, &until, None)
     }
     pub fn signal_wait_after<P>(
         &mut self,
@@ -2253,11 +2407,12 @@ impl GraphBuilder {
         until: impl TimeBound,
         waits_for: impl Into<Join>,
     ) -> SignalWaitNode<P> {
-        todo!()
+        self.inner
+            .add_signal_wait(node_id.into(), arrival, &until, Some(waits_for.into()))
     }
     /// Waits until `until` (a `Duration` counts from when this node becomes ready; a timestamp is an absolute UTC instant).
     pub fn sleep(&mut self, node_id: impl Into<String>, until: impl TimeBound) -> SleepNode {
-        todo!()
+        self.inner.add_sleep(node_id.into(), &until, None)
     }
     /// As `sleep`, starting when `waits_for` holds (a `Duration` counts from when `waits_for` holds).
     pub fn sleep_after(
@@ -2266,15 +2421,16 @@ impl GraphBuilder {
         until: impl TimeBound,
         waits_for: impl Into<Join>,
     ) -> SleepNode {
-        todo!()
+        self.inner
+            .add_sleep(node_id.into(), &until, Some(waits_for.into()))
     }
     /// Names a reusable join as a node (runs no work; completes when `join` holds).
     pub fn join(&mut self, node_id: impl Into<String>, join: impl Into<Join>) -> JoinNode {
-        todo!()
+        self.inner.add_join(node_id.into(), join.into())
     }
     /// The node's value is published under `value` when the node completes.
     pub fn publish_as<T, E>(&mut self, node: &WorkNode<T, E>, value: PublishedValue<T>) {
-        todo!()
+        self.inner.set_publish_as(node, value)
     }
     /// The run completes with `output`'s value when `completes_when` holds; else it fails `EndJoinNotMet`.
     pub fn end<T, E>(
@@ -2282,15 +2438,15 @@ impl GraphBuilder {
         output: &WorkNode<T, E>,
         completes_when: impl Into<Join>,
     ) -> GraphEnd<T> {
-        todo!()
+        self.inner.set_end(output, completes_when.into())
     }
     /// What created this run.
     pub fn origin(&self) -> &Origin {
-        todo!()
+        &self.inner.origin
     }
     /// Top-level origin of this run's lineage.
     pub fn root_origin(&self) -> &Origin {
-        todo!()
+        &self.inner.root_origin
     }
 }
 
@@ -2344,32 +2500,63 @@ pub enum StepEnd<T, E> {
 
 impl<In, T, E> RunEndHookInput<In, T, E> {
     pub fn end_kind(&self) -> RunEndKind {
-        todo!()
+        match &self.end {
+            RunEnd::Completed(_) => RunEndKind::Completed,
+            RunEnd::Failed(_) | RunEnd::SystemFailure(_) | RunEnd::EndJoinNotMet(_) => {
+                RunEndKind::Failed
+            }
+            RunEnd::Cancelled(_) => RunEndKind::Cancelled,
+            RunEnd::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
+        }
     }
 }
 
 impl<In, T, E> StepEndHookInput<In, T, E> {
     pub fn end_kind(&self) -> StepEndKind {
-        todo!()
+        match &self.end {
+            StepEnd::Ended(Ok(_)) => StepEndKind::Completed,
+            StepEnd::Ended(Err(StepError::Failed(_) | StepError::SystemFailure(_))) => {
+                StepEndKind::Failed
+            }
+            StepEnd::Ended(Err(StepError::Cancelled(_))) => StepEndKind::Cancelled,
+            StepEnd::Ended(Err(StepError::DeadlinePassed(_))) => StepEndKind::DeadlinePassed,
+            StepEnd::ChildReleased { .. } => StepEndKind::ChildReleased,
+        }
     }
 }
 
-macro_rules! hook_input_wire {
-    ($name:ident) => {
-        impl<In: Serialize, T: Serialize, E: Send + Sync + 'static> Serialize for $name<In, T, E> {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                todo!()
-            }
-        }
-        impl<'de, In: Deserialize<'de>, T: Deserialize<'de>, E: Send + Sync + 'static>
-            Deserialize<'de> for $name<In, T, E>
-        {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                todo!()
-            }
-        }
-    };
+impl<In: Serialize, T: Serialize, E: Send + Sync + 'static> Serialize
+    for RunEndHookInput<In, T, E>
+{
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::error_codec::serialize_run_end_hook_input(self, serializer)
+    }
 }
 
-hook_input_wire!(RunEndHookInput);
-hook_input_wire!(StepEndHookInput);
+impl<
+        'de,
+        In: serde::de::DeserializeOwned,
+        T: serde::de::DeserializeOwned,
+        E: Send + Sync + 'static,
+    > Deserialize<'de> for RunEndHookInput<In, T, E>
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::error_codec::deserialize_run_end_hook_input(deserializer)
+    }
+}
+
+impl<In: Serialize, T: Serialize, E: Send + Sync + 'static> Serialize
+    for StepEndHookInput<In, T, E>
+{
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::error_codec::serialize_step_end_hook_input(self, serializer)
+    }
+}
+
+impl<'de, In: Deserialize<'de>, T: Deserialize<'de>, E: Send + Sync + 'static> Deserialize<'de>
+    for StepEndHookInput<In, T, E>
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::error_codec::deserialize_step_end_hook_input(deserializer)
+    }
+}

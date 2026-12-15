@@ -31,8 +31,7 @@ use crate::app::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{Cap, ExecutionKind, Retention, WhenFull};
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, EndHookTargetData, Registry, RetryData, RetryPolicy,
-    RunLimitData, ScheduleTargetKind, ScopeData, TaskEntry, WaitTargetData, WorkflowEntry,
-    WorkflowKindEntry,
+    RunLimitData, ScheduleTargetKind, ScopeData, TaskEntry, WaitTargetData, WorkflowKindEntry,
 };
 use crate::results::CallName;
 
@@ -247,6 +246,18 @@ fn task_declaration(
         )),
         None => DeclaredMilliseconds::NotSet,
     };
+    let mut allowed_retry_codes: Vec<String> = entry
+        .error_codes
+        .iter()
+        .map(|code| (*code).to_owned())
+        .collect();
+    for code in &spec.retry.on_built_in {
+        allowed_retry_codes.push(
+            crate::mirror::built_in_code_to_core(*code)
+                .as_str()
+                .to_owned(),
+        );
+    }
     let options = DeclaredTaskOptions {
         task_name: entry.name.to_owned(),
         queue: spec.execution.queue.name().to_owned(),
@@ -254,13 +265,7 @@ fn task_declaration(
         timeout_ms: DeclaredMilliseconds::Set(timeout),
         cancel_grace_ms: cancel_grace,
         retry: declared_retry(&spec.retry),
-        retry_codes: RetryCodeScope::Declared(
-            entry
-                .error_codes
-                .iter()
-                .map(|code| (*code).to_owned())
-                .collect(),
-        ),
+        retry_codes: RetryCodeScope::Declared(allowed_retry_codes),
     };
     let options = match TaskOptionsSpec::of_declared(options) {
         Ok(options) => options,
@@ -309,17 +314,25 @@ fn database_step_declaration(
         .retry
         .as_ref()
         .map_or(DeclaredRetry::NoRetry, declared_retry);
+    let mut allowed_retry_codes: Vec<String> = entry
+        .error_codes
+        .iter()
+        .map(|code| (*code).to_owned())
+        .collect();
+    if let Some(retry_spec) = &entry.spec.retry {
+        for code in &retry_spec.on_built_in {
+            allowed_retry_codes.push(
+                crate::mirror::built_in_code_to_core(*code)
+                    .as_str()
+                    .to_owned(),
+            );
+        }
+    }
     let declared = DeclaredDatabaseStepOptions {
         task_name: entry.name.to_owned(),
         timeout_ms,
         retry,
-        retry_codes: RetryCodeScope::Declared(
-            entry
-                .error_codes
-                .iter()
-                .map(|code| (*code).to_owned())
-                .collect(),
-        ),
+        retry_codes: RetryCodeScope::Declared(allowed_retry_codes),
     };
     let options = match TaskOptionsSpec::of_declared_database_step(declared) {
         Ok(options) => options,
@@ -380,15 +393,35 @@ fn wait_target_of(target: WaitTargetData) -> WaitTarget {
 }
 
 fn compile_workflows(
-    entries: &[WorkflowEntry],
+    registry: &Registry,
     specs: &Arc<crate::registry::CallSpecs>,
     core_codec: &Arc<dyn horsies_core::values::ValueCodec>,
     run_limits: &mut Vec<RunLimitDeclaration>,
     error_codes: &mut Vec<String>,
     workflow_code: &mut WorkflowCode,
     value_types: &mut BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>,
+    blueprints: &mut Vec<BuiltBlueprint>,
     problems: &mut Vec<CheckProblem>,
 ) -> (Vec<WorkflowDeclaration>, Vec<WorkflowVersionDeclaration>) {
+    let entries = &registry.workflows;
+    let mut all_step_targets: Vec<WaitTarget> = Vec::new();
+    let mut seen_tasks: HashSet<&'static str> = HashSet::new();
+    for task in &registry.tasks {
+        if seen_tasks.insert(task.name) {
+            all_step_targets.push(WaitTarget::Task(task.name.to_owned()));
+        }
+    }
+    for db_step in &registry.database_steps {
+        if seen_tasks.insert(db_step.name) {
+            all_step_targets.push(WaitTarget::Task(db_step.name.to_owned()));
+        }
+    }
+    let mut seen_workflows: HashSet<&'static str> = HashSet::new();
+    for wf in &registry.workflows {
+        if seen_workflows.insert(wf.name) {
+            all_step_targets.push(WaitTarget::Workflow(wf.name.to_owned()));
+        }
+    }
     let mut workflows: Vec<WorkflowDeclaration> = Vec::new();
     let mut workflow_versions: Vec<WorkflowVersionDeclaration> = Vec::new();
 
@@ -559,13 +592,23 @@ fn compile_workflows(
                         Arc::clone(&entry.outcome_type_check),
                     );
                 }
+                let observed_definitions: Vec<WaitTarget> = entry
+                    .waits_on()
+                    .iter()
+                    .copied()
+                    .map(wait_target_of)
+                    .collect();
                 WorkflowVersionBody::DurableFunction {
                     segment_limit,
-                    observed_definitions: Vec::new(),
-                    sent_definitions: Vec::new(),
+                    observed_definitions,
+                    sent_definitions: all_step_targets.clone(),
                 }
             }
-            WorkflowKindEntry::Graph { spec, builder } => {
+            WorkflowKindEntry::Graph {
+                spec,
+                builder,
+                build_check,
+            } => {
                 if spec.check_inputs.len() > CHECK_INPUT_LIST_MAXIMUM {
                     problems.push(problem(
                         CoreCheckCode::ValueOutOfBound,
@@ -577,12 +620,48 @@ fn compile_workflows(
                     ));
                 }
                 for (index, input) in spec.check_inputs.iter().enumerate() {
-                    if let Err(cause) = input {
-                        problems.push(problem(
-                            CoreCheckCode::GraphBuilderRaisedOnCheckInput,
-                            &owner,
-                            format!("check_inputs[{index}] does not encode as JSON: {cause}"),
-                        ));
+                    match input {
+                        Err(cause) => {
+                            problems.push(problem(
+                                CoreCheckCode::GraphBuilderRaisedOnCheckInput,
+                                &owner,
+                                format!("check_inputs[{index}] does not encode as JSON: {cause}"),
+                            ));
+                        }
+                        Ok(plain) => {
+                            let mut stored = Vec::with_capacity(1 + plain.len());
+                            stored.push(0x00);
+                            stored.extend_from_slice(plain);
+                            let ctx = horsies_core::host::GraphBuildContext {
+                                workflow_run_id: uuid::Uuid::nil(),
+                                root_workflow_run_id: uuid::Uuid::nil(),
+                                parent_workflow_run_id: None,
+                                workflow_name: entry.name.to_owned(),
+                                version: version_i16,
+                                origin: horsies_core::host::WorkflowRunOrigin::SentByCaller,
+                                root_origin: horsies_core::host::WorkflowRunOrigin::SentByCaller,
+                                depth: 0,
+                                plain_input: Some(plain.clone()),
+                                stored_input: stored.clone(),
+                            };
+                            match (build_check)(specs, &ctx) {
+                                Ok(blueprint) => {
+                                    blueprints.push(BuiltBlueprint {
+                                        workflow_name: entry.name.to_owned(),
+                                        version: version_i16,
+                                        check_input: stored,
+                                        blueprint,
+                                    });
+                                }
+                                Err(failure) => {
+                                    problems.push(problem(
+                                        CoreCheckCode::GraphBuilderRaisedOnCheckInput,
+                                        &owner,
+                                        format!("check_inputs[{index}] failed to build: {failure}"),
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
                 if let (Ok(reg_name), Ok(ver_num)) = (
@@ -593,7 +672,7 @@ fn compile_workflows(
                         name: reg_name.clone(),
                         version: ver_num,
                     };
-                    let _ = workflow_code.register_graph(&key, Arc::clone(builder));
+                    let _ = workflow_code.register_graph(&key, (builder)(Arc::clone(specs)));
                     value_types.insert(
                         StoredValueOwner::WorkflowInput {
                             name: reg_name.clone(),
@@ -619,12 +698,12 @@ fn compile_workflows(
             .iter()
             .map(|hook| hook_target_spec(&owner, hook, problems))
             .collect();
-        let step_definitions = entry
-            .waits_on()
-            .iter()
-            .copied()
-            .map(wait_target_of)
-            .collect();
+        let mut step_definitions = all_step_targets.clone();
+        for target in entry.waits_on().iter().copied().map(wait_target_of) {
+            if !step_definitions.contains(&target) {
+                step_definitions.push(target);
+            }
+        }
         let signals = entry.signals().iter().map(|s| s.name.to_owned()).collect();
         workflow_versions.push(WorkflowVersionDeclaration {
             workflow_name: entry.name.to_owned(),
@@ -958,14 +1037,16 @@ pub(crate) fn compile(
     }
 
     let mut workflow_code = WorkflowCode::new();
+    let mut blueprints = Vec::new();
     let (workflows, workflow_versions) = compile_workflows(
-        &registry.workflows,
+        registry,
         &specs,
         &core_codec,
         &mut run_limits,
         &mut error_codes,
         &mut workflow_code,
         &mut value_types,
+        &mut blueprints,
         &mut problems,
     );
 
@@ -999,7 +1080,7 @@ pub(crate) fn compile(
         definitions,
         parts,
         task_checks,
-        blueprints: Vec::new(),
+        blueprints,
         problems,
     }
 }

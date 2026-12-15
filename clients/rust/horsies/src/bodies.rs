@@ -11,9 +11,9 @@ use horsies_core::check::CheckText;
 use horsies_core::host::{
     AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, DatabaseStepBody,
     DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyError, DurableBodyFuture,
-    DurableContextHandle, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuilder,
-    NamedChildStartHook, RawTaskResult, RegisteredTask, ResultBlocks, StoredValueTypeCheck,
-    TaskError, TaskMetadata, TypeMismatch,
+    DurableContextHandle, GraphBuildContext, GraphBuildFuture, GraphBuilder, NamedChildStartHook,
+    RawTaskResult, RegisteredTask, ResultBlocks, StoredValueTypeCheck, TaskError, TaskMetadata,
+    TypeMismatch,
 };
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
@@ -310,17 +310,15 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
     }
 }
 
-struct GraphBuilderOf<D>(PhantomData<fn() -> D>);
+struct GraphBuilderOf<D> {
+    specs: Arc<crate::registry::CallSpecs>,
+    definition: PhantomData<fn() -> D>,
+}
 
 impl<D: Graph> GraphBuilder for GraphBuilderOf<D> {
-    fn build<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
-        Box::pin(async move {
-            Err(GraphBuildFailure::Raised(
-                horsies_core::host::GraphBuildUserError::new(
-                    "graph builder execution wired in step 2",
-                ),
-            ))
-        })
+    fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+        let result = crate::graph_build::run_graph_build::<D>(&self.specs, ctx);
+        Box::pin(std::future::ready(result))
     }
 }
 
@@ -346,8 +344,13 @@ pub(crate) fn blocking_durable_body<D: BlockingDurableFunction>(
     })
 }
 
-pub(crate) fn graph_builder<D: Graph>() -> Arc<dyn GraphBuilder> {
-    Arc::new(GraphBuilderOf::<D>(PhantomData))
+pub(crate) fn graph_builder<D: Graph>(
+    specs: Arc<crate::registry::CallSpecs>,
+) -> Arc<dyn GraphBuilder> {
+    Arc::new(GraphBuilderOf::<D> {
+        specs,
+        definition: PhantomData,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

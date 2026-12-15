@@ -87,6 +87,22 @@ impl<
     }
 }
 
+impl<In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: Send + Sync + 'static>
+    RefCodec<In, T, E>
+{
+    /// Readers for a workflow run ref reconstructed from an end-hook input payload,
+    /// where `E` is decoded via the registered error-codec table.
+    pub(crate) fn for_hook() -> RefCodec<In, T, E> {
+        RefCodec {
+            input: read_json::<In>,
+            value: read_json::<T>,
+            error: crate::error_codec::decode_any_error_str::<E>,
+            change_task_end: crate::calls_durable::decode_change_task_end_hook::<T, E>,
+            change_workflow_end: crate::calls_durable::decode_change_workflow_end_hook::<T, E>,
+        }
+    }
+}
+
 fn keep_encoded_value(bytes: &[u8]) -> Result<EncodedValue, String> {
     Ok(EncodedValue {
         text: String::from_utf8_lossy(bytes).into_owned(),
@@ -459,11 +475,37 @@ pub struct EndJoinNotMet {
     pub ended_at: DateTime<Utc>,
 }
 
+/// Internal placeholder carried inside `NodeOutcome::NodeSkipped` when
+/// `WorkNode::outcome()` or `outcomes_of(&nodes)` is passed into a graph node's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OutcomePlaceholder {
+    pub(crate) builder_id: u64,
+    pub(crate) step_seq: i32,
+}
+
 /// (graph node) The node never ran: its `waits_for` join can no longer hold.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NodeSkipped {
     pub node: String,
+    #[serde(skip)]
+    pub(crate) placeholder: Option<OutcomePlaceholder>,
+}
+
+impl NodeSkipped {
+    pub(crate) fn of_node(node: String) -> NodeSkipped {
+        NodeSkipped {
+            node,
+            placeholder: None,
+        }
+    }
+
+    pub(crate) fn of_placeholder(placeholder: OutcomePlaceholder) -> NodeSkipped {
+        NodeSkipped {
+            node: String::new(),
+            placeholder: Some(placeholder),
+        }
+    }
 }
 
 /// (`ChangeOf::end`) The run ended, and its value is over the recorded value maximum; read the outcome outside the run with `wait`.

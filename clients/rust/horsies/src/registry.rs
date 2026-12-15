@@ -221,7 +221,17 @@ pub(crate) enum WorkflowKindEntry {
     },
     Graph {
         spec: GraphSpecData,
-        builder: Arc<dyn GraphBuilder>,
+        builder: Arc<dyn Fn(Arc<CallSpecs>) -> Arc<dyn GraphBuilder> + Send + Sync>,
+        build_check: Arc<
+            dyn Fn(
+                    &Arc<CallSpecs>,
+                    &horsies_core::host::GraphBuildContext,
+                ) -> Result<
+                    horsies_core::host::GraphBlueprint,
+                    horsies_core::host::GraphBuildFailure,
+                > + Send
+                + Sync,
+        >,
     },
 }
 
@@ -314,7 +324,7 @@ pub(crate) struct Registry {
 }
 
 /// Lightweight, body-free call metadata for a task (shared with `Client`, `NoWaitApp`, and `WorkflowContext`).
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct TaskCallSpec {
     pub(crate) name: &'static str,
     pub(crate) retention: Retention,
@@ -325,7 +335,7 @@ pub(crate) struct TaskCallSpec {
 }
 
 /// Lightweight, body-free call metadata for a database step task.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct DatabaseStepCallSpec {
     pub(crate) name: &'static str,
     pub(crate) timeout: Duration,
@@ -333,7 +343,7 @@ pub(crate) struct DatabaseStepCallSpec {
 }
 
 /// Lightweight, body-free call metadata for a workflow version.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct WorkflowCallSpec {
     pub(crate) name: &'static str,
     pub(crate) version: u16,
@@ -342,7 +352,7 @@ pub(crate) struct WorkflowCallSpec {
 }
 
 /// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CallSpecs {
     pub(crate) tasks: Vec<TaskCallSpec>,
     pub(crate) database_steps: Vec<DatabaseStepCallSpec>,

@@ -594,7 +594,7 @@ fn decimal_wire<const MIN: i64, const MAX: i64>(
     })
 }
 
-fn task_deadline_of(deadline: &crate::definitions::Deadline) -> TaskSendDeadline {
+pub(crate) fn task_deadline_of(deadline: &crate::definitions::Deadline) -> TaskSendDeadline {
     let scope = match deadline.covers_every_attempt() {
         true => CoreDeadlineScope::BeforeEveryAttempt,
         false => CoreDeadlineScope::BeforeFirstAttempt,
@@ -3047,6 +3047,25 @@ pub(crate) fn decode_change_task_end_typed<T: serde::de::DeserializeOwned, E: Ho
     )
 }
 
+pub(crate) fn decode_change_task_end_hook<
+    T: serde::de::DeserializeOwned,
+    E: Send + Sync + 'static,
+>(
+    id: Uuid,
+    _seen_before: i32,
+    _token_error: Option<&TokenOfAnotherRun>,
+    answer: ChangeAnswer,
+    codec: &dyn CoreValueCodec,
+) -> Result<Result<T, StepError<E>>, ChangeOfEndError> {
+    decode_change_task_end_with(
+        id,
+        |b| serde_json::from_slice(b).map_err(|e| e.to_string()),
+        crate::error_codec::decode_any_error_str::<E>,
+        answer,
+        codec,
+    )
+}
+
 pub(crate) fn decode_change_task_end_encoded(
     id: Uuid,
     _seen_before: i32,
@@ -3154,6 +3173,25 @@ pub(crate) fn decode_change_workflow_end_typed<T: serde::de::DeserializeOwned, E
         id,
         |b| serde_json::from_slice(b).map_err(|e| e.to_string()),
         |s| serde_json::from_str(s).map_err(|e| e.to_string()),
+        answer,
+        codec,
+    )
+}
+
+pub(crate) fn decode_change_workflow_end_hook<
+    T: serde::de::DeserializeOwned,
+    E: Send + Sync + 'static,
+>(
+    id: Uuid,
+    _seen_before: i32,
+    _token_error: Option<&TokenOfAnotherRun>,
+    answer: ChangeAnswer,
+    codec: &dyn CoreValueCodec,
+) -> Result<RunEnd<T, E>, ChangeOfEndError> {
+    decode_change_workflow_end_with(
+        id,
+        |b| serde_json::from_slice(b).map_err(|e| e.to_string()),
+        crate::error_codec::decode_any_error_str::<E>,
         answer,
         codec,
     )
