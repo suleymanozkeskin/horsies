@@ -404,10 +404,10 @@ pub(crate) fn decode_task_step_outcome<T: Value, E: HorsiesError>(
             if error_code == "STOPPED_BY_WORKFLOW_CODE"
                 || error_code == "CANCELLED_BY_WORKFLOW_ENDING"
             {
-                crate::link::missing_core_fact(
+                return crate::link::missing_core_fact(
                     "durable ended fact",
                     "ended_at and cancel or deadline cause of a durable end",
-                )
+                );
             }
             Err(StepError::SystemFailure(SystemFailure {
                 code: decode_failure_code(&error_code),
@@ -2124,12 +2124,11 @@ pub(crate) async fn reply<P, R: Value>(
     match outcome {
         RecordedReply::Replied => Ok(()),
         RecordedReply::AlreadyReplied { replied_at_micros } => {
-            let replied_at = match DateTime::from_timestamp_micros(replied_at_micros) {
-                Some(instant) => instant,
-                None => crate::link::defect(
+            let Some(replied_at) = DateTime::from_timestamp_micros(replied_at_micros) else {
+                crate::link::defect(
                     "signal reply".to_owned(),
                     format!("replied_at of {replied_at_micros} microseconds is not an instant"),
-                ),
+                )
             };
             Err(SignalAlreadyReplied {
                 replied_at,
