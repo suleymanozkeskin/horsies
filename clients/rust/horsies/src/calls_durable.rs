@@ -4304,7 +4304,11 @@ mod ended_fact_tests {
 
     #[test]
     fn a_change_of_a_failed_task_end_gives_the_ended_at() {
-        match change_of_task_end(task_end_answer(TaskEndOutcome::Failed, None, None)) {
+        let answer = failed_task_end_answer(horsies_core::host::EndFailure {
+            code: "TASK_TIMEOUT".to_owned(),
+            message: FailureMessage::NotGiven,
+        });
+        match change_of_task_end(answer) {
             Ok(Err(StepError::SystemFailure(failure))) => {
                 assert_eq!(failure.ended_at, ended_at());
             }
