@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 129 codes of the closed catalog"
+        reason = "one arm for each of the 134 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -41,6 +41,8 @@ impl CheckProblemCode {
             CheckProblemCode::QuorumAboveDependencyCount => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphTooManyNodes => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphTooLarge => CheckOrigin::CoreStatic,
+            CheckProblemCode::GraphJoinTreeTooDeep => CheckOrigin::CoreStatic,
+            CheckProblemCode::GraphJoinTreeTooLarge => CheckOrigin::CoreStatic,
             CheckProblemCode::SinkNodeNotInEndJoin => CheckOrigin::CoreStatic,
             CheckProblemCode::OutputNodeNotRequiredByEndJoin => CheckOrigin::CoreStatic,
             CheckProblemCode::RunLimitWaitCycle => CheckOrigin::CoreStatic,

@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 172] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 174] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -128,6 +128,8 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 172] = [
     "WAIT_NEEDS_UNTIL",
     "WAIT_ALL_SIGNAL_NOT_EARLY",
     "TIME_BEFORE_MINIMUM",
+    "TIME_NOT_WHOLE_MICROSECONDS",
+    "DURATION_NOT_WHOLE_MICROSECONDS",
     "KEY_CONFLICT",
     "RUN_LIMIT_FULL",
     "RUN_OF_ANOTHER_DEFINITION",
@@ -188,7 +190,7 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 172] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 132] = [
+pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 134] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -200,6 +202,8 @@ pub(crate) const V9_CHECK_PROBLEM_CODES: [&str; 132] = [
     "QUORUM_NOT_ABOVE_ZERO",
     "GRAPH_TOO_MANY_NODES",
     "GRAPH_TOO_LARGE",
+    "GRAPH_JOIN_TREE_TOO_DEEP",
+    "GRAPH_JOIN_TREE_TOO_LARGE",
     "GRAPH_BUILDER_READS_CLOCK",
     "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
     "BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS",
@@ -551,7 +555,7 @@ pub(crate) const V9_DEPLOY_CODES: [&str; 55] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const V9_INVALID_CALL_CODES: [&str; 45] = [
+pub(crate) const V9_INVALID_CALL_CODES: [&str; 47] = [
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -597,4 +601,6 @@ pub(crate) const V9_INVALID_CALL_CODES: [&str; 45] = [
     "WAIT_NEEDS_UNTIL",
     "WAIT_ALL_SIGNAL_NOT_EARLY",
     "TIME_BEFORE_MINIMUM",
+    "TIME_NOT_WHOLE_MICROSECONDS",
+    "DURATION_NOT_WHOLE_MICROSECONDS",
 ];

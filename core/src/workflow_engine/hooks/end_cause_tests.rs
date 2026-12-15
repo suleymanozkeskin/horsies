@@ -63,7 +63,7 @@ fn expected_end(cause: WorkflowStateChangeCause) -> Option<(RunEndKind, Resolved
         S::EndingByEndWindowWaitingForLimitPlace => {
             Some(cancelled(CancelCause::EndWindowPassedWaitingForLimitPlace))
         }
-        S::EndingByRunLimitRefusalAtArrival => Some(cancelled(CancelCause::RefusedByRunLimit)),
+        S::RefusedByRunLimit => Some(cancelled(CancelCause::RefusedByRunLimit)),
         S::EndingByDeadline => Some(expired(DeadlineCause::WorkflowRunDeadlinePassed)),
         S::EndingByDeadlineWhileQueuePaused => Some(expired(
             DeadlineCause::WorkflowRunDeadlinePassedWhileQueuePaused,
