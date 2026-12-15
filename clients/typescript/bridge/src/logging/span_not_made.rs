@@ -13,6 +13,7 @@
 //!   set per process. A seat isolate loads no addon: it sends its report to
 //!   the main thread of its child, which calls [`log_span_not_made`].
 
+#[cfg(test)]
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -93,6 +94,7 @@ pub fn log_span_not_made(span: NotMadeSpan, cause: String) -> Envelope<()> {
 /// The report of a span that this addon did not make (a worker-ended span
 /// that the handler child could not hand to JavaScript), with the flags of
 /// the process. A log bridge that cannot start gives one stderr line.
+#[cfg(test)]
 pub fn report_span_not_made(span: &NotMadeSpan, cause: &str) {
     match started_log() {
         Ok(log) => report_not_made(log, span, cause, &PROCESS_FLAGS),

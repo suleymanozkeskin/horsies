@@ -14,7 +14,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use horsies_core::JsonText;
+use horsies_core::values::JsonText;
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{module_text, string_literal};

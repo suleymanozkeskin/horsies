@@ -6,7 +6,34 @@ export type NativeEnvelope<T> =
   | { kind: 'value'; value: T }
   | { kind: 'thrown'; thrown: NativeThrown }
 
-/** The outcome of one operation: its record, or its expected failure. */
-export type NativeOutcome<T> =
-  | { kind: 'done'; record: T }
-  | { kind: 'failed'; error: RawCatalogError }
+export interface NativeClientCreateOutcome {
+  ok: boolean
+  client?: CoreClient | null
+  problems?: Array<NativeCheckProblem> | null
+}
+
+export interface NativeTestRuntimeCreateOutcome {
+  ok: boolean
+  runtime?: CoreTestRuntime | null
+  kind?: string | null
+  problems?: Array<NativeCheckProblem> | null
+  refusalMeta?: Uint8Array | null
+}
+
+export interface NativeTaskInvocation {
+  taskName: string
+  attempt: CoreAttempt
+  input: Uint8Array
+}
+
+export interface NativeDbStepInvocation {
+  taskName: string
+  tx: CoreStepTx
+  input: Uint8Array
+}
+
+export interface NativeDurableInvocation {
+  workflowName: string
+  version: number
+  context: CoreDurableContext
+}

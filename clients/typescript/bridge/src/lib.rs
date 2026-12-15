@@ -6,17 +6,14 @@
 //! - Only the main thread of a process loads it. A `worker_threads` isolate
 //!   never loads it.
 //! - Every operation runs on the core's process runtime.
-//! - Each area is one folder with one owner. This file holds one `mod` line
-//!   per area, the musl allocator, the link line of the `napi` crate, and the
-//!   crate-level lint attributes; an area adds its own submodules in its
-//!   `mod.rs`.
 //! - Every `unsafe` block states why it is sound in a `// SAFETY:` note; the
 //!   lint `clippy::undocumented_unsafe_blocks` refuses one without it.
 
 #![deny(clippy::undocumented_unsafe_blocks)]
-// napi-derive registers an export only outside `cfg(test)`. In a test build,
-// an export that no Rust test calls has no use; the library build checks
-// dead code with the registrations in place.
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-derive exports take owned N-API values by value"
+)]
 #![cfg_attr(
     test,
     allow(
@@ -25,24 +22,25 @@
     )
 )]
 
-// The Node-API module registration (`napi_register_module_v1`) is an item of
-// the `napi` crate. This line links that crate when no area exports an item.
 extern crate napi as _;
 
+mod app_code;
+mod attempt;
 mod call;
+mod caller_tx;
 mod child;
-mod facades;
-mod handle;
-mod handler_child;
+mod client;
+mod durable_context;
 mod logging;
+mod parse_config;
+mod parse_definitions;
 mod process_core;
-mod scheduler;
-mod seats;
-mod sends;
-mod upgrade;
+mod pure;
+mod test_runtime;
+mod value_codec;
 mod values;
-mod worker;
-mod workflows;
+mod web_handler;
+mod wire;
 
 /// The allocator of musl targets (see `Cargo.toml`).
 #[cfg(target_env = "musl")]

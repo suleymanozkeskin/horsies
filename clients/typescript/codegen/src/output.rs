@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use crate::package_version::{self, PackageVersion};
 use crate::ts_text::GENERATED_HEADER;
 use crate::{
-    catalogs, constants, error_catalogs, error_detail, events, manifest, monitoring_models,
-    producer_metrics, retention_class, task_code, wire_json,
+    catalogs, defaults, events, producer_metrics, wire_common, wire_context, wire_ops,
+    wire_test_runtime,
 };
 
 /// The folder of the generated modules, inside the package folder.
@@ -124,17 +124,13 @@ pub struct WriteReport {
 pub fn render_all() -> Vec<GeneratedFile> {
     [
         catalogs::generated_files(),
-        task_code::generated_files(),
-        error_detail::generated_files(),
-        retention_class::generated_files(),
-        error_catalogs::generated_files(),
-        wire_json::generated_files(),
-        manifest::generated_files(),
-        constants::generated_files(),
+        defaults::generated_files(),
+        wire_common::generated_files(),
+        wire_ops::generated_files(),
+        wire_context::generated_files(),
+        wire_test_runtime::generated_files(),
         events::generated_files(),
         producer_metrics::generated_files(),
-        manifest::schedule_pattern_files(),
-        monitoring_models::generated_files(),
     ]
     .into_iter()
     .flatten()
@@ -343,41 +339,14 @@ mod tests {
             })
             .collect();
         let expected: BTreeSet<String> = [
-            "broker",
-            "broker_bounds",
-            "broker_errors",
-            "codec_bounds",
-            "error_codes",
-            "error_detail",
-            "event_bounds",
+            "catalog",
+            "defaults",
             "events",
-            "exit_codes",
-            "history",
-            "manifest",
-            "monitoring",
-            "monitoring_bounds",
-            "monitoring_errors",
-            "monitoring_models",
             "producer_metrics",
-            "retention_class",
-            "schedule_defaults",
-            "schedule_pattern",
-            "scheduler_manifest",
-            "send_bounds",
-            "send_in",
-            "status",
-            "task_code",
-            "task_codes",
-            "task_send",
-            "task_send_errors",
-            "wire_json",
-            "worker_manifest",
-            "workflow_bounds",
-            "workflow_handle",
-            "workflow_handle_errors",
-            "workflow_spec",
-            "workflow_start",
-            "workflow_start_errors",
+            "wire_common",
+            "wire_context",
+            "wire_ops",
+            "wire_test_runtime",
         ]
         .into_iter()
         .map(str::to_owned)

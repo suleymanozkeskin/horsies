@@ -1,0 +1,884 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  Cap,
+  ChangeOf,
+  defineDurableFunction,
+  definePublishedValue,
+  defineTask,
+  Duration,
+  err,
+  Execution,
+  h,
+  Horsies,
+  HorsiesDefect,
+  implement,
+  ok,
+  Queue,
+  Retention,
+  Retry,
+  RunFilter,
+  TaskRunId,
+  TaskRunRef,
+  WorkflowExecution,
+  WorkflowRunId,
+  WorkflowRunRef,
+} from "../../horsies/src/index.ts";
+import type { SignalAwaitingReply } from "../../horsies/src/index.ts";
+import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
+import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
+import { refusalFromRecord } from "../../horsies/src/v9/results.ts";
+import { brand } from "../../horsies/src/v9/types.ts";
+
+const VALID_DB_URL = "postgresql://postgres:secret@127.0.0.1:5432/horsies_test";
+const VALID_SESSION_URL = "postgresql://postgres:secret@127.0.0.1:5433/horsies_test";
+const VALID_APP_DB_URL = "postgresql://postgres:secret@127.0.0.1:5434/app_db";
+const SAMPLE_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
+
+const defaultQueue = Queue("default", { priority: 1 });
+const statusPub = definePublishedValue({ name: "status", value: h.string() });
+
+const sampleTask = defineTask({
+  name: "sample_task",
+  signature: { input: h.string(), output: h.string() },
+  execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+  timeout: Duration.seconds(30),
+  retry: Retry.none(),
+  retention: Retention.days(7),
+  published: [statusPub],
+});
+
+const sampleWorkflow = defineDurableFunction({
+  name: "sample_wf",
+  version: 1,
+  signature: { input: h.string(), output: h.string() },
+  execution: WorkflowExecution.sharedAsync(defaultQueue),
+  deadline: Duration.minutes(5),
+  retention: Retention.days(7),
+  published: [statusPub],
+});
+
+const taskOnlyDefs = DefinitionsForTasks();
+const fullDefs = DefinitionsForTasksAndWorkflows();
+
+function DefinitionsForTasks() {
+  // Using Horsies.create definitions helper inline via `defineTask` + `implement`.
+  return createBundle(false);
+}
+
+function DefinitionsForTasksAndWorkflows() {
+  return createBundle(true);
+}
+
+import { Definitions } from "../../horsies/src/index.ts";
+
+function createBundle(withWorkflow: boolean) {
+  return Definitions({
+    tasks: [implement(sampleTask, async (_attempt, input) => ok(input))],
+    workflows: withWorkflow ? [implement(sampleWorkflow, async (_ctx, input) => ok(input))] : [],
+  });
+}
+
+function makeRecord(
+  refusalClass: string,
+  code: string,
+  payload: WireJsonObject = {},
+  overrides?: {
+    readonly retry?: string;
+    readonly call?: string;
+    readonly field?: string | null;
+    readonly detail?: string;
+    readonly target?: WireJsonObject | null;
+  },
+): RefusalRecord {
+  return {
+    refusalClass,
+    code,
+    retry: overrides?.retry ?? "NEVER",
+    call: overrides?.call ?? "SEND",
+    target: overrides?.target ?? null,
+    detail: overrides?.detail ?? `detail for ${code}`,
+    field: overrides?.field ?? null,
+    payload,
+  };
+}
+
+describe("Horsies.create pure configuration validation", () => {
+  it("accepts a valid sender-only configuration", async () => {
+    const res = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      refuseSendsAndStarts: false,
+    });
+
+    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.problems));
+    await res.value.close();
+  });
+
+  it("accepts a full worker configuration with sharedAsync, isolated, childProcessStart, workflows, cluster, scheduler, appDatabases, telemetry, and valueCodec", async () => {
+    const res = Horsies.create(fullDefs, {
+      database: {
+        url: VALID_DB_URL,
+        poolerSessionUrl: VALID_SESSION_URL,
+        poolSize: 10,
+        acquireTimeout: Duration.seconds(15),
+        recycleAfter: Duration.minutes(30),
+        tcpUserTimeout: Duration.seconds(20),
+      },
+      worker: {
+        name: "worker-primary",
+        sharedAsync: {
+          count: 2,
+          seatsPerProcess: 8,
+          maxDrainTime: Duration.seconds(15),
+          databaseStepConnections: 2,
+          recycleAfterCount: 500,
+          recycleAboveMemoryBytes: 512 * 1024 * 1024,
+        },
+        isolated: {
+          count: 1,
+          recycleAfterCount: 100,
+        },
+        workflows: {
+          wakeUpCrashLimit: 3,
+          wakeUpTimeLimit: Duration.seconds(60),
+          wakeUpTimeSlice: Duration.seconds(10),
+          linger: Duration.seconds(2),
+        },
+        childProcessStart: {
+          run: async () => {},
+          maxDuration: Duration.seconds(5),
+        },
+        cluster: {
+          storedValueLimitBytes: 4 * 1024 * 1024,
+          repeatRecords: Duration.days(2),
+          workerSnapshots: Duration.days(7),
+          incidentRecords: Duration.days(30),
+          batchesAtOnce: 4,
+          lockEntriesForOtherApps: 1000,
+          clusterCap: Cap.atMost(32),
+        },
+        claimLease: Duration.seconds(60),
+        beatInterval: Duration.seconds(20),
+        selfStopAfter: Duration.seconds(90),
+        livenessMargin: Duration.seconds(30),
+        shutdownWaitLimit: Duration.seconds(120),
+      },
+      scheduler: {
+        checkInterval: Duration.seconds(2),
+      },
+      appDatabases: [
+        {
+          name: "billing",
+          url: VALID_APP_DB_URL,
+          schema: "public",
+          relayWake: { kind: "LISTEN_ON_DATABASE_URL" },
+        },
+        {
+          name: "analytics",
+          url: VALID_APP_DB_URL,
+          relayWake: { kind: "LISTEN_ON_SESSION_URL", url: VALID_SESSION_URL },
+        },
+        {
+          name: "reporting",
+          url: VALID_APP_DB_URL,
+          relayWake: { kind: "POLL", every: Duration.milliseconds(500) },
+        },
+      ],
+      telemetry: {
+        logs: "JSON",
+        metricsPort: 9090,
+        otlpTraceEndpoint: "http://127.0.0.1:4318",
+      },
+      valueCodec: {
+        encode: (plain) => plain,
+        decode: (encoded) => encoded,
+      },
+    });
+
+    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.problems));
+    await res.value.close();
+  });
+
+  it("rejects empty or malformed database URL with DATABASE_URL_MALFORMED", () => {
+    const emptyRes = Horsies.create(taskOnlyDefs, { database: { url: "" } });
+
+    assert.equal(emptyRes.ok, false);
+    assert.ok(emptyRes.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
+
+    const badRes = Horsies.create(taskOnlyDefs, { database: { url: "not-a-postgres-url" } });
+
+    assert.equal(badRes.ok, false);
+    assert.ok(badRes.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
+  });
+
+  it("rejects poolerSessionUrl equal to database url", () => {
+    const res = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL, poolerSessionUrl: VALID_DB_URL },
+    });
+
+    assert.equal(res.ok, false);
+    assert.ok(res.problems.some((p) => p.code === "POOLER_SESSION_URL_EQUALS_DATABASE_URL"));
+  });
+
+  it("rejects out-of-range database tcpUserTimeout and worker sharedAsync.count", () => {
+    const hugeTcpTimeout = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL, tcpUserTimeout: Duration.days(60) },
+    });
+
+    assert.equal(hugeTcpTimeout.ok, false);
+    assert.ok(hugeTcpTimeout.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+
+    const zeroChildCount = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      worker: {
+        name: "zero-child-count",
+        sharedAsync: {
+          count: 0,
+          seatsPerProcess: 4,
+          maxDrainTime: Duration.seconds(10),
+        },
+      },
+    });
+
+    assert.equal(zeroChildCount.ok, false);
+    assert.ok(zeroChildCount.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+  });
+
+  it("rejects worker with no child processes (WORKER_HAS_NO_CHILD_PROCESSES)", () => {
+    const res = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      worker: { name: "empty-worker" },
+    });
+
+    assert.equal(res.ok, false);
+    assert.ok(res.problems.some((p) => p.code === "WORKER_HAS_NO_CHILD_PROCESSES"));
+  });
+
+  it("rejects worker with workflows in definitions but missing workflows policy", () => {
+    const res = Horsies.create(fullDefs, {
+      database: { url: VALID_DB_URL },
+      worker: {
+        name: "missing-wf-policy",
+        sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
+      },
+    });
+
+    assert.equal(res.ok, false);
+    assert.ok(res.problems.some((p) => p.code === "WORKFLOW_POLICY_MISSING"));
+  });
+
+  it("rejects clusterCap combined with non-zero prefetchBuffer (CLUSTER_CAP_WITH_PREFETCH)", () => {
+    const res = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      worker: {
+        name: "cap-and-prefetch",
+        sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
+        prefetchBuffer: 4,
+        cluster: { clusterCap: Cap.atMost(10) },
+      },
+    });
+
+    assert.equal(res.ok, false);
+    assert.ok(res.problems.some((p) => p.code === "CLUSTER_CAP_WITH_PREFETCH"));
+  });
+
+  it("rejects invalid clusterCap limit", () => {
+    const res = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      worker: {
+        name: "bad-cap",
+        sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
+        cluster: { clusterCap: Cap.atMost(0) },
+      },
+    });
+
+    assert.equal(res.ok, false);
+    assert.ok(res.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+  });
+
+  it("rejects selfStopAfter <= beatInterval and wakeUpTimeSlice + linger >= wakeUpTimeLimit", () => {
+    const resBeat = Horsies.create(taskOnlyDefs, {
+      database: { url: VALID_DB_URL },
+      worker: {
+        name: "bad-beat",
+        sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
+        beatInterval: Duration.seconds(30),
+        selfStopAfter: Duration.seconds(20),
+      },
+    });
+
+    assert.equal(resBeat.ok, false);
+    assert.ok(resBeat.problems.some((p) => p.code === "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"));
+
+    const resWake = Horsies.create(fullDefs, {
+      database: { url: VALID_DB_URL },
+      worker: {
+        name: "bad-wake",
+        sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
+        workflows: {
+          wakeUpCrashLimit: 3,
+          wakeUpTimeLimit: Duration.seconds(10),
+          wakeUpTimeSlice: Duration.seconds(8),
+          linger: Duration.seconds(4),
+        },
+      },
+    });
+
+    assert.equal(resWake.ok, false);
+    assert.ok(
+      resWake.problems.some((p) => p.code === "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"),
+    );
+  });
+});
+
+describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", () => {
+  it("constructs ok, err, and HorsiesDefect with subject, cause, message, and Error prototype", () => {
+    assert.deepEqual(ok(123), { ok: true, kind: "OK", value: 123 });
+    assert.deepEqual(err("BAD"), { ok: false, error: "BAD" });
+
+    const defect = new HorsiesDefect("TestSurface", "CONTRACT_BROKEN");
+
+    assert.ok(defect instanceof Error);
+    assert.ok(defect instanceof HorsiesDefect);
+    assert.equal(defect.name, "HorsiesDefect");
+    assert.equal(defect.subject, "TestSurface");
+    assert.equal(defect.cause, "CONTRACT_BROKEN");
+    assert.equal(defect.message, "TestSurface: CONTRACT_BROKEN");
+  });
+
+  it("decodes infrastructure refusal classes: TransientError, DeployError, InvalidCall", () => {
+    const transient = refusalFromRecord(
+      makeRecord("Transient", "DATABASE_UNREACHABLE", {}, {
+        target: { kind: "named", named: { kind: "TASK", name: "sample_task" } },
+      }),
+    );
+
+    assert.equal(transient.kind, "TRANSIENT_ERROR");
+    assert.equal(transient.code, "DATABASE_UNREACHABLE");
+    assert.equal(transient.retry, "LATER");
+    assert.deepEqual(transient.subject.target, { kind: "TASK", name: "sample_task" });
+
+    const deploy = refusalFromRecord(makeRecord("Deploy", "TASK_NOT_REGISTERED"));
+
+    assert.equal(deploy.kind, "DEPLOY_ERROR");
+    assert.equal(deploy.code, "TASK_NOT_REGISTERED");
+    assert.equal(deploy.retry, "AFTER_DEPLOYMENT_CHANGE");
+
+    const invalid = refusalFromRecord(
+      makeRecord("InvalidCall", "INPUT_REFUSED", {}, { field: "input" }),
+    );
+
+    assert.equal(invalid.kind, "INVALID_CALL");
+    assert.equal(invalid.code, "INPUT_REFUSED");
+    assert.equal(invalid.retry, "AFTER_CALL_CHANGE");
+
+    if (invalid.kind === "INVALID_CALL") {
+      assert.equal(invalid.field, "input");
+    }
+  });
+
+  it("decodes every domain and recovery refusal variant with exact kind, code, retry, and payload fields", () => {
+    const addon = getAddon();
+    const taskIdText = unwrapSync("formatTaskRunId", () => addon.formatTaskRunId(SAMPLE_UUID)).value!;
+
+    const wfIdText = unwrapSync("formatWorkflowRunId", () =>
+      addon.formatWorkflowRunId(SAMPLE_UUID),
+    ).value!;
+
+    const qidText = unwrapSync("formatQuarantineId", () =>
+      addon.formatQuarantineId(9n, SAMPLE_UUID),
+    ).value!;
+
+    const fpText = unwrapSync("formatFeedPosition", () =>
+      addon.formatFeedPosition("EVENT", 5n, 1),
+    ).value!;
+
+    const tsUs = 1_780_000_000_000_000;
+
+    const keyConflict = refusalFromRecord(
+      makeRecord("Domain", "KEY_CONFLICT", { existing: taskIdText }),
+    );
+
+    assert.equal(keyConflict.kind, "KEY_CONFLICT");
+    assert.equal(keyConflict.retry, "AFTER_CALL_CHANGE");
+
+    if (keyConflict.kind === "KEY_CONFLICT") {
+      assert.equal(keyConflict.existing.toText(), taskIdText);
+    }
+
+    const otherDef = refusalFromRecord(
+      makeRecord("Domain", "RUN_OF_ANOTHER_DEFINITION", {
+        found: { kind: "WORKFLOW", name: "other_wf" },
+      }),
+    );
+
+    assert.equal(otherDef.kind, "RUN_OF_ANOTHER_DEFINITION");
+    assert.equal(otherDef.retry, "AFTER_CALL_CHANGE");
+
+    if (otherDef.kind === "RUN_OF_ANOTHER_DEFINITION") {
+      assert.deepEqual(otherDef.found, { kind: "WORKFLOW", name: "other_wf" });
+    }
+
+    const stepOfWf = refusalFromRecord(
+      makeRecord("Domain", "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN", { workflow_run: wfIdText }),
+    );
+
+    assert.equal(stepOfWf.kind, "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN");
+    assert.equal(stepOfWf.retry, "AFTER_CALL_CHANGE");
+
+    if (stepOfWf.kind === "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN") {
+      assert.equal(stepOfWf.workflowRun.toText(), wfIdText);
+    }
+
+    const graphEndReq = refusalFromRecord(makeRecord("Domain", "GRAPH_RUN_REFUSES_END_REQUEST"));
+    assert.equal(graphEndReq.kind, "GRAPH_RUN_REFUSES_END_REQUEST");
+    assert.equal(graphEndReq.retry, "AFTER_CALL_CHANGE");
+
+    const sigDedup = refusalFromRecord(
+      makeRecord("Domain", "SIGNAL_DEDUP_KEY_CONFLICT", { first_sent_at_us: tsUs }),
+    );
+
+    assert.equal(sigDedup.kind, "SIGNAL_DEDUP_KEY_CONFLICT");
+    assert.equal(sigDedup.retry, "AFTER_CALL_CHANGE");
+
+    if (sigDedup.kind === "SIGNAL_DEDUP_KEY_CONFLICT") {
+      assert.equal(sigDedup.firstSentAt.getTime(), Math.trunc(tsUs / 1_000));
+    }
+
+    const schedTaken = refusalFromRecord(makeRecord("Domain", "SCHEDULE_NAME_TAKEN"));
+    assert.equal(schedTaken.kind, "SCHEDULE_NAME_TAKEN");
+    assert.equal(schedTaken.retry, "AFTER_CALL_CHANGE");
+
+    const stepLimit = refusalFromRecord(makeRecord("Domain", "STEP_LIMIT_REACHED", { steps: 1000 }));
+    assert.equal(stepLimit.kind, "STEP_LIMIT_REACHED");
+
+    if (stepLimit.kind === "STEP_LIMIT_REACHED") {
+      assert.equal(stepLimit.steps, 1000);
+    }
+
+    const rerunChild = refusalFromRecord(
+      makeRecord("Domain", "RERUN_SOURCE_IS_CHILD", { root: wfIdText }),
+    );
+
+    assert.equal(rerunChild.kind, "RERUN_SOURCE_IS_CHILD");
+
+    if (rerunChild.kind === "RERUN_SOURCE_IS_CHILD") {
+      assert.equal(rerunChild.root.toText(), wfIdText);
+    }
+
+    const fireTaken = refusalFromRecord(
+      makeRecord("Domain", "FIRE_TIME_TAKEN_BY_ANOTHER_RUN", { run: taskIdText }),
+    );
+
+    assert.equal(fireTaken.kind, "FIRE_TIME_TAKEN_BY_ANOTHER_RUN");
+
+    if (fireTaken.kind === "FIRE_TIME_TAKEN_BY_ANOTHER_RUN") {
+      assert.equal(fireTaken.run.toText(), taskIdText);
+    }
+
+    const newSegOpen = refusalFromRecord(
+      makeRecord("Domain", "NEW_SEGMENT_WITH_OPEN_STEPS", { open_steps: 3 }),
+    );
+
+    assert.equal(newSegOpen.kind, "NEW_SEGMENT_WITH_OPEN_STEPS");
+
+    if (newSegOpen.kind === "NEW_SEGMENT_WITH_OPEN_STEPS") {
+      assert.equal(newSegOpen.openSteps, 3);
+    }
+
+    const verDropsSig = refusalFromRecord(
+      makeRecord("Domain", "VERSION_MOVE_DROPS_BUFFERED_SIGNAL", { signal: "approved" }),
+    );
+
+    assert.equal(verDropsSig.kind, "VERSION_MOVE_DROPS_BUFFERED_SIGNAL");
+
+    if (verDropsSig.kind === "VERSION_MOVE_DROPS_BUFFERED_SIGNAL") {
+      assert.equal(verDropsSig.signal, "approved");
+    }
+
+    const batchItemKeyConflict = refusalFromRecord(
+      makeRecord("Domain", "BATCH_ITEM_REFUSED", {
+        item: 2,
+        cause: { class: "KeyConflict", existing: taskIdText },
+      }),
+    );
+
+    assert.equal(batchItemKeyConflict.kind, "BATCH_ITEM_REFUSED");
+
+    if (batchItemKeyConflict.kind === "BATCH_ITEM_REFUSED") {
+      assert.equal(batchItemKeyConflict.item, 2);
+      assert.equal(batchItemKeyConflict.cause.kind, "KEY_CONFLICT");
+    }
+
+    const batchItemInvalid = refusalFromRecord(
+      makeRecord("Domain", "BATCH_ITEM_REFUSED", {
+        item: 1,
+        cause: { class: "InvalidCall", code: "INPUT_REFUSED", field: "items" },
+      }),
+    );
+
+    assert.equal(batchItemInvalid.kind, "BATCH_ITEM_REFUSED");
+
+    if (batchItemInvalid.kind === "BATCH_ITEM_REFUSED") {
+      assert.equal(batchItemInvalid.item, 1);
+      assert.equal(batchItemInvalid.cause.kind, "INVALID_CALL");
+    }
+
+    const alreadyEnded = refusalFromRecord(
+      makeRecord("Domain", "RUN_ALREADY_ENDED", { end: "COMPLETED", ended_at_us: tsUs }),
+    );
+
+    assert.equal(alreadyEnded.kind, "RUN_ALREADY_ENDED");
+    assert.equal(alreadyEnded.retry, "NEVER");
+
+    if (alreadyEnded.kind === "RUN_ALREADY_ENDED") {
+      assert.equal(alreadyEnded.end, "COMPLETED");
+      assert.equal(alreadyEnded.endedAt.getTime(), Math.trunc(tsUs / 1_000));
+    }
+
+    const sigEndedKeyed = refusalFromRecord(
+      makeRecord("Domain", "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", {
+        run_key: { kind: "keyed", key: "k-1" },
+      }),
+    );
+
+    assert.equal(sigEndedKeyed.kind, "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED");
+
+    if (sigEndedKeyed.kind === "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED") {
+      assert.equal(sigEndedKeyed.runKey, "k-1");
+    }
+
+    const sigEndedErased = refusalFromRecord(
+      makeRecord("Domain", "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", {
+        run_key: { kind: "erased" },
+      }),
+    );
+
+    assert.equal(sigEndedErased.kind, "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED");
+
+    if (sigEndedErased.kind === "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED") {
+      assert.deepEqual(sigEndedErased.runKey, {
+        ok: false,
+        kind: "VALUE_ERASED",
+        code: "VALUE_ERASED",
+        retry: "NEVER",
+        subject: { call: "SEND" },
+        detail: "detail for SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
+      });
+    }
+
+    const sigReplied = refusalFromRecord(
+      makeRecord("Domain", "SIGNAL_ALREADY_REPLIED", { replied_at_us: tsUs }),
+    );
+
+    assert.equal(sigReplied.kind, "SIGNAL_ALREADY_REPLIED");
+    assert.equal(sigReplied.retry, "NEVER");
+
+    if (sigReplied.kind === "SIGNAL_ALREADY_REPLIED") {
+      assert.equal(sigReplied.repliedAt.getTime(), Math.trunc(tsUs / 1_000));
+    }
+
+    const qNotCurrent = refusalFromRecord(
+      makeRecord("Domain", "QUARANTINE_NOT_CURRENT", { current: qidText }),
+    );
+
+    assert.equal(qNotCurrent.kind, "QUARANTINE_NOT_CURRENT");
+
+    if (qNotCurrent.kind === "QUARANTINE_NOT_CURRENT") {
+      assert.equal(qNotCurrent.current?.toText(), qidText);
+    }
+
+    const feedGap = refusalFromRecord(
+      makeRecord("Domain", "FEED_GAP", { lowest_position: { text: fpText } }),
+    );
+
+    assert.equal(feedGap.kind, "FEED_GAP");
+    assert.equal(feedGap.retry, "NEVER");
+
+    if (feedGap.kind === "FEED_GAP") {
+      assert.equal(feedGap.lowestPosition.toText(), fpText);
+    }
+
+    const workerDead = refusalFromRecord(
+      makeRecord("Domain", "WORKER_ALREADY_DECLARED_DEAD", { dead_at_us: tsUs }),
+    );
+
+    assert.equal(workerDead.kind, "WORKER_ALREADY_DECLARED_DEAD");
+    assert.equal(workerDead.retry, "NEVER");
+
+    if (workerDead.kind === "WORKER_ALREADY_DECLARED_DEAD") {
+      assert.equal(workerDead.deadAt.getTime(), Math.trunc(tsUs / 1_000));
+    }
+
+    const limitFull = refusalFromRecord(
+      makeRecord("Domain", "RUN_LIMIT_FULL", { limit: "api_limit", max_open: 5 }),
+    );
+
+    assert.equal(limitFull.kind, "RUN_LIMIT_FULL");
+    assert.equal(limitFull.retry, "AFTER_TARGET_STATE_CHANGE");
+
+    if (limitFull.kind === "RUN_LIMIT_FULL") {
+      assert.equal(limitFull.limit, "api_limit");
+      assert.equal(limitFull.maxOpen, 5);
+    }
+
+    const batchLimitFull = refusalFromRecord(
+      makeRecord("Domain", "BATCH_ITEM_RUN_LIMIT_FULL", { item: 3, limit: "api_limit" }),
+    );
+
+    assert.equal(batchLimitFull.kind, "BATCH_ITEM_RUN_LIMIT_FULL");
+    assert.equal(batchLimitFull.retry, "AFTER_TARGET_STATE_CHANGE");
+
+    if (batchLimitFull.kind === "BATCH_ITEM_RUN_LIMIT_FULL") {
+      assert.equal(batchLimitFull.item, 3);
+      assert.equal(batchLimitFull.limit, "api_limit");
+    }
+
+    const cmdState = refusalFromRecord(
+      makeRecord("Domain", "COMMAND_NOT_ALLOWED_IN_STATE", { state: "PAUSED" }),
+    );
+
+    assert.equal(cmdState.kind, "COMMAND_NOT_ALLOWED_IN_STATE");
+
+    if (cmdState.kind === "COMMAND_NOT_ALLOWED_IN_STATE") {
+      assert.equal(cmdState.state, "PAUSED");
+    }
+
+    const sigBufFull = refusalFromRecord(
+      makeRecord("Domain", "SIGNAL_BUFFER_FULL", { buffer_limit: 16 }),
+    );
+
+    assert.equal(sigBufFull.kind, "SIGNAL_BUFFER_FULL");
+    assert.equal(sigBufFull.retry, "AFTER_TARGET_STATE_CHANGE");
+
+    if (sigBufFull.kind === "SIGNAL_BUFFER_FULL") {
+      assert.equal(sigBufFull.bufferLimit, 16);
+    }
+
+    const keyEnding = refusalFromRecord(makeRecord("Domain", "KEY_RUN_ENDING", { run: wfIdText }));
+    assert.equal(keyEnding.kind, "KEY_RUN_ENDING");
+
+    if (keyEnding.kind === "KEY_RUN_ENDING") {
+      assert.equal(keyEnding.run.toText(), wfIdText);
+    }
+
+    const keyWindow = refusalFromRecord(
+      makeRecord("Domain", "KEY_RUN_ENDED_INSIDE_WINDOW", {
+        ended_run: wfIdText,
+        window_ends_at_us: tsUs,
+      }),
+    );
+
+    assert.equal(keyWindow.kind, "KEY_RUN_ENDED_INSIDE_WINDOW");
+    assert.equal(keyWindow.retry, "AFTER_TARGET_STATE_CHANGE");
+
+    if (keyWindow.kind === "KEY_RUN_ENDED_INSIDE_WINDOW") {
+      assert.equal(keyWindow.endedRun.toText(), wfIdText);
+      assert.equal(keyWindow.windowEndsAt.getTime(), Math.trunc(tsUs / 1_000));
+    }
+
+    const keyForever = refusalFromRecord(
+      makeRecord("Domain", "KEY_RUN_ENDED_KEY_KEPT_FOREVER", { ended_run: wfIdText }),
+    );
+
+    assert.equal(keyForever.kind, "KEY_RUN_ENDED_KEY_KEPT_FOREVER");
+    assert.equal(keyForever.retry, "AFTER_CALL_CHANGE");
+
+    if (keyForever.kind === "KEY_RUN_ENDED_KEY_KEPT_FOREVER") {
+      assert.equal(keyForever.endedRun.toText(), wfIdText);
+    }
+
+    const applyRefusedDeploy = refusalFromRecord(
+      makeRecord("Domain", "APPLY_REFUSED", {
+        cause: { class: "Deploy", code: "TASK_NOT_REGISTERED" },
+      }),
+    );
+
+    assert.equal(applyRefusedDeploy.kind, "APPLY_REFUSED");
+    assert.equal(applyRefusedDeploy.retry, "AFTER_DEPLOYMENT_CHANGE");
+
+    if (applyRefusedDeploy.kind === "APPLY_REFUSED") {
+      assert.equal(applyRefusedDeploy.cause.kind, "DEPLOY_ERROR");
+    }
+
+    const applyRefusedInvalid = refusalFromRecord(
+      makeRecord("Domain", "APPLY_REFUSED", {
+        cause: { class: "InvalidCall", code: "INPUT_REFUSED", field: "input" },
+      }),
+    );
+
+    assert.equal(applyRefusedInvalid.kind, "APPLY_REFUSED");
+
+    if (applyRefusedInvalid.kind === "APPLY_REFUSED") {
+      assert.equal(applyRefusedInvalid.cause.kind, "INVALID_CALL");
+    }
+
+    const outcomeUnknown = refusalFromRecord(
+      makeRecord("Domain", "OUTCOME_UNKNOWN", {
+        lost_call: { text: "ou_test", new_runs: [taskIdText] },
+      }),
+    );
+
+    assert.equal(outcomeUnknown.kind, "OUTCOME_UNKNOWN");
+    assert.equal(outcomeUnknown.retry, "ONLY_AS_REPEAT");
+
+    if (outcomeUnknown.kind === "OUTCOME_UNKNOWN") {
+      assert.equal(outcomeUnknown.toText(), "ou_test");
+      assert.equal(outcomeUnknown.newRuns.length, 1);
+    }
+
+    const outcomeAgain = refusalFromRecord(makeRecord("Domain", "OUTCOME_UNKNOWN_CALL_AGAIN"));
+    assert.equal(outcomeAgain.kind, "OUTCOME_UNKNOWN_CALL_AGAIN");
+    assert.equal(outcomeAgain.retry, "SAME_CALL_AGAIN");
+
+    const outcomeUnknowable = refusalFromRecord(
+      makeRecord("Domain", "OUTCOME_UNKNOWABLE", {
+        run_ids: { kind: "runs", runs: [taskIdText, wfIdText] },
+      }),
+    );
+
+    assert.equal(outcomeUnknowable.kind, "OUTCOME_UNKNOWABLE");
+    assert.equal(outcomeUnknowable.retry, "RECONCILE_BY_IDS");
+
+    if (outcomeUnknowable.kind === "OUTCOME_UNKNOWABLE") {
+      assert.equal(outcomeUnknowable.runIds.length, 2);
+    }
+
+    const callerTxFailed = refusalFromRecord(
+      makeRecord("Domain", "CALLER_TRANSACTION_FAILED", {
+        cause: { code: "DATABASE_TRANSACTION_CONFLICT" },
+      }),
+    );
+
+    assert.equal(callerTxFailed.kind, "CALLER_TRANSACTION_FAILED");
+    assert.equal(callerTxFailed.retry, "AFTER_CALLER_TRANSACTION_RESTART");
+
+    if (callerTxFailed.kind === "CALLER_TRANSACTION_FAILED") {
+      assert.equal(callerTxFailed.cause, "DATABASE_TRANSACTION_CONFLICT");
+    }
+
+    const simpleCases: readonly [string, string][] = [
+      ["TOKEN_OF_ANOTHER_RUN", "AFTER_CALL_CHANGE"],
+      ["WAIT_TARGET_RUNS_INSIDE_WAKE_UP", "AFTER_CALL_CHANGE"],
+      ["COMMAND_ON_OWN_RUN", "AFTER_CALL_CHANGE"],
+      ["VERSION_MOVE_OF_GRAPH_RUN", "AFTER_CALL_CHANGE"],
+      ["VERSION_MOVE_CHANGES_RUN_LIMIT", "AFTER_CALL_CHANGE"],
+      ["FEED_POSITION_AHEAD_OF_READER", "AFTER_CALL_CHANGE"],
+      ["SCHEDULE_OWNED_BY_CODE", "AFTER_CALL_CHANGE"],
+      ["RUN_NOT_FOUND", "NEVER"],
+      ["RUN_DROPPED_BY_RETENTION", "NEVER"],
+      ["SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"],
+      ["ATTEMPT_LOST_CLAIM", "NEVER"],
+      ["OUTPUT_AFTER_LIMIT", "NEVER"],
+      ["INLINE_STEP_HAS_NO_OUTPUT", "NEVER"],
+      ["SCHEDULE_WAS_REMOVED", "NEVER"],
+      ["REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED", "NEVER"],
+      ["NOT_QUARANTINED", "NEVER"],
+      ["RERUN_REFUSED_SOURCE_COMPLETED", "NEVER"],
+      ["STEP_NOT_IN_GRAPH", "NEVER"],
+      ["ID_RANGE_CLOSED", "NEVER"],
+      ["WORKER_NOT_FOUND", "NEVER"],
+      ["VALUE_ERASED", "NEVER"],
+      ["RUN_NOT_FOUND_MAY_STILL_COMMIT", "AFTER_TARGET_STATE_CHANGE"],
+      ["CANCEL_REFUSED_TASK_RUNNING", "AFTER_TARGET_STATE_CHANGE"],
+      ["RERUN_REFUSED_SOURCE_NOT_ENDED", "AFTER_TARGET_STATE_CHANGE"],
+      ["STEP_NOT_RECORDED_YET", "AFTER_TARGET_STATE_CHANGE"],
+      ["GRAPH_NOT_BUILT_YET", "AFTER_TARGET_STATE_CHANGE"],
+      ["FEED_READER_NOT_REGISTERED", "AFTER_TARGET_STATE_CHANGE"],
+    ];
+
+    for (const [code, expectedRetry] of simpleCases) {
+      const refusal = refusalFromRecord(makeRecord("Domain", code));
+
+      assert.equal(refusal.kind, code);
+      assert.equal(refusal.code, code);
+      assert.equal(refusal.retry, expectedRetry);
+    }
+
+    assert.throws(
+      () => refusalFromRecord(makeRecord("Domain", "NOT_A_REAL_CODE")),
+      { name: "HorsiesDefect", subject: "refusalFromRecord" },
+    );
+  });
+});
+
+describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
+  const addon = getAddon();
+  const taskIdText = unwrapSync("formatTaskRunId", () => addon.formatTaskRunId(SAMPLE_UUID)).value!;
+
+  const wfIdText = unwrapSync("formatWorkflowRunId", () =>
+    addon.formatWorkflowRunId(SAMPLE_UUID),
+  ).value!;
+
+  const parsedTaskId = TaskRunId.parse(taskIdText);
+  const parsedWfId = WorkflowRunId.parse(wfIdText);
+
+  assert.equal(parsedTaskId.ok, true);
+  assert.equal(parsedWfId.ok, true);
+
+  const taskRef = sampleTask.ref(parsedTaskId.value);
+  const wfRef = sampleWorkflow.ref(parsedWfId.value);
+  const untypedTaskRef = TaskRunRef.ofId(parsedTaskId.value);
+  const untypedWfRef = WorkflowRunRef.ofId(parsedWfId.value);
+
+  it("constructs all 9 RunFilter builders cleanly", () => {
+    const before = new Date("2026-07-01T00:00:00.000Z");
+
+    const f1 = RunFilter.taskRuns({ task: sampleTask, state: "RUNNING", before });
+    const f1b = RunFilter.taskRuns({ task: "sample_task", end: "FAILED" });
+    const f2 = RunFilter.workflowRuns({ workflow: sampleWorkflow, state: "ACTIVE", before });
+    const f2b = RunFilter.workflowRuns({ workflow: "sample_wf", end: "COMPLETED" });
+
+    const f3 = RunFilter.quarantined({
+      workflow: sampleWorkflow,
+      reasons: ["WORKFLOW_CODE_RAISED", "JOURNAL_MISMATCH"],
+      before,
+    });
+
+    const f4 = RunFilter.notCompletedTaskRuns({ task: sampleTask, before });
+    const f5 = RunFilter.notCompletedWorkflowRuns({ workflow: sampleWorkflow, before });
+    const f6 = RunFilter.liveTaskRuns({ task: sampleTask });
+    const f7 = RunFilter.childrenOf(wfRef);
+    const f8 = RunFilter.stepsOf(wfRef);
+    const f9Task = RunFilter.rerunsOf(taskRef);
+    const f9Wf = RunFilter.rerunsOf(wfRef);
+
+    for (const filter of [f1, f1b, f2, f2b, f3, f4, f5, f6, f7, f8, f9Task, f9Wf]) {
+      assert.ok(Object.isFrozen(filter));
+    }
+  });
+
+  it("constructs all 5 ChangeOf builders cleanly (end task, end workflow, state, published, reply)", () => {
+    const cEndTask = ChangeOf.end(taskRef);
+    const cEndTaskUntyped = ChangeOf.end(untypedTaskRef);
+    const cEndWf = ChangeOf.end(wfRef);
+    const cEndWfUntyped = ChangeOf.end(untypedWfRef);
+    const cState = ChangeOf.state(wfRef);
+    const cPubTask = ChangeOf.published(taskRef, statusPub);
+    const cPubWf = ChangeOf.published(wfRef, statusPub);
+
+    // SAFETY: constructing a minimal branded SignalAwaitingReply stand-in to test ChangeOf.reply builder.
+    const fakeSent = {
+      [brand]: "SignalAwaitingReply",
+      run: parsedWfId.value,
+      signal: "approve",
+      sentAt: new Date("2026-07-01T00:00:00.000Z"),
+    } as unknown as SignalAwaitingReply<string>;
+
+    const cReply = ChangeOf.reply(fakeSent);
+
+    for (const member of [
+      cEndTask,
+      cEndTaskUntyped,
+      cEndWf,
+      cEndWfUntyped,
+      cState,
+      cPubTask,
+      cPubWf,
+      cReply,
+    ]) {
+      assert.ok(Object.isFrozen(member));
+    }
+  });
+});

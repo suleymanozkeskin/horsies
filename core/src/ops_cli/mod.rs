@@ -18,10 +18,8 @@
 #[cfg(test)]
 mod tests;
 
-use crate::broker::installation::{
-    reset_installation_on, InstallationId, InstallationQueryFailure, InstallationReset,
-    ResetAfterFailure,
-};
+use crate::broker::installation::{reset_installation_on, InstallationQueryFailure};
+pub use crate::broker::installation::{InstallationId, InstallationReset, ResetAfterFailure};
 use crate::broker::pools::{CoreHandle, PoolProfile, PoolSettingsError};
 use crate::client::ConnectInputs;
 use crate::db::LoopWork;

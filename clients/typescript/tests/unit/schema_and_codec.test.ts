@@ -1,0 +1,464 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  defineDurableFunction,
+  defineError,
+  defineTask,
+  Duration,
+  err,
+  Execution,
+  h,
+  ok,
+  Queue,
+  Retention,
+  Retry,
+  WorkflowExecution,
+} from "../../horsies/src/index.ts";
+import {
+  checkSchemaBytes,
+  decodeSchemaBytes,
+  encodeSchemaBytes,
+  fromWireJsonValue,
+  SchemaValidationError,
+  toWireJsonValue,
+  unwrapStoredValueBytes,
+} from "../../horsies/src/v9/schema.ts";
+
+const SAMPLE_WF_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
+const SAMPLE_CHILD_UUID = "01945a2b-7c3d-7e8f-9a0b-999999999999";
+
+describe("h.* primitive and composite schemas", () => {
+  it("round-trips every primitive schema across wire JSON bytes", () => {
+    const strSchema = h.string();
+    const intSchema = h.int();
+    const floatSchema = h.float();
+    const boolSchema = h.bool();
+    const dateSchema = h.date();
+    const noneSchema = h.none();
+
+    assert.equal(decodeSchemaBytes(strSchema, encodeSchemaBytes(strSchema, "hello")), "hello");
+    assert.equal(decodeSchemaBytes(intSchema, encodeSchemaBytes(intSchema, -42)), -42);
+    assert.equal(decodeSchemaBytes(floatSchema, encodeSchemaBytes(floatSchema, 3.25)), 3.25);
+    assert.equal(decodeSchemaBytes(boolSchema, encodeSchemaBytes(boolSchema, true)), true);
+    assert.equal(decodeSchemaBytes(noneSchema, encodeSchemaBytes(noneSchema, null)), null);
+
+    const instant = new Date("2026-06-15T12:30:45.123Z");
+    const revivedDate = decodeSchemaBytes(dateSchema, encodeSchemaBytes(dateSchema, instant));
+
+    assert.ok(revivedDate instanceof Date);
+    assert.equal(revivedDate.toISOString(), instant.toISOString());
+    assert.equal(checkSchemaBytes(dateSchema, encodeSchemaBytes(dateSchema, instant)), null);
+  });
+
+  it("round-trips array, optional, enumOf, and nested object schemas", () => {
+    const schema = h.object({
+      id: h.string(),
+      count: h.int(),
+      score: h.float(),
+      active: h.bool(),
+      createdAt: h.date(),
+      status: h.enumOf(["OPEN", "CLOSED", "PENDING"]),
+      tags: h.array(h.string()),
+      note: h.optional(h.string()),
+      empty: h.none(),
+    });
+
+    const sampleWithNote = {
+      id: "ord-1",
+      count: 3,
+      score: 98.5,
+      active: true,
+      createdAt: new Date("2026-07-01T00:00:00.000Z"),
+      status: "OPEN" as const,
+      tags: ["vip", "rush"],
+      note: "handle with care",
+      empty: null,
+    };
+
+    const roundTripped = decodeSchemaBytes(schema, encodeSchemaBytes(schema, sampleWithNote));
+
+    assert.deepEqual(roundTripped, sampleWithNote);
+
+    const sampleWithoutNote = {
+      ...sampleWithNote,
+      note: undefined,
+    };
+
+    // SAFETY: `toWireJsonValue` on an `h.object(...)` schema always returns a plain JSON object.
+    const wireJson = toWireJsonValue(schema, sampleWithoutNote) as Record<string, unknown>;
+
+    assert.equal(Object.hasOwn(wireJson, "note"), false);
+    const revivedWithoutNote = fromWireJsonValue(schema, wireJson);
+
+    assert.equal(revivedWithoutNote.note, undefined);
+    assert.equal(revivedWithoutNote.id, "ord-1");
+  });
+
+  it("rejects invalid primitive and composite values with SchemaValidationError", () => {
+    assert.throws(() => toWireJsonValue(h.string(), 123), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.int(), 1.5), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.int(), Number.MAX_SAFE_INTEGER + 1), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.int(), "42"), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.float(), Number.NaN), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.float(), Number.POSITIVE_INFINITY), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.float(), Number.NEGATIVE_INFINITY), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.bool(), "true"), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.date(), new Date("invalid-date")), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.date(), "not-a-date"), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.none(), undefined), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(h.none(), 0), SchemaValidationError);
+
+    const statusSchema = h.enumOf(["A", "B"]);
+
+    assert.throws(() => toWireJsonValue(statusSchema, "C"), SchemaValidationError);
+    assert.throws(() => fromWireJsonValue(statusSchema, 1), SchemaValidationError);
+
+    const arrSchema = h.array(h.int());
+
+    assert.throws(() => toWireJsonValue(arrSchema, "not-an-array"), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(arrSchema, [1, 2.5]), SchemaValidationError);
+
+    const objSchema = h.object({ requiredName: h.string(), count: h.int() });
+
+    assert.throws(() => toWireJsonValue(objSchema, null), SchemaValidationError);
+    assert.throws(() => toWireJsonValue(objSchema, []), SchemaValidationError);
+    assert.throws(() => fromWireJsonValue(objSchema, { requiredName: "x" }), SchemaValidationError);
+
+    const invalidCheck = checkSchemaBytes(
+      objSchema,
+      new TextEncoder().encode(JSON.stringify({ requiredName: "x" })),
+    );
+
+    assert.ok(invalidCheck !== null);
+  });
+});
+
+describe("defineError, ok, and err helpers", () => {
+  it("creates void and typed-data error definitions and ok/err envelopes", () => {
+    const NotFound = defineError("NOT_FOUND");
+
+    const Declined = defineError(
+      "CARD_DECLINED",
+      h.object({ reason: h.string(), amountCents: h.int() }),
+    );
+
+    assert.equal(NotFound.code, "NOT_FOUND");
+    assert.equal(Declined.code, "CARD_DECLINED");
+
+    const notFoundVal = NotFound();
+
+    assert.deepEqual(notFoundVal, { kind: "NOT_FOUND" });
+    assert.ok(Object.isFrozen(notFoundVal));
+
+    const declinedVal = Declined({ reason: "insufficient_funds", amountCents: 2500 });
+
+    assert.deepEqual(declinedVal, {
+      kind: "CARD_DECLINED",
+      reason: "insufficient_funds",
+      amountCents: 2500,
+    });
+    assert.ok(Object.isFrozen(declinedVal));
+
+    assert.deepEqual(ok("done"), { ok: true, kind: "OK", value: "done" });
+    assert.deepEqual(err(notFoundVal), { ok: false, error: { kind: "NOT_FOUND" } });
+    assert.deepEqual(err(declinedVal), { ok: false, error: declinedVal });
+  });
+});
+
+describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
+  const NotFound = defineError("NOT_FOUND");
+  const Declined = defineError("DECLINED", h.object({ reason: h.string() }));
+  const queue = Queue("default", { priority: 1 });
+
+  const chargeTask = defineTask({
+    name: "charge",
+    signature: {
+      input: h.object({ orderId: h.string() }),
+      output: h.object({ chargeId: h.string(), chargedAt: h.date() }),
+      errors: [NotFound, Declined] as const,
+    },
+    execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+    timeout: Duration.seconds(30),
+    retry: Retry.none(),
+    retention: Retention.days(7),
+  });
+
+  const orderWf = defineDurableFunction({
+    name: "order_wf",
+    version: 1,
+    signature: {
+      input: h.object({ orderId: h.string() }),
+      output: h.object({ receiptId: h.string() }),
+      errors: [Declined] as const,
+    },
+    execution: WorkflowExecution.sharedAsync(queue),
+    deadline: Duration.minutes(10),
+    retention: Retention.days(7),
+  });
+
+  it("decodes h.nodeOutcome for ok, declared errors, system errors, skipped, and terminal outcomes with metadata", () => {
+    const outcomeSchema = h.nodeOutcome(chargeTask);
+
+    const okOutcome = fromWireJsonValue(outcomeSchema, {
+      kind: "COMPLETED",
+      value: { chargeId: "ch_1", chargedAt: "2026-06-15T10:00:00.000Z" },
+    });
+
+    assert.equal(okOutcome.ok, true);
+    assert.equal(okOutcome.kind, "OK");
+    assert.equal(okOutcome.value.chargeId, "ch_1");
+    assert.ok(okOutcome.value.chargedAt instanceof Date);
+
+    const declaredVoid = fromWireJsonValue(outcomeSchema, {
+      kind: "FAILED",
+      error_code: "NOT_FOUND",
+    });
+
+    assert.equal(declaredVoid.ok, false);
+    assert.equal(declaredVoid.kind, "NOT_FOUND");
+
+    const declaredTyped = fromWireJsonValue(outcomeSchema, {
+      kind: "ERR",
+      error_code: "DECLINED",
+      error_data: { reason: "expired_card" },
+    });
+
+    assert.equal(declaredTyped.ok, false);
+    assert.equal(declaredTyped.kind, "DECLINED");
+
+    if (declaredTyped.kind === "DECLINED") {
+      assert.equal(declaredTyped.reason, "expired_card");
+    }
+
+    const systemFailure = fromWireJsonValue(outcomeSchema, {
+      kind: "FAILED",
+      error_code: "TASK_TIMEOUT",
+      error_message: "attempt exceeded timeout",
+    });
+
+    assert.equal(systemFailure.ok, false);
+    assert.equal(systemFailure.kind, "SYSTEM_FAILURE");
+
+    if (systemFailure.kind === "SYSTEM_FAILURE") {
+      assert.equal(systemFailure.code, "TASK_TIMEOUT");
+    }
+
+    const skipped = fromWireJsonValue(outcomeSchema, {
+      kind: "SKIPPED",
+      node_id: "charge_step",
+    });
+
+    assert.deepEqual(skipped, { ok: false, kind: "NODE_SKIPPED", node: "charge_step" });
+
+    const cancelled = fromWireJsonValue(outcomeSchema, {
+      kind: "CANCELLED",
+      cause: "CANCELLED_BY_OPERATOR",
+      ended_at: "2026-06-15T10:05:00.000Z",
+    });
+
+    assert.equal(cancelled.ok, false);
+    assert.equal(cancelled.kind, "CANCELLED");
+
+    if (cancelled.kind === "CANCELLED") {
+      assert.equal(cancelled.cause, "CANCELLED_BY_OPERATOR");
+      assert.equal(cancelled.endedAt.toISOString(), "2026-06-15T10:05:00.000Z");
+    }
+
+    const deadlinePassed = fromWireJsonValue(outcomeSchema, {
+      kind: "DEADLINE_PASSED",
+      deadline_cause: "DEADLINE_PASSED_BEFORE_ATTEMPT",
+      ended_at: "2026-06-15T10:06:00.000Z",
+    });
+
+    assert.equal(deadlinePassed.ok, false);
+    assert.equal(deadlinePassed.kind, "DEADLINE_PASSED");
+
+    if (deadlinePassed.kind === "DEADLINE_PASSED") {
+      assert.equal(deadlinePassed.cause, "DEADLINE_PASSED_BEFORE_ATTEMPT");
+      assert.equal(deadlinePassed.endedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+    }
+
+    const wfOutcomeSchema = h.nodeOutcome(orderWf);
+
+    const endJoinNotMet = fromWireJsonValue(wfOutcomeSchema, {
+      kind: "END_JOIN_NOT_MET",
+      not_completed: ["step_a", "step_b"],
+      total: 3,
+      ended_at: "2026-06-15T10:07:00.000Z",
+    });
+
+    assert.equal(endJoinNotMet.ok, false);
+    assert.equal(endJoinNotMet.kind, "END_JOIN_NOT_MET");
+
+    if (endJoinNotMet.kind === "END_JOIN_NOT_MET") {
+      assert.deepEqual(endJoinNotMet.notCompleted, ["step_a", "step_b"]);
+      assert.equal(endJoinNotMet.total, 3);
+      assert.equal(endJoinNotMet.endedAt.toISOString(), "2026-06-15T10:07:00.000Z");
+    }
+  });
+
+  it("refuses to invent missing ended_at or cause on CANCELLED, DEADLINE_PASSED, and END_JOIN_NOT_MET", () => {
+    const taskOutcomeSchema = h.nodeOutcome(chargeTask);
+    const wfOutcomeSchema = h.nodeOutcome(orderWf);
+
+    assert.throws(
+      () => fromWireJsonValue(taskOutcomeSchema, { kind: "CANCELLED" }),
+      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+    );
+    assert.throws(
+      () =>
+        fromWireJsonValue(taskOutcomeSchema, {
+          kind: "CANCELLED",
+          cause: "CANCELLED_BY_OPERATOR",
+        }),
+      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+    );
+    assert.throws(
+      () =>
+        fromWireJsonValue(taskOutcomeSchema, {
+          kind: "CANCELLED",
+          ended_at: "2026-06-15T10:05:00.000Z",
+        }),
+      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+    );
+
+    assert.throws(
+      () => fromWireJsonValue(taskOutcomeSchema, { kind: "DEADLINE_PASSED" }),
+      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+    );
+    assert.throws(
+      () =>
+        fromWireJsonValue(taskOutcomeSchema, {
+          kind: "DEADLINE_PASSED",
+          cause: "DEADLINE_PASSED_BEFORE_ATTEMPT",
+        }),
+      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+    );
+
+    assert.throws(
+      () =>
+        fromWireJsonValue(wfOutcomeSchema, {
+          kind: "END_JOIN_NOT_MET",
+          not_completed: ["s1"],
+          total: 2,
+        }),
+      { name: "HorsiesDefect", subject: "h.nodeOutcome" },
+    );
+  });
+
+  it("decodes h.runEndHookInput and h.stepEndHookInput", () => {
+    const runHookSchema = h.runEndHookInput(orderWf);
+
+    const runHook = fromWireJsonValue(runHookSchema, {
+      workflow_run_id: SAMPLE_WF_UUID,
+      workflow_name: "order_wf",
+      workflow_version: 1,
+      input: { orderId: "ord-99" },
+      end: { kind: "OK", value: { receiptId: "rcpt-99" } },
+    });
+
+    assert.equal(runHook.run.workflowName, "order_wf");
+    assert.equal(runHook.run.workflowVersion, 1);
+    assert.ok(runHook.run.id.toText().startsWith("wr_"));
+    assert.deepEqual(runHook.input, { orderId: "ord-99" });
+    assert.equal(runHook.endKind, "COMPLETED");
+    assert.equal(runHook.end.ok, true);
+
+    const stepHookSchema = h.stepEndHookInput(orderWf);
+
+    const releasedStepHook = fromWireJsonValue(stepHookSchema, {
+      workflow_run_id: SAMPLE_WF_UUID,
+      step: 4,
+      input: { orderId: "ord-100" },
+      end: {
+        kind: "CHILD_STEP_RELEASED",
+        child_run_id: SAMPLE_CHILD_UUID,
+        released_at: "2026-06-15T11:00:00.000Z",
+      },
+      end_kind: "CHILD_RELEASED",
+    });
+
+    assert.equal(releasedStepHook.step, 4);
+    assert.equal(releasedStepHook.endKind, "CHILD_RELEASED");
+    assert.equal(releasedStepHook.end.kind, "CHILD_STEP_RELEASED");
+
+    if (releasedStepHook.end.kind === "CHILD_STEP_RELEASED") {
+      assert.ok(releasedStepHook.end.child.toText().startsWith("wr_"));
+      assert.equal(releasedStepHook.end.releasedAt.toISOString(), "2026-06-15T11:00:00.000Z");
+    }
+  });
+});
+
+describe("unwrapStoredValueBytes codec header handling", () => {
+  const sampleRoot = {
+    kind: "CODEC_SCHEDULE_ROOT" as const,
+    id: "sched-1",
+    toText(): string {
+      return "sched-1";
+    },
+  };
+
+  it("strips 0x00 plain header and passes through raw JSON bytes", () => {
+    const payload = new TextEncoder().encode('{"x":1}');
+    const withPlainHeader = Uint8Array.from([0x00, ...payload]);
+
+    const plainRes = unwrapStoredValueBytes(withPlainHeader, undefined, "INPUT", sampleRoot);
+
+    assert.equal(plainRes.ok, true);
+
+    if (plainRes.ok) {
+      assert.deepEqual(plainRes.bytes, payload);
+    }
+
+    const rawRes = unwrapStoredValueBytes(payload, undefined, "INPUT", sampleRoot);
+
+    assert.equal(rawRes.ok, true);
+
+    if (rawRes.ok) {
+      assert.deepEqual(rawRes.bytes, payload);
+    }
+  });
+
+  it("decodes 0x01 encoded bytes with ValueCodec, reports erased, and throws HorsiesDefect if codec missing", () => {
+    const cipher = Uint8Array.from([0x01, 10, 20, 30]);
+
+    assert.throws(
+      () => unwrapStoredValueBytes(cipher, undefined, "OUTPUT", sampleRoot),
+      { name: "HorsiesDefect", subject: "ValueCodec" },
+    );
+
+    const decoded = unwrapStoredValueBytes(
+      cipher,
+      {
+        encode: (plain) => plain,
+        decode: (data, ctx) => {
+          assert.equal(ctx.role, "OUTPUT");
+          assert.deepEqual(ctx.root, sampleRoot);
+
+          return Uint8Array.from(data.map((b) => b + 1));
+        },
+      },
+      "OUTPUT",
+      sampleRoot,
+    );
+
+    assert.equal(decoded.ok, true);
+
+    if (decoded.ok) {
+      assert.deepEqual(decoded.bytes, Uint8Array.from([11, 21, 31]));
+    }
+
+    const erased = unwrapStoredValueBytes(
+      cipher,
+      {
+        encode: (plain) => plain,
+        decode: () => undefined,
+      },
+      "OUTPUT",
+      sampleRoot,
+    );
+
+    assert.deepEqual(erased, { ok: false, erased: true });
+  });
+});
