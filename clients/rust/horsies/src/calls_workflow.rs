@@ -404,3 +404,113 @@ fn workflow_end<In, T, E>(
         }
     }
 }
+
+fn workflow_rerun_error_of<S>(
+    error: crate::app::WorkflowRerunError<()>,
+    repair: &crate::repair::Repair<S>,
+) -> crate::app::WorkflowRerunError<S> {
+    use crate::app::WorkflowRerunError;
+    match error {
+        WorkflowRerunError::RerunRefusedSourceCompleted(e) => {
+            WorkflowRerunError::RerunRefusedSourceCompleted(e)
+        }
+        WorkflowRerunError::RerunRefusedSourceNotEnded(e) => {
+            WorkflowRerunError::RerunRefusedSourceNotEnded(e)
+        }
+        WorkflowRerunError::RerunSourceIsChild(e) => WorkflowRerunError::RerunSourceIsChild(e),
+        WorkflowRerunError::RunLimitFull(e) => WorkflowRerunError::RunLimitFull(e),
+        WorkflowRerunError::OutcomeUnknown(lost) => {
+            WorkflowRerunError::OutcomeUnknown(lost.repairable_by(Some(repair.clone())))
+        }
+        WorkflowRerunError::Refused(e) => WorkflowRerunError::Refused(e),
+    }
+}
+
+fn keyed_workflow_rerun_error_of<S>(
+    error: crate::app::KeyedWorkflowRerunError<()>,
+    repair: &crate::repair::Repair<S>,
+) -> crate::app::KeyedWorkflowRerunError<S> {
+    use crate::app::KeyedWorkflowRerunError;
+    match error {
+        KeyedWorkflowRerunError::RerunRefusedSourceCompleted(e) => {
+            KeyedWorkflowRerunError::RerunRefusedSourceCompleted(e)
+        }
+        KeyedWorkflowRerunError::RerunRefusedSourceNotEnded(e) => {
+            KeyedWorkflowRerunError::RerunRefusedSourceNotEnded(e)
+        }
+        KeyedWorkflowRerunError::RerunSourceIsChild(e) => {
+            KeyedWorkflowRerunError::RerunSourceIsChild(e)
+        }
+        KeyedWorkflowRerunError::KeyConflict(e) => KeyedWorkflowRerunError::KeyConflict(e),
+        KeyedWorkflowRerunError::RunLimitFull(e) => KeyedWorkflowRerunError::RunLimitFull(e),
+        KeyedWorkflowRerunError::OutcomeUnknown(lost) => {
+            KeyedWorkflowRerunError::OutcomeUnknown(lost.repairable_by(Some(repair.clone())))
+        }
+        KeyedWorkflowRerunError::Refused(e) => KeyedWorkflowRerunError::Refused(e),
+    }
+}
+
+/// `Client::rerun` of a workflow run.
+pub(crate) async fn rerun_workflow<In, T, E>(
+    client: &Client,
+    source: &WorkflowRunRef<In, T, E>,
+    reason: &str,
+) -> Result<
+    Started<WorkflowRunRef<In, T, E>>,
+    crate::app::WorkflowRerunError<Started<WorkflowRunRef<In, T, E>>>,
+> {
+    let request = match wire::rerun_workflow_request(source, None, reason) {
+        Ok(request) => request,
+        Err(invalid) => {
+            return Err(crate::app::WorkflowRerunError::Refused(
+                ReadRefusal::InvalidCall(invalid),
+            ));
+        }
+    };
+    let repair = crate::repair::workflow_rerun_repair(source);
+    match client
+        .shared
+        .link
+        .run::<horsies_core::operations::sends::workflow_start::RerunWorkflowRun>(request)
+        .await
+    {
+        Ok(answered) => Ok(crate::repair::workflow_rerun_of(source, answered.answer)),
+        Err(refusal) => Err(workflow_rerun_error_of(
+            refusal_of::<crate::app::WorkflowRerunError<()>>(refusal),
+            &repair,
+        )),
+    }
+}
+
+/// `Client::rerun_keyed` of a workflow run.
+pub(crate) async fn rerun_workflow_keyed<In, T, E>(
+    client: &Client,
+    source: &WorkflowRunRef<In, T, E>,
+    key: Once,
+    reason: &str,
+) -> Result<
+    Started<WorkflowRunRef<In, T, E>>,
+    crate::app::KeyedWorkflowRerunError<Started<WorkflowRunRef<In, T, E>>>,
+> {
+    let request = match wire::rerun_workflow_request(source, Some(&key), reason) {
+        Ok(request) => request,
+        Err(invalid) => {
+            return Err(crate::app::KeyedWorkflowRerunError::Refused(
+                ReadRefusal::InvalidCall(invalid),
+            ));
+        }
+    };
+    let repair = crate::repair::workflow_rerun_repair(source);
+    match client
+        .shared
+        .link
+        .run::<horsies_core::operations::sends::workflow_start::RerunWorkflowRun>(request)
+        .await
+    {
+        Ok(answered) => Ok(crate::repair::workflow_rerun_of(source, answered.answer)),
+        Err(refusal) => Err(keyed_workflow_rerun_error_of(
+            refusal_of::<crate::app::KeyedWorkflowRerunError<()>>(refusal),
+            &repair,
+        )),
+    }
+}

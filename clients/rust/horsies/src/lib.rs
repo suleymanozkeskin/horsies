@@ -39,6 +39,7 @@ mod context;
 mod convert;
 mod definitions;
 mod error_codec;
+mod events_map;
 mod graph_build;
 mod link;
 mod mirror;

@@ -358,3 +358,98 @@ pub(crate) async fn state(link: &Link, name: &str) -> Result<ScheduleState, Sche
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
+
+pub(crate) async fn fires(
+    link: &Link,
+    name: &str,
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+    page: PageRequest,
+) -> Result<Page<Fire>, ScheduleReadError> {
+    use horsies_core::operations::commands::{
+        ListScheduleFires, ScheduleFireEntryKind, ScheduleRefusalCause,
+    };
+    use horsies_core::operations::wire::families::commands::FiresArgs;
+
+    let call = CallName::ScheduleFires;
+    let mut args = Args::new()
+        .plain("name", json!(name))
+        .plain("page_size", json!(page.size));
+    if let Some(after) = &page.after {
+        args = args.plain("after", json!(after.as_text()));
+    }
+    if let Some(from_at) = from {
+        args = args.typed("from_at", &from_at);
+    }
+    if let Some(to_at) = to {
+        args = args.typed("to_at", &to_at);
+    }
+    let request = args
+        .read::<FiresArgs>(call)
+        .map_err(invalid::<ScheduleReadError>)?;
+    match link.run::<ListScheduleFires>(request).await {
+        Ok(page) => {
+            let items = page
+                .entries
+                .into_iter()
+                .map(|entry| {
+                    let fire_time = entry.fire_time;
+                    match entry.kind {
+                        ScheduleFireEntryKind::FiredTaskRun {
+                            task_run_id,
+                            skipped_before,
+                            ..
+                        } => Fire::Fired(FiredRun {
+                            fire_time,
+                            run: RunId::Task(TaskRunId::of_core(
+                                horsies_core::refusal::TaskRunId::new(task_run_id),
+                            )),
+                            skipped_before: u32::try_from(skipped_before).unwrap_or(0),
+                            already_fired: false,
+                        }),
+                        ScheduleFireEntryKind::FiredWorkflowRun {
+                            workflow_run_id,
+                            skipped_before,
+                            ..
+                        } => Fire::Fired(FiredRun {
+                            fire_time,
+                            run: RunId::Workflow(WorkflowRunId::of_core(
+                                horsies_core::refusal::WorkflowRunId::new(workflow_run_id),
+                            )),
+                            skipped_before: u32::try_from(skipped_before).unwrap_or(0),
+                            already_fired: false,
+                        }),
+                        ScheduleFireEntryKind::Refused {
+                            cause,
+                            skipped_before,
+                            ..
+                        } => Fire::Refused(FireRefused {
+                            fire_time,
+                            code: match cause {
+                                ScheduleRefusalCause::IdRangeClosed => {
+                                    FireRefusalCode::IdRangeClosed
+                                }
+                                ScheduleRefusalCause::RunLimitFull => FireRefusalCode::RunLimitFull,
+                                ScheduleRefusalCause::QueueNotServedForTaskMode => {
+                                    FireRefusalCode::QueueNotServedForTaskMode
+                                }
+                                ScheduleRefusalCause::ValueOverRegisteredLimit => {
+                                    FireRefusalCode::ValueOverRegisteredLimit
+                                }
+                                ScheduleRefusalCause::FireTimeHeldByAnotherRun => {
+                                    FireRefusalCode::FireTimeTakenByAnotherRun
+                                }
+                            },
+                            skipped_before: u32::try_from(skipped_before).unwrap_or(0),
+                        }),
+                    }
+                })
+                .collect();
+            let next_page = page
+                .next_cursor
+                .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text())));
+            Ok(Page { items, next_page })
+        }
+        Err(refusal) => Err(refusal_of(refusal)),
+    }
+}

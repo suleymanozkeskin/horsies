@@ -171,7 +171,7 @@ impl<S: 'static> FromAnyRefusal for OutcomeUnknown<S> {
 /// The repair that the call of a refusal attaches to an `OutcomeUnknown` that it may answer: how the answer of the
 /// repeat of its lost call becomes the success value `S` of the call.
 pub(crate) struct Repairs<'a> {
-    erased: Option<&'a (dyn std::any::Any + Send + Sync)>,
+    erased: Option<&'a dyn std::any::Any>,
 }
 
 impl<'a> Repairs<'a> {
@@ -480,6 +480,17 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
 /// defect.
 pub(crate) fn refusal_of<E: FromAnyRefusal>(refusal: core_refusal::Refusal) -> E {
     refusal_of_with(refusal, &Repairs::none())
+}
+
+/// Converts an already-mapped [`AnyRefusal`] into `E` with no attached repair.
+pub(crate) fn from_any<E: FromAnyRefusal>(any: AnyRefusal) -> E {
+    match E::from_any(any, &Repairs::none()) {
+        Ok(found) => found,
+        Err(rest) => crate::link::defect(
+            "refusal_map".to_owned(),
+            format!("the core answered a refusal that this call does not list ({rest:?})"),
+        ),
+    }
 }
 
 /// The refusal that a call answers when it may answer an `OutcomeUnknown` whose success value is `S`: the lost call is

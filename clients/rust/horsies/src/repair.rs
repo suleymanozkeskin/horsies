@@ -24,23 +24,50 @@ use crate::runs::{
 use crate::wire;
 
 /// The conversion of the answer of a repeat to the success value `S`.
-pub(crate) struct Repair<S>(Arc<dyn Fn(RepeatedAnswer) -> S + Send + Sync>);
+pub(crate) struct Repair<S>(RepairInner<S>);
+
+enum RepairInner<S> {
+    Closure(Arc<dyn Fn(RepeatedAnswer) -> S + Send + Sync>),
+    Template {
+        template: Arc<S>,
+        apply: fn(&S, RepeatedAnswer) -> S,
+    },
+}
 
 impl<S> Clone for Repair<S> {
     fn clone(&self) -> Self {
-        Repair(Arc::clone(&self.0))
+        match &self.0 {
+            RepairInner::Closure(f) => Repair(RepairInner::Closure(Arc::clone(f))),
+            RepairInner::Template { template, apply } => Repair(RepairInner::Template {
+                template: Arc::clone(template),
+                apply: *apply,
+            }),
+        }
     }
 }
 
 impl<S> Repair<S> {
     pub(crate) fn new(convert: impl Fn(RepeatedAnswer) -> S + Send + Sync + 'static) -> Repair<S> {
-        Repair(Arc::new(convert))
+        Repair(RepairInner::Closure(Arc::new(convert)))
+    }
+
+    /// A repair that carries no `'static` bound on `S`: stores a template `S` and
+    /// applies a plain function pointer.
+    pub(crate) fn with_template(template: S, apply: fn(&S, RepeatedAnswer) -> S) -> Repair<S> {
+        Repair(RepairInner::Template {
+            template: Arc::new(template),
+            apply,
+        })
     }
 
     /// The repaired value of the answer of a repeat.
     pub(crate) fn repaired(&self, answer: RepeatAnswer) -> Repaired<S> {
+        let value = match &self.0 {
+            RepairInner::Closure(f) => (f)(answer.answer),
+            RepairInner::Template { template, apply } => (apply)(template.as_ref(), answer.answer),
+        };
         Repaired {
-            answer: (self.0)(answer.answer),
+            answer: value,
             first_call_committed: matches!(answer.first_call, FirstCall::Committed),
         }
     }
@@ -117,6 +144,93 @@ pub(crate) fn started_repair<In: Value, T: Value, E: HorsiesError>(
             started_of(workflow_name, version, answered.answer.item)
         }
         other => unexpected(CallName::Start, &other),
+    })
+}
+
+pub(crate) fn task_rerun_of<In, T, E>(
+    source: &TaskRunRef<In, T, E>,
+    answer: horsies_core::operations::sends::task_send::TaskRerunAnswer,
+) -> Sent<TaskRunRef<In, T, E>> {
+    use horsies_core::operations::sends::task_send::TaskRerunAnswer;
+    let (id, replayed) = match answer {
+        TaskRerunAnswer::Enqueued {
+            new_task_run_id, ..
+        } => (new_task_run_id, false),
+        TaskRerunAnswer::KeyReplayed {
+            existing_task_run_id,
+            ..
+        } => (existing_task_run_id, true),
+        TaskRerunAnswer::AlreadyApplied {
+            new_task_run_id,
+            replayed,
+            ..
+        } => (new_task_run_id, replayed),
+        TaskRerunAnswer::Refused(refused) => crate::link::defect(
+            "rerun".to_owned(),
+            format!("task rerun returned a refused outcome inside an Ok answer: {refused:?}"),
+        ),
+    };
+    Sent {
+        run: TaskRunRef::of_parts(
+            TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)),
+            source.task_name().to_owned(),
+            source.codec(),
+        ),
+        replayed,
+    }
+}
+
+pub(crate) fn task_rerun_repair<In, T, E>(
+    source: &TaskRunRef<In, T, E>,
+) -> Repair<Sent<TaskRunRef<In, T, E>>> {
+    let template = Sent {
+        run: source.clone(),
+        replayed: false,
+    };
+    Repair::with_template(template, |tmpl, answer| match answer {
+        RepeatedAnswer::TaskRerun(ans) => task_rerun_of(&tmpl.run, ans),
+        other => unexpected(CallName::Rerun, &other),
+    })
+}
+
+pub(crate) fn workflow_rerun_of<In, T, E>(
+    source: &WorkflowRunRef<In, T, E>,
+    answer: horsies_core::operations::sends::workflow_start::WorkflowRerunAnswer,
+) -> Started<WorkflowRunRef<In, T, E>> {
+    use horsies_core::operations::sends::workflow_start::WorkflowRerunAnswer;
+    let (id, replayed) = match answer {
+        WorkflowRerunAnswer::Started {
+            workflow_run_id, ..
+        } => (workflow_run_id, false),
+        WorkflowRerunAnswer::KeyReplayed {
+            workflow_run_id, ..
+        } => (workflow_run_id, true),
+        WorkflowRerunAnswer::AlreadyApplied {
+            workflow_run_id,
+            replayed,
+        } => (workflow_run_id, replayed),
+    };
+    Started {
+        run: WorkflowRunRef::of_parts(
+            WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
+            source.workflow_name().to_owned(),
+            source.workflow_version(),
+            source.codec(),
+        ),
+        replayed,
+    }
+}
+
+pub(crate) fn workflow_rerun_repair<In, T, E>(
+    source: &WorkflowRunRef<In, T, E>,
+) -> Repair<Started<WorkflowRunRef<In, T, E>>> {
+    let template = Started {
+        run: source.clone(),
+        replayed: false,
+    };
+    Repair::with_template(template, |tmpl, answer| match answer {
+        RepeatedAnswer::WorkflowRerun(answered) => workflow_rerun_of(&tmpl.run, answered.answer),
+        other => unexpected(CallName::Rerun, &other),
     })
 }
 

@@ -827,33 +827,82 @@ impl Patch {
 
 /// A definition as a value, typed by the ref of its runs (`R`): for a key read, a step read, an end hook, `waits_on`
 /// and a run list filter. Made by `D::definition()`.
-#[derive(Debug)]
 pub struct DefinitionRef<R> {
     name: &'static str,
     version: Option<u16>,
+    make_ref: fn(uuid::Uuid, &'static str, u16) -> R,
     runs: PhantomData<fn() -> R>,
 }
 
-impl<R> DefinitionRef<R> {
-    pub(crate) fn of_task(name: &'static str) -> DefinitionRef<R> {
+impl<R> std::fmt::Debug for DefinitionRef<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefinitionRef")
+            .field("name", &self.name)
+            .field("version", &self.version)
+            .finish()
+    }
+}
+
+impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<TaskRunRef<In, T, E>> {
+    pub(crate) fn of_task(name: &'static str) -> DefinitionRef<TaskRunRef<In, T, E>> {
+        fn make<In: Value, T: Value, E: HorsiesError>(
+            id: uuid::Uuid,
+            name: &'static str,
+            _version: u16,
+        ) -> TaskRunRef<In, T, E> {
+            TaskRunRef::of_parts(
+                TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(id)),
+                name.to_owned(),
+                crate::runs::RefCodec::typed(),
+            )
+        }
         DefinitionRef {
             name,
             version: None,
+            make_ref: make::<In, T, E>,
             runs: PhantomData,
         }
     }
-    pub(crate) fn of_workflow(name: &'static str, version: u16) -> DefinitionRef<R> {
+}
+
+impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<WorkflowRunRef<In, T, E>> {
+    pub(crate) fn of_workflow(
+        name: &'static str,
+        version: u16,
+    ) -> DefinitionRef<WorkflowRunRef<In, T, E>> {
+        fn make<In: Value, T: Value, E: HorsiesError>(
+            id: uuid::Uuid,
+            name: &'static str,
+            version: u16,
+        ) -> WorkflowRunRef<In, T, E> {
+            WorkflowRunRef::of_parts(
+                WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
+                name.to_owned(),
+                version,
+                crate::runs::RefCodec::typed(),
+            )
+        }
         DefinitionRef {
             name,
             version: Some(version),
+            make_ref: make::<In, T, E>,
             runs: PhantomData,
         }
     }
+}
+
+impl<R> DefinitionRef<R> {
     pub(crate) fn name(&self) -> &'static str {
         self.name
     }
     pub(crate) fn version(&self) -> Option<u16> {
         self.version
+    }
+    pub(crate) fn is_workflow(&self) -> bool {
+        self.version.is_some()
+    }
+    pub(crate) fn make_ref(&self, id: uuid::Uuid) -> R {
+        (self.make_ref)(id, self.name, self.version.unwrap_or(0))
     }
 }
 

@@ -23,18 +23,59 @@ use crate::runs::*;
 
 pub(crate) mod sealed {
     use super::{
-        BoxedCall, ChangeToken, CommandApplied, NoWaitCommandError, PublishedValue, ReadRefusal,
-        RecordedCommandError, RecordedReadRefusal, Seen, Value, ValueReadError,
+        BoxedCall, ChangeToken, ChangeWaitError, Client, CommandApplied, NoWaitCommandError, Once,
+        OutputWaitError, PublishedValue, ReadRefusal, RecordedCommandError, RecordedReadRefusal,
+        Seen, Value, ValueReadError,
     };
     use crate::context::{ChangeOfAfterError, ChangeOfEndError, ChangeOfStateError, WaitMember};
+    use std::time::Duration;
 
     pub trait Sealed {}
 
     pub trait RunRefAttemptOps {
         type AttemptState;
+        type AttemptStateCode: Copy;
         type AttemptEnd;
+        type AttemptStepOutcome;
         type AttemptCancelHow;
         type AttemptCancelRefusal;
+        type AttemptRerun;
+        type AttemptRerunError;
+        type AttemptKeyedRerunError;
+
+        fn rerun_run<'a>(
+            &'a self,
+            client: &'a Client,
+            reason: &'a str,
+        ) -> BoxedCall<'a, Result<Self::AttemptRerun, Self::AttemptRerunError>>;
+
+        fn rerun_keyed_run<'a>(
+            &'a self,
+            client: &'a Client,
+            key: Once,
+            reason: &'a str,
+        ) -> BoxedCall<'a, Result<Self::AttemptRerun, Self::AttemptKeyedRerunError>>;
+
+        fn wait_published_run<'a, V: Value>(
+            &'a self,
+            client: &'a Client,
+            value: PublishedValue<V>,
+            max_wait: Duration,
+        ) -> BoxedCall<'a, Result<Seen<V>, OutputWaitError<Self::AttemptStateCode>>>;
+
+        fn wait_published_after_run<'a, V: Value>(
+            &'a self,
+            client: &'a Client,
+            value: PublishedValue<V>,
+            after: &'a ChangeToken,
+            max_wait: Duration,
+        ) -> BoxedCall<'a, Result<Seen<V>, ChangeWaitError<Self::AttemptStateCode, ValueReadError>>>;
+
+        fn decode_step_outcome(
+            &self,
+            run_id: &crate::runs::WorkflowRunId,
+            step: &horsies_core::operations::reads::public_state::PublicWorkflowStep,
+        ) -> Result<Option<Self::AttemptStepOutcome>, crate::results::ValueErased>;
 
         fn state_in_attempt<'a>(
             &'a self,
@@ -1025,9 +1066,14 @@ pub trait RunRef:
     sealed::Sealed
     + sealed::RunRefAttemptOps<
         AttemptState = Self::State,
+        AttemptStateCode = Self::StateCode,
         AttemptEnd = Self::End,
+        AttemptStepOutcome = Self::StepOutcome,
         AttemptCancelHow = Self::CancelHow,
         AttemptCancelRefusal = Self::CancelRefusal,
+        AttemptRerun = Self::Rerun,
+        AttemptRerunError = Self::RerunError,
+        AttemptKeyedRerunError = Self::KeyedRerunError,
     >
 {
     type Input;
@@ -1152,9 +1198,58 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
 
 impl<In, T, E> sealed::RunRefAttemptOps for TaskRunRef<In, T, E> {
     type AttemptState = TaskRunState;
+    type AttemptStateCode = TaskRunStateCode;
     type AttemptEnd = Result<T, StepError<E>>;
+    type AttemptStepOutcome = NodeOutcome<T, E>;
     type AttemptCancelHow = CancelScope;
     type AttemptCancelRefusal = TaskCancelRefusal;
+    type AttemptRerun = Sent<TaskRunRef<In, T, E>>;
+    type AttemptRerunError = TaskRerunError<Sent<TaskRunRef<In, T, E>>>;
+    type AttemptKeyedRerunError = KeyedTaskRerunError<Sent<TaskRunRef<In, T, E>>>;
+
+    fn rerun_run<'a>(
+        &'a self,
+        client: &'a Client,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<Self::AttemptRerun, Self::AttemptRerunError>> {
+        Box::pin(crate::calls::rerun_task(client, self, reason))
+    }
+    fn rerun_keyed_run<'a>(
+        &'a self,
+        client: &'a Client,
+        key: Once,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<Self::AttemptRerun, Self::AttemptKeyedRerunError>> {
+        Box::pin(crate::calls::rerun_task_keyed(client, self, key, reason))
+    }
+    fn wait_published_run<'a, V: Value>(
+        &'a self,
+        client: &'a Client,
+        value: PublishedValue<V>,
+        max_wait: Duration,
+    ) -> BoxedCall<'a, Result<Seen<V>, OutputWaitError<TaskRunStateCode>>> {
+        Box::pin(crate::calls_reads::wait_published_task(
+            client, self, value, max_wait,
+        ))
+    }
+    fn wait_published_after_run<'a, V: Value>(
+        &'a self,
+        client: &'a Client,
+        value: PublishedValue<V>,
+        after: &'a ChangeToken,
+        max_wait: Duration,
+    ) -> BoxedCall<'a, Result<Seen<V>, ChangeWaitError<TaskRunStateCode, ValueReadError>>> {
+        Box::pin(crate::calls_reads::wait_published_task_after(
+            client, self, value, after, max_wait,
+        ))
+    }
+    fn decode_step_outcome(
+        &self,
+        run_id: &WorkflowRunId,
+        step: &horsies_core::operations::reads::public_state::PublicWorkflowStep,
+    ) -> Result<Option<NodeOutcome<T, E>>, ValueErased> {
+        crate::calls_reads::decode_task_step_outcome(self.codec(), run_id, step)
+    }
 
     fn state_in_attempt<'a>(
         &'a self,
@@ -1295,9 +1390,60 @@ impl<In, T, E> RunRef for WorkflowRunRef<In, T, E> {
 
 impl<In, T, E> sealed::RunRefAttemptOps for WorkflowRunRef<In, T, E> {
     type AttemptState = WorkflowRunState;
+    type AttemptStateCode = WorkflowRunStateCode;
     type AttemptEnd = RunEnd<T, E>;
+    type AttemptStepOutcome = StepOutcome<T, E>;
     type AttemptCancelHow = RunningSteps;
     type AttemptCancelRefusal = CommandNotAllowedInState;
+    type AttemptRerun = Started<WorkflowRunRef<In, T, E>>;
+    type AttemptRerunError = WorkflowRerunError<Started<WorkflowRunRef<In, T, E>>>;
+    type AttemptKeyedRerunError = KeyedWorkflowRerunError<Started<WorkflowRunRef<In, T, E>>>;
+
+    fn rerun_run<'a>(
+        &'a self,
+        client: &'a Client,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<Self::AttemptRerun, Self::AttemptRerunError>> {
+        Box::pin(crate::calls_workflow::rerun_workflow(client, self, reason))
+    }
+    fn rerun_keyed_run<'a>(
+        &'a self,
+        client: &'a Client,
+        key: Once,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<Self::AttemptRerun, Self::AttemptKeyedRerunError>> {
+        Box::pin(crate::calls_workflow::rerun_workflow_keyed(
+            client, self, key, reason,
+        ))
+    }
+    fn wait_published_run<'a, V: Value>(
+        &'a self,
+        client: &'a Client,
+        value: PublishedValue<V>,
+        max_wait: Duration,
+    ) -> BoxedCall<'a, Result<Seen<V>, OutputWaitError<WorkflowRunStateCode>>> {
+        Box::pin(crate::calls_reads::wait_published_workflow(
+            client, self, value, max_wait,
+        ))
+    }
+    fn wait_published_after_run<'a, V: Value>(
+        &'a self,
+        client: &'a Client,
+        value: PublishedValue<V>,
+        after: &'a ChangeToken,
+        max_wait: Duration,
+    ) -> BoxedCall<'a, Result<Seen<V>, ChangeWaitError<WorkflowRunStateCode, ValueReadError>>> {
+        Box::pin(crate::calls_reads::wait_published_workflow_after(
+            client, self, value, after, max_wait,
+        ))
+    }
+    fn decode_step_outcome(
+        &self,
+        run_id: &WorkflowRunId,
+        step: &horsies_core::operations::reads::public_state::PublicWorkflowStep,
+    ) -> Result<Option<StepOutcome<T, E>>, ValueErased> {
+        crate::calls_reads::decode_workflow_step_outcome(self.codec(), run_id, step)
+    }
 
     fn state_in_attempt<'a>(
         &'a self,
@@ -2755,7 +2901,7 @@ impl Schedules {
         to: Option<DateTime<Utc>>,
         page: PageRequest,
     ) -> Result<Page<Fire>, ScheduleReadError> {
-        todo!()
+        crate::calls_schedules::fires(&self.shared.link, name, from, to, page).await
     }
 }
 
@@ -3228,7 +3374,7 @@ impl Client {
         source: &R,
         reason: &str,
     ) -> Result<R::Rerun, R::RerunError> {
-        todo!()
+        source.rerun_run(self, reason).await
     }
     pub async fn rerun_keyed<R: RunRef>(
         &self,
@@ -3236,7 +3382,7 @@ impl Client {
         key: Once,
         reason: &str,
     ) -> Result<R::Rerun, R::KeyedRerunError> {
-        todo!()
+        source.rerun_keyed_run(self, key, reason).await
     }
     /// Repairs a lost reply: finds the record of the first call, or applies the exact request now.
     pub async fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> {
@@ -3248,7 +3394,7 @@ impl Client {
         definition: DefinitionRef<R>,
         key: &str,
     ) -> Result<Option<KeyedRun<R>>, InfrastructureRefusal> {
-        todo!()
+        crate::calls_reads::run_for_key(self, definition, key).await
     }
     /// Wraps the caller's connection to the horsies database, in an open transaction. No I/O.
     pub fn transaction<'c, C: CallerConnection>(
@@ -3287,7 +3433,7 @@ impl Client {
         run: &WorkflowRunRef<In, T, E>,
         max_wait: Duration,
     ) -> Result<Seen<WorkflowRunState>, StateWaitError<WorkflowRunStateCode>> {
-        todo!()
+        crate::calls_reads::wait_change(self, run, max_wait).await
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
     pub async fn wait_change_after<In, T, E>(
@@ -3296,7 +3442,7 @@ impl Client {
         after: &ChangeToken,
         max_wait: Duration,
     ) -> Result<Seen<WorkflowRunState>, ChangeWaitError<WorkflowRunStateCode>> {
-        todo!()
+        crate::calls_reads::wait_change_after(self, run, after, max_wait).await
     }
     /// Returns the latest published value immediately if one exists, or waits up to `max_wait` for the first publication.
     /// A run that has ended with no publish newer than the token answers `WaitTimedOut` with its ended state code at once.
@@ -3306,7 +3452,7 @@ impl Client {
         value: PublishedValue<V>,
         max_wait: Duration,
     ) -> Result<Seen<V>, OutputWaitError<R::StateCode>> {
-        todo!()
+        run.wait_published_run(self, value, max_wait).await
     }
     /// Waits up to `max_wait` for the next published value after `after`.
     pub async fn wait_published_after<R: RunRef, V: Value>(
@@ -3316,7 +3462,8 @@ impl Client {
         after: &ChangeToken,
         max_wait: Duration,
     ) -> Result<Seen<V>, ChangeWaitError<R::StateCode, ValueReadError>> {
-        todo!()
+        run.wait_published_after_run(self, value, after, max_wait)
+            .await
     }
     /// Waits up to `max_wait` for the reply to a sent signal whose reply type crosses the wire.
     pub async fn wait_reply<R: Value>(
@@ -3324,7 +3471,7 @@ impl Client {
         sent: &SignalSent<R>,
         max_wait: Duration,
     ) -> Result<R, ReplyWaitError> {
-        todo!()
+        crate::calls_reads::wait_reply(self, sent, max_wait).await
     }
     /// Waits for live output chunks after the position `after` (`None`: chunk 1 of the newest attempt). Chunk numbers
     /// restart at 1 in every attempt. A position of an earlier attempt than the newest starts the newest attempt at chunk 1.
@@ -3334,7 +3481,7 @@ impl Client {
         after: Option<OutputPosition>,
         max_wait: Duration,
     ) -> Result<OutputRead, OutputWaitError> {
-        todo!()
+        crate::calls_reads::wait_output(self, run, after, max_wait).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> {
         run.state_of_run(self).await
@@ -3355,14 +3502,14 @@ impl Client {
         &self,
         run: &TaskRunRef<In, T, E>,
     ) -> Result<Vec<AttemptFacts>, ReadRefusal> {
-        todo!()
+        crate::calls_reads::attempts(self, run).await
     }
     pub async fn steps<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         page: PageRequest,
     ) -> Result<Page<StepFacts>, StepsReadError> {
-        todo!()
+        crate::calls_reads::steps(self, run, page).await
     }
     /// One step read with the definition that it ran (`Task`, `BlockingTask`, `DatabaseStepTask`, `BlockingDatabaseStepTask`, `DurableFunction`, `BlockingDurableFunction`, or `Graph`).
     pub async fn step<In, T, E, R: RunRef>(
@@ -3371,14 +3518,14 @@ impl Client {
         step: impl Into<StepAddress>,
         definition: DefinitionRef<R>,
     ) -> Result<StepState<R::StepOutcome>, StepReadError> {
-        todo!()
+        crate::calls_reads::step(self, run, step.into(), definition).await
     }
     /// The runs that the run end hooks started.
     pub async fn end_hooks<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
     ) -> Result<EndHooks, ReadRefusal> {
-        todo!()
+        crate::calls_reads::end_hooks(self, run).await
     }
     /// The runs that the end hooks of one step started (`step`: 1-based step number or graph node id).
     pub async fn step_end_hooks<In, T, E>(
@@ -3386,7 +3533,7 @@ impl Client {
         run: &WorkflowRunRef<In, T, E>,
         step: impl Into<StepAddress>,
     ) -> Result<EndHooks, StepReadError<ReadRefusal>> {
-        todo!()
+        crate::calls_reads::step_end_hooks(self, run, step.into()).await
     }
     /// The run's events with their times, in order (the feed gives positions; a history row has none).
     pub async fn history<In, T, E>(
@@ -3394,7 +3541,7 @@ impl Client {
         run: &WorkflowRunRef<In, T, E>,
         page: PageRequest,
     ) -> Result<Page<(DateTime<Utc>, WorkflowRunEvent)>, ReadRefusal> {
-        todo!()
+        crate::calls_reads::history(self, run, page).await
     }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a workflow run that is
     /// quarantined while ending lifts the quarantine and keeps the run's intended end

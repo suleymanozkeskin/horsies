@@ -9,9 +9,10 @@ use std::any::Any;
 
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    SendTaskBatchRequest, SendTaskRequest, SignalOrStartWorkflowRequest, SignalWire,
-    SignalWorkflowRequest, StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem, TaskPriority,
-    TaskTarget, WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
+    RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
+    SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest,
+    StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget, WakeUpPriority, WorkflowItem,
+    WorkflowTarget, WorkflowVersion,
 };
 use horsies_core::operations::wire::families::sends::values::{
     DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
@@ -742,5 +743,45 @@ pub(crate) fn signal_or_start_request<In: 'static, T, E, P: Value, R>(
         trace: None,
         item,
         signal,
+    })
+}
+
+pub(crate) fn rerun_task_request<In, T, E>(
+    source: &crate::runs::TaskRunRef<In, T, E>,
+    key: Option<&Once>,
+    reason: &str,
+) -> Result<RerunTaskRunRequest, InvalidCall> {
+    let call = CallName::Rerun;
+    let reason = text(call, "reason", reason)?;
+    let key = match key {
+        Some(key) => Some(once_wire(call, key)?),
+        None => None,
+    };
+    Ok(RerunTaskRunRequest {
+        source: source.id().to_core(),
+        reason,
+        key,
+        trace: None,
+        run: None,
+    })
+}
+
+pub(crate) fn rerun_workflow_request<In, T, E>(
+    source: &WorkflowRunRef<In, T, E>,
+    key: Option<&Once>,
+    reason: &str,
+) -> Result<RerunWorkflowRunRequest, InvalidCall> {
+    let call = CallName::Rerun;
+    let reason = text(call, "reason", reason)?;
+    let key = match key {
+        Some(key) => Some(once_wire(call, key)?),
+        None => None,
+    };
+    Ok(RerunWorkflowRunRequest {
+        source: source.id().to_core(),
+        reason,
+        key,
+        trace: None,
+        run: None,
     })
 }

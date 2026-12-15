@@ -439,3 +439,104 @@ pub(crate) async fn repeat_on<S>(
         )),
     }
 }
+
+fn task_rerun_error_of<S>(
+    error: crate::app::TaskRerunError<()>,
+    repair: &crate::repair::Repair<S>,
+) -> crate::app::TaskRerunError<S> {
+    use crate::app::TaskRerunError;
+    match error {
+        TaskRerunError::RerunRefusedSourceCompleted(e) => {
+            TaskRerunError::RerunRefusedSourceCompleted(e)
+        }
+        TaskRerunError::RerunRefusedSourceNotEnded(e) => {
+            TaskRerunError::RerunRefusedSourceNotEnded(e)
+        }
+        TaskRerunError::RunLimitFull(e) => TaskRerunError::RunLimitFull(e),
+        TaskRerunError::OutcomeUnknown(lost) => {
+            TaskRerunError::OutcomeUnknown(lost.repairable_by(Some(repair.clone())))
+        }
+        TaskRerunError::Refused(e) => TaskRerunError::Refused(e),
+    }
+}
+
+fn keyed_task_rerun_error_of<S>(
+    error: crate::app::KeyedTaskRerunError<()>,
+    repair: &crate::repair::Repair<S>,
+) -> crate::app::KeyedTaskRerunError<S> {
+    use crate::app::KeyedTaskRerunError;
+    match error {
+        KeyedTaskRerunError::RerunRefusedSourceCompleted(e) => {
+            KeyedTaskRerunError::RerunRefusedSourceCompleted(e)
+        }
+        KeyedTaskRerunError::RerunRefusedSourceNotEnded(e) => {
+            KeyedTaskRerunError::RerunRefusedSourceNotEnded(e)
+        }
+        KeyedTaskRerunError::KeyConflict(e) => KeyedTaskRerunError::KeyConflict(e),
+        KeyedTaskRerunError::RunLimitFull(e) => KeyedTaskRerunError::RunLimitFull(e),
+        KeyedTaskRerunError::OutcomeUnknown(lost) => {
+            KeyedTaskRerunError::OutcomeUnknown(lost.repairable_by(Some(repair.clone())))
+        }
+        KeyedTaskRerunError::Refused(e) => KeyedTaskRerunError::Refused(e),
+    }
+}
+
+/// `Client::rerun` of a task run.
+pub(crate) async fn rerun_task<In, T, E>(
+    client: &Client,
+    source: &TaskRunRef<In, T, E>,
+    reason: &str,
+) -> Result<Sent<TaskRunRef<In, T, E>>, crate::app::TaskRerunError<Sent<TaskRunRef<In, T, E>>>> {
+    let request = match wire::rerun_task_request(source, None, reason) {
+        Ok(request) => request,
+        Err(invalid) => {
+            return Err(crate::app::TaskRerunError::Refused(
+                ReadRefusal::InvalidCall(invalid),
+            ));
+        }
+    };
+    let repair = crate::repair::task_rerun_repair(source);
+    match client
+        .shared
+        .link
+        .run::<horsies_core::operations::sends::task_send::RerunTaskRun>(request)
+        .await
+    {
+        Ok(answer) => Ok(crate::repair::task_rerun_of(source, answer)),
+        Err(refusal) => Err(task_rerun_error_of(
+            refusal_of::<crate::app::TaskRerunError<()>>(refusal),
+            &repair,
+        )),
+    }
+}
+
+/// `Client::rerun_keyed` of a task run.
+pub(crate) async fn rerun_task_keyed<In, T, E>(
+    client: &Client,
+    source: &TaskRunRef<In, T, E>,
+    key: Once,
+    reason: &str,
+) -> Result<Sent<TaskRunRef<In, T, E>>, crate::app::KeyedTaskRerunError<Sent<TaskRunRef<In, T, E>>>>
+{
+    let request = match wire::rerun_task_request(source, Some(&key), reason) {
+        Ok(request) => request,
+        Err(invalid) => {
+            return Err(crate::app::KeyedTaskRerunError::Refused(
+                ReadRefusal::InvalidCall(invalid),
+            ));
+        }
+    };
+    let repair = crate::repair::task_rerun_repair(source);
+    match client
+        .shared
+        .link
+        .run::<horsies_core::operations::sends::task_send::RerunTaskRun>(request)
+        .await
+    {
+        Ok(answer) => Ok(crate::repair::task_rerun_of(source, answer)),
+        Err(refusal) => Err(keyed_task_rerun_error_of(
+            refusal_of::<crate::app::KeyedTaskRerunError<()>>(refusal),
+            &repair,
+        )),
+    }
+}
