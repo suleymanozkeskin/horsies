@@ -203,14 +203,10 @@ impl DatabaseStepTask for Ledger {
     type Input = Order;
     type Output = u64;
     type Error = NoError;
-    type Connection = TestConnection;
     fn spec() -> DatabaseStepTaskDefinitionSpec<Self> {
         DatabaseStepTaskDefinitionSpec::new(Duration::from_secs(5)).retry(Retry::none())
     }
-    async fn run(
-        tx: &mut CallerTransaction<'_, TestConnection>,
-        input: Order,
-    ) -> Result<u64, NoError> {
+    async fn run(tx: &mut CallerTransaction<'_>, input: Order) -> Result<u64, NoError> {
         let _ = tx.connection().query("SELECT 1", &[]).await;
         Ok(1)
     }
@@ -224,14 +220,10 @@ impl BlockingDatabaseStepTask for BlockingLedger {
     type Input = Order;
     type Output = u64;
     type Error = NoError;
-    type Connection = BlockingTestConnection;
     fn spec() -> DatabaseStepTaskDefinitionSpec<Self, BlockingBody> {
         DatabaseStepTaskDefinitionSpec::new_blocking(Duration::from_secs(5)).retry(Retry::none())
     }
-    fn run(
-        tx: &mut blocking::CallerTransaction<'_, BlockingTestConnection>,
-        input: Order,
-    ) -> Result<u64, NoError> {
+    fn run(tx: &mut blocking::CallerTransaction<'_>, input: Order) -> Result<u64, NoError> {
         let _ = blocking::CallerConnection::query(tx.connection(), "SELECT 1", &[]);
         Ok(1)
     }

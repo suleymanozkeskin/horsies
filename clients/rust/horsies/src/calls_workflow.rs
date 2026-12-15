@@ -44,7 +44,7 @@ pub(crate) async fn start_workflow_on<In: Value, T: Value, E: HorsiesError, R: F
         Ok(answered) => Ok(crate::repair::started_of(
             name,
             version,
-            answered.answer.item,
+            &answered.answer.item,
         )),
         Err(refusal) => Err(refusal_of_repairable(
             refusal,
@@ -83,7 +83,9 @@ pub(crate) async fn start_workflow_batch<In: Value, T: Value, E: HorsiesError>(
                     .answer
                     .items
                     .into_iter()
-                    .map(|item| crate::repair::started_of::<In, T, E>(workflow_name, version, item))
+                    .map(|item| {
+                        crate::repair::started_of::<In, T, E>(workflow_name, version, &item)
+                    })
                     .collect(),
             }
         }
@@ -98,7 +100,7 @@ pub(crate) async fn start_workflow_batch<In: Value, T: Value, E: HorsiesError>(
                 .answer
                 .items
                 .into_iter()
-                .map(|item| crate::repair::started_of::<In, T, E>(workflow_name, version, item))
+                .map(|item| crate::repair::started_of::<In, T, E>(workflow_name, version, &item))
                 .collect(),
         }),
         Err(refusal) => Err(refusal_of_repairable(refusal, &repair)),
@@ -474,7 +476,7 @@ pub(crate) async fn rerun_workflow<In, T, E>(
         .run::<horsies_core::operations::sends::workflow_start::RerunWorkflowRun>(request)
         .await
     {
-        Ok(answered) => Ok(crate::repair::workflow_rerun_of(source, answered.answer)),
+        Ok(answered) => Ok(crate::repair::workflow_rerun_of(source, &answered.answer)),
         Err(refusal) => Err(workflow_rerun_error_of(
             refusal_of::<crate::app::WorkflowRerunError<()>>(refusal),
             &repair,
@@ -507,7 +509,7 @@ pub(crate) async fn rerun_workflow_keyed<In, T, E>(
         .run::<horsies_core::operations::sends::workflow_start::RerunWorkflowRun>(request)
         .await
     {
-        Ok(answered) => Ok(crate::repair::workflow_rerun_of(source, answered.answer)),
+        Ok(answered) => Ok(crate::repair::workflow_rerun_of(source, &answered.answer)),
         Err(refusal) => Err(keyed_workflow_rerun_error_of(
             refusal_of::<crate::app::KeyedWorkflowRerunError<()>>(refusal),
             &repair,

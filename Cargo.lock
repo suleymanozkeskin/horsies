@@ -10,6 +10,7 @@ dependencies = [
  "chrono-tz",
  "horsies",
  "serde",
+ "tokio",
 ]
 
 [[package]]
@@ -895,6 +896,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "horsies-arbitrary-precision-tests"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "horsies",
+ "horsies-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "horsies-core"
 version = "0.8.2"
 dependencies = [
@@ -980,6 +991,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "horsies-parity-tests"
+version = "0.9.0"
+dependencies = [
+ "chrono-tz",
+ "horsies",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "horsies-queue-mismatch-tests"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "horsies",
+ "horsies-test-support",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "horsies-standard-programs"
 version = "0.9.0"
 dependencies = [
@@ -997,6 +1030,33 @@ dependencies = [
  "chrono-tz",
  "horsies",
  "serde",
+]
+
+[[package]]
+name = "horsies-test-support"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "chrono",
+ "libc",
+ "tokio",
+ "tokio-postgres",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "horsies-test-worker"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "horsies",
+ "horsies-test-support",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

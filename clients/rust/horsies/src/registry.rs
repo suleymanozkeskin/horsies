@@ -199,7 +199,7 @@ pub(crate) struct DatabaseStepEntry {
     pub(crate) blocking: bool,
     pub(crate) spec: DatabaseStepSpecData,
     pub(crate) error_codes: &'static [&'static str],
-    pub(crate) body: Arc<dyn DatabaseStepBody>,
+    pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> + Send + Sync>,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
 }

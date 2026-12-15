@@ -1,0 +1,1203 @@
+//! Offline tests for configuration compilation, definitions, static checks,
+//! run limits, schedules, and graph shape validation.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono_tz::Tz;
+use horsies::{
+    AllOf, AppDatabase, Attempt, CallerTransaction, Cap, CheckProblemCode, ChildProcessStart,
+    Client, Cluster, Config, Database, DatabaseStepTask, DatabaseStepTaskDefinitionSpec,
+    Definitions, DurableFunction, DurableFunctionDefinitionSpec, EndHook, ErrorCode, Execution,
+    Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, HorsiesError, IsolatedProcesses, LogFormat,
+    NoError, OnStopRequest, ParentCpu, PublishedValue, Queue, QuorumOf, RelayWake, Retention,
+    Retry, RunEndHookInput, RunLimit, Schedule, SchedulePattern, Scheduler, SharedAsyncProcesses,
+    SharedProcessSpec, SharedThreadProcesses, Signal, Task, TaskDefinitionSpec, Telemetry, Weekday,
+    WhenFull, Worker, WorkflowContext, WorkflowExecution, WorkflowPolicy, WorkflowResult,
+};
+use serde::{Deserialize, Serialize};
+
+const UNUSED_DB: &str = "postgresql://postgres@127.0.0.1:55433/unused_offline_check";
+const SESSION_DB: &str = "postgresql://postgres@127.0.0.1:55434/unused_offline_check";
+const APP_DB_URL: &str = "postgresql://postgres@127.0.0.1:55433/app_db";
+
+const Q_DEFAULT: Queue = Queue::new("default", 10);
+const Q_HIGH: Queue = Queue::new("high", 1).cap(Cap::at_most(8));
+const Q_CONFLICT_PRIO: Queue = Queue::new("default", 50);
+const Q_CONFLICT_CAP: Queue = Queue::new("high", 1).cap(Cap::at_most(4));
+const Q_ZERO_PRIO: Queue = Queue::new("zero_prio", 0);
+const Q_OVER_PRIO: Queue = Queue::new("over_prio", 101);
+const Q_ZERO_CAP: Queue = Queue::new("zero_cap", 5).cap(Cap::at_most(0));
+
+const LIMIT_WAIT: RunLimit = RunLimit::new("lim_wait", 2, WhenFull::Wait);
+const LIMIT_REFUSE: RunLimit = RunLimit::new("lim_refuse", 2, WhenFull::Refuse);
+const SIG_PING: Signal<String, std::convert::Infallible> = Signal::new("ping", 8);
+const SIG_PING_16: Signal<String, std::convert::Infallible> = Signal::new("ping", 16);
+const PUB_STAGE: PublishedValue<String> = PublishedValue::new("stage");
+
+#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+enum WorkErr {
+    #[horsies(code = "TRANSIENT")]
+    Transient,
+    #[horsies(code = "FATAL")]
+    Fatal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct KeyedIn {
+    tenant: String,
+    id: i64,
+}
+
+fn isolated(q: Queue) -> Execution<horsies::AnyBody> {
+    Execution::isolated(q, Duration::from_secs(2), OnStopRequest::KillAfterGrace)
+}
+
+struct GoodTask;
+impl Task for GoodTask {
+    const NAME: &'static str = "good_task";
+    type Input = KeyedIn;
+    type Output = i64;
+    type Error = WorkErr;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            Execution::shared_async(Q_DEFAULT, Duration::from_secs(2)),
+            Duration::from_secs(30),
+            Retry::fixed(2, Duration::from_secs(1)).on_error(WorkErr::TRANSIENT),
+            Retention::days(7),
+        )
+        .publish(PUB_STAGE)
+    }
+    async fn run(_attempt: Attempt, input: KeyedIn) -> Result<i64, WorkErr> {
+        Ok(input.id)
+    }
+}
+
+struct GoodTaskDupName;
+impl Task for GoodTaskDupName {
+    const NAME: &'static str = "good_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            Execution::shared_async(Q_DEFAULT, Duration::from_secs(2)),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct HighQueueTask;
+impl Task for HighQueueTask {
+    const NAME: &'static str = "high_queue_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_HIGH),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct ConflictPrioTask;
+impl Task for ConflictPrioTask {
+    const NAME: &'static str = "conflict_prio_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            Execution::shared_async(Q_CONFLICT_PRIO, Duration::from_secs(2)),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct ConflictCapTask;
+impl Task for ConflictCapTask {
+    const NAME: &'static str = "conflict_cap_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_CONFLICT_CAP),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct ZeroPrioTask;
+impl Task for ZeroPrioTask {
+    const NAME: &'static str = "zero_prio_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_ZERO_PRIO),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct OverPrioTask;
+impl Task for OverPrioTask {
+    const NAME: &'static str = "over_prio_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_OVER_PRIO),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct ZeroCapTask;
+impl Task for ZeroCapTask {
+    const NAME: &'static str = "zero_cap_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_ZERO_CAP),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct EmptyRetryCodesTask;
+impl Task for EmptyRetryCodesTask {
+    const NAME: &'static str = "empty_retry_codes_task";
+    type Input = ();
+    type Output = ();
+    type Error = WorkErr;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_DEFAULT),
+            Duration::from_secs(30),
+            Retry::fixed(2, Duration::from_secs(1)),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), WorkErr> {
+        Ok(())
+    }
+}
+
+struct DuplicateRetryCodeTask;
+impl Task for DuplicateRetryCodeTask {
+    const NAME: &'static str = "dup_retry_code_task";
+    type Input = ();
+    type Output = ();
+    type Error = WorkErr;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_DEFAULT),
+            Duration::from_secs(30),
+            Retry::fixed(2, Duration::from_secs(1))
+                .on_error(WorkErr::TRANSIENT)
+                .on_error(WorkErr::TRANSIENT),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), WorkErr> {
+        Ok(())
+    }
+}
+
+struct UnknownRetryCodeTask;
+impl Task for UnknownRetryCodeTask {
+    const NAME: &'static str = "unknown_retry_code_task";
+    type Input = ();
+    type Output = ();
+    type Error = WorkErr;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_DEFAULT),
+            Duration::from_secs(30),
+            Retry::fixed(2, Duration::from_secs(1))
+                .on_error(ErrorCode::<WorkErr>::declared("NO_SUCH_CODE")),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), WorkErr> {
+        Ok(())
+    }
+}
+
+struct DbStepTask;
+impl DatabaseStepTask for DbStepTask {
+    const NAME: &'static str = "db_step_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DatabaseStepTaskDefinitionSpec<Self> {
+        DatabaseStepTaskDefinitionSpec::new(Duration::from_secs(5))
+    }
+    async fn run(_tx: &mut CallerTransaction<'_>, _input: ()) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct HookConsumer;
+impl Task for HookConsumer {
+    const NAME: &'static str = "hook_consumer";
+    type Input = RunEndHookInput<(), (), NoError>;
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated(Q_DEFAULT),
+            Duration::from_secs(10),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(
+        _attempt: Attempt,
+        _input: RunEndHookInput<(), (), NoError>,
+    ) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct DbStepHookConsumer;
+impl DatabaseStepTask for DbStepHookConsumer {
+    const NAME: &'static str = "db_step_hook_consumer";
+    type Input = RunEndHookInput<(), (), NoError>;
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DatabaseStepTaskDefinitionSpec<Self> {
+        DatabaseStepTaskDefinitionSpec::new(Duration::from_secs(5))
+    }
+    async fn run(
+        _tx: &mut CallerTransaction<'_>,
+        _input: RunEndHookInput<(), (), NoError>,
+    ) -> Result<(), NoError> {
+        Ok(())
+    }
+}
+
+struct SimpleDurableV1;
+impl DurableFunction for SimpleDurableV1 {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            Some(Duration::from_secs(60)),
+            Retention::days(7),
+        )
+        .signal(SIG_PING)
+        .publish(PUB_STAGE)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct SimpleDurableV1Dup;
+impl DurableFunction for SimpleDurableV1Dup {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            Some(Duration::from_secs(60)),
+            Retention::days(7),
+        )
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct SimpleDurableV2ConflictSignal;
+impl DurableFunction for SimpleDurableV2ConflictSignal {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 2;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            Some(Duration::from_secs(60)),
+            Retention::days(7),
+        )
+        .signal(SIG_PING_16)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct SimpleDurableAsGraph;
+impl Graph for SimpleDurableAsGraph {
+    const NAME: &'static str = "simple_durable";
+    const VERSION: u16 = 2;
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let n = g.task("h", HighQueueTask::call(()));
+        g.end(&n, AllOf::new().completed(&n))
+    }
+}
+
+struct LimitedWaitNoDeadlineWf;
+impl DurableFunction for LimitedWaitNoDeadlineWf {
+    const NAME: &'static str = "limited_wait_no_deadline";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+        )
+        .run_limit(LIMIT_WAIT)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct LimitedRefuseNoDeadlineWf;
+impl DurableFunction for LimitedRefuseNoDeadlineWf {
+    const NAME: &'static str = "limited_refuse_no_deadline";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+        )
+        .run_limit(LIMIT_REFUSE)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct SelfCycleLimitedWf;
+impl DurableFunction for SelfCycleLimitedWf {
+    const NAME: &'static str = "self_cycle_limited";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            Some(Duration::from_secs(60)),
+            Retention::days(7),
+        )
+        .run_limit(LIMIT_WAIT)
+        .waits_on(SelfCycleLimitedWf::definition())
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct LimitedGraphOk;
+impl Graph for LimitedGraphOk {
+    const NAME: &'static str = "limited_graph_ok";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            Some(Duration::from_secs(60)),
+            Retention::days(7),
+            ((), Vec::new()),
+        )
+        .run_limit(LIMIT_WAIT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let n = g.task("work", HighQueueTask::call(()));
+        g.end(&n, AllOf::new().completed(&n))
+    }
+}
+
+struct BadEndHookUnlistedWf;
+impl DurableFunction for BadEndHookUnlistedWf {
+    const NAME: &'static str = "bad_end_hook_unlisted";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+        )
+        .end_hook(EndHook::task(
+            HookConsumer::definition(),
+            Some(Duration::from_secs(30)),
+        ))
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct BadEndHookDbStepWf;
+impl DurableFunction for BadEndHookDbStepWf {
+    const NAME: &'static str = "bad_end_hook_db_step";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+        )
+        .end_hook(EndHook::task(
+            DbStepHookConsumer::definition(),
+            Some(Duration::from_secs(30)),
+        ))
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct DupSignalAndPubWf;
+impl DurableFunction for DupSignalAndPubWf {
+    const NAME: &'static str = "dup_signal_and_pub";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+        )
+        .signal(SIG_PING)
+        .signal(SIG_PING)
+        .publish(PUB_STAGE)
+        .publish(PUB_STAGE)
+    }
+    async fn run(_ctx: WorkflowContext, _input: ()) -> WorkflowResult<(), NoError> {
+        WorkflowResult::Completed(())
+    }
+}
+
+struct BadGraphDupNode;
+impl Graph for BadGraphDupNode {
+    const NAME: &'static str = "bad_graph_dup_node";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let a = g.task("same", HighQueueTask::call(()));
+        let b = g.task("same", HighQueueTask::call(()));
+        g.end(&a, AllOf::new().completed(&a).completed(&b))
+    }
+}
+
+struct BadGraphQuorumZero;
+impl Graph for BadGraphQuorumZero {
+    const NAME: &'static str = "bad_graph_quorum_zero";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let a = g.task("a", HighQueueTask::call(()));
+        let j = g.join("j", QuorumOf::new(0).completed(&a));
+        g.end(&a, AllOf::new().completed(&j))
+    }
+}
+
+struct BadGraphQuorumTooHigh;
+impl Graph for BadGraphQuorumTooHigh {
+    const NAME: &'static str = "bad_graph_quorum_too_high";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let a = g.task("a", HighQueueTask::call(()));
+        let j = g.join("j", QuorumOf::new(2).completed(&a));
+        g.end(&a, AllOf::new().completed(&j))
+    }
+}
+
+struct BadGraphSinkNotInEndJoin;
+impl Graph for BadGraphSinkNotInEndJoin {
+    const NAME: &'static str = "bad_graph_sink";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let a = g.task("a", HighQueueTask::call(()));
+        let _orphan = g.task("orphan", HighQueueTask::call(()));
+        g.end(&a, AllOf::new().completed(&a))
+    }
+}
+
+struct BadGraphPanics;
+impl Graph for BadGraphPanics {
+    const NAME: &'static str = "bad_graph_panics";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::shared_async(Q_DEFAULT),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
+    }
+    fn build(_g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        panic!("boom inside check_inputs build");
+    }
+}
+
+fn has_code(err: &horsies::InvalidConfig, code: CheckProblemCode) -> bool {
+    err.problems.iter().any(|p| p.code == code)
+}
+
+fn full_worker_config() -> Config {
+    let worker = Worker::new("w-main")
+        .isolated(
+            IsolatedProcesses::new(2)
+                .recycle_after_count(100)
+                .recycle_above_memory_bytes(512 * 1024 * 1024),
+        )
+        .shared_async(
+            SharedAsyncProcesses::new(SharedProcessSpec {
+                count: 1,
+                seats_per_process: 4,
+                max_drain_time: Duration::from_secs(10),
+            })
+            .database_step_connections(4),
+        )
+        .shared_thread(SharedThreadProcesses::new(SharedProcessSpec {
+            count: 1,
+            seats_per_process: 2,
+            max_drain_time: Duration::from_secs(10),
+        }))
+        .workflows(
+            WorkflowPolicy::new(3)
+                .wake_up_time_limit(Duration::from_secs(30))
+                .wake_up_time_slice(Duration::from_secs(10))
+                .linger(Duration::from_secs(5)),
+        )
+        .child_process_start(ChildProcessStart::new(|| {}, Duration::from_secs(5)))
+        .cluster(Cluster::new().batches_at_once(2))
+        .claim_lease(Duration::from_secs(60))
+        .beat_interval(Duration::from_secs(15))
+        .self_stop_after(Duration::from_secs(90))
+        .liveness_margin(Duration::from_secs(20))
+        .shutdown_wait_limit(Duration::from_secs(60))
+        .parent_cpu(ParentCpu::OwnCore);
+
+    Config::new(
+        Database::new(UNUSED_DB)
+            .pool_size(10)
+            .acquire_timeout(Duration::from_secs(5))
+            .recycle_after(Duration::from_secs(300))
+            .tcp_user_timeout(Duration::from_secs(30))
+            .pooler_session_url(SESSION_DB),
+    )
+    .app_database(
+        AppDatabase::new(
+            "billing",
+            APP_DB_URL,
+            RelayWake::Poll(Duration::from_millis(250)),
+        )
+        .schema("billing_outbox"),
+    )
+    .worker(worker)
+    .scheduler(Scheduler::new().check_interval(Duration::from_secs(2)))
+    .telemetry(
+        Telemetry::new()
+            .logs(LogFormat::Json)
+            .metrics_port(9100)
+            .otlp_trace_endpoint("http://127.0.0.1:4318/v1/traces"),
+    )
+}
+
+#[test]
+fn valid_full_worker_scheduler_and_app_database_config_creates_client() {
+    let defs = Definitions::new()
+        .task::<GoodTask>()
+        .task::<HighQueueTask>()
+        .durable_function::<SimpleDurableV1>()
+        .graph::<LimitedGraphOk>()
+        .schedule(Schedule::new(
+            "hourly_high",
+            HighQueueTask::call(()),
+            SchedulePattern::interval(Duration::from_secs(3600)),
+            Tz::UTC,
+            1,
+        ))
+        .schedule(Schedule::new(
+            "daily_high",
+            HighQueueTask::call(()),
+            SchedulePattern::daily(9, 30),
+            Tz::UTC,
+            1,
+        ))
+        .schedule(Schedule::new(
+            "weekly_high",
+            HighQueueTask::call(()),
+            SchedulePattern::weekly(&[Weekday::Monday, Weekday::Friday], 8, 0),
+            Tz::UTC,
+            1,
+        ))
+        .schedule(Schedule::new(
+            "monthly_high",
+            HighQueueTask::call(()),
+            SchedulePattern::monthly(1, 0, 0),
+            Tz::UTC,
+            1,
+        ))
+        .schedule(Schedule::new(
+            "cron_high",
+            HighQueueTask::call(()),
+            SchedulePattern::cron("0 */2 * * *"),
+            Tz::UTC,
+            1,
+        ));
+    let passed = horsies::check(&defs).expect("valid full definitions should pass check");
+    assert_eq!(passed.definitions, 9);
+    assert_eq!(passed.builders_run, 1);
+
+    let client = Client::create(defs, full_worker_config()).expect("full config should create");
+    let _cloned = client.clone();
+}
+
+#[test]
+fn config_refuses_malformed_url_and_equal_session_url() {
+    let defs = Definitions::new().task::<HighQueueTask>();
+    let err = Client::create(defs, Config::new(Database::new("not-a-postgres-url")))
+        .expect_err("malformed URL must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::DatabaseUrlMalformed),
+        "{err:?}"
+    );
+
+    let defs = Definitions::new().task::<HighQueueTask>();
+    let err = Client::create(
+        defs,
+        Config::new(Database::new(UNUSED_DB).pooler_session_url(UNUSED_DB)),
+    )
+    .expect_err("identical session URL must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::PoolerSessionUrlEqualsDatabaseUrl),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn config_refuses_invalid_worker_and_policy_settings() {
+    // Worker with no child processes
+    let err = Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB)).worker(Worker::new("empty")),
+    )
+    .expect_err("worker without child processes must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::WorkerHasNoChildProcesses),
+        "{err:?}"
+    );
+
+    // Worker with workflows registered but no WorkflowPolicy
+    let err = Client::create(
+        Definitions::new().durable_function::<SimpleDurableV1>(),
+        Config::new(Database::new(UNUSED_DB))
+            .worker(Worker::new("no-policy").isolated(IsolatedProcesses::new(1))),
+    )
+    .expect_err("worker with workflow and no policy must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::WorkflowPolicyMissing),
+        "{err:?}"
+    );
+
+    // wake_up_time_slice + linger >= wake_up_time_limit
+    let err = Client::create(
+        Definitions::new().durable_function::<SimpleDurableV1>(),
+        Config::new(Database::new(UNUSED_DB)).worker(
+            Worker::new("bad-slice")
+                .isolated(IsolatedProcesses::new(1))
+                .workflows(
+                    WorkflowPolicy::new(2)
+                        .wake_up_time_limit(Duration::from_secs(10))
+                        .wake_up_time_slice(Duration::from_secs(6))
+                        .linger(Duration::from_secs(5)),
+                ),
+        ),
+    )
+    .expect_err("slice + linger >= limit must fail");
+    assert!(
+        has_code(
+            &err,
+            CheckProblemCode::WakeUpSliceAndLingerNotBelowTimeLimit
+        ),
+        "{err:?}"
+    );
+
+    // self_stop_after <= beat_interval
+    let err = Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB)).worker(
+            Worker::new("bad-stop")
+                .isolated(IsolatedProcesses::new(1))
+                .beat_interval(Duration::from_secs(30))
+                .self_stop_after(Duration::from_secs(30)),
+        ),
+    )
+    .expect_err("self_stop_after <= beat_interval must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::SelfStopNotAboveBeatInterval),
+        "{err:?}"
+    );
+
+    // cluster_cap with prefetch_buffer > 0
+    let err = Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB)).worker(
+            Worker::new("bad-cap")
+                .isolated(IsolatedProcesses::new(1))
+                .prefetch_buffer(2)
+                .cluster(Cluster::new().cluster_cap(Cap::at_most(4))),
+        ),
+    )
+    .expect_err("cluster cap with prefetch must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::ClusterCapWithPrefetch),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn config_refuses_duplicate_app_database_and_sub_ms_relay_poll() {
+    let err = Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB))
+            .app_database(AppDatabase::new(
+                "dup",
+                APP_DB_URL,
+                RelayWake::ListenOnDatabaseUrl,
+            ))
+            .app_database(AppDatabase::new(
+                "dup",
+                APP_DB_URL,
+                RelayWake::ListenOnDatabaseUrl,
+            )),
+    )
+    .expect_err("duplicate app database name must fail");
+    assert!(has_code(&err, CheckProblemCode::ValueOutOfBound), "{err:?}");
+
+    let err = Client::create(
+        Definitions::new().task::<HighQueueTask>(),
+        Config::new(Database::new(UNUSED_DB)).app_database(AppDatabase::new(
+            "subms",
+            APP_DB_URL,
+            RelayWake::Poll(Duration::from_micros(500)),
+        )),
+    )
+    .expect_err("sub-ms relay poll must fail");
+    assert!(has_code(&err, CheckProblemCode::ValueOutOfBound), "{err:?}");
+}
+
+#[test]
+fn definitions_refuse_duplicates_queue_conflicts_and_bounds() {
+    // Duplicate task name
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<GoodTask>()
+            .task::<GoodTaskDupName>(),
+    )
+    .expect_err("duplicate task name must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::TaskNameRepeated),
+        "{err:?}"
+    );
+
+    // Duplicate workflow version
+    let err = horsies::check(
+        &Definitions::new()
+            .durable_function::<SimpleDurableV1>()
+            .durable_function::<SimpleDurableV1Dup>(),
+    )
+    .expect_err("duplicate workflow version must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::WorkflowVersionListedTwice),
+        "{err:?}"
+    );
+
+    // Form mismatch (durable + graph under one workflow name)
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .durable_function::<SimpleDurableV1>()
+            .graph::<SimpleDurableAsGraph>(),
+    )
+    .expect_err("workflow form mismatch must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::WorkflowFormMismatch),
+        "{err:?}"
+    );
+
+    // Signal buffer limit conflict across versions
+    let err = horsies::check(
+        &Definitions::new()
+            .durable_function::<SimpleDurableV1>()
+            .durable_function::<SimpleDurableV2ConflictSignal>(),
+    )
+    .expect_err("signal buffer conflict must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::SignalBufferLimitConflict),
+        "{err:?}"
+    );
+
+    // Duplicate signal & published value on same version
+    let err = horsies::check(&Definitions::new().durable_function::<DupSignalAndPubWf>())
+        .expect_err("duplicate signal and published names must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::SignalNameRepeated),
+        "{err:?}"
+    );
+    assert!(
+        has_code(&err, CheckProblemCode::PublishedValueNameRepeated),
+        "{err:?}"
+    );
+
+    // Queue priority & cap conflicts and bounds
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<GoodTask>()
+            .task::<ConflictPrioTask>(),
+    )
+    .expect_err("queue priority conflict must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::QueueNameRepeated),
+        "{err:?}"
+    );
+
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .task::<ConflictCapTask>(),
+    )
+    .expect_err("queue cap conflict must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::QueueNameRepeated),
+        "{err:?}"
+    );
+
+    for defs in [
+        Definitions::new().task::<ZeroPrioTask>(),
+        Definitions::new().task::<OverPrioTask>(),
+        Definitions::new().task::<ZeroCapTask>(),
+    ] {
+        let err = horsies::check(&defs).expect_err("out-of-bound queue must fail");
+        assert!(has_code(&err, CheckProblemCode::ValueOutOfBound), "{err:?}");
+    }
+}
+
+#[test]
+fn definitions_refuse_invalid_retry_policies_hooks_limits_and_schedules() {
+    let err = horsies::check(&Definitions::new().task::<EmptyRetryCodesTask>())
+        .expect_err("empty retry codes must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::RetryPolicyHasNoCodes),
+        "{err:?}"
+    );
+
+    let err = horsies::check(&Definitions::new().task::<DuplicateRetryCodeTask>())
+        .expect_err("duplicate retry code must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::RetryCodeNamedTwice),
+        "{err:?}"
+    );
+
+    let err = horsies::check(&Definitions::new().task::<UnknownRetryCodeTask>())
+        .expect_err("unknown retry code must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::RetryCodeNotDeclaredByTask),
+        "{err:?}"
+    );
+
+    // Limited workflow with WhenFull::Wait and no deadline -> refused
+    let err = horsies::check(&Definitions::new().durable_function::<LimitedWaitNoDeadlineWf>())
+        .expect_err("wait-limited workflow without deadline must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::LimitedWorkflowWithoutDeadline),
+        "{err:?}"
+    );
+
+    // Limited workflow with WhenFull::Refuse and no deadline -> accepted
+    horsies::check(&Definitions::new().durable_function::<LimitedRefuseNoDeadlineWf>())
+        .expect("refuse-limited workflow without deadline must pass");
+
+    // Self-cycle via waits_on -> RunLimitWaitCycle
+    let err = horsies::check(&Definitions::new().durable_function::<SelfCycleLimitedWf>())
+        .expect_err("self wait cycle must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::RunLimitWaitCycle),
+        "{err:?}"
+    );
+
+    // End hook referencing unlisted task
+    let err = horsies::check(&Definitions::new().durable_function::<BadEndHookUnlistedWf>())
+        .expect_err("unlisted end hook target must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::DefinitionReferencedNotListed),
+        "{err:?}"
+    );
+
+    // End hook referencing database step task
+    let err = horsies::check(
+        &Definitions::new()
+            .database_step_task::<DbStepHookConsumer>()
+            .durable_function::<BadEndHookDbStepWf>(),
+    )
+    .expect_err("db step end hook target must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::EndHookTargetNotQueuedTask),
+        "{err:?}"
+    );
+
+    // Schedule targeting unlisted task & duplicate schedule name & bad cron
+    let err = horsies::check(&Definitions::new().schedule(Schedule::new(
+        "s1",
+        HighQueueTask::call(()),
+        SchedulePattern::interval(Duration::from_secs(60)),
+        Tz::UTC,
+        1,
+    )))
+    .expect_err("schedule targeting unlisted task must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::DefinitionReferencedNotListed),
+        "{err:?}"
+    );
+
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .schedule(Schedule::new(
+                "dup_sched",
+                HighQueueTask::call(()),
+                SchedulePattern::interval(Duration::from_secs(60)),
+                Tz::UTC,
+                1,
+            ))
+            .schedule(Schedule::new(
+                "dup_sched",
+                HighQueueTask::call(()),
+                SchedulePattern::interval(Duration::from_secs(120)),
+                Tz::UTC,
+                1,
+            )),
+    )
+    .expect_err("duplicate schedule name must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::ScheduleNameRepeated),
+        "{err:?}"
+    );
+
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .schedule(Schedule::new(
+                "bad_cron",
+                HighQueueTask::call(()),
+                SchedulePattern::cron("not a cron"),
+                Tz::UTC,
+                1,
+            )),
+    )
+    .expect_err("invalid cron must fail");
+    assert!(has_code(&err, CheckProblemCode::ValueOutOfBound), "{err:?}");
+
+    // Database step task alone passes check
+    horsies::check(&Definitions::new().database_step_task::<DbStepTask>())
+        .expect("database step task should pass check");
+}
+
+#[test]
+fn graph_static_checks_catch_duplicate_node_quorum_sink_and_panic() {
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<BadGraphDupNode>(),
+    )
+    .expect_err("duplicate node id must fail");
+    assert!(has_code(&err, CheckProblemCode::NodeIdRepeated), "{err:?}");
+
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<BadGraphQuorumZero>(),
+    )
+    .expect_err("quorum 0 must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::QuorumNotAboveZero),
+        "{err:?}"
+    );
+
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<BadGraphQuorumTooHigh>(),
+    )
+    .expect_err("quorum > deps must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::QuorumAboveDependencyCount),
+        "{err:?}"
+    );
+
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<BadGraphSinkNotInEndJoin>(),
+    )
+    .expect_err("orphan sink node must fail");
+    assert!(
+        has_code(&err, CheckProblemCode::SinkNodeNotInEndJoin),
+        "{err:?}"
+    );
+
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<BadGraphPanics>(),
+    )
+    .expect_err("builder panic must fail check");
+    assert!(
+        has_code(&err, CheckProblemCode::GraphBuilderRaisedOnCheckInput),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn run_limit_per_key_drops_closure_without_leaking() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    struct DropGuard(Arc<AtomicUsize>);
+    impl Drop for DropGuard {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    {
+        let guard = DropGuard(Arc::clone(&drops));
+        let _scope = LIMIT_WAIT.per_key("tenant", move |i: &KeyedIn| {
+            let _ = &guard;
+            i.tenant.clone()
+        });
+        let guard2 = DropGuard(Arc::clone(&drops));
+        let _scope_int = LIMIT_WAIT.per_key_int("id", move |i: &KeyedIn| {
+            let _ = &guard2;
+            i.id
+        });
+    }
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        2,
+        "RunLimit closures must be dropped via Arc"
+    );
+}

@@ -1,29 +1,99 @@
-//! Tasks of the scheduler instance (Python `clients/python/tests/e2e/tasks/scheduler.py`).
+//! Scheduled tasks for `Instance::Scheduler` (v0.9.0).
 
-use std::convert::Infallible;
+use std::time::Duration;
 
-use horsies::{task, TaskError};
+use horsies::{
+    Attempt, Execution, NoError, OnStopRequest, Retention, Retry, Task, TaskDefinitionSpec,
+};
+use serde::{Deserialize, Serialize};
 
-/// Python `e2e_scheduled_simple`.
-#[task("e2e_scheduled_simple")]
-pub async fn scheduled_simple() -> Result<String, TaskError<Infallible>> {
-    Ok("scheduled".to_owned())
+use crate::instance::DEFAULT_QUEUE;
+
+fn isolated_exec() -> Execution<horsies::AnyBody> {
+    Execution::isolated(
+        DEFAULT_QUEUE,
+        Duration::from_secs(2),
+        OnStopRequest::KillAfterGrace,
+    )
 }
 
-/// Python `e2e_scheduled_with_args`: twice its scheduled input.
-#[task("e2e_scheduled_with_args")]
-pub async fn scheduled_with_args(value: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(value * 2)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduledArgsInput {
+    pub value: i64,
 }
 
-/// Python `e2e_catch_up_task`.
-#[task("e2e_catch_up_task")]
-pub async fn catch_up_task() -> Result<String, TaskError<Infallible>> {
-    Ok("caught_up".to_owned())
+pub struct ScheduledSimple;
+impl Task for ScheduledSimple {
+    const NAME: &'static str = "e2e_scheduled_simple";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+        Ok("scheduled".to_owned())
+    }
 }
 
-/// Python `e2e_cron_task`.
-#[task("e2e_cron_task")]
-pub async fn cron_task() -> Result<String, TaskError<Infallible>> {
-    Ok("cron".to_owned())
+pub struct ScheduledWithArgs;
+impl Task for ScheduledWithArgs {
+    const NAME: &'static str = "e2e_scheduled_with_args";
+    type Input = ScheduledArgsInput;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: ScheduledArgsInput) -> Result<i64, NoError> {
+        Ok(input.value * 2)
+    }
+}
+
+pub struct CatchUpTask;
+impl Task for CatchUpTask {
+    const NAME: &'static str = "e2e_catch_up_task";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+        Ok("caught_up".to_owned())
+    }
+}
+
+pub struct CronTask;
+impl Task for CronTask {
+    const NAME: &'static str = "e2e_cron_task";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, NoError> {
+        Ok("cron".to_owned())
+    }
 }

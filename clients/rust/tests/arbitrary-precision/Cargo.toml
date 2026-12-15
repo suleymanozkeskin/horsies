@@ -15,6 +15,7 @@ publish = false
 [dependencies]
 horsies = { path = "../../horsies" }
 horsies-core = { path = "../../../../core" }
+serde = "1"
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 
 [lints]

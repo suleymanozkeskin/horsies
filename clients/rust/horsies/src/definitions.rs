@@ -7,6 +7,12 @@
 //! definition value for calls that name a definition (a key read, a step read, an end hook, `waits_on`) is
 //! `D::definition()`.
 
+#![allow(
+    clippy::needless_pass_by_value,
+    clippy::new_without_default,
+    reason = "frozen v9 public API signatures take value tokens by value and omit Default on Definitions"
+)]
+
 use std::convert::Infallible;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -17,7 +23,7 @@ use chrono_tz::Tz;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::app::{CallerConnection, CallerTransaction};
+use crate::app::CallerTransaction;
 use crate::blocking;
 use crate::context::{
     Attempt, EndRequested, GraphBuilder, GraphEnd, RunEndHookInput, SignalReceived, WaitMember,
@@ -1177,10 +1183,9 @@ pub trait DatabaseStepTask: Sized + Send + Sync + 'static {
     type Input: Value;
     type Output: Value;
     type Error: HorsiesError;
-    type Connection: CallerConnection;
     fn spec() -> DatabaseStepTaskDefinitionSpec<Self>;
     fn run(
-        tx: &mut CallerTransaction<'_, Self::Connection>,
+        tx: &mut CallerTransaction<'_>,
         input: Self::Input,
     ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send;
     fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
@@ -1197,10 +1202,9 @@ pub trait BlockingDatabaseStepTask: Sized + Send + Sync + 'static {
     type Input: Value;
     type Output: Value;
     type Error: HorsiesError;
-    type Connection: crate::blocking::CallerConnection;
     fn spec() -> DatabaseStepTaskDefinitionSpec<Self, BlockingBody>;
     fn run(
-        tx: &mut crate::blocking::CallerTransaction<'_, Self::Connection>,
+        tx: &mut crate::blocking::CallerTransaction<'_>,
         input: Self::Input,
     ) -> Result<Self::Output, Self::Error>;
     fn call(input: Self::Input) -> DatabaseStepCall<Self::Input, Self::Output, Self::Error> {
@@ -2020,7 +2024,7 @@ impl Definitions {
                 blocking: false,
                 spec: D::spec().into_data(),
                 error_codes: <D::Error as HorsiesError>::CODES,
-                body: crate::bodies::database_step_body::<D>(),
+                body: std::sync::Arc::new(crate::bodies::database_step_body::<D>),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             });
@@ -2036,7 +2040,7 @@ impl Definitions {
                 blocking: true,
                 spec: D::spec().into_data(),
                 error_codes: <D::Error as HorsiesError>::CODES,
-                body: crate::bodies::blocking_database_step_body::<D>(),
+                body: std::sync::Arc::new(crate::bodies::blocking_database_step_body::<D>),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             });

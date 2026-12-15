@@ -1,52 +1,39 @@
-//! Event handlers on a live worker: an app with a handler gets a handler
-//! child (this binary in child mode), and the handler of `AttemptEnded`
-//! gets the end of each attempt that the worker ran.
-//!
-//! ```text
-//! HORSIES_TEST_DATABASE_URL=postgresql://... cargo test -p horsies-test-worker --test event_handlers
-//! ```
+//! Notice handlers on a live v0.9 worker: `Instance::Handlers` registers
+//! `client.ops().on_notice(...)` before `client.serve()`, and receives
+//! `FeedEvent::TaskRun(TaskRunEvent::Ended { .. })` when a task completes.
 
 use std::time::Duration;
 
+use horsies::Task;
 use horsies_test_support::poll;
-use horsies_test_worker::handlers::{attempt_ended_line, ATTEMPT_ENDED_MARKER};
+use horsies_test_worker::handlers::{task_ended_line, TASK_ENDED_MARKER};
 use horsies_test_worker::harness::{succeeded, Suite};
 use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::basic;
+use horsies_test_worker::tasks::basic::{Simple, SimpleInput};
 use serial_test::serial;
 
 const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
-
-/// The longest wait for the outcome of a task that a running worker runs.
 const RESULT_WAIT: Duration = Duration::from_secs(15);
-
-/// The longest wait for the handler to record an event after the task
-/// ended.
 const HANDLER_WAIT: Duration = Duration::from_secs(20);
 
-/// A task runs to its end; the handler of `AttemptEnded` in the handler
-/// child records the event of its first attempt.
 #[tokio::test]
 #[serial]
-async fn test_a_handler_receives_the_attempt_ended_event_of_a_task() {
+async fn test_a_handler_receives_the_task_ended_notice_of_a_task() {
     let suite = Suite::start(BIN, Instance::Handlers).await;
     let _worker = suite.worker(Profile::Isolated1).await;
-    let handle = suite
-        .function(basic::simple::function)
-        .send(basic::simple::Input { x: 21 })
+    let sent = suite
+        .app
+        .send(Simple::call(SimpleInput { x: 21 }))
         .await
         .expect("send e2e_simple");
-    assert_eq!(succeeded(&handle, RESULT_WAIT).await, 42);
-    let line = attempt_ended_line(handle.task_id(), 1);
+    assert_eq!(succeeded(&suite.app, &sent.run, RESULT_WAIT).await, 42);
+    let expected = task_ended_line(&sent.run.id().to_string());
     poll::poll_until(
         HANDLER_WAIT,
-        "the handler records the end of the attempt",
+        "notice handler records the task end",
         async || {
-            let recorded = suite.markers.read(ATTEMPT_ENDED_MARKER)?;
-            recorded
-                .lines()
-                .any(|recorded_line| recorded_line == line)
-                .then_some(())
+            let recorded = suite.markers.read(TASK_ENDED_MARKER)?;
+            recorded.lines().any(|line| line == expected).then_some(())
         },
     )
     .await;

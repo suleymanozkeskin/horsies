@@ -18,7 +18,8 @@
 #![allow(
     clippy::result_large_err,
     clippy::type_complexity,
-    reason = "the refusal enums and the signatures of the frozen v9 surface are large and nested; the client does not change them"
+    clippy::needless_pass_by_value,
+    reason = "the refusal enums and the signatures (calls, definitions and configs by value) of the frozen v9 surface are large and nested; the client does not change them"
 )]
 
 #[cfg(feature = "tokio-postgres")]
@@ -53,6 +54,7 @@ mod registry;
 mod repair;
 mod results;
 mod runs;
+mod step_connection;
 mod testing;
 mod wire;
 
@@ -62,4 +64,5 @@ pub use definitions::*;
 pub use horsies_derive::HorsiesError;
 pub use results::*;
 pub use runs::*;
+pub use step_connection::StepConnection;
 pub use testing::*;

@@ -193,7 +193,7 @@ impl DurableInner {
         error: DurableBodyError,
     ) -> Result<T, InvalidCall> {
         match error {
-            DurableBodyError::InvalidCall(invalid) => Err(invalid_from_durable(call, invalid)),
+            DurableBodyError::InvalidCall(invalid) => Err(invalid_from_durable(call, &invalid)),
             DurableBodyError::Suspend(_)
             | DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::LostClaim
@@ -249,11 +249,11 @@ fn subject_named(call: CallName, kind: NameKind, name: &str) -> RefusalSubject {
     }
 }
 
-fn invalid_from_durable(call: CallName, invalid: InvalidDurableCall) -> InvalidCall {
+fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> InvalidCall {
     let detail = invalid.to_string();
     let (code, field) = match invalid {
         InvalidDurableCall::WireValueRefused { code, field, .. } => (
-            crate::mirror::invalid_call_code_of_core(code),
+            crate::mirror::invalid_call_code_of_core(*code),
             format!("{field:?}"),
         ),
         InvalidDurableCall::PublishedValueNotDeclared { .. } => (
@@ -2253,7 +2253,7 @@ pub(crate) fn new_segment<In: Value>(
     inner: &DurableInner,
     target_workflow: &'static str,
     target_version: u16,
-    input: In,
+    input: &In,
 ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
     let call = CallName::Start;
     if target_workflow != inner.workflow_name {
@@ -2265,14 +2265,13 @@ pub(crate) fn new_segment<In: Value>(
             ),
         );
     }
-    let version_i16 = match i16::try_from(target_version) {
-        Ok(v) => v,
-        Err(_) => crate::link::defect(
+    let Ok(version_i16) = i16::try_from(target_version) else {
+        crate::link::defect(
             "new_segment".to_owned(),
             format!("target version {target_version} exceeds i16::MAX"),
-        ),
+        )
     };
-    let carry = match serde_json::to_vec(&input) {
+    let carry = match serde_json::to_vec(input) {
         Ok(bytes) => bytes,
         Err(cause) => crate::link::defect(
             "new_segment".to_owned(),
@@ -3372,7 +3371,7 @@ pub(crate) fn change_of_published_after<V: Value>(
     target_name: String,
     workflow_version: u16,
     value_name: &'static str,
-    after: ChangeToken,
+    after: &ChangeToken,
 ) -> WaitMember<Result<Seen<V>, ValueReadError<ChangeOfAfterError>>> {
     let call = CallName::Wait;
     let parsed = CoreChangeToken::from_bytes(&after.to_core().0);

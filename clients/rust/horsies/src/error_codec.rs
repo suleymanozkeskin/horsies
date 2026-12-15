@@ -910,7 +910,7 @@ pub(crate) fn deserialize_step_end_hook_input<
     let end = decode_step_end_wire(
         raw.step_state.as_str(),
         raw.end_cause,
-        raw.work,
+        &raw.work,
         raw.outcome,
         raw.ended_at,
     )
@@ -926,7 +926,7 @@ pub(crate) fn deserialize_step_end_hook_input<
 fn decode_step_end_wire<T, E: Send + Sync + 'static>(
     step_state: &str,
     end_cause: EndCauseWire,
-    work: StepWorkWire,
+    work: &StepWorkWire,
     outcome: HookOutcomeWire<T>,
     ended_at: DateTime<Utc>,
 ) -> Result<StepEnd<T, E>, String> {

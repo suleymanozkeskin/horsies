@@ -5,7 +5,13 @@
 //! feature each; each must fail to compile when its feature is on.
 
 // The mechanism functions keep values only to show their types.
-#![allow(unused_variables, dead_code, unreachable_code, unused_must_use)]
+#![allow(
+    unused_variables,
+    dead_code,
+    unreachable_code,
+    unused_must_use,
+    clippy::type_complexity
+)]
 
 /// Matches every variant of an all-refusal enum, with no `_` arm, and reads its retry condition.
 macro_rules! refusals {

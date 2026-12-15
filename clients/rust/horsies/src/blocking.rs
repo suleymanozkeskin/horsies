@@ -62,10 +62,116 @@ impl<C: CallerConnection> crate::app::CallerConnection for BlockingConn<'_, C> {
     }
 }
 
+/// What a blocking caller transaction belongs to: a blocking client, or the database step whose transaction it is.
+enum TransactionOrigin {
+    Client(std::sync::Arc<Shared>),
+    Step {
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        requests: crate::step_connection::StepRequests,
+        connection: crate::step_connection::StepConnection,
+    },
+}
+
+impl std::fmt::Debug for TransactionOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TransactionOrigin::Client(_) => f.write_str("TransactionOrigin::Client"),
+            TransactionOrigin::Step { .. } => f.write_str("TransactionOrigin::Step"),
+        }
+    }
+}
+
+/// Runs the expression `$call` on the async transaction behind `$self`, blocking until it answers. The async
+/// transaction wraps the caller's blocking connection (a client transaction), or serves the step's transaction.
+macro_rules! with_async_transaction {
+    ($self:ident, |$tx:ident| $call:expr) => {
+        match &mut $self.origin {
+            TransactionOrigin::Client(shared) => {
+                let mut conn = BlockingConn($self.connection);
+                let mut $tx = shared.client.transaction(&mut conn);
+                shared.block($call)
+            }
+            TransactionOrigin::Step {
+                specs,
+                requests,
+                connection,
+            } => {
+                let mut $tx = crate::app::CallerTransaction::of_step(
+                    std::sync::Arc::clone(specs),
+                    requests.clone(),
+                    connection,
+                );
+                block_in_body($call)
+            }
+        }
+    };
+}
+
+/// The connection of a blocking database step body: its statements and its caller-transaction calls run on the
+/// transaction of the step, which commits or rolls back with the step. Statements take text parameters as in
+/// [`crate::StepConnection`].
+pub struct StepConnection {
+    inner: crate::step_connection::StepConnection,
+}
+
+impl std::fmt::Debug for StepConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("blocking::StepConnection")
+    }
+}
+
+impl StepConnection {
+    pub(crate) fn of_requests(requests: crate::step_connection::StepRequests) -> StepConnection {
+        StepConnection {
+            inner: crate::step_connection::StepConnection::of_requests(requests),
+        }
+    }
+}
+
+impl CallerConnection for StepConnection {
+    fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
+        block_in_body(crate::app::CallerConnection::execute(
+            &mut self.inner,
+            statement,
+            params,
+        ))
+    }
+
+    fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        block_in_body(crate::app::CallerConnection::query(
+            &mut self.inner,
+            statement,
+            params,
+        ))
+    }
+}
+
+impl<'c> CallerTransaction<'c, StepConnection> {
+    /// The transaction of the body of a blocking database step: its calls run on the step's transaction.
+    pub(crate) fn of_step(
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        requests: crate::step_connection::StepRequests,
+        connection: &'c mut StepConnection,
+    ) -> Self {
+        CallerTransaction {
+            origin: TransactionOrigin::Step {
+                specs,
+                connection: crate::step_connection::StepConnection::of_requests(requests.clone()),
+                requests,
+            },
+            connection,
+        }
+    }
+}
+
 /// The caller's own transaction on the horsies database (blocking). The same inline/deferred rules as the async form.
 #[derive(Debug)]
-pub struct CallerTransaction<'c, C: CallerConnection> {
-    shared: std::sync::Arc<Shared>,
+pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
+    origin: TransactionOrigin,
     connection: &'c mut C,
 }
 
@@ -78,44 +184,34 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, TransactionCallError> {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.send(call))
+        with_async_transaction!(self, |tx| tx.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.send_keyed(call, key))
+        with_async_transaction!(self, |tx| tx.send_keyed(call, key))
     }
     pub fn start<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: WorkflowCall<In, T, E>,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.start(call))
+        with_async_transaction!(self, |tx| tx.start(call))
     }
     pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: WorkflowCall<In, T, E>,
         key: Once,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.start_keyed(call, key))
+        with_async_transaction!(self, |tx| tx.start_keyed(call, key))
     }
     pub fn signal<In, T, E, P: Value, R: Send + 'static>(
         &mut self,
         run: &WorkflowRunRef<In, T, E>,
         signal: SignalCall<P, R>,
     ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.signal(run, signal))
+        with_async_transaction!(self, |tx| tx.signal(run, signal))
     }
     pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
         &mut self,
@@ -126,9 +222,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
         TransactionCallError,
     > {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.signal_or_start(call, key, signal))
+        with_async_transaction!(self, |tx| tx.signal_or_start(call, key, signal))
     }
     /// Unkeyed rerun of a task or workflow run (written inline on the horsies database).
     pub fn rerun<R: RunRef>(
@@ -136,9 +230,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         source: &R,
         reason: &str,
     ) -> Result<R::TransactionRerun, R::TransactionRerunError> {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.rerun(source, reason))
+        with_async_transaction!(self, |tx| tx.rerun(source, reason))
     }
     /// Keyed rerun of a task or workflow run (deferred; check outcome with `call_answer`).
     pub fn rerun_keyed<R: RunRef>(
@@ -147,26 +239,20 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.rerun_keyed(source, key, reason))
+        with_async_transaction!(self, |tx| tx.rerun_keyed(source, key, reason))
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<BatchItem<TaskCall<In, T, E>>>,
     ) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.send_batch(items))
+        with_async_transaction!(self, |tx| tx.send_batch(items))
     }
     pub fn start_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
     ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
     {
-        let mut conn = BlockingConn(self.connection);
-        let mut tx = self.shared.client.transaction(&mut conn);
-        self.shared.block(tx.start_batch(items))
+        with_async_transaction!(self, |tx| tx.start_batch(items))
     }
 }
 
@@ -635,7 +721,7 @@ impl Client {
         };
         let client = crate::app::Client::create_in_form(
             definitions,
-            config,
+            &config,
             horsies_core::client::CallForm::Async,
         )?;
         let shared = std::sync::Arc::new(Shared { client, runtime });
@@ -774,7 +860,7 @@ impl Client {
         connection: &'c mut C,
     ) -> CallerTransaction<'c, C> {
         CallerTransaction {
-            shared: std::sync::Arc::clone(&self.shared),
+            origin: TransactionOrigin::Client(std::sync::Arc::clone(&self.shared)),
             connection,
         }
     }
@@ -1429,13 +1515,13 @@ impl WorkflowContext {
         block_in_body(self.inner.wait_all_list_or_signal(pending, early, until))
     }
     pub fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
-        block_in_body(self.inner.stop_steps(pending))
+        block_in_body(self.inner.stop_steps(pending));
     }
     pub fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
-        block_in_body(self.inner.stop_steps_list(items))
+        block_in_body(self.inner.stop_steps_list(items));
     }
     pub fn sleep(&self, until: impl TimeBound) {
-        block_in_body(self.inner.sleep(until))
+        block_in_body(self.inner.sleep(until));
     }
     /// Runs `compute` once and records its value; a replay returns the recorded value. Must not do I/O or call horsies.
     pub fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall> {
@@ -1458,7 +1544,7 @@ impl WorkflowContext {
         &self,
         input: D::Input,
     ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
-        crate::calls_durable::new_segment(&self.inner.inner, D::NAME, D::VERSION, input)
+        crate::calls_durable::new_segment(&self.inner.inner, D::NAME, D::VERSION, &input)
     }
     pub fn origin(&self) -> &Origin {
         self.inner.origin()

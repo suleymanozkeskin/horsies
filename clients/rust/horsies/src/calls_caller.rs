@@ -303,13 +303,49 @@ impl<'c, C: CallerConnection> CoreCallerTransaction for ConnectionAdapter<'c, C>
         if code.is_empty() {
             SqlStateOf::NotADatabaseError
         } else if let Ok(parsed) = SqlStateCode::parse(code) {
-            if parsed.class() == "08" {
-                SqlStateOf::Database(parsed)
-            } else {
-                SqlStateOf::Database(parsed)
-            }
+            SqlStateOf::Database(parsed)
         } else {
             SqlStateOf::DatabaseCodeMalformed
+        }
+    }
+}
+
+/// Where the caller operations of a transaction run: on the caller's own connection (through the client), or on the
+/// transaction of a database step (through its service loop).
+pub enum Route<'a, C: CallerConnection> {
+    Client {
+        shared: &'a ClientShared,
+        connection: &'a mut C,
+    },
+    Step {
+        specs: &'a crate::registry::CallSpecs,
+        requests: &'a crate::step_connection::StepRequests,
+    },
+}
+
+impl<C: CallerConnection> Route<'_, C> {
+    pub(crate) fn specs(&self) -> &crate::registry::CallSpecs {
+        match self {
+            Route::Client { shared, .. } => &shared.specs,
+            Route::Step { specs, .. } => specs,
+        }
+    }
+
+    pub(crate) async fn run<O>(
+        &mut self,
+        request: O::Request,
+    ) -> Result<O::Answer, horsies_core::refusal::Refusal>
+    where
+        O: horsies_core::operations::wire::operation::WireCallerOperation + 'static,
+        O::Request: 'static,
+        O::Answer: Send + 'static,
+    {
+        match self {
+            Route::Client { shared, connection } => {
+                let mut adapter = ConnectionAdapter(&mut **connection);
+                shared.link.run_caller::<O, _>(request, &mut adapter).await
+            }
+            Route::Step { requests, .. } => requests.run_caller::<O>(request).await,
         }
     }
 }
@@ -908,27 +944,21 @@ fn invalid<R: FromAnyRefusal>(err: InvalidCall) -> R {
 // ---------------------------------------------------------------------------------------------------------------------
 
 pub(crate) async fn send_inline<C: CallerConnection, In: Value, T: Value, E: HorsiesError>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     call: TaskCall<In, T, E>,
 ) -> Result<Sent<TaskRunRef<In, T, E>>, TransactionCallError> {
     let task_name = call.task_name();
-    let request = wire::send_task_request(&shared.specs, &call, None, CallName::Send)
+    let request = wire::send_task_request(route.specs(), &call, None, CallName::Send)
         .map_err(invalid::<TransactionCallError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<SendTaskInCaller, _>(
-            InCaller {
-                database: CallerDatabaseWire::Horsies,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<SendTaskInCaller>(InCaller {
+            database: CallerDatabaseWire::Horsies,
+            call: request,
+        })
         .await
     {
         Ok(CallerSendAnswer::Horsies(CallerSendOutcome::Written { outcome, .. })) => {
-            Ok(crate::repair::sent_of(task_name, outcome))
+            Ok(crate::repair::sent_of(task_name, &outcome))
         }
         Ok(other) => crate::link::defect(
             "transaction.send".to_owned(),
@@ -939,25 +969,19 @@ pub(crate) async fn send_inline<C: CallerConnection, In: Value, T: Value, E: Hor
 }
 
 pub(crate) async fn send_deferred<C: CallerConnection, In: Value, T: Value, E: HorsiesError>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     database: CallerDatabaseWire,
     call: TaskCall<In, T, E>,
     key: Option<Once>,
 ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
     let task_name = call.task_name();
-    let request = wire::send_task_request(&shared.specs, &call, key.as_ref(), CallName::Send)
+    let request = wire::send_task_request(route.specs(), &call, key.as_ref(), CallName::Send)
         .map_err(invalid::<TransactionCallError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<SendTaskInCaller, _>(
-            InCaller {
-                database,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<SendTaskInCaller>(InCaller {
+            database,
+            call: request,
+        })
         .await
     {
         Ok(CallerSendAnswer::Horsies(CallerSendOutcome::Deferred { call, .. }))
@@ -973,26 +997,20 @@ pub(crate) async fn send_deferred<C: CallerConnection, In: Value, T: Value, E: H
 }
 
 pub(crate) async fn start_deferred<C: CallerConnection, In: Value, T: Value, E: HorsiesError>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     database: CallerDatabaseWire,
     call: WorkflowCall<In, T, E>,
     key: Option<Once>,
 ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
     let workflow_name = call.workflow_name();
     let version = call.workflow_version();
-    let request = wire::start_workflow_request(&shared.specs, &call, key.as_ref(), CallName::Start)
+    let request = wire::start_workflow_request(route.specs(), &call, key.as_ref(), CallName::Start)
         .map_err(invalid::<TransactionCallError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<StartWorkflowInCaller, _>(
-            InCaller {
-                database,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<StartWorkflowInCaller>(InCaller {
+            database,
+            call: request,
+        })
         .await
     {
         Ok(HeldCallAnswer::SameDatabase { call, .. }) | Ok(HeldCallAnswer::AppOutbox { call }) => {
@@ -1006,24 +1024,18 @@ pub(crate) async fn start_deferred<C: CallerConnection, In: Value, T: Value, E: 
 }
 
 pub(crate) async fn signal_deferred<C: CallerConnection, In, T, E, P: Value, R: Send + 'static>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     database: CallerDatabaseWire,
     run: &WorkflowRunRef<In, T, E>,
     signal: SignalCall<P, R>,
 ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
     let request =
         wire::signal_workflow_request(run, signal).map_err(invalid::<TransactionCallError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<SignalWorkflowInCaller, _>(
-            InCaller {
-                database,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<SignalWorkflowInCaller>(InCaller {
+            database,
+            call: request,
+        })
         .await
     {
         Ok(SignalInCallerAnswer::Held(held)) => Ok(DeferredCall::of_parts(
@@ -1046,8 +1058,7 @@ pub(crate) async fn signal_or_start_deferred<
     P: Value,
     R: Send + 'static,
 >(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     database: CallerDatabaseWire,
     call: WorkflowCall<In, T, E>,
     key: Once,
@@ -1058,18 +1069,13 @@ pub(crate) async fn signal_or_start_deferred<
 > {
     let workflow_name = call.workflow_name();
     let version = call.workflow_version();
-    let request = wire::signal_or_start_request(&shared.specs, &call, &key, signal)
+    let request = wire::signal_or_start_request(route.specs(), &call, &key, signal)
         .map_err(invalid::<TransactionCallError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<SignalOrStartWorkflowInCaller, _>(
-            InCaller {
-                database,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<SignalOrStartWorkflowInCaller>(InCaller {
+            database,
+            call: request,
+        })
         .await
     {
         Ok(HeldCallAnswer::SameDatabase { call, .. }) | Ok(HeldCallAnswer::AppOutbox { call }) => {
@@ -1083,23 +1089,17 @@ pub(crate) async fn signal_or_start_deferred<
 }
 
 pub(crate) async fn rerun_task_inline<C: CallerConnection, In, T, E>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     source: &TaskRunRef<In, T, E>,
     reason: &str,
 ) -> Result<Sent<TaskRunRef<In, T, E>>, TaskTransactionRerunError> {
     let request = wire::rerun_task_request(source, None, reason)
         .map_err(invalid::<TaskTransactionRerunError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<RerunTaskRunInCaller, _>(
-            InCaller {
-                database: CallerDatabaseWire::Horsies,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<RerunTaskRunInCaller>(InCaller {
+            database: CallerDatabaseWire::Horsies,
+            call: request,
+        })
         .await
     {
         Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Written { outcome, .. })) => {
@@ -1131,8 +1131,7 @@ pub(crate) async fn rerun_task_inline<C: CallerConnection, In, T, E>(
 }
 
 pub(crate) async fn rerun_task_deferred<C: CallerConnection, In, T, E>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     database: CallerDatabaseWire,
     source: &TaskRunRef<In, T, E>,
     key: Option<Once>,
@@ -1140,16 +1139,11 @@ pub(crate) async fn rerun_task_deferred<C: CallerConnection, In, T, E>(
 ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
     let request = wire::rerun_task_request(source, key.as_ref(), reason)
         .map_err(invalid::<TransactionCallError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<RerunTaskRunInCaller, _>(
-            InCaller {
-                database,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<RerunTaskRunInCaller>(InCaller {
+            database,
+            call: request,
+        })
         .await
     {
         Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Deferred { call, .. }))
@@ -1169,23 +1163,17 @@ pub(crate) async fn rerun_task_deferred<C: CallerConnection, In, T, E>(
 }
 
 pub(crate) async fn rerun_workflow_inline<C: CallerConnection, In, T, E>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     source: &WorkflowRunRef<In, T, E>,
     reason: &str,
 ) -> Result<Started<WorkflowRunRef<In, T, E>>, WorkflowTransactionRerunError> {
     let request = wire::rerun_workflow_request(source, None, reason)
         .map_err(invalid::<WorkflowTransactionRerunError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<RerunWorkflowRunInCaller, _>(
-            InCaller {
-                database: CallerDatabaseWire::Horsies,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<RerunWorkflowRunInCaller>(InCaller {
+            database: CallerDatabaseWire::Horsies,
+            call: request,
+        })
         .await
     {
         Ok(CallerWorkflowRerunOutcome::Written {
@@ -1210,8 +1198,7 @@ pub(crate) async fn rerun_workflow_inline<C: CallerConnection, In, T, E>(
 }
 
 pub(crate) async fn rerun_workflow_deferred<C: CallerConnection, In, T, E>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     database: CallerDatabaseWire,
     source: &WorkflowRunRef<In, T, E>,
     key: Option<Once>,
@@ -1219,16 +1206,11 @@ pub(crate) async fn rerun_workflow_deferred<C: CallerConnection, In, T, E>(
 ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
     let request = wire::rerun_workflow_request(source, key.as_ref(), reason)
         .map_err(invalid::<TransactionCallError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<RerunWorkflowRunInCaller, _>(
-            InCaller {
-                database,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<RerunWorkflowRunInCaller>(InCaller {
+            database,
+            call: request,
+        })
         .await
     {
         Ok(CallerWorkflowRerunOutcome::Held { call, .. })
@@ -1247,8 +1229,7 @@ pub(crate) async fn send_batch_horsies<
     T: Value,
     E: HorsiesError,
 >(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     items: Vec<BatchItem<TaskCall<In, T, E>>>,
 ) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
     let task_name = items
@@ -1256,18 +1237,13 @@ pub(crate) async fn send_batch_horsies<
         .map(|item| item.call().task_name())
         .unwrap_or("");
     let pairs: Vec<_> = items.iter().map(|item| (item.call(), item.key())).collect();
-    let request = wire::send_task_batch_request(&shared.specs, &pairs)
+    let request = wire::send_task_batch_request(route.specs(), &pairs)
         .map_err(invalid::<TransactionBatchError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<SendTaskBatchInCaller, _>(
-            InCaller {
-                database: CallerDatabaseWire::Horsies,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<SendTaskBatchInCaller>(InCaller {
+            database: CallerDatabaseWire::Horsies,
+            call: request,
+        })
         .await
     {
         Ok(CallerBatchAnswer::Horsies(CallerBatchOutcome::Written { answer, .. })) => {
@@ -1275,7 +1251,7 @@ pub(crate) async fn send_batch_horsies<
                 answers: answer
                     .items
                     .into_iter()
-                    .map(|item| crate::repair::sent_of(task_name, item))
+                    .map(|item| crate::repair::sent_of(task_name, &item))
                     .collect(),
             }))
         }
@@ -1288,8 +1264,7 @@ pub(crate) async fn send_batch_horsies<
 }
 
 pub(crate) async fn send_batch_outbox<C: CallerConnection, In: Value, T: Value, E: HorsiesError>(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     app_database: &str,
     items: Vec<BatchItem<TaskCall<In, T, E>>>,
 ) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> {
@@ -1298,18 +1273,13 @@ pub(crate) async fn send_batch_outbox<C: CallerConnection, In: Value, T: Value, 
         .map(|item| item.call().task_name())
         .unwrap_or("");
     let pairs: Vec<_> = items.iter().map(|item| (item.call(), item.key())).collect();
-    let request = wire::send_task_batch_request(&shared.specs, &pairs)
+    let request = wire::send_task_batch_request(route.specs(), &pairs)
         .map_err(invalid::<TransactionBatchError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<SendTaskBatchInCaller, _>(
-            InCaller {
-                database: CallerDatabaseWire::App(app_database.to_owned()),
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<SendTaskBatchInCaller>(InCaller {
+            database: CallerDatabaseWire::App(app_database.to_owned()),
+            call: request,
+        })
         .await
     {
         Ok(CallerBatchAnswer::Queued { call })
@@ -1327,8 +1297,7 @@ pub(crate) async fn start_batch_deferred<
     T: Value,
     E: HorsiesError,
 >(
-    shared: &ClientShared,
-    conn: &mut C,
+    route: &mut Route<'_, C>,
     database: CallerDatabaseWire,
     items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
 ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError> {
@@ -1341,18 +1310,13 @@ pub(crate) async fn start_batch_deferred<
         .map(|item| item.call().workflow_version())
         .unwrap_or(0);
     let pairs: Vec<_> = items.iter().map(|item| (item.call(), item.key())).collect();
-    let request = wire::start_workflow_batch_request(&shared.specs, &pairs)
+    let request = wire::start_workflow_batch_request(route.specs(), &pairs)
         .map_err(invalid::<TransactionBatchError>)?;
-    let mut adapter = ConnectionAdapter(conn);
-    match shared
-        .link
-        .run_caller::<StartWorkflowBatchInCaller, _>(
-            InCaller {
-                database,
-                call: request,
-            },
-            &mut adapter,
-        )
+    match route
+        .run::<StartWorkflowBatchInCaller>(InCaller {
+            database,
+            call: request,
+        })
         .await
     {
         Ok(HeldCallAnswer::SameDatabase { call, .. }) | Ok(HeldCallAnswer::AppOutbox { call }) => {

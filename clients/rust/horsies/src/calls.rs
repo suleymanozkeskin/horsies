@@ -27,6 +27,23 @@ use crate::wire;
 
 /// Runs the worker of `client` until a stop signal (`SIGINT` or `SIGTERM`) or a drain request.
 pub(crate) async fn serve(client: &Client) -> Result<WorkerStopped, InfrastructureRefusal> {
+    let pending = client
+        .shared
+        .pending_child
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(pending) = pending {
+        let handlers = {
+            let mut guard = client
+                .shared
+                .notice_handlers
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            std::mem::replace(&mut *guard, horsies_core::host::EventHandlerSet::new())
+        };
+        crate::child::serve_child(pending, handlers);
+    }
     let stop = CancellationToken::new();
     let signals = tokio::spawn(wait_for_stop_signal(stop.clone()));
     let served = crate::link::with_v9_defects(client.shared.link.core().serve(stop)).await;
@@ -95,7 +112,7 @@ pub(crate) async fn send_task_on<In: Value, T: Value, E: HorsiesError, R: FromAn
         Err(invalid) => return Err(any_refusal_of_struct(AnyRefusalKind::InvalidCall(invalid))),
     };
     match runner.run::<SendTask>(request).await {
-        Ok(answer) => Ok(crate::repair::sent_of(call.task_name(), answer.item)),
+        Ok(answer) => Ok(crate::repair::sent_of(call.task_name(), &answer.item)),
         Err(refusal) => Err(crate::refusal_map::refusal_of_repairable(
             refusal,
             &crate::repair::sent_repair::<In, T, E>(call.task_name()),
@@ -127,7 +144,7 @@ pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
             answers: answer
                 .items
                 .into_iter()
-                .map(|outcome| crate::repair::sent_of::<In, T, E>(task_name, outcome))
+                .map(|outcome| crate::repair::sent_of::<In, T, E>(task_name, &outcome))
                 .collect(),
         },
         other => crate::link::defect(
@@ -140,7 +157,7 @@ pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
             answers: answer
                 .items
                 .into_iter()
-                .map(|outcome| crate::repair::sent_of::<In, T, E>(task_name, outcome))
+                .map(|outcome| crate::repair::sent_of::<In, T, E>(task_name, &outcome))
                 .collect(),
         }),
         Err(refusal) => Err(crate::refusal_map::refusal_of_repairable(refusal, &repair)),
@@ -339,12 +356,12 @@ pub(crate) async fn state_task_on<In, T, E>(
         expected,
     };
     match runner.run::<ReadTaskState>(request).await {
-        Ok(state) => Ok(task_run_state_of(state)),
+        Ok(state) => Ok(task_run_state_of(&state)),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
 
-fn task_run_state_of(state: PublicTaskRunState) -> TaskRunState {
+fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
     let facts = &state.run;
     let (code, end) = match &state.state {
         PublicTaskRunLifecycle::Live(live) => (

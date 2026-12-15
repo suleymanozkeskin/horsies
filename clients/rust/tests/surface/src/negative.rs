@@ -1106,3 +1106,25 @@ pub mod neg_89 {
         let _ = Charge::inline_call(order).priority(1);
     }
 }
+
+#[cfg(feature = "neg_90_database_step_has_no_connection_type")]
+pub mod neg_90 {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, DatabaseStepTask, DatabaseStepTaskDefinitionSpec, NoError, Retry};
+    use std::time::Duration;
+    pub struct Chosen;
+    /// A database step task has no associated `Connection` type: its body gets `StepConnection` (E0437).
+    impl DatabaseStepTask for Chosen {
+        const NAME: &'static str = "chosen";
+        type Input = Order;
+        type Output = u64;
+        type Error = NoError;
+        type Connection = TestConnection;
+        fn spec() -> DatabaseStepTaskDefinitionSpec<Self> {
+            DatabaseStepTaskDefinitionSpec::new(Duration::from_secs(5)).retry(Retry::none())
+        }
+        async fn run(_tx: &mut CallerTransaction<'_>, _input: Order) -> Result<u64, NoError> {
+            Ok(1)
+        }
+    }
+}

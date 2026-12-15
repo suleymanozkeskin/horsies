@@ -127,15 +127,13 @@ pub(crate) mod sealed {
 
         fn caller_rerun<'a, C: super::CallerConnection>(
             &'a self,
-            shared: &'a super::ClientShared,
-            conn: &'a mut C,
+            route: &'a mut crate::calls_caller::Route<'_, C>,
             reason: &'a str,
         ) -> BoxedCall<'a, Result<Self::AttemptTransactionRerun, Self::AttemptTransactionRerunError>>;
 
         fn caller_rerun_keyed<'a, C: super::CallerConnection>(
             &'a self,
-            shared: &'a super::ClientShared,
-            conn: &'a mut C,
+            route: &'a mut crate::calls_caller::Route<'_, C>,
             key: Once,
             reason: &'a str,
         ) -> BoxedCall<
@@ -145,8 +143,7 @@ pub(crate) mod sealed {
 
         fn outbox_rerun<'a, C: super::CallerConnection>(
             &'a self,
-            shared: &'a super::ClientShared,
-            conn: &'a mut C,
+            route: &'a mut crate::calls_caller::Route<'_, C>,
             app_database: &'a str,
             reason: &'a str,
         ) -> BoxedCall<
@@ -156,8 +153,7 @@ pub(crate) mod sealed {
 
         fn outbox_rerun_keyed<'a, C: super::CallerConnection>(
             &'a self,
-            shared: &'a super::ClientShared,
-            conn: &'a mut C,
+            route: &'a mut crate::calls_caller::Route<'_, C>,
             app_database: &'a str,
             key: Once,
             reason: &'a str,
@@ -1373,29 +1369,24 @@ impl<In, T, E> sealed::RunRefAttemptOps for TaskRunRef<In, T, E> {
             self.task_name().to_owned(),
             0,
             value.name(),
-            after,
+            &after,
         )
     }
     fn caller_rerun<'a, C: CallerConnection>(
         &'a self,
-        shared: &'a ClientShared,
-        conn: &'a mut C,
+        route: &'a mut crate::calls_caller::Route<'_, C>,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<Sent<TaskRunRef<In, T, E>>, TaskTransactionRerunError>> {
-        Box::pin(crate::calls_caller::rerun_task_inline(
-            shared, conn, self, reason,
-        ))
+        Box::pin(crate::calls_caller::rerun_task_inline(route, self, reason))
     }
     fn caller_rerun_keyed<'a, C: CallerConnection>(
         &'a self,
-        shared: &'a ClientShared,
-        conn: &'a mut C,
+        route: &'a mut crate::calls_caller::Route<'_, C>,
         key: Once,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError>> {
         Box::pin(crate::calls_caller::rerun_task_deferred(
-            shared,
-            conn,
+            route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             self,
             Some(key),
@@ -1404,14 +1395,12 @@ impl<In, T, E> sealed::RunRefAttemptOps for TaskRunRef<In, T, E> {
     }
     fn outbox_rerun<'a, C: CallerConnection>(
         &'a self,
-        shared: &'a ClientShared,
-        conn: &'a mut C,
+        route: &'a mut crate::calls_caller::Route<'_, C>,
         app_database: &'a str,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError>> {
         Box::pin(crate::calls_caller::rerun_task_deferred(
-            shared,
-            conn,
+            route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 app_database.to_owned(),
             ),
@@ -1422,15 +1411,13 @@ impl<In, T, E> sealed::RunRefAttemptOps for TaskRunRef<In, T, E> {
     }
     fn outbox_rerun_keyed<'a, C: CallerConnection>(
         &'a self,
-        shared: &'a ClientShared,
-        conn: &'a mut C,
+        route: &'a mut crate::calls_caller::Route<'_, C>,
         app_database: &'a str,
         key: Once,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError>> {
         Box::pin(crate::calls_caller::rerun_task_deferred(
-            shared,
-            conn,
+            route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 app_database.to_owned(),
             ),
@@ -1638,31 +1625,28 @@ impl<In, T, E> sealed::RunRefAttemptOps for WorkflowRunRef<In, T, E> {
             self.workflow_name().to_owned(),
             self.workflow_version(),
             value.name(),
-            after,
+            &after,
         )
     }
     fn caller_rerun<'a, C: CallerConnection>(
         &'a self,
-        shared: &'a ClientShared,
-        conn: &'a mut C,
+        route: &'a mut crate::calls_caller::Route<'_, C>,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<Started<WorkflowRunRef<In, T, E>>, WorkflowTransactionRerunError>>
     {
         Box::pin(crate::calls_caller::rerun_workflow_inline(
-            shared, conn, self, reason,
+            route, self, reason,
         ))
     }
     fn caller_rerun_keyed<'a, C: CallerConnection>(
         &'a self,
-        shared: &'a ClientShared,
-        conn: &'a mut C,
+        route: &'a mut crate::calls_caller::Route<'_, C>,
         key: Once,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError>>
     {
         Box::pin(crate::calls_caller::rerun_workflow_deferred(
-            shared,
-            conn,
+            route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             self,
             Some(key),
@@ -1671,15 +1655,13 @@ impl<In, T, E> sealed::RunRefAttemptOps for WorkflowRunRef<In, T, E> {
     }
     fn outbox_rerun<'a, C: CallerConnection>(
         &'a self,
-        shared: &'a ClientShared,
-        conn: &'a mut C,
+        route: &'a mut crate::calls_caller::Route<'_, C>,
         app_database: &'a str,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError>>
     {
         Box::pin(crate::calls_caller::rerun_workflow_deferred(
-            shared,
-            conn,
+            route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 app_database.to_owned(),
             ),
@@ -1690,16 +1672,14 @@ impl<In, T, E> sealed::RunRefAttemptOps for WorkflowRunRef<In, T, E> {
     }
     fn outbox_rerun_keyed<'a, C: CallerConnection>(
         &'a self,
-        shared: &'a ClientShared,
-        conn: &'a mut C,
+        route: &'a mut crate::calls_caller::Route<'_, C>,
         app_database: &'a str,
         key: Once,
         reason: &'a str,
     ) -> BoxedCall<'a, Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError>>
     {
         Box::pin(crate::calls_caller::rerun_workflow_deferred(
-            shared,
-            conn,
+            route,
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 app_database.to_owned(),
             ),
@@ -2715,12 +2695,55 @@ pub enum TransactionBatch<S> {
 /// relay applies it, so a signal to a run that the same transaction starts is delivered after the commit. Nothing is
 /// written when the caller rolls back.
 #[derive(Debug)]
-pub struct CallerTransaction<'c, C: CallerConnection> {
-    shared: std::sync::Arc<ClientShared>,
+pub struct CallerTransaction<'c, C: CallerConnection = crate::step_connection::StepConnection> {
+    origin: TransactionOrigin,
     connection: &'c mut C,
 }
 
+/// What a caller transaction belongs to: a client, or the database step whose transaction it is.
+pub(crate) enum TransactionOrigin {
+    Client(std::sync::Arc<ClientShared>),
+    Step {
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        requests: crate::step_connection::StepRequests,
+    },
+}
+
+impl std::fmt::Debug for TransactionOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TransactionOrigin::Client(_) => f.write_str("TransactionOrigin::Client"),
+            TransactionOrigin::Step { .. } => f.write_str("TransactionOrigin::Step"),
+        }
+    }
+}
+
+impl<'c> CallerTransaction<'c, crate::step_connection::StepConnection> {
+    /// The transaction of the body of a database step: its calls run on the step's transaction.
+    pub(crate) fn of_step(
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        requests: crate::step_connection::StepRequests,
+        connection: &'c mut crate::step_connection::StepConnection,
+    ) -> Self {
+        CallerTransaction {
+            origin: TransactionOrigin::Step { specs, requests },
+            connection,
+        }
+    }
+}
+
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
+    pub(crate) fn route(&mut self) -> crate::calls_caller::Route<'_, C> {
+        match &self.origin {
+            TransactionOrigin::Client(shared) => crate::calls_caller::Route::Client {
+                shared,
+                connection: &mut *self.connection,
+            },
+            TransactionOrigin::Step { specs, requests } => {
+                crate::calls_caller::Route::Step { specs, requests }
+            }
+        }
+    }
     /// Mutable access to the underlying driver connection inside this open transaction.
     pub fn connection(&mut self) -> &mut C {
         self.connection
@@ -2729,7 +2752,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, TransactionCallError> {
-        crate::calls_caller::send_inline(&self.shared, self.connection, call).await
+        crate::calls_caller::send_inline(&mut self.route(), call).await
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -2737,8 +2760,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
     ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
         crate::calls_caller::send_deferred(
-            &self.shared,
-            self.connection,
+            &mut self.route(),
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             call,
             Some(key),
@@ -2750,8 +2772,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         call: WorkflowCall<In, T, E>,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
         crate::calls_caller::start_deferred(
-            &self.shared,
-            self.connection,
+            &mut self.route(),
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             call,
             None,
@@ -2764,8 +2785,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
         crate::calls_caller::start_deferred(
-            &self.shared,
-            self.connection,
+            &mut self.route(),
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             call,
             Some(key),
@@ -2778,8 +2798,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         signal: SignalCall<P, R>,
     ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
         crate::calls_caller::signal_deferred(
-            &self.shared,
-            self.connection,
+            &mut self.route(),
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             run,
             signal,
@@ -2802,8 +2821,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         TransactionCallError,
     > {
         crate::calls_caller::signal_or_start_deferred(
-            &self.shared,
-            self.connection,
+            &mut self.route(),
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             call,
             key,
@@ -2817,9 +2835,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         source: &R,
         reason: &str,
     ) -> Result<R::TransactionRerun, R::TransactionRerunError> {
-        source
-            .caller_rerun(&self.shared, self.connection, reason)
-            .await
+        source.caller_rerun(&mut self.route(), reason).await
     }
     /// Keyed rerun of a task or workflow run (deferred; check outcome with `call_answer`).
     pub async fn rerun_keyed<R: RunRef>(
@@ -2829,7 +2845,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         reason: &str,
     ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
         source
-            .caller_rerun_keyed(&self.shared, self.connection, key, reason)
+            .caller_rerun_keyed(&mut self.route(), key, reason)
             .await
     }
     /// Batch of 1 to 1,000 task sends (inline if no item has a key; deferred if any item is keyed).
@@ -2837,7 +2853,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         &mut self,
         items: Vec<BatchItem<TaskCall<In, T, E>>>,
     ) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
-        crate::calls_caller::send_batch_horsies(&self.shared, self.connection, items).await
+        crate::calls_caller::send_batch_horsies(&mut self.route(), items).await
     }
     /// Batch of 1 to 1,000 workflow starts (always deferred).
     pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(
@@ -2846,8 +2862,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
     {
         crate::calls_caller::start_batch_deferred(
-            &self.shared,
-            self.connection,
+            &mut self.route(),
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
             items,
         )
@@ -2865,6 +2880,12 @@ pub struct OutboxTransaction<'c, C: CallerConnection> {
 }
 
 impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
+    pub(crate) fn route(&mut self) -> crate::calls_caller::Route<'_, C> {
+        crate::calls_caller::Route::Client {
+            shared: &self.shared,
+            connection: &mut *self.connection,
+        }
+    }
     /// Mutable access to the underlying driver connection inside this open transaction.
     pub fn connection(&mut self) -> &mut C {
         self.connection
@@ -2874,8 +2895,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         call: TaskCall<In, T, E>,
     ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
         crate::calls_caller::send_deferred(
-            &self.shared,
-            self.connection,
+            &mut crate::calls_caller::Route::Client {
+                shared: &self.shared,
+                connection: &mut *self.connection,
+            },
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 self.app_database.clone(),
             ),
@@ -2890,8 +2913,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
     ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
         crate::calls_caller::send_deferred(
-            &self.shared,
-            self.connection,
+            &mut crate::calls_caller::Route::Client {
+                shared: &self.shared,
+                connection: &mut *self.connection,
+            },
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 self.app_database.clone(),
             ),
@@ -2905,8 +2930,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         call: WorkflowCall<In, T, E>,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
         crate::calls_caller::start_deferred(
-            &self.shared,
-            self.connection,
+            &mut crate::calls_caller::Route::Client {
+                shared: &self.shared,
+                connection: &mut *self.connection,
+            },
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 self.app_database.clone(),
             ),
@@ -2921,8 +2948,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
         crate::calls_caller::start_deferred(
-            &self.shared,
-            self.connection,
+            &mut crate::calls_caller::Route::Client {
+                shared: &self.shared,
+                connection: &mut *self.connection,
+            },
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 self.app_database.clone(),
             ),
@@ -2937,8 +2966,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         signal: SignalCall<P, R>,
     ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
         crate::calls_caller::signal_deferred(
-            &self.shared,
-            self.connection,
+            &mut crate::calls_caller::Route::Client {
+                shared: &self.shared,
+                connection: &mut *self.connection,
+            },
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 self.app_database.clone(),
             ),
@@ -2963,8 +2994,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         TransactionCallError,
     > {
         crate::calls_caller::signal_or_start_deferred(
-            &self.shared,
-            self.connection,
+            &mut crate::calls_caller::Route::Client {
+                shared: &self.shared,
+                connection: &mut *self.connection,
+            },
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 self.app_database.clone(),
             ),
@@ -2980,7 +3013,14 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         reason: &str,
     ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
         source
-            .outbox_rerun(&self.shared, self.connection, &self.app_database, reason)
+            .outbox_rerun(
+                &mut crate::calls_caller::Route::Client {
+                    shared: &self.shared,
+                    connection: &mut *self.connection,
+                },
+                &self.app_database,
+                reason,
+            )
             .await
     }
     pub async fn rerun_keyed<R: RunRef>(
@@ -2991,8 +3031,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
         source
             .outbox_rerun_keyed(
-                &self.shared,
-                self.connection,
+                &mut crate::calls_caller::Route::Client {
+                    shared: &self.shared,
+                    connection: &mut *self.connection,
+                },
                 &self.app_database,
                 key,
                 reason,
@@ -3004,8 +3046,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         items: Vec<BatchItem<TaskCall<In, T, E>>>,
     ) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> {
         crate::calls_caller::send_batch_outbox(
-            &self.shared,
-            self.connection,
+            &mut crate::calls_caller::Route::Client {
+                shared: &self.shared,
+                connection: &mut *self.connection,
+            },
             &self.app_database,
             items,
         )
@@ -3017,8 +3061,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
     {
         crate::calls_caller::start_batch_deferred(
-            &self.shared,
-            self.connection,
+            &mut crate::calls_caller::Route::Client {
+                shared: &self.shared,
+                connection: &mut *self.connection,
+            },
             horsies_core::operations::wire::families::caller::database::CallerDatabaseWire::App(
                 self.app_database.clone(),
             ),
@@ -3561,6 +3607,8 @@ pub struct ClientShared {
     pub(crate) registry: std::sync::Arc<crate::registry::Registry>,
     pub(crate) specs: std::sync::Arc<crate::registry::CallSpecs>,
     pub(crate) notice_counter: std::sync::atomic::AtomicUsize,
+    pub(crate) notice_handlers: std::sync::Mutex<horsies_core::host::EventHandlerSet>,
+    pub(crate) pending_child: std::sync::Mutex<Option<crate::child::PendingChild>>,
 }
 
 impl std::fmt::Debug for ClientShared {
@@ -3573,22 +3621,23 @@ impl Client {
     /// Checks the configuration and the definitions, with no I/O. It parses the database settings and reads no file
     /// (`DatabaseConnectionSettingsUnreadable` shows at the first connect).
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
-        Client::create_in_form(definitions, config, horsies_core::client::CallForm::Async)
+        Client::create_in_form(definitions, &config, horsies_core::client::CallForm::Async)
     }
 
     /// The client of `definitions` and `config`, whose calls have the form `form`.
     pub(crate) fn create_in_form(
         definitions: Definitions,
-        config: Config,
+        config: &Config,
         form: horsies_core::client::CallForm,
     ) -> Result<Client, InvalidConfig> {
-        crate::child::enter_child_mode(definitions.registry(), &config);
-        let checked = crate::checks::check_config(definitions.registry(), &config)?;
+        let pending_child = crate::child::detect_child_mode(definitions.registry(), config);
+        let checked = crate::checks::check_config(definitions.registry(), config)?;
         let core = std::sync::Arc::new(horsies_core::client::ClientCore::create(checked));
         let link = crate::link::Link::new(core, form);
-        Ok(Client::over(
+        Ok(Client::over_with_child(
             link,
             std::sync::Arc::new(definitions.into_registry()),
+            pending_child,
         ))
     }
 
@@ -3597,12 +3646,22 @@ impl Client {
         link: crate::link::Link,
         registry: std::sync::Arc<crate::registry::Registry>,
     ) -> Client {
+        Client::over_with_child(link, registry, None)
+    }
+
+    fn over_with_child(
+        link: crate::link::Link,
+        registry: std::sync::Arc<crate::registry::Registry>,
+        pending_child: Option<crate::child::PendingChild>,
+    ) -> Client {
         let specs = registry.call_specs();
         let shared = std::sync::Arc::new(ClientShared {
             link,
             registry,
             specs,
             notice_counter: std::sync::atomic::AtomicUsize::new(0),
+            notice_handlers: std::sync::Mutex::new(horsies_core::host::EventHandlerSet::new()),
+            pending_child: std::sync::Mutex::new(pending_child),
         });
         Client {
             schedules: Schedules {
@@ -3755,7 +3814,7 @@ impl Client {
         connection: &'c mut C,
     ) -> CallerTransaction<'c, C> {
         CallerTransaction {
-            shared: std::sync::Arc::clone(&self.shared),
+            origin: TransactionOrigin::Client(std::sync::Arc::clone(&self.shared)),
             connection,
         }
     }

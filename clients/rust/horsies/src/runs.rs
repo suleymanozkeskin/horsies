@@ -1208,7 +1208,7 @@ impl PageCursor {
     pub(crate) fn of_text(text: String) -> PageCursor {
         PageCursor { text }
     }
-    pub(crate) fn of_core(core: horsies_core::text_forms::PageCursorText) -> PageCursor {
+    pub(crate) fn of_core(core: &horsies_core::text_forms::PageCursorText) -> PageCursor {
         PageCursor {
             text: crate::link::text_of(core.to_text()),
         }
@@ -1495,6 +1495,7 @@ pub struct WorkerFacts {
 
 /// One worker of a health report: one that wrote a snapshot, or one that has registered and wrote none yet.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant, reason = "frozen v9 public API enum")]
 pub enum WorkerEntry {
     Reported(WorkerFacts),
     WithoutSnapshot {

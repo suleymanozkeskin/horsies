@@ -694,6 +694,9 @@ pub(crate) fn on_notice(
         .notice_counter
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = format!("on_notice_{}", index + 1);
+    let handler = std::sync::Arc::new(handler);
+    let child_handler = std::sync::Arc::clone(&handler);
+    let child_name = name.clone();
     let result = crate::link::with_v9_defects_sync(|| {
         shared.link.core().register_notice_handler(|set| {
             set.add_blocking::<horsies_core::events::FeedNotice>(name, move |notice| {
@@ -709,6 +712,15 @@ pub(crate) fn on_notice(
             format!("failed to register notice handler: {refused}"),
         );
     }
+    let mut child_set = shared
+        .notice_handlers
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let _ = child_set.add_blocking::<horsies_core::events::FeedNotice>(child_name, move |notice| {
+        let event = crate::events_map::feed_event_of_notice(&notice);
+        child_handler(&event);
+        Ok(())
+    });
 }
 
 pub(crate) fn web_ui_handler(link: &Link, allow_commands: bool) -> horsies_core::web::WebHandler {

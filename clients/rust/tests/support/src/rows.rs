@@ -1,9 +1,6 @@
-//! Reads of the task and workflow tables, for the waits and the checks that
-//! the client API does not offer.
+//! Reads of the v0.9 task and workflow tables, for the waits and the checks
+//! that the client API does not offer.
 //!
-//! A task that reaches a terminal status leaves `horsies_tasks` and gets its
-//! row in `horsies_task_history` in one transaction, so every task read
-//! here looks at both tables in one statement (Python `itest_task_rows`).
 //! Each read panics with its subject on a database error.
 
 use std::time::Duration;
@@ -15,11 +12,12 @@ use uuid::Uuid;
 
 use crate::poll::poll_until;
 
-/// The terminal statuses of a workflow. `PAUSED` is not one: a resume
-/// continues it.
+/// The terminal states of a workflow (`horsies.horsies_workflow_runs.state` 7..=10).
+/// `PAUSED` is not one: a resume continues it.
 pub const WORKFLOW_END_STATUSES: [&str; 4] = ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"];
 
-/// One task as the tests read it, from whichever table holds it.
+/// One task run as the tests read it, across `horsies_task_runs`,
+/// `horsies_attempt_queue` (while open), and `horsies_task_run_ends` (once ended).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRow {
     pub task_id: Uuid,
@@ -27,38 +25,90 @@ pub struct TaskRow {
     pub queue_name: String,
     pub priority: i32,
     pub status: String,
-    pub retry_count: i32,
-    pub max_retries: i32,
-    /// The stored error code; only a history row has one.
+    pub attempt: i32,
+    pub max_attempts: i32,
+    /// The stored error code; only an ended failed/cancelled/expired row has one.
     pub error_code: Option<String>,
-    /// The worker that holds the claim now (live) or that held it last
-    /// (history).
+    /// The worker that holds the claim now (open) or that held it last (ended).
     pub worker_id: Option<String>,
     pub sent_at: DateTime<Utc>,
     pub claimed_at: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
-    /// The time of the terminal status; only a history row has one.
+    /// The time of the terminal status; only an ended row has one.
     pub terminal_at: Option<DateTime<Utc>>,
-    /// The stored task origin text: `PLAIN` or `GRAPH_NODE`.
-    pub task_origin: String,
+    /// The stored task origin code (`1..=8`).
+    pub origin: i16,
 }
 
-const TASK_COLUMNS: &str = "task_id, task_name, queue_name, priority, status, retry_count, \
-                            max_retries, error_code, worker_id, sent_at, claimed_at, started_at, \
-                            terminal_at, task_origin";
+const TASK_COLUMNS: &str = "task_id, task_name, queue_name, priority, status, attempt, \
+                            max_attempts, error_code, worker_id, sent_at, claimed_at, started_at, \
+                            terminal_at, origin";
 
-/// Both tables as one relation with the columns of [`TaskRow`].
-const TASK_ROWS: &str = "(SELECT id AS task_id, task_name::text, queue_name::text, priority, \
-                         status::text, retry_count, max_retries, NULL::text AS error_code, \
-                         claimed_by_worker_id::text AS worker_id, sent_at, claimed_at, \
-                         started_at, NULL::timestamptz AS terminal_at, task_origin \
-                         FROM horsies_tasks \
-                         UNION ALL \
-                         SELECT task_id, task_name::text, queue_name::text, priority, \
-                         status::text, retry_count, max_retries, error_code, \
-                         last_claimed_worker_id::text AS worker_id, sent_at, claimed_at, \
-                         started_at, terminal_at, task_origin \
-                         FROM horsies_task_history) AS task_rows";
+/// Joined view over `horsies_task_runs`, `horsies_attempt_queue`, and `horsies_task_run_ends`.
+const TASK_ROWS: &str = "(SELECT \
+    r.id AS task_id, \
+    tn.name::text AS task_name, \
+    COALESCE(q.name::text, '') AS queue_name, \
+    r.priority::integer AS priority, \
+    CASE \
+        WHEN e.outcome = 1 THEN 'COMPLETED' \
+        WHEN e.outcome = 2 THEN 'FAILED' \
+        WHEN e.outcome = 3 THEN 'CANCELLED' \
+        WHEN e.outcome = 4 THEN 'EXPIRED' \
+        WHEN aq.state = 1 THEN 'WAITING' \
+        WHEN aq.state = 2 THEN 'CLAIMED' \
+        WHEN aq.state = 3 THEN 'RUNNING' \
+        WHEN aq.state = 4 THEN 'PARKED' \
+        WHEN aq.state = 5 THEN 'STOP_REQUESTED' \
+        WHEN aq.state = 6 THEN 'LIMIT_WAIT' \
+        WHEN aq.state = 7 THEN 'DELAYED' \
+        ELSE 'OPEN' \
+    END AS status, \
+    COALESCE(e.final_attempt, aq.attempt, 0)::integer AS attempt, \
+    r.max_attempts::integer AS max_attempts, \
+    ec.code::text AS error_code, \
+    COALESCE(ew.process_name::text, aw.process_name::text) AS worker_id, \
+    r.sent_at, \
+    COALESCE(e.claimed_at, aq.claimed_at) AS claimed_at, \
+    COALESCE(e.began_at, aq.begun_at) AS started_at, \
+    e.ended_at AS terminal_at, \
+    r.origin \
+ FROM horsies.horsies_task_runs r \
+ JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
+ LEFT JOIN horsies.horsies_claim_routes cr ON cr.route_id = r.route_id \
+ LEFT JOIN horsies.horsies_queues q ON q.queue_id = cr.queue_id \
+ LEFT JOIN horsies.horsies_attempt_queue aq ON aq.task_run_id = r.id \
+ LEFT JOIN horsies.horsies_workers aw ON aw.worker_id = aq.worker_id \
+ LEFT JOIN horsies.horsies_task_run_ends e \
+     ON e.task_run_id = r.id AND e.retention_class_id = r.retention_class_id \
+ LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+ LEFT JOIN horsies.horsies_workers ew ON ew.worker_id = e.worker_id) AS task_rows";
+
+const WORKFLOW_STATE_SQL: &str = "CASE state \
+    WHEN 1 THEN 'RUNNING' \
+    WHEN 2 THEN 'PAUSED' \
+    WHEN 3 THEN 'QUARANTINED' \
+    WHEN 4 THEN 'ENDING' \
+    WHEN 5 THEN 'ENDING_QUARANTINED' \
+    WHEN 6 THEN 'PAUSED_QUARANTINED' \
+    WHEN 7 THEN 'COMPLETED' \
+    WHEN 8 THEN 'FAILED' \
+    WHEN 9 THEN 'CANCELLED' \
+    WHEN 10 THEN 'EXPIRED' \
+    ELSE 'UNKNOWN' \
+END";
+
+const STEP_STATE_SQL: &str = "CASE state \
+    WHEN 1 THEN 'PENDING' \
+    WHEN 2 THEN 'READY' \
+    WHEN 3 THEN 'RUNNING' \
+    WHEN 4 THEN 'COMPLETED' \
+    WHEN 5 THEN 'FAILED' \
+    WHEN 6 THEN 'SKIPPED' \
+    WHEN 7 THEN 'CANCELLED' \
+    WHEN 8 THEN 'RELEASED' \
+    ELSE 'UNKNOWN' \
+END";
 
 fn task_row(row: &Row) -> TaskRow {
     TaskRow {
@@ -67,19 +117,19 @@ fn task_row(row: &Row) -> TaskRow {
         queue_name: row.get(2),
         priority: row.get(3),
         status: row.get(4),
-        retry_count: row.get(5),
-        max_retries: row.get(6),
+        attempt: row.get(5),
+        max_attempts: row.get(6),
         error_code: row.get(7),
         worker_id: row.get(8),
         sent_at: row.get(9),
         claimed_at: row.get(10),
         started_at: row.get(11),
         terminal_at: row.get(12),
-        task_origin: row.get(13),
+        origin: row.get(13),
     }
 }
 
-/// The row of `task_id`, or `None` when neither table holds it.
+/// The row of `task_id`, or `None` when no task run holds it.
 pub async fn read_task(client: &Client, task_id: Uuid) -> Option<TaskRow> {
     let statement = format!("SELECT {TASK_COLUMNS} FROM {TASK_ROWS} WHERE task_id = $1");
     client
@@ -103,7 +153,7 @@ pub async fn read_tasks_named(client: &Client, task_name: &str) -> Vec<TaskRow> 
         .collect()
 }
 
-/// The status of `task_id`, or `None` when neither table holds it.
+/// The status of `task_id`, or `None` when no task run holds it.
 pub async fn task_status(client: &Client, task_id: Uuid) -> Option<String> {
     read_task(client, task_id).await.map(|row| row.status)
 }
@@ -118,8 +168,8 @@ pub async fn wait_for_task_status(client: &Client, task_id: Uuid, status: &str, 
     .await;
 }
 
-/// Wait until every task of `task_ids` has its history row. Panics when
-/// `limit` passes first.
+/// Wait until every task of `task_ids` has an end row in `horsies_task_run_ends`.
+/// Panics when `limit` passes first.
 pub async fn wait_for_terminal(client: &Client, task_ids: &[Uuid], limit: Duration) {
     let ids = task_ids.to_vec();
     let expected = i64::try_from(ids.len()).expect("a test sends fewer than i64::MAX tasks");
@@ -129,7 +179,7 @@ pub async fn wait_for_terminal(client: &Client, task_ids: &[Uuid], limit: Durati
         async || {
             let ended = count(
                 client,
-                "SELECT count(*) FROM horsies_task_history WHERE task_id = ANY($1)",
+                "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = ANY($1)",
                 &[&ids],
             )
             .await;
@@ -148,7 +198,7 @@ pub async fn count(client: &Client, statement: &str, params: &[&(dyn ToSql + Syn
         .get(0)
 }
 
-/// The number of tasks of `task_name` with `status`, in either table.
+/// The number of tasks of `task_name` with `status`.
 pub async fn count_tasks(client: &Client, task_name: &str, status: &str) -> i64 {
     count(
         client,
@@ -160,11 +210,10 @@ pub async fn count_tasks(client: &Client, task_name: &str, status: &str) -> i64 
 
 /// The status of workflow `workflow_id`, or `None` when it has no row.
 pub async fn workflow_status(client: &Client, workflow_id: Uuid) -> Option<String> {
+    let statement =
+        format!("SELECT {WORKFLOW_STATE_SQL} FROM horsies.horsies_workflow_runs WHERE id = $1");
     client
-        .query_opt(
-            "SELECT status::text FROM horsies_runs WHERE id = $1",
-            &[&workflow_id],
-        )
+        .query_opt(&statement, &[&workflow_id])
         .await
         .unwrap_or_else(|error| panic!("read workflow {workflow_id}: {error}"))
         .map(|row| row.get(0))
@@ -199,99 +248,82 @@ pub async fn wait_for_workflow_end(client: &Client, workflow_id: Uuid, limit: Du
     .await
 }
 
-/// One node of a workflow.
+/// One step of a workflow run (`horsies.horsies_workflow_run_steps`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeRow {
-    pub task_index: i32,
-    pub node_id: Option<String>,
-    pub task_name: String,
+pub struct StepRow {
+    pub step_seq: i32,
+    pub kind: i16,
     pub status: String,
-    pub task_id: Option<Uuid>,
-    pub sub_workflow_id: Option<Uuid>,
-    /// The stored result envelope text.
-    pub result: Option<String>,
+    pub task_run_id: Option<Uuid>,
+    pub child_workflow_run_id: Option<Uuid>,
     pub started_at: Option<DateTime<Utc>>,
-    pub completed_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
 }
 
-/// The nodes of workflow `workflow_id`, by task index.
-pub async fn workflow_nodes(client: &Client, workflow_id: Uuid) -> Vec<NodeRow> {
+/// The steps of workflow `workflow_id`, by 1-based `step_seq`.
+pub async fn workflow_steps(client: &Client, workflow_id: Uuid) -> Vec<StepRow> {
+    let statement = format!(
+        "SELECT step_seq, kind, {STEP_STATE_SQL}, task_run_id, child_workflow_run_id, \
+         started_at, ended_at \
+         FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq"
+    );
     client
-        .query(
-            "SELECT node_index, node_id::text, task_name::text, status::text, task_id, \
-             child_run_id, result, started_at, completed_at \
-             FROM horsies_graph_nodes WHERE run_id = $1 ORDER BY node_index",
-            &[&workflow_id],
-        )
+        .query(&statement, &[&workflow_id])
         .await
-        .unwrap_or_else(|error| panic!("read the nodes of workflow {workflow_id}: {error}"))
+        .unwrap_or_else(|error| panic!("read the steps of workflow {workflow_id}: {error}"))
         .iter()
-        .map(|row| NodeRow {
-            task_index: row.get(0),
-            node_id: row.get(1),
-            task_name: row.get(2),
-            status: row.get(3),
-            task_id: row.get(4),
-            sub_workflow_id: row.get(5),
-            result: row.get(6),
-            started_at: row.get(7),
-            completed_at: row.get(8),
+        .map(|row| StepRow {
+            step_seq: row.get(0),
+            kind: row.get(1),
+            status: row.get(2),
+            task_run_id: row.get(3),
+            child_workflow_run_id: row.get(4),
+            started_at: row.get(5),
+            ended_at: row.get(6),
         })
         .collect()
 }
 
-/// The node of `workflow_id` at `task_index`. Panics when it has none.
-pub async fn workflow_node(client: &Client, workflow_id: Uuid, task_index: i32) -> NodeRow {
-    workflow_nodes(client, workflow_id)
+/// The step of `workflow_id` at 1-based `step_seq`. Panics when it has none.
+pub async fn workflow_step(client: &Client, workflow_id: Uuid, step_seq: i32) -> StepRow {
+    workflow_steps(client, workflow_id)
         .await
         .into_iter()
-        .find(|node| node.task_index == task_index)
-        .unwrap_or_else(|| panic!("workflow {workflow_id} has no node {task_index}"))
+        .find(|step| step.step_seq == step_seq)
+        .unwrap_or_else(|| panic!("workflow {workflow_id} has no step {step_seq}"))
 }
 
-/// Wait until node `task_index` of `workflow_id` has `status`. Panics when
+/// Wait until step `step_seq` of `workflow_id` has `status`. Panics when
 /// `limit` passes first.
-pub async fn wait_for_node_status(
+pub async fn wait_for_step_status(
     client: &Client,
     workflow_id: Uuid,
-    task_index: i32,
+    step_seq: i32,
     status: &str,
     limit: Duration,
 ) {
     poll_until(
         limit,
-        &format!("node {task_index} of workflow {workflow_id} reaches {status}"),
+        &format!("step {step_seq} of workflow {workflow_id} reaches {status}"),
         async || {
-            workflow_nodes(client, workflow_id)
+            workflow_steps(client, workflow_id)
                 .await
                 .iter()
-                .any(|node| node.task_index == task_index && node.status == status)
+                .any(|step| step.step_seq == step_seq && step.status == status)
                 .then_some(())
         },
     )
     .await;
 }
 
-/// The stored `error` text of workflow `workflow_id`.
-pub async fn workflow_error(client: &Client, workflow_id: Uuid) -> Option<String> {
-    client
-        .query_one(
-            "SELECT error FROM horsies_runs WHERE id = $1",
-            &[&workflow_id],
-        )
-        .await
-        .unwrap_or_else(|error| panic!("read the error of workflow {workflow_id}: {error}"))
-        .get(0)
-}
-
-/// The child workflows of `workflow_id`, by parent node index.
+/// The child workflows of `workflow_id`, by parent 1-based `parent_step_seq`.
 pub async fn child_workflows(client: &Client, workflow_id: Uuid) -> Vec<(i32, Uuid, String)> {
+    let statement = format!(
+        "SELECT parent_step_seq, id, {WORKFLOW_STATE_SQL} FROM horsies.horsies_workflow_runs \
+         WHERE parent_workflow_run_id = $1 ORDER BY parent_step_seq"
+    );
     client
-        .query(
-            "SELECT parent_node_index, id, status::text FROM horsies_runs \
-             WHERE parent_run_id = $1 ORDER BY parent_node_index",
-            &[&workflow_id],
-        )
+        .query(&statement, &[&workflow_id])
         .await
         .unwrap_or_else(|error| panic!("read the children of workflow {workflow_id}: {error}"))
         .iter()

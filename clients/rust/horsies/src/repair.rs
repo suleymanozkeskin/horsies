@@ -83,11 +83,11 @@ fn unexpected(call: CallName, answer: &RepeatedAnswer) -> ! {
 /// The send of one task item as the v9 answer.
 pub(crate) fn sent_of<In: Value, T: Value, E: HorsiesError>(
     task_name: &'static str,
-    outcome: SendItemOutcome,
+    outcome: &SendItemOutcome,
 ) -> Sent<TaskRunRef<In, T, E>> {
     let (id, replayed) = match outcome {
-        SendItemOutcome::Sent { task_run_id, .. } => (task_run_id, false),
-        SendItemOutcome::Replayed { task_run_id, .. } => (task_run_id, true),
+        SendItemOutcome::Sent { task_run_id, .. } => (*task_run_id, false),
+        SendItemOutcome::Replayed { task_run_id, .. } => (*task_run_id, true),
     };
     Sent {
         run: TaskRunRef::of_parts(
@@ -104,7 +104,7 @@ pub(crate) fn sent_repair<In: Value, T: Value, E: HorsiesError>(
     task_name: &'static str,
 ) -> Repair<Sent<TaskRunRef<In, T, E>>> {
     Repair::new(move |answer| match answer {
-        RepeatedAnswer::TaskSend(answer) => sent_of(task_name, answer.item),
+        RepeatedAnswer::TaskSend(answer) => sent_of(task_name, &answer.item),
         other => unexpected(CallName::Send, &other),
     })
 }
@@ -113,15 +113,15 @@ pub(crate) fn sent_repair<In: Value, T: Value, E: HorsiesError>(
 pub(crate) fn started_of<In: Value, T: Value, E: HorsiesError>(
     workflow_name: &'static str,
     version: u16,
-    outcome: StartWorkflowItemOutcome,
+    outcome: &StartWorkflowItemOutcome,
 ) -> Started<WorkflowRunRef<In, T, E>> {
     let (id, replayed) = match outcome {
         StartWorkflowItemOutcome::Started {
             workflow_run_id, ..
-        } => (workflow_run_id, false),
+        } => (*workflow_run_id, false),
         StartWorkflowItemOutcome::Replayed {
             workflow_run_id, ..
-        } => (workflow_run_id, true),
+        } => (*workflow_run_id, true),
     };
     Started {
         run: WorkflowRunRef::of_parts(
@@ -141,7 +141,7 @@ pub(crate) fn started_repair<In: Value, T: Value, E: HorsiesError>(
 ) -> Repair<Started<WorkflowRunRef<In, T, E>>> {
     Repair::new(move |answer| match answer {
         RepeatedAnswer::WorkflowStart(answered) => {
-            started_of(workflow_name, version, answered.answer.item)
+            started_of(workflow_name, version, &answered.answer.item)
         }
         other => unexpected(CallName::Start, &other),
     })
@@ -195,20 +195,20 @@ pub(crate) fn task_rerun_repair<In, T, E>(
 
 pub(crate) fn workflow_rerun_of<In, T, E>(
     source: &WorkflowRunRef<In, T, E>,
-    answer: horsies_core::operations::sends::workflow_start::WorkflowRerunAnswer,
+    answer: &horsies_core::operations::sends::workflow_start::WorkflowRerunAnswer,
 ) -> Started<WorkflowRunRef<In, T, E>> {
     use horsies_core::operations::sends::workflow_start::WorkflowRerunAnswer;
     let (id, replayed) = match answer {
         WorkflowRerunAnswer::Started {
             workflow_run_id, ..
-        } => (workflow_run_id, false),
+        } => (*workflow_run_id, false),
         WorkflowRerunAnswer::KeyReplayed {
             workflow_run_id, ..
-        } => (workflow_run_id, true),
+        } => (*workflow_run_id, true),
         WorkflowRerunAnswer::AlreadyApplied {
             workflow_run_id,
             replayed,
-        } => (workflow_run_id, replayed),
+        } => (*workflow_run_id, *replayed),
     };
     Started {
         run: WorkflowRunRef::of_parts(
@@ -229,7 +229,7 @@ pub(crate) fn workflow_rerun_repair<In, T, E>(
         replayed: false,
     };
     Repair::with_template(template, |tmpl, answer| match answer {
-        RepeatedAnswer::WorkflowRerun(answered) => workflow_rerun_of(&tmpl.run, answered.answer),
+        RepeatedAnswer::WorkflowRerun(answered) => workflow_rerun_of(&tmpl.run, &answered.answer),
         other => unexpected(CallName::Rerun, &other),
     })
 }
@@ -307,8 +307,8 @@ pub(crate) fn max_open_changed(call: CallName) -> Repair<MaxOpenChanged> {
 // Parsing stored OutcomeUnknown text forms
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn invalid_parse_text(error: LostCallUnreadable) -> InvalidCall {
-    let code = match &error {
+fn invalid_parse_text(error: &LostCallUnreadable) -> InvalidCall {
+    let code = match error {
         LostCallUnreadable::TextForm(TextFormError::TooLarge { .. }) => {
             InvalidCallCode::TextSizeOutOfRange
         }
@@ -326,7 +326,7 @@ fn invalid_parse_text(error: LostCallUnreadable) -> InvalidCall {
 }
 
 fn parse_repeat_text(text: &str) -> Result<Repeat, InvalidCall> {
-    Repeat::of_text(text).map_err(invalid_parse_text)
+    Repeat::of_text(text).map_err(|err| invalid_parse_text(&err))
 }
 
 fn new_runs_of(repeat: &Repeat) -> Vec<RunId> {

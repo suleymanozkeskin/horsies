@@ -102,4 +102,5 @@ neg_86_step_end_hooks_never_answers_value_erased = []
 neg_87_state_wait_never_answers_token_of_another_run = []
 neg_88_inline_step_call_has_no_deadline = []
 neg_89_inline_step_call_has_no_priority = []
+neg_90_database_step_has_no_connection_type = []
 

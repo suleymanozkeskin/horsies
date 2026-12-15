@@ -770,18 +770,15 @@ pub(crate) async fn wait_output<In, T, E>(
                     )))
                 }
             };
-            let number = match i32::try_from(pos.number) {
-                Ok(n) => n,
-                Err(_) => {
-                    return Err(OutputWaitError::Refused(refusal_from_struct(
-                        wire::invalid_call(
-                            call,
-                            InvalidCallCode::CountOutOfRange,
-                            "after.number",
-                            format!("chunk number {} exceeds i32::MAX", pos.number),
-                        ),
-                    )))
-                }
+            let Ok(number) = i32::try_from(pos.number) else {
+                return Err(OutputWaitError::Refused(refusal_from_struct(
+                    wire::invalid_call(
+                        call,
+                        InvalidCallCode::CountOutOfRange,
+                        "after.number",
+                        format!("chunk number {} exceeds i32::MAX", pos.number),
+                    ),
+                )));
             };
             OutputStart::After(CorePos { attempt, number })
         }
@@ -1057,7 +1054,7 @@ pub(crate) async fn steps<In, T, E>(
     {
         Ok(page) => Ok(Page {
             items: page.items.iter().map(step_facts_of).collect(),
-            next_page: page.next.map(PageCursor::of_core),
+            next_page: page.next.as_ref().map(PageCursor::of_core),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }
@@ -1433,7 +1430,7 @@ pub(crate) async fn history<In, T, E>(
                     )
                 })
                 .collect(),
-            next_page: page.next.map(PageCursor::of_core),
+            next_page: page.next.as_ref().map(PageCursor::of_core),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }

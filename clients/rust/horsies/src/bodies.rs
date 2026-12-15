@@ -10,10 +10,10 @@ use horsies_core::catalog::BuiltInCode as CoreBuiltInCode;
 use horsies_core::check::CheckText;
 use horsies_core::host::{
     AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, DatabaseStepBody,
-    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyError, DurableBodyFuture,
-    DurableContextHandle, GraphBuildContext, GraphBuildFuture, GraphBuilder, NamedChildStartHook,
-    RawTaskResult, RegisteredTask, ResultBlocks, StoredValueTypeCheck, TaskError, TaskMetadata,
-    TypeMismatch,
+    DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyError,
+    DurableBodyFuture, DurableContextHandle, GraphBuildContext, GraphBuildFuture, GraphBuilder,
+    NamedChildStartHook, RawTaskResult, RegisteredTask, ResultBlocks, StoredValueTypeCheck,
+    TaskError, TaskMetadata, TypeMismatch,
 };
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
@@ -150,44 +150,198 @@ pub(crate) fn blocking_task_body<D: BlockingTask>(
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Database step tasks (awaiting lead decision on DatabaseStepTask::Connection)
+// Database step tasks
 // ---------------------------------------------------------------------------------------------------------------------
 
-struct DatabaseStepBodyOf<D>(PhantomData<fn() -> D>);
+/// The declared failure of a step body that ended with the error `error`.
+fn step_declared_error<E: HorsiesError>(error: &E) -> DatabaseStepBodyError {
+    let code = error.code();
+    match serde_json::to_vec(error) {
+        Ok(data) => DatabaseStepBodyError::Declared {
+            error_code: code.to_owned(),
+            error_message: Some(format!("the task failed with the declared error {code}")),
+            error_data: Some(data),
+        },
+        Err(cause) => DatabaseStepBodyError::Declared {
+            error_code: CoreBuiltInCode::ReturnTypeMismatch.as_str().to_owned(),
+            error_message: Some(format!(
+                "the declared error {code} does not encode: {cause}"
+            )),
+            error_data: None,
+        },
+    }
+}
+
+/// The failure of a step body whose stored input does not read as the input type.
+fn step_unreadable_input(cause: &serde_json::Error) -> DatabaseStepBodyError {
+    DatabaseStepBodyError::Declared {
+        error_code: CoreBuiltInCode::StoredInputUnreadable.as_str().to_owned(),
+        error_message: Some(format!(
+            "the stored input does not read as the input type: {cause}"
+        )),
+        error_data: None,
+    }
+}
+
+/// The plain output bytes of a step body that returned `output`.
+fn step_output_bytes<T: serde::Serialize>(output: &T) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    serde_json::to_vec(output).map_err(|cause| DatabaseStepBodyError::Declared {
+        error_code: CoreBuiltInCode::ReturnTypeMismatch.as_str().to_owned(),
+        error_message: Some(format!("the output does not encode as JSON: {cause}")),
+        error_data: None,
+    })
+}
+
+/// The result of a step body: its output or declared error, unless a statement of the body failed in a way that
+/// decides how the core ends the attempt (a lost connection, a statement that was not sent, a time bound).
+fn step_end<T: serde::Serialize, E: HorsiesError>(
+    result: Result<T, E>,
+    deciding_failure: Option<horsies_core::db::StatementFailure>,
+) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    if let Some(failure) = deciding_failure {
+        return Err(DatabaseStepBodyError::Sql(failure));
+    }
+    match result {
+        Ok(output) => step_output_bytes(&output),
+        Err(error) => Err(step_declared_error(&error)),
+    }
+}
+
+/// The body of an async database step: `body` runs on a caller transaction over the step's transaction.
+pub(crate) fn run_async_step<'a, 'tx, In, Out, Err, F>(
+    specs: Arc<crate::registry::CallSpecs>,
+    tx: DatabaseStepTx<'a, 'tx>,
+    plain_input: Vec<u8>,
+    body: F,
+) -> DatabaseStepFuture<'a>
+where
+    In: DeserializeOwned + Send + 'static,
+    Out: serde::Serialize + Send + 'static,
+    Err: HorsiesError,
+    F: for<'c> FnOnce(
+            &'c mut crate::app::CallerTransaction<'c>,
+            In,
+        ) -> Pin<Box<dyn Future<Output = Result<Out, Err>> + Send + 'c>>
+        + Send
+        + 'a,
+{
+    Box::pin(async move {
+        let mut tx = tx;
+        let input = serde_json::from_slice::<In>(&plain_input)
+            .map_err(|cause| step_unreadable_input(&cause))?;
+        let (requests, jobs) = crate::step_connection::step_channel();
+        let mut connection = crate::step_connection::StepConnection::of_requests(requests.clone());
+        let mut transaction =
+            crate::app::CallerTransaction::of_step(specs, requests, &mut connection);
+        let user = body(&mut transaction, input);
+        let (result, deciding_failure) =
+            crate::step_connection::serve_step(&mut tx, jobs, user).await;
+        step_end(result, deciding_failure)
+    })
+}
+
+/// The body of a blocking database step: `body` runs on a blocking thread, on a blocking caller transaction over the
+/// step's transaction.
+pub(crate) fn run_blocking_step<'a, 'tx, In, Out, Err, F>(
+    specs: Arc<crate::registry::CallSpecs>,
+    tx: DatabaseStepTx<'a, 'tx>,
+    plain_input: Vec<u8>,
+    body: F,
+) -> DatabaseStepFuture<'a>
+where
+    In: DeserializeOwned + Send + 'static,
+    Out: serde::Serialize + Send + 'static,
+    Err: HorsiesError,
+    F: FnOnce(&mut crate::blocking::CallerTransaction<'_>, In) -> Result<Out, Err> + Send + 'static,
+{
+    Box::pin(async move {
+        let mut tx = tx;
+        let input = serde_json::from_slice::<In>(&plain_input)
+            .map_err(|cause| step_unreadable_input(&cause))?;
+        let (requests, jobs) = crate::step_connection::step_channel();
+        let user = tokio::task::spawn_blocking(move || {
+            let mut connection = crate::blocking::StepConnection::of_requests(requests.clone());
+            let mut transaction =
+                crate::blocking::CallerTransaction::of_step(specs, requests, &mut connection);
+            body(&mut transaction, input)
+        });
+        let (joined, deciding_failure) =
+            crate::step_connection::serve_step(&mut tx, jobs, user).await;
+        match joined {
+            Ok(result) => step_end(result, deciding_failure),
+            Err(join_error) => match join_error.try_into_panic() {
+                Ok(payload) => std::panic::resume_unwind(payload),
+                Err(cancelled) => Err(DatabaseStepBodyError::Unhandled(format!(
+                    "the blocking database step body did not finish: {cancelled}"
+                ))),
+            },
+        }
+    })
+}
+
+struct DatabaseStepBodyOf<D> {
+    specs: Arc<crate::registry::CallSpecs>,
+    definition: PhantomData<fn() -> D>,
+}
+
+fn run_of_async_step<'c, D: DatabaseStepTask>(
+    tx: &'c mut crate::app::CallerTransaction<'c>,
+    input: D::Input,
+) -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>> {
+    Box::pin(D::run(tx, input))
+}
 
 impl<D: DatabaseStepTask> DatabaseStepBody for DatabaseStepBodyOf<D> {
     fn run<'a, 'tx>(
         &self,
-        _tx: DatabaseStepTx<'a, 'tx>,
-        _plain_input: Vec<u8>,
+        tx: DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
     ) -> DatabaseStepFuture<'a> {
-        Box::pin(async move {
-            todo!("awaiting lead decision [20688] on how Rust DatabaseStepTask::Connection binds to DatabaseStepTx")
-        })
+        run_async_step::<D::Input, D::Output, D::Error, _>(
+            Arc::clone(&self.specs),
+            tx,
+            plain_input,
+            run_of_async_step::<D>,
+        )
     }
 }
 
-struct BlockingDatabaseStepBodyOf<D>(PhantomData<fn() -> D>);
+struct BlockingDatabaseStepBodyOf<D> {
+    specs: Arc<crate::registry::CallSpecs>,
+    definition: PhantomData<fn() -> D>,
+}
 
 impl<D: BlockingDatabaseStepTask> DatabaseStepBody for BlockingDatabaseStepBodyOf<D> {
     fn run<'a, 'tx>(
         &self,
-        _tx: DatabaseStepTx<'a, 'tx>,
-        _plain_input: Vec<u8>,
+        tx: DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
     ) -> DatabaseStepFuture<'a> {
-        Box::pin(async move {
-            todo!("awaiting lead decision [20688] on how Rust BlockingDatabaseStepTask::Connection binds to DatabaseStepTx")
-        })
+        run_blocking_step::<D::Input, D::Output, D::Error, _>(
+            Arc::clone(&self.specs),
+            tx,
+            plain_input,
+            D::run,
+        )
     }
 }
 
-pub(crate) fn database_step_body<D: DatabaseStepTask>() -> Arc<dyn DatabaseStepBody> {
-    Arc::new(DatabaseStepBodyOf::<D>(PhantomData))
+pub(crate) fn database_step_body<D: DatabaseStepTask>(
+    specs: Arc<crate::registry::CallSpecs>,
+) -> Arc<dyn DatabaseStepBody> {
+    Arc::new(DatabaseStepBodyOf::<D> {
+        specs,
+        definition: PhantomData,
+    })
 }
 
-pub(crate) fn blocking_database_step_body<D: BlockingDatabaseStepTask>() -> Arc<dyn DatabaseStepBody>
-{
-    Arc::new(BlockingDatabaseStepBodyOf::<D>(PhantomData))
+pub(crate) fn blocking_database_step_body<D: BlockingDatabaseStepTask>(
+    specs: Arc<crate::registry::CallSpecs>,
+) -> Arc<dyn DatabaseStepBody> {
+    Arc::new(BlockingDatabaseStepBodyOf::<D> {
+        specs,
+        definition: PhantomData,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

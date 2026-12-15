@@ -40,6 +40,10 @@ use crate::runs::Origin;
 static NEXT_BUILDER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    clippy::enum_variant_names,
+    reason = "names mirror v9 AllOf/AnyOf/QuorumOf joins"
+)]
 pub(crate) enum JoinRuleData {
     AllOf,
     AnyOf,
@@ -331,7 +335,7 @@ impl GraphBuilderInner {
     pub(crate) fn add_task<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: String,
-        call: TaskCall<In, T, E>,
+        call: &TaskCall<In, T, E>,
         waits_for: Option<Join>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
@@ -390,7 +394,7 @@ impl GraphBuilderInner {
     pub(crate) fn add_child<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: String,
-        call: WorkflowCall<In, T, E>,
+        call: &WorkflowCall<In, T, E>,
         waits_for: Option<Join>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> WorkNode<T, ChildError<E>> {
@@ -577,7 +581,7 @@ impl GraphBuilderInner {
 
     pub(crate) fn finish<T>(
         &mut self,
-        end: GraphEnd<T>,
+        end: &GraphEnd<T>,
     ) -> Result<GraphBlueprint, GraphBuildUserError> {
         if let Some(err) = self.error.take() {
             return Err(err);
@@ -660,7 +664,7 @@ pub(crate) fn run_graph_build<D: Graph>(
     let mut builder = GraphBuilder::new(Arc::clone(specs), origin, root_origin);
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let end = D::build(&mut builder, input);
-        builder.finish(end)
+        builder.finish(&end)
     }));
     match built {
         Ok(Ok(blueprint)) => Ok(blueprint),

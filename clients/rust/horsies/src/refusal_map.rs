@@ -218,7 +218,7 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
         }),
         RefusalKind::RunOfAnotherDefinition { found } => {
             AnyRefusal::RunOfAnotherDefinition(RunOfAnotherDefinition {
-                found: named_target_of(found),
+                found: named_target_of(&found),
                 subject,
                 detail,
             })
@@ -325,7 +325,7 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
             detail,
         }),
         RefusalKind::ApplyRefused { cause } => {
-            AnyRefusal::ApplyRefused(apply_refused(cause, subject, detail))
+            AnyRefusal::ApplyRefused(apply_refused(&cause, subject, detail))
         }
         RefusalKind::OutcomeUnknown { lost_call } => {
             AnyRefusal::OutcomeUnknown(outcome_unknown(&lost_call, subject, detail))
@@ -397,7 +397,7 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
             AnyRefusal::ScheduleOwnedByCode(ScheduleOwnedByCode { subject, detail })
         }
         RefusalKind::BatchItemRefused { item, cause } => {
-            AnyRefusal::BatchItemRefused(batch_item_refused(item.get(), cause, subject, detail))
+            AnyRefusal::BatchItemRefused(batch_item_refused(item.get(), &cause, subject, detail))
         }
         RefusalKind::BatchItemRunLimitFull { item, limit } => {
             AnyRefusal::BatchItemRunLimitFull(BatchItemRunLimitFull {
@@ -520,9 +520,7 @@ fn subject_of(subject: &core_refusal::RefusalSubject) -> RefusalSubject {
         target: match &subject.target {
             SubjectTarget::NoTarget => None,
             SubjectTarget::Run(run) => Some(RefusalTarget::Run(run_id_of(*run))),
-            SubjectTarget::Named(named) => {
-                Some(RefusalTarget::Named(named_target_of(named.clone())))
-            }
+            SubjectTarget::Named(named) => Some(RefusalTarget::Named(named_target_of(named))),
         },
     }
 }
@@ -534,7 +532,7 @@ pub(crate) fn run_id_of(run: core_refusal::RunId) -> RunId {
     }
 }
 
-fn named_target_of(named: core_refusal::NamedTarget) -> NamedTarget {
+fn named_target_of(named: &core_refusal::NamedTarget) -> NamedTarget {
     NamedTarget {
         kind: match named.kind {
             core_refusal::NameKind::Task => NameKind::Task,
@@ -599,22 +597,22 @@ fn invalid_call(
 }
 
 fn apply_refused(
-    cause: core_refusal::ApplyRefusedCause,
+    cause: &core_refusal::ApplyRefusedCause,
     subject: RefusalSubject,
     detail: String,
 ) -> ApplyRefused {
     let cause = match cause {
         core_refusal::ApplyRefusedCause::Deploy(code) => {
             ApplyRefusedCause::DeployError(DeployError {
-                code: mirror::deploy_code_of_core(code),
+                code: mirror::deploy_code_of_core(*code),
                 subject: subject.clone(),
                 detail: detail.clone(),
             })
         }
         core_refusal::ApplyRefusedCause::InvalidCall { code, field } => {
             ApplyRefusedCause::InvalidCall(invalid_call(
-                code,
-                field,
+                *code,
+                *field,
                 subject.clone(),
                 detail.clone(),
             ))
@@ -629,21 +627,21 @@ fn apply_refused(
 
 fn batch_item_refused(
     item: u16,
-    cause: core_refusal::BatchItemCause,
+    cause: &core_refusal::BatchItemCause,
     subject: RefusalSubject,
     detail: String,
 ) -> BatchItemRefused {
     let cause = match cause {
         core_refusal::BatchItemCause::KeyConflict { existing } => {
             BatchItemCause::KeyConflict(KeyConflict {
-                existing: run_id_of(existing),
+                existing: run_id_of(*existing),
                 subject: subject.clone(),
                 detail: detail.clone(),
             })
         }
-        core_refusal::BatchItemCause::InvalidCall { code, field } => {
-            BatchItemCause::InvalidCall(invalid_call(code, field, subject.clone(), detail.clone()))
-        }
+        core_refusal::BatchItemCause::InvalidCall { code, field } => BatchItemCause::InvalidCall(
+            invalid_call(*code, *field, subject.clone(), detail.clone()),
+        ),
     };
     BatchItemRefused {
         item: u32::from(item),

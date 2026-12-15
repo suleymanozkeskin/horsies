@@ -1,27 +1,21 @@
-//! The Rust side of the parity runs (`crossclient/parity/runner.py`).
+//! The Rust side of the parity runs (`crossclient/parity/runner.py`) on v0.9.0.
 //!
-//! The app has the task names, input field names, codes, messages, options,
-//! profiles, schedule and workflows of the Python parity app
-//! (`crossclient/parity/app.py`), and [`SCENARIOS`] holds the scenarios of
-//! `crossclient/parity/scenarios.py`. The runner sets [`DATABASE_URL_ENV`] for the
-//! worker, its children, the scheduler and the send process.
+//! Defines the parity tasks (isolated, shared async, shared thread), graphs
+//! (`parity_chain`, `parity_child`, `parity_parent`), code schedule
+//! (`parity_slots`), worker profiles, and scenario runner.
 
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use horsies::rerun::{RerunCommand, RerunEnqueuePolicy, RerunOutcome};
+use chrono_tz::Tz;
 use horsies::{
-    blocking_task, task, AppConfig, ChildPreload, CustomErrorCode, Horsies, HorsiesError,
-    IntervalSchedule, IsolatedChildren, IsolatedSetting, KeyHorizon, PingTarget, RetryPolicy,
-    ScheduleConfig, SchedulePattern, SharedAsyncChildren, SharedAsyncSetting, SharedThreadChildren,
-    SharedThreadSetting, SubWorkflowParameters, TaskError, TaskErrorCode, TaskOutcome, TaskRuntime,
-    TaskSchedule, TaskSendError, TaskSendOptions, WaitLimit, WorkerPong, WorkerProfile,
-    WorkflowDefinition, WorkflowDefinitionConfig, WorkflowFunction, WorkflowHandle,
-    WorkflowSpecBuilder,
+    blocking, AllOf, Attempt, BlockingTask, ChildError, Client, Config, Database, Definitions,
+    Execution, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd, HorsiesError, InvalidConfig,
+    IsolatedProcesses, NoError, NodeOutcome, OnStopRequest, Once, Queue, Retention, Retry,
+    RunningSteps, Schedule, SchedulePattern, Scheduler, SharedAsyncProcesses, SharedProcessSpec,
+    SharedThreadProcesses, Task, TaskDefinitionSpec, TaskRunRef, TaskWaitError, Worker,
+    WorkflowExecution, WorkflowPolicy, WorkflowRunRef,
 };
-use uuid::Uuid;
+use serde::{Deserialize, Serialize};
 
 /// The database of this side of the run.
 pub const DATABASE_URL_ENV: &str = "HORSIES_PARITY_DATABASE_URL";
@@ -30,409 +24,543 @@ pub const ISOLATED: &str = "isolated-1";
 pub const SHARED_ASYNC: &str = "shared-async-1x4";
 pub const SHARED_THREAD: &str = "shared-thread-1x4";
 
+const PARITY_QUEUE: Queue = Queue::new("default", 1);
+
 /// How long a task that must time out sleeps: far past its 1 s deadline.
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long a stopping worker waits for its tasks.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The key horizon of `parity.add_task_horizon`, in days (Python:
-/// `TASK_KEY_HORIZON`): not the app's 1 day, so a send that takes the task's
-/// horizon shows its level.
-pub const TASK_KEY_HORIZON_DAYS: u64 = 3;
-
-/// The key horizon that a send of the key-level scenario names, in
-/// microseconds (Python: `SEND_KEY_HORIZON`): 36 hours and 500 microseconds,
-/// not the app's or the task's, and not a whole second.
-pub const SEND_KEY_HORIZON_MICROS: u64 = (36 * 3_600 * 1_000_000) + 500;
-
 pub const CHAIN_NAME: &str = "parity_chain";
-pub const CHAIN_DEFINITION_KEY: &str = "crossclient.parity.chain.v1";
 pub const CHILD_NAME: &str = "parity_child";
-pub const CHILD_DEFINITION_KEY: &str = "crossclient.parity.child.v1";
 pub const PARENT_NAME: &str = "parity_parent";
-pub const PARENT_DEFINITION_KEY: &str = "crossclient.parity.parent.v1";
-
-/// The resends of a send of the form [`SendForm::RetryOfAsyncContext`].
-const SEND_RETRIES: usize = 2;
 
 pub const SCHEDULE_NAME: &str = "parity_slots";
-/// The task of each slot of the schedule.
 pub const SLOT_TASK_NAME: &str = "parity.add";
-/// The interval of the schedule, one hour: longer than any run, so a slot
-/// is due only after the runner moves the schedule back.
 const SCHEDULE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const SCHEDULE_MAX_CATCH_UP_RUNS: u32 = 2;
-const SCHEDULE_CHECK_INTERVAL_S: u32 = 1;
+const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The longest wait for the end of a rerun source.
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
-/// The window of one worker ping.
-const PING_WINDOW: Duration = Duration::from_secs(2);
-
-/// The pings of every worker before the send process gives up: a worker
-/// that has just started may not listen yet.
-const PING_ATTEMPTS: usize = 10;
-
 /// The codes of the parity tasks' own errors.
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
+#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
 pub enum ParityCode {
-    Refused,
-    Transient,
-    UpstreamFailed,
+    #[horsies(code = "REFUSED")]
+    Refused { detail: String },
+    #[horsies(code = "TRANSIENT")]
+    Transient { detail: String },
+    #[horsies(code = "UPSTREAM_FAILED")]
+    UpstreamFailed { detail: String },
 }
 
-/// Two retries one second apart for the code `TRANSIENT`, with jitter, as
-/// Python's `RetryPolicy.fixed` gives by default (`crossclient/parity/app.py`).
-fn retry_policy() -> RetryPolicy {
-    RetryPolicy::fixed(vec![1, 1], true).expect("a fixed policy of 1 s intervals is valid")
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddInput {
+    pub a: i64,
+    pub b: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ValueInput {
+    pub value: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoubleInput {
+    pub upstream: NodeOutcome<i64, NoError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoubleChildInput {
+    pub upstream: NodeOutcome<i64, ChildError<NoError>>,
+}
+
+fn transient_retry() -> Retry<ParityCode> {
+    Retry::fixed(3, Duration::from_secs(1))
+        .on_error(ParityCode::TRANSIENT)
+        .jitter_pct(10)
+}
+
+fn isolated_exec() -> Execution<horsies::AnyBody> {
+    Execution::isolated(
+        PARITY_QUEUE,
+        Duration::from_secs(2),
+        OnStopRequest::KillAfterGrace,
+    )
+}
+
+fn shared_async_exec() -> Execution<horsies::AsyncBody> {
+    Execution::shared_async(PARITY_QUEUE, DRAIN_TIMEOUT)
+}
+
+fn shared_thread_exec() -> Execution<horsies::BlockingBody> {
+    Execution::shared_thread(PARITY_QUEUE)
 }
 
 // ---- Isolated ----
 
-/// A plain success.
-#[task("parity.add")]
-pub async fn add(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
+pub struct Add;
+impl Task for Add {
+    const NAME: &'static str = "parity.add";
+    type Input = AddInput;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: AddInput) -> Result<i64, NoError> {
+        Ok(input.a + input.b)
+    }
 }
 
-/// A plain success whose keyed sends take the task's key horizon.
-#[task("parity.add_task_horizon", idempotency_key_horizon = KeyHorizon::from_days(TASK_KEY_HORIZON_DAYS))]
-pub async fn add_task_horizon(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
+pub struct Refuse;
+impl Task for Refuse {
+    const NAME: &'static str = "parity.refuse";
+    type Input = ValueInput;
+    type Output = i64;
+    type Error = ParityCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+        Err(ParityCode::Refused {
+            detail: format!("refused {}", input.value),
+        })
+    }
 }
 
-/// A task error with no retry.
-#[task("parity.refuse")]
-pub async fn refuse(value: i64) -> Result<i64, TaskError<ParityCode>> {
-    Err(TaskError::custom(
-        ParityCode::Refused,
-        format!("refused {value}"),
-    ))
+pub struct Transient;
+impl Task for Transient {
+    const NAME: &'static str = "parity.transient";
+    type Input = ValueInput;
+    type Output = i64;
+    type Error = ParityCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            transient_retry(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+        Err(ParityCode::Transient {
+            detail: format!("transient {}", input.value),
+        })
+    }
 }
 
-/// A task error that the policy retries until the retries run out.
-#[task("parity.transient", retry_policy = retry_policy(), retry_for = ["TRANSIENT"])]
-pub async fn transient(value: i64) -> Result<i64, TaskError<ParityCode>> {
-    Err(TaskError::custom(
-        ParityCode::Transient,
-        format!("transient {value}"),
-    ))
+pub struct SleepPastDeadline;
+impl BlockingTask for SleepPastDeadline {
+    const NAME: &'static str = "parity.sleep_past_deadline";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
+        TaskDefinitionSpec::new_blocking(
+            isolated_exec(),
+            Duration::from_secs(1),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, NoError> {
+        std::thread::sleep(PAST_THE_DEADLINE);
+        Ok("late".to_owned())
+    }
 }
 
-/// An isolated task that the parent kills at its deadline.
-#[blocking_task("parity.sleep_past_deadline", timeout_ms = 1_000)]
-pub fn sleep_past_deadline() -> Result<String, TaskError<Infallible>> {
-    std::thread::sleep(PAST_THE_DEADLINE);
-    Ok("late".to_owned())
+pub struct Double;
+impl Task for Double {
+    const NAME: &'static str = "parity.double";
+    type Input = DoubleInput;
+    type Output = i64;
+    type Error = ParityCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: DoubleInput) -> Result<i64, ParityCode> {
+        match input.upstream {
+            NodeOutcome::Completed(value) => Ok(value * 2),
+            _ => Err(ParityCode::UpstreamFailed {
+                detail: "the upstream failed".to_owned(),
+            }),
+        }
+    }
 }
 
-/// Twice the value of its upstream node.
-#[task("parity.double")]
-pub async fn double(upstream: TaskOutcome<i64, Infallible>) -> Result<i64, TaskError<ParityCode>> {
-    match upstream {
-        TaskOutcome::Succeeded(value) => Ok(value * 2),
-        TaskOutcome::Failed(_) => Err(TaskError::custom(
-            ParityCode::UpstreamFailed,
-            "the upstream failed",
-        )),
+pub struct DoubleChild;
+impl Task for DoubleChild {
+    const NAME: &'static str = "parity.double_child";
+    type Input = DoubleChildInput;
+    type Output = i64;
+    type Error = ParityCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: DoubleChildInput) -> Result<i64, ParityCode> {
+        match input.upstream {
+            NodeOutcome::Completed(value) => Ok(value * 2),
+            _ => Err(ParityCode::UpstreamFailed {
+                detail: "the upstream child failed".to_owned(),
+            }),
+        }
     }
 }
 
 // ---- Shared async ----
 
-#[task("parity.add_async", execution = shared_async, timeout_ms = 30_000)]
-pub async fn add_async(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
+pub struct AddAsync;
+impl Task for AddAsync {
+    const NAME: &'static str = "parity.add_async";
+    type Input = AddInput;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            shared_async_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: AddInput) -> Result<i64, NoError> {
+        Ok(input.a + input.b)
+    }
 }
 
-#[task("parity.refuse_async", execution = shared_async, timeout_ms = 30_000)]
-pub async fn refuse_async(value: i64) -> Result<i64, TaskError<ParityCode>> {
-    Err(TaskError::custom(
-        ParityCode::Refused,
-        format!("refused {value}"),
-    ))
+pub struct RefuseAsync;
+impl Task for RefuseAsync {
+    const NAME: &'static str = "parity.refuse_async";
+    type Input = ValueInput;
+    type Output = i64;
+    type Error = ParityCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            shared_async_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+        Err(ParityCode::Refused {
+            detail: format!("refused {}", input.value),
+        })
+    }
 }
 
-#[task(
-    "parity.transient_async",
-    execution = shared_async,
-    timeout_ms = 30_000,
-    retry_policy = retry_policy(),
-    retry_for = ["TRANSIENT"]
-)]
-pub async fn transient_async(value: i64) -> Result<i64, TaskError<ParityCode>> {
-    Err(TaskError::custom(
-        ParityCode::Transient,
-        format!("transient {value}"),
-    ))
+pub struct TransientAsync;
+impl Task for TransientAsync {
+    const NAME: &'static str = "parity.transient_async";
+    type Input = ValueInput;
+    type Output = i64;
+    type Error = ParityCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            shared_async_exec(),
+            Duration::from_secs(30),
+            transient_retry(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+        Err(ParityCode::Transient {
+            detail: format!("transient {}", input.value),
+        })
+    }
 }
 
-/// Ends at the cancel signal of its deadline, within the grace:
-/// `cancel_end` is `RETURNED_AFTER_SIGNAL`, as the Python task whose sleep
-/// the cancel ends.
-#[task("parity.async_past_deadline", execution = shared_async, timeout_ms = 1_000)]
-pub async fn async_past_deadline(rt: TaskRuntime) -> Result<String, TaskError<Infallible>> {
-    tokio::select! {
-        () = tokio::time::sleep(PAST_THE_DEADLINE) => Ok("late".to_owned()),
-        () = rt.cancelled() => Ok("late".to_owned()),
+pub struct AsyncPastDeadline;
+impl Task for AsyncPastDeadline {
+    const NAME: &'static str = "parity.async_past_deadline";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            shared_async_exec(),
+            Duration::from_secs(1),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(attempt: Attempt, _input: ()) -> Result<String, NoError> {
+        let deadline = tokio::time::Instant::now() + PAST_THE_DEADLINE;
+        while tokio::time::Instant::now() < deadline {
+            if attempt.stop_request().is_some() {
+                return Ok("late".to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok("late".to_owned())
     }
 }
 
 // ---- Shared thread ----
 
-#[blocking_task("parity.add_thread", execution = shared_thread, timeout_ms = 30_000)]
-pub fn add_thread(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
-    Ok(a + b)
+pub struct AddThread;
+impl BlockingTask for AddThread {
+    const NAME: &'static str = "parity.add_thread";
+    type Input = AddInput;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
+        TaskDefinitionSpec::new_blocking(
+            shared_thread_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    fn run(_attempt: blocking::Attempt, input: AddInput) -> Result<i64, NoError> {
+        Ok(input.a + input.b)
+    }
 }
 
-#[blocking_task("parity.refuse_thread", execution = shared_thread, timeout_ms = 30_000)]
-pub fn refuse_thread(value: i64) -> Result<i64, TaskError<ParityCode>> {
-    Err(TaskError::custom(
-        ParityCode::Refused,
-        format!("refused {value}"),
-    ))
+pub struct RefuseThread;
+impl BlockingTask for RefuseThread {
+    const NAME: &'static str = "parity.refuse_thread";
+    type Input = ValueInput;
+    type Output = i64;
+    type Error = ParityCode;
+    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
+        TaskDefinitionSpec::new_blocking(
+            shared_thread_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    fn run(_attempt: blocking::Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+        Err(ParityCode::Refused {
+            detail: format!("refused {}", input.value),
+        })
+    }
 }
 
-#[blocking_task(
-    "parity.transient_thread",
-    execution = shared_thread,
-    timeout_ms = 30_000,
-    retry_policy = retry_policy(),
-    retry_for = ["TRANSIENT"]
-)]
-pub fn transient_thread(value: i64) -> Result<i64, TaskError<ParityCode>> {
-    Err(TaskError::custom(
-        ParityCode::Transient,
-        format!("transient {value}"),
-    ))
+pub struct TransientThread;
+impl BlockingTask for TransientThread {
+    const NAME: &'static str = "parity.transient_thread";
+    type Input = ValueInput;
+    type Output = i64;
+    type Error = ParityCode;
+    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
+        TaskDefinitionSpec::new_blocking(
+            shared_thread_exec(),
+            Duration::from_secs(30),
+            transient_retry(),
+            Retention::days(7),
+        )
+    }
+    fn run(_attempt: blocking::Attempt, input: ValueInput) -> Result<i64, ParityCode> {
+        Err(ParityCode::Transient {
+            detail: format!("transient {}", input.value),
+        })
+    }
 }
 
-/// A thread seat that cannot stop at its deadline: the child is killed
-/// when no run of it has time left.
-#[blocking_task("parity.thread_past_deadline", execution = shared_thread, timeout_ms = 1_000)]
-pub fn thread_past_deadline() -> Result<String, TaskError<Infallible>> {
-    std::thread::sleep(PAST_THE_DEADLINE);
-    Ok("late".to_owned())
+pub struct ThreadPastDeadline;
+impl BlockingTask for ThreadPastDeadline {
+    const NAME: &'static str = "parity.thread_past_deadline";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self, horsies::BlockingBody> {
+        TaskDefinitionSpec::new_blocking(
+            shared_thread_exec(),
+            Duration::from_secs(1),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    fn run(_attempt: blocking::Attempt, _input: ()) -> Result<String, NoError> {
+        std::thread::sleep(PAST_THE_DEADLINE);
+        Ok("late".to_owned())
+    }
 }
 
-// ---- Workflow ----
+// ---- Graphs ----
 
-/// Two nodes: the second takes the result of the first (Python
-/// `parity_chain`).
 pub struct ParityChain;
-
-impl WorkflowDefinition for ParityChain {
+impl Graph for ParityChain {
+    const NAME: &'static str = CHAIN_NAME;
+    const VERSION: u16 = 1;
+    type Input = ();
     type Output = i64;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        CHAIN_NAME
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::isolated(PARITY_QUEUE),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
     }
-
-    fn definition_key() -> &'static str {
-        CHAIN_DEFINITION_KEY
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let first = builder.task(
-            add::node()
-                .node_id("add")
-                .set(add::fields::a(), 2)?
-                .set(add::fields::b(), 3)?,
-        )?;
-        let second = builder.task(
-            double::node()
-                .node_id("double")
-                .arg_from(double::fields::upstream(), first),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(second))
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
+        let first = g.task("add", Add::call(AddInput { a: 2, b: 3 }));
+        let second = g.task_after(
+            "double",
+            Double::call(DoubleInput {
+                upstream: first.outcome(),
+            }),
+            AllOf::new().completed(&first),
+        );
+        g.end(&second, AllOf::new().completed(&second))
     }
 }
 
-/// The child of `parity_parent`: one node, its output (Python
-/// `ParityChild`).
 pub struct ParityChild;
-
-impl WorkflowDefinition for ParityChild {
+impl Graph for ParityChild {
+    const NAME: &'static str = CHILD_NAME;
+    const VERSION: u16 = 1;
+    type Input = ();
     type Output = i64;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        CHILD_NAME
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::isolated(PARITY_QUEUE),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
     }
-
-    fn definition_key() -> &'static str {
-        CHILD_DEFINITION_KEY
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let added = builder.task(
-            add::node()
-                .node_id("add")
-                .set(add::fields::a(), 2)?
-                .set(add::fields::b(), 3)?,
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(added))
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
+        let added = g.task("add", Add::call(AddInput { a: 2, b: 3 }));
+        g.end(&added, AllOf::new().completed(&added))
     }
 }
 
-/// A sub-workflow node of [`ParityChild`], then a node that takes the
-/// child's output (Python `parity_parent`).
 pub struct ParityParent;
-
-impl WorkflowDefinition for ParityParent {
+impl Graph for ParityParent {
+    const NAME: &'static str = PARENT_NAME;
+    const VERSION: u16 = 1;
+    type Input = ();
     type Output = i64;
-    type Parameters = ();
-
-    fn name() -> &'static str {
-        PARENT_NAME
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::isolated(PARITY_QUEUE),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
     }
-
-    fn definition_key() -> &'static str {
-        PARENT_DEFINITION_KEY
-    }
-
-    fn define(builder: &mut WorkflowSpecBuilder) -> Result<WorkflowDefinitionConfig, HorsiesError> {
-        let child = builder
-            .sub_workflow(ParityChild::node(SubWorkflowParameters::NotGiven)?.node_id("child"));
-        let doubled = builder.task(
-            double::node()
-                .node_id("double")
-                .arg_from(double::fields::upstream(), child),
-        )?;
-        Ok(WorkflowDefinitionConfig::new().output(doubled))
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
+        let child = g.child("child", ParityChild::call(()));
+        let doubled = g.task_after(
+            "double",
+            DoubleChild::call(DoubleChildInput {
+                upstream: child.outcome(),
+            }),
+            AllOf::new().completed(&child),
+        );
+        g.end(&doubled, AllOf::new().completed(&doubled))
     }
 }
 
-// ---- The app ----
+// ---- App definitions & builder ----
 
-/// The app of this side and its started workflows.
-pub struct ParityApp {
-    pub app: Horsies,
-    pub chain: WorkflowFunction<i64>,
-    pub parent: WorkflowFunction<i64>,
-}
-
-/// The app of this side on `database_url`, with every parity task,
-/// workflow and the schedule. Every send retains its input, so a failed
-/// task can be rerun. No I/O.
-///
-/// Errors: the config refusal, or the first registration refusal.
-pub fn build_app(database_url: &str) -> Result<ParityApp, HorsiesError> {
-    let mut config = AppConfig::from_database_url(
-        database_url,
-        horsies::OutageTolerance::none(),
-        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
-    );
-    config.database.pool_size = 5;
-    config.database.max_overflow = 5;
-    config.database.retain_rerun_input_default = true;
-    config.worker_profiles = profiles();
-    config.schedule = Some(schedules());
-    let mut app = Horsies::new(config)?;
-    let _add = add::register(&mut app)?;
-    let _add_task_horizon = add_task_horizon::register(&mut app)?;
-    let _refuse = refuse::register(&mut app)?;
-    let _transient = transient::register(&mut app)?;
-    let _sleep_past_deadline = sleep_past_deadline::register(&mut app)?;
-    let _double = double::register(&mut app)?;
-    let _add_async = add_async::register(&mut app)?;
-    let _refuse_async = refuse_async::register(&mut app)?;
-    let _transient_async = transient_async::register(&mut app)?;
-    let _async_past_deadline = async_past_deadline::register(&mut app)?;
-    let _add_thread = add_thread::register(&mut app)?;
-    let _refuse_thread = refuse_thread::register(&mut app)?;
-    let _transient_thread = transient_thread::register(&mut app)?;
-    let _thread_past_deadline = thread_past_deadline::register(&mut app)?;
-    let chain = app.register_workflow_definition::<ParityChain>()?;
-    let _child = app.register_workflow_definition::<ParityChild>()?;
-    let parent = app.register_workflow_definition::<ParityParent>()?;
-    Ok(ParityApp { app, chain, parent })
-}
-
-/// The schedule `parity_slots` (Python `app.py`): `parity.add` (2 + 3)
-/// every hour, missed runs caught up, at most two slots per fire. Only the
-/// scheduler process of the `schedule_slots` scenario runs it.
-fn schedules() -> ScheduleConfig {
-    let every_hour = SchedulePattern::Interval(IntervalSchedule {
-        every: SCHEDULE_INTERVAL,
-    });
-    ScheduleConfig::new(vec![TaskSchedule::new(
+pub fn definitions() -> Definitions {
+    let slots = Schedule::new(
         SCHEDULE_NAME,
-        SLOT_TASK_NAME,
-        every_hour,
-    )
-    .input(&serde_json::json!({"a": 2, "b": 3}))
-    .expect("an object of two integers writes as JSON")
-    .timezone("UTC")
-    .catch_up_missed(true)
-    .max_catch_up_runs(SCHEDULE_MAX_CATCH_UP_RUNS)])
-    .check_interval_seconds(SCHEDULE_CHECK_INTERVAL_S)
+        Add::call(AddInput { a: 2, b: 3 }),
+        SchedulePattern::interval(SCHEDULE_INTERVAL),
+        Tz::UTC,
+        SCHEDULE_MAX_CATCH_UP_RUNS,
+    );
+
+    Definitions::new()
+        .task::<Add>()
+        .task::<Refuse>()
+        .task::<Transient>()
+        .blocking_task::<SleepPastDeadline>()
+        .task::<Double>()
+        .task::<DoubleChild>()
+        .task::<AddAsync>()
+        .task::<RefuseAsync>()
+        .task::<TransientAsync>()
+        .task::<AsyncPastDeadline>()
+        .blocking_task::<AddThread>()
+        .blocking_task::<RefuseThread>()
+        .blocking_task::<TransientThread>()
+        .blocking_task::<ThreadPastDeadline>()
+        .graph::<ParityChain>()
+        .graph::<ParityChild>()
+        .graph::<ParityParent>()
+        .schedule(slots)
 }
 
-fn profiles() -> BTreeMap<String, WorkerProfile> {
-    let base = WorkerProfile {
-        isolated: IsolatedSetting::NoIsolatedChildren {},
-        shared_async: SharedAsyncSetting::NoSharedAsyncChildren {},
-        shared_thread: SharedThreadSetting::NoSharedThreadChildren {},
-        preload: ChildPreload::NoPreload,
-        drain_timeout: DRAIN_TIMEOUT,
-        ..WorkerProfile::default()
-    };
-    BTreeMap::from([
-        (
-            ISOLATED.to_owned(),
-            WorkerProfile {
-                isolated: IsolatedChildren::new(1).into(),
-                ..base
-            },
-        ),
-        (
-            SHARED_ASYNC.to_owned(),
-            WorkerProfile {
-                shared_async: SharedAsyncChildren::new(1, 4).into(),
-                ..base
-            },
-        ),
-        (
-            SHARED_THREAD.to_owned(),
-            WorkerProfile {
-                shared_thread: SharedThreadChildren::new(1, 4).into(),
-                ..base
-            },
-        ),
-    ])
+fn worker_for_profile(profile: &str) -> Result<Worker, String> {
+    let wf_policy = WorkflowPolicy::new(3);
+    match profile {
+        ISOLATED => Ok(Worker::new(ISOLATED)
+            .isolated(IsolatedProcesses::new(1))
+            .workflows(wf_policy)),
+        SHARED_ASYNC => Ok(Worker::new(SHARED_ASYNC)
+            .shared_async(SharedAsyncProcesses::new(SharedProcessSpec {
+                count: 1,
+                seats_per_process: 4,
+                max_drain_time: DRAIN_TIMEOUT,
+            }))
+            .workflows(wf_policy)),
+        SHARED_THREAD => Ok(Worker::new(SHARED_THREAD)
+            .shared_thread(SharedThreadProcesses::new(SharedProcessSpec {
+                count: 1,
+                seats_per_process: 4,
+                max_drain_time: DRAIN_TIMEOUT,
+            }))
+            .workflows(wf_policy)),
+        other => Err(format!("unknown parity worker profile: {other}")),
+    }
 }
 
-// ---- The scenarios ----
+pub fn build_sender_client(database_url: &str) -> Result<Client, InvalidConfig> {
+    let config = Config::new(Database::new(database_url).pool_size(5));
+    Client::create(definitions(), config)
+}
 
-/// How a send is written.
+pub fn build_worker_client(database_url: &str, profile: &str) -> Result<Client, String> {
+    let worker = worker_for_profile(profile)?;
+    let config = Config::new(Database::new(database_url).pool_size(5)).worker(worker);
+    Client::create(definitions(), config).map_err(|e| e.to_string())
+}
+
+pub fn build_scheduler_client(database_url: &str) -> Result<Client, InvalidConfig> {
+    let config = Config::new(Database::new(database_url).pool_size(5))
+        .worker(Worker::new("parity-scheduler").isolated(IsolatedProcesses::new(1)))
+        .scheduler(Scheduler::new().check_interval(SCHEDULE_CHECK_INTERVAL));
+    Client::create(definitions(), config)
+}
+
+// ---- Scenarios ----
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SendForm {
-    /// One send.
-    Direct,
-    /// A blocking send on a thread of the running tokio runtime, refused
-    /// with `ASYNC_CONTEXT` before any statement; then two `resend`
-    /// calls with its error, which write one task under the prepared id.
-    RetryOfAsyncContext,
-}
-
-/// One send: the task name, its input members, its idempotency key and its
-/// form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Send {
+pub struct SendSpec {
     pub task_name: &'static str,
     pub kwargs: &'static [(&'static str, i64)],
     pub idempotency_key: Option<&'static str>,
-    pub form: SendForm,
-    /// The key's own horizon in microseconds, `None` for a key that takes
-    /// the task's or the app's.
-    pub key_horizon_micros: Option<u64>,
 }
 
-/// What an action does to a started workflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
     Pause,
@@ -440,54 +568,34 @@ pub enum ActionKind {
     Cancel,
 }
 
-/// An action on the started workflow at `index`. A pause and a resume must
-/// answer true.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkflowAction {
     pub kind: ActionKind,
     pub index: usize,
 }
 
-/// The rerun of the task of task line `source`: a send, or an earlier
-/// rerun. The send process waits for the end of that task, then reruns it
-/// with [`RerunEnqueuePolicy::standard`] and the input retained. The new
-/// task is a task line after the lines of the sends, in the order of the
-/// reruns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rerun {
     pub source: usize,
 }
 
-/// Whether the send process pings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     NotPinged,
-    /// After the actions: `ping_database`; `ping_workers` until each
-    /// worker of the scenario answered, at most [`PING_ATTEMPTS`] pings of
-    /// [`PING_WINDOW`]; then a ping of the first worker that answered, by
-    /// its id. The send process prints one ping line with the counts of the
-    /// answers.
     Pinged,
 }
 
-/// When the workers of a scenario start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerStart {
     BeforeSends,
-    /// The steps run on a database with no worker: no claim can race a
-    /// pause, a resume or a cancel.
     AfterActions,
 }
 
-/// One worker per profile, the sends in order, the reruns in order, the
-/// workflow starts in order, the actions in order, then the pings. The
-/// runner of `crossclient/parity` reads the profiles, the worker start and the
-/// scheduler of the Python copy; the send process reads the rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Scenario {
     pub name: &'static str,
     pub profiles: &'static [&'static str],
-    pub sends: &'static [Send],
+    pub sends: &'static [SendSpec],
     pub workflows: &'static [&'static str],
     pub actions: &'static [WorkflowAction],
     pub worker_start: WorkerStart,
@@ -495,17 +603,14 @@ pub struct Scenario {
     pub health: Health,
 }
 
-const fn send(task_name: &'static str, kwargs: &'static [(&'static str, i64)]) -> Send {
-    Send {
+const fn send(task_name: &'static str, kwargs: &'static [(&'static str, i64)]) -> SendSpec {
+    SendSpec {
         task_name,
         kwargs,
         idempotency_key: None,
-        form: SendForm::Direct,
-        key_horizon_micros: None,
     }
 }
 
-/// The scenarios of `crossclient/parity/scenarios.py`, in its order.
 pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "isolated_outcomes",
@@ -583,55 +688,17 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "idempotency_key",
         profiles: &[ISOLATED],
         sends: &[
-            Send {
+            SendSpec {
                 task_name: "parity.add",
                 kwargs: &[("a", 1), ("b", 1)],
                 idempotency_key: Some("parity-key"),
-                form: SendForm::Direct,
-                key_horizon_micros: None,
             },
-            Send {
+            SendSpec {
                 task_name: "parity.add",
                 kwargs: &[("a", 1), ("b", 1)],
                 idempotency_key: Some("parity-key"),
-                form: SendForm::Direct,
-                key_horizon_micros: None,
             },
         ],
-        workflows: &[],
-        actions: &[],
-        worker_start: WorkerStart::BeforeSends,
-        reruns: &[],
-        health: Health::NotPinged,
-    },
-    // The key horizon at each level: the app's (`idempotency_key`), the
-    // task's, the key's.
-    Scenario {
-        name: "idempotency_key_task_horizon",
-        profiles: &[ISOLATED],
-        sends: &[Send {
-            task_name: "parity.add_task_horizon",
-            kwargs: &[("a", 1), ("b", 1)],
-            idempotency_key: Some("parity-key"),
-            form: SendForm::Direct,
-            key_horizon_micros: None,
-        }],
-        workflows: &[],
-        actions: &[],
-        worker_start: WorkerStart::BeforeSends,
-        reruns: &[],
-        health: Health::NotPinged,
-    },
-    Scenario {
-        name: "idempotency_key_key_horizon",
-        profiles: &[ISOLATED],
-        sends: &[Send {
-            task_name: "parity.add_task_horizon",
-            kwargs: &[("a", 1), ("b", 1)],
-            idempotency_key: Some("parity-key"),
-            form: SendForm::Direct,
-            key_horizon_micros: Some(SEND_KEY_HORIZON_MICROS),
-        }],
         workflows: &[],
         actions: &[],
         worker_start: WorkerStart::BeforeSends,
@@ -648,12 +715,6 @@ pub const SCENARIOS: &[Scenario] = &[
         reruns: &[],
         health: Health::NotPinged,
     },
-    // Layer 2: two workers, and each task has one possible worker. A worker
-    // with isolated children also serves a shared class that it has no
-    // children for, through its ISOLATED budget; a worker with no isolated
-    // children serves only the classes of its own children (the core's
-    // `ClaimPlan::route`). So neither worker here serves the class of the
-    // other.
     Scenario {
         name: "several_workers",
         profiles: &[SHARED_ASYNC, SHARED_THREAD],
@@ -667,24 +728,6 @@ pub const SCENARIOS: &[Scenario] = &[
         reruns: &[],
         health: Health::NotPinged,
     },
-    Scenario {
-        name: "send_retry",
-        profiles: &[ISOLATED],
-        sends: &[Send {
-            task_name: "parity.add",
-            kwargs: &[("a", 4), ("b", 5)],
-            idempotency_key: None,
-            form: SendForm::RetryOfAsyncContext,
-            key_horizon_micros: None,
-        }],
-        workflows: &[],
-        actions: &[],
-        worker_start: WorkerStart::BeforeSends,
-        reruns: &[],
-        health: Health::NotPinged,
-    },
-    // Layer 6: the first chain is paused and resumed, the second cancelled,
-    // before any worker runs.
     Scenario {
         name: "workflow_pause_resume_cancel",
         profiles: &[ISOLATED],
@@ -708,8 +751,6 @@ pub const SCENARIOS: &[Scenario] = &[
         reruns: &[],
         health: Health::NotPinged,
     },
-    // Layer 7: a child workflow whose output a later node of the parent
-    // takes.
     Scenario {
         name: "sub_workflow",
         profiles: &[ISOLATED],
@@ -720,8 +761,6 @@ pub const SCENARIOS: &[Scenario] = &[
         reruns: &[],
         health: Health::NotPinged,
     },
-    // Layer 3: the scheduler process and the move of the schedule are steps
-    // of the runner; the send process sends nothing.
     Scenario {
         name: "schedule_slots",
         profiles: &[ISOLATED],
@@ -732,7 +771,6 @@ pub const SCENARIOS: &[Scenario] = &[
         reruns: &[],
         health: Health::NotPinged,
     },
-    // Layer 8: the database and the two workers answer.
     Scenario {
         name: "worker_health",
         profiles: &[ISOLATED, SHARED_ASYNC],
@@ -743,8 +781,6 @@ pub const SCENARIOS: &[Scenario] = &[
         reruns: &[],
         health: Health::Pinged,
     },
-    // A failed task, then its rerun: a new task with the source as its
-    // rerun parent and root.
     Scenario {
         name: "rerun",
         profiles: &[ISOLATED],
@@ -757,385 +793,296 @@ pub const SCENARIOS: &[Scenario] = &[
     },
 ];
 
-/// The scenario of `name`.
 pub fn scenario_named(name: &str) -> Option<&'static Scenario> {
     SCENARIOS.iter().find(|scenario| scenario.name == name)
 }
 
-/// Why a send of a scenario failed; the text names the send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendRefused(pub String);
 
-fn member(send: &Send, name: &str) -> Result<i64, SendRefused> {
-    send.kwargs
+fn member(spec: &SendSpec, name: &str) -> Result<i64, SendRefused> {
+    spec.kwargs
         .iter()
         .find(|(key, _)| *key == name)
         .map(|(_, value)| *value)
-        .ok_or_else(|| SendRefused(format!("{} has no input {name}", send.task_name)))
+        .ok_or_else(|| SendRefused(format!("{} has no input {name}", spec.task_name)))
 }
 
-/// The id of the task that two resends of a refused blocking send wrote.
-/// Only `parity.add` has this form.
-async fn send_retry(app: &Horsies, send: &Send) -> Result<Uuid, SendRefused> {
-    let runtime = app.task_runtime();
-    let function = match send.task_name {
+enum SentRun {
+    Refuse(TaskRunRef<ValueInput, i64, ParityCode>),
+    Other(String),
+}
+
+impl SentRun {
+    fn id_text(&self) -> String {
+        match self {
+            SentRun::Refuse(r) => r.id().to_string(),
+            SentRun::Other(id) => id.clone(),
+        }
+    }
+}
+
+async fn send_task_call<I, O, E>(
+    client: &Client,
+    spec: &SendSpec,
+    call: horsies::TaskCall<I, O, E>,
+) -> Result<TaskRunRef<I, O, E>, SendRefused>
+where
+    I: horsies::Value,
+    O: horsies::Value,
+    E: HorsiesError,
+{
+    match spec.idempotency_key {
+        Some(key) => client
+            .send_keyed(call, Once::new(key, Duration::from_secs(86_400)))
+            .await
+            .map(|sent| sent.run)
+            .map_err(|e| SendRefused(format!("keyed send of {} refused: {e}", spec.task_name))),
+        None => client
+            .send(call)
+            .await
+            .map(|sent| sent.run)
+            .map_err(|e| SendRefused(format!("send of {} refused: {e}", spec.task_name))),
+    }
+}
+
+async fn send_one(client: &Client, spec: &SendSpec) -> Result<SentRun, SendRefused> {
+    match spec.task_name {
         "parity.add" => {
-            add::function(&runtime).map_err(|missing| SendRefused(missing.to_string()))?
-        }
-        other => return Err(SendRefused(format!("the resend form has no task {other}"))),
-    };
-    let input = add::Input {
-        a: member(send, "a")?,
-        b: member(send, "b")?,
-    };
-    // The send process runs its sends inside a tokio runtime: the blocking
-    // view refuses before any statement and keeps the prepared payload.
-    let refused = match function.blocking().send(input) {
-        Err(error @ TaskSendError::AsyncContext { .. }) => error,
-        Err(other) => {
-            return Err(SendRefused(format!(
-                "the blocking send of {} answered {other}",
-                send.task_name
-            )))
-        }
-        Ok(handle) => {
-            return Err(SendRefused(format!(
-                "the blocking send of {} wrote task {}",
-                send.task_name,
-                handle.task_id()
-            )))
-        }
-    };
-    let mut ids = Vec::with_capacity(SEND_RETRIES);
-    for _attempt in 0..SEND_RETRIES {
-        let handle = function.resend(&refused).await.map_err(|error| {
-            SendRefused(format!(
-                "the resend of {} was refused: {error}",
-                send.task_name
+            let input = AddInput {
+                a: member(spec, "a")?,
+                b: member(spec, "b")?,
+            };
+            Ok(SentRun::Other(
+                send_task_call(client, spec, Add::call(input))
+                    .await?
+                    .id()
+                    .to_string(),
             ))
-        })?;
-        ids.push(handle.task_id());
-    }
-    match ids.as_slice() {
-        [first, second] if first == second => Ok(*first),
-        _ => Err(SendRefused(format!(
-            "the resends of {} wrote other tasks: {ids:?}",
-            send.task_name
-        ))),
-    }
-}
-
-/// The id of the task of `send`, sent through the typed function of `app`.
-async fn send_one(app: &Horsies, send: &Send) -> Result<Uuid, SendRefused> {
-    match send.form {
-        SendForm::Direct => {}
-        SendForm::RetryOfAsyncContext => return send_retry(app, send).await,
-    }
-    let runtime = app.task_runtime();
-    let refused = |error: &dyn std::fmt::Display| {
-        SendRefused(format!(
-            "the send of {} was refused: {error}",
-            send.task_name
-        ))
-    };
-    let options = match send.idempotency_key {
-        Some(key) => {
-            let key = horsies::IdempotencyKey::new(key).map_err(|error| refused(&error))?;
-            let key = match send.key_horizon_micros {
-                Some(micros) => key.with_horizon(
-                    horsies::KeyHorizon::from_micros(micros).map_err(|error| refused(&error))?,
-                ),
-                None => key,
-            };
-            TaskSendOptions::new().idempotency_key(key)
-        }
-        None => TaskSendOptions::new(),
-    };
-    let missing = |error: horsies::TaskFunctionNotFound| refused(&error);
-    let task_id = match send.task_name {
-        "parity.add" => {
-            let input = add::Input {
-                a: member(send, "a")?,
-                b: member(send, "b")?,
-            };
-            add::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
-        }
-        "parity.add_task_horizon" => {
-            let input = add_task_horizon::Input {
-                a: member(send, "a")?,
-                b: member(send, "b")?,
-            };
-            add_task_horizon::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
         }
         "parity.refuse" => {
-            let input = refuse::Input {
-                value: member(send, "value")?,
+            let input = ValueInput {
+                value: member(spec, "value")?,
             };
-            refuse::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
+            Ok(SentRun::Refuse(
+                send_task_call(client, spec, Refuse::call(input)).await?,
+            ))
         }
         "parity.transient" => {
-            let input = transient::Input {
-                value: member(send, "value")?,
+            let input = ValueInput {
+                value: member(spec, "value")?,
             };
-            transient::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
+            Ok(SentRun::Other(
+                send_task_call(client, spec, Transient::call(input))
+                    .await?
+                    .id()
+                    .to_string(),
+            ))
         }
-        "parity.sleep_past_deadline" => sleep_past_deadline::function(&runtime)
-            .map_err(missing)?
-            .send_with_options(options, ())
-            .await
-            .map(|h| h.task_id()),
+        "parity.sleep_past_deadline" => Ok(SentRun::Other(
+            send_task_call(client, spec, SleepPastDeadline::call(()))
+                .await?
+                .id()
+                .to_string(),
+        )),
         "parity.add_async" => {
-            let input = add_async::Input {
-                a: member(send, "a")?,
-                b: member(send, "b")?,
+            let input = AddInput {
+                a: member(spec, "a")?,
+                b: member(spec, "b")?,
             };
-            add_async::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
+            Ok(SentRun::Other(
+                send_task_call(client, spec, AddAsync::call(input))
+                    .await?
+                    .id()
+                    .to_string(),
+            ))
         }
         "parity.refuse_async" => {
-            let input = refuse_async::Input {
-                value: member(send, "value")?,
+            let input = ValueInput {
+                value: member(spec, "value")?,
             };
-            refuse_async::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
+            Ok(SentRun::Other(
+                send_task_call(client, spec, RefuseAsync::call(input))
+                    .await?
+                    .id()
+                    .to_string(),
+            ))
         }
         "parity.transient_async" => {
-            let input = transient_async::Input {
-                value: member(send, "value")?,
+            let input = ValueInput {
+                value: member(spec, "value")?,
             };
-            transient_async::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
+            Ok(SentRun::Other(
+                send_task_call(client, spec, TransientAsync::call(input))
+                    .await?
+                    .id()
+                    .to_string(),
+            ))
         }
-        "parity.async_past_deadline" => async_past_deadline::function(&runtime)
-            .map_err(missing)?
-            .send_with_options(options, ())
-            .await
-            .map(|h| h.task_id()),
+        "parity.async_past_deadline" => Ok(SentRun::Other(
+            send_task_call(client, spec, AsyncPastDeadline::call(()))
+                .await?
+                .id()
+                .to_string(),
+        )),
         "parity.add_thread" => {
-            let input = add_thread::Input {
-                a: member(send, "a")?,
-                b: member(send, "b")?,
+            let input = AddInput {
+                a: member(spec, "a")?,
+                b: member(spec, "b")?,
             };
-            add_thread::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
+            Ok(SentRun::Other(
+                send_task_call(client, spec, AddThread::call(input))
+                    .await?
+                    .id()
+                    .to_string(),
+            ))
         }
         "parity.refuse_thread" => {
-            let input = refuse_thread::Input {
-                value: member(send, "value")?,
+            let input = ValueInput {
+                value: member(spec, "value")?,
             };
-            refuse_thread::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
+            Ok(SentRun::Other(
+                send_task_call(client, spec, RefuseThread::call(input))
+                    .await?
+                    .id()
+                    .to_string(),
+            ))
         }
         "parity.transient_thread" => {
-            let input = transient_thread::Input {
-                value: member(send, "value")?,
+            let input = ValueInput {
+                value: member(spec, "value")?,
             };
-            transient_thread::function(&runtime)
-                .map_err(missing)?
-                .send_with_options(options, input)
-                .await
-                .map(|h| h.task_id())
+            Ok(SentRun::Other(
+                send_task_call(client, spec, TransientThread::call(input))
+                    .await?
+                    .id()
+                    .to_string(),
+            ))
         }
-        "parity.thread_past_deadline" => thread_past_deadline::function(&runtime)
-            .map_err(missing)?
-            .send_with_options(options, ())
-            .await
-            .map(|h| h.task_id()),
-        other => return Err(SendRefused(format!("the parity app has no task {other}"))),
-    };
-    task_id.map_err(|error| refused(&error))
+        "parity.thread_past_deadline" => Ok(SentRun::Other(
+            send_task_call(client, spec, ThreadPastDeadline::call(()))
+                .await?
+                .id()
+                .to_string(),
+        )),
+        other => Err(SendRefused(format!("the parity app has no task {other}"))),
+    }
 }
 
-/// The id of the new task of `rerun`, after the end of its source.
-async fn rerun_one(app: &Horsies, rerun: &Rerun, sent: &[Uuid]) -> Result<Uuid, SendRefused> {
-    let source = *sent
+async fn rerun_one(
+    client: &Client,
+    rerun: &Rerun,
+    sent: &[SentRun],
+) -> Result<SentRun, SendRefused> {
+    let source = sent
         .get(rerun.source)
         .ok_or_else(|| SendRefused(format!("{rerun:?} names no earlier task line")))?;
-    let limit = WaitLimit::Within(RESULT_WAIT);
-    match app.get_result::<i64, ParityCode>(source, limit).await {
-        Ok(TaskOutcome::Failed(error))
-            if *error.code() == TaskErrorCode::Custom(ParityCode::Refused) => {}
+    let SentRun::Refuse(run_ref) = source else {
+        return Err(SendRefused(format!(
+            "rerun source {} is not parity.refuse",
+            rerun.source
+        )));
+    };
+    match client.wait(run_ref, RESULT_WAIT).await {
+        Err(TaskWaitError::Failed(ParityCode::Refused { .. })) => {}
         other => {
             return Err(SendRefused(format!(
-                "the rerun source {source} did not end with REFUSED: {other:?}"
+                "the rerun source {} did not end with REFUSED: {other:?}",
+                run_ref.id()
             )))
         }
     }
-    let command = RerunCommand::new(source, None, None);
-    match app
-        .rerun_task(command, RerunEnqueuePolicy::standard(true))
+    let rerun_res = client
+        .rerun(run_ref, "parity rerun")
         .await
-    {
-        Ok(RerunOutcome::Enqueued { new_task_id, .. }) => Ok(new_task_id),
-        Ok(other) => Err(SendRefused(format!(
-            "the rerun of {source} answered {other:?}"
-        ))),
-        Err(error) => Err(SendRefused(format!(
-            "the rerun of {source} was refused: {error}"
-        ))),
-    }
+        .map_err(|e| SendRefused(format!("the rerun of {} was refused: {e}", run_ref.id())))?;
+    Ok(SentRun::Refuse(rerun_res.run))
 }
 
-/// The answers to a ping of every worker, once `expected` workers answered
-/// one ping.
-async fn every_worker(app: &Horsies, expected: usize) -> Result<Vec<WorkerPong>, SendRefused> {
-    let min_responses = match NonZeroUsize::new(expected) {
-        Some(count) => horsies::MinResponses::AtLeast(count),
-        None => horsies::MinResponses::FullWindow,
-    };
-    let mut answered: Vec<WorkerPong> = Vec::new();
-    for _attempt in 0..PING_ATTEMPTS {
-        answered = app
-            .ping_workers(PingTarget::EveryWorker, PING_WINDOW, min_responses)
-            .await
-            .map_err(|refused| SendRefused(format!("ping_workers was refused: {refused}")))?;
-        if answered.len() >= expected {
-            return Ok(answered);
-        }
-    }
-    Err(SendRefused(format!(
-        "{} of {expected} workers answered the last of {PING_ATTEMPTS} pings",
-        answered.len()
-    )))
-}
-
-/// The ping line: the database answers, then each of the `expected`
-/// workers, then the first of them by its id.
-async fn ping(app: &Horsies, expected: usize) -> Result<String, SendRefused> {
-    let _latency = app
-        .ping_database()
+async fn health_line(client: &Client) -> Result<String, SendRefused> {
+    let _now = client
+        .ops()
+        .database_time()
         .await
-        .map_err(|refused| SendRefused(format!("ping_database was refused: {refused}")))?;
-    let answered = every_worker(app, expected).await?;
-    let first = answered
-        .first()
-        .ok_or_else(|| SendRefused("no worker answered".to_owned()))?;
-    let targeted = app
-        .ping_workers(
-            PingTarget::Worker(first.worker_id.clone()),
-            PING_WINDOW,
-            horsies::MinResponses::FullWindow,
-        )
+        .map_err(|e| SendRefused(format!("database_time refused: {e}")))?;
+    let report = client
+        .ops()
+        .health()
         .await
-        .map_err(|refused| {
-            SendRefused(format!(
-                "the ping of worker {} was refused: {refused}",
-                first.worker_id
-            ))
-        })?;
+        .map_err(|e| SendRefused(format!("health refused: {e}")))?;
     Ok(serde_json::json!({
-        "kind": "ping",
+        "kind": "health",
         "index": 0,
-        "workers": answered.len(),
-        "targeted": targeted.len(),
+        "workers": report.workers.len(),
     })
     .to_string())
 }
 
-/// Run the action `action` on its started workflow. A pause and a resume
-/// must answer true.
-async fn act(action: &WorkflowAction, handles: &[WorkflowHandle<i64>]) -> Result<(), SendRefused> {
-    let handle = handles
+async fn act(
+    client: &Client,
+    action: &WorkflowAction,
+    runs: &[WorkflowRunRef<(), i64, NoError>],
+) -> Result<(), SendRefused> {
+    let run = runs
         .get(action.index)
         .ok_or_else(|| SendRefused(format!("{action:?} names no started workflow")))?;
-    let answered = match action.kind {
-        ActionKind::Pause => handle.pause().await,
-        ActionKind::Resume => handle.resume().await,
-        ActionKind::Cancel => {
-            return handle
-                .cancel()
-                .await
-                .map_err(|refused| SendRefused(format!("{action:?} was refused: {refused:?}")))
-        }
-    };
-    match answered {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(SendRefused(format!("{action:?} answered false"))),
-        Err(refused) => Err(SendRefused(format!("{action:?} was refused: {refused:?}"))),
+    match action.kind {
+        ActionKind::Pause => client
+            .pause(run, "parity pause")
+            .await
+            .map(|_| ())
+            .map_err(|e| SendRefused(format!("{action:?} was refused: {e}"))),
+        ActionKind::Resume => client
+            .resume(run, "parity resume")
+            .await
+            .map(|_| ())
+            .map_err(|e| SendRefused(format!("{action:?} was refused: {e}"))),
+        ActionKind::Cancel => client
+            .cancel(run, RunningSteps::StopRunningSteps, "parity cancel")
+            .await
+            .map(|_| ())
+            .map_err(|e| SendRefused(format!("{action:?} was refused: {e}"))),
     }
 }
 
-/// Send the tasks of `scenario`, rerun the tasks of its reruns, start its
-/// workflows, run its actions on the started workflows, then ping, in
-/// order. The result is one JSON line per send, rerun, start and ping, as
-/// `crossclient/parity/send.py` prints them.
-///
-/// Errors: the first refused send, rerun, start, action or ping.
-pub async fn run_sends(
-    parity: &ParityApp,
-    scenario: &Scenario,
-) -> Result<Vec<String>, SendRefused> {
-    let mut sent: Vec<Uuid> = Vec::with_capacity(scenario.sends.len() + scenario.reruns.len());
-    for send in scenario.sends {
-        sent.push(send_one(&parity.app, send).await?);
+pub async fn run_sends(client: &Client, scenario: &Scenario) -> Result<Vec<String>, SendRefused> {
+    let mut sent: Vec<SentRun> = Vec::with_capacity(scenario.sends.len() + scenario.reruns.len());
+    for spec in scenario.sends {
+        sent.push(send_one(client, spec).await?);
     }
     for rerun in scenario.reruns {
-        let new_task_id = rerun_one(&parity.app, rerun, &sent).await?;
-        sent.push(new_task_id);
+        sent.push(rerun_one(client, rerun, &sent).await?);
     }
     let mut lines = Vec::with_capacity(sent.len() + scenario.workflows.len() + 1);
-    for (index, task_id) in sent.iter().enumerate() {
+    for (index, item) in sent.iter().enumerate() {
         lines.push(
-            serde_json::json!({"kind": "task", "index": index, "id": task_id.to_string()})
-                .to_string(),
+            serde_json::json!({"kind": "task", "index": index, "id": item.id_text()}).to_string(),
         );
     }
-    let mut handles: Vec<WorkflowHandle<i64>> = Vec::with_capacity(scenario.workflows.len());
+    let mut runs: Vec<WorkflowRunRef<(), i64, NoError>> =
+        Vec::with_capacity(scenario.workflows.len());
     for (index, workflow) in scenario.workflows.iter().enumerate() {
-        let function = match *workflow {
-            CHAIN_NAME => &parity.chain,
-            PARENT_NAME => &parity.parent,
+        let started = match *workflow {
+            CHAIN_NAME => client.start(ParityChain::call(())).await,
+            PARENT_NAME => client.start(ParityParent::call(())).await,
             other => {
                 return Err(SendRefused(format!(
                     "the parity app has no workflow {other}"
                 )))
             }
-        };
-        let handle = function.start().await.map_err(|error| {
-            SendRefused(format!("the start of {workflow} was refused: {error}"))
-        })?;
+        }
+        .map_err(|e| SendRefused(format!("the start of {workflow} was refused: {e}")))?;
         lines.push(
-            serde_json::json!({"kind": "workflow", "index": index, "id": handle.workflow_id().to_string()})
+            serde_json::json!({"kind": "workflow", "index": index, "id": started.run.id().to_string()})
                 .to_string(),
         );
-        handles.push(handle);
+        runs.push(started.run);
     }
     for action in scenario.actions {
-        act(action, &handles).await?;
+        act(client, action, &runs).await?;
     }
     match scenario.health {
-        Health::Pinged => lines.push(ping(&parity.app, scenario.profiles.len()).await?),
+        Health::Pinged => lines.push(health_line(client).await?),
         Health::NotPinged => {}
     }
     Ok(lines)

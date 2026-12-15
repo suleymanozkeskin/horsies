@@ -1,287 +1,602 @@
-//! The tasks of the workflow layers (Python `clients/python/tests/e2e/tasks/workflows.py`).
-//! Every node task has the code type [`WfCode`], so a node reads the
-//! failure of any upstream node with its code.
+//! Workflow node tasks, graphs, and durable functions for Layers 4, 5, and 6 (v0.9.0).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    blocking_task, task, CustomErrorCode, NodeKey, RetryPolicy, TaskError, TaskOutcome,
-    WorkflowContext,
+    outcomes_of, AllOf, AnyOf, Attempt, DurableFunction, DurableFunctionDefinitionSpec, EndHook,
+    EndRequest, Execution, FirstOf2, Graph, GraphBuilder, GraphDefinitionSpec, GraphEnd,
+    HorsiesError, NoError, NodeOutcome, OnStopRequest, PublishedValue, QuorumOf, Retention, Retry,
+    RunEndHookInput, Signal, Task, TaskDefinitionSpec, WorkflowContext, WorkflowExecution,
+    WorkflowResult,
 };
+use serde::{Deserialize, Serialize};
 
+use crate::instance::DEFAULT_QUEUE;
 use crate::markers;
 
-/// The minimum run of a node: distinct timestamps between nodes (Python
-/// `time.sleep(0.05)`).
-const NODE_RUN: Duration = Duration::from_millis(50);
+pub const WF_STAGE: PublishedValue<String> = PublishedValue::new("stage");
+pub const WF_APPROVAL: Signal<ApprovalMsg, ApprovalReply> = Signal::new("approval", 8);
 
-/// The codes of the workflow tasks' own errors.
-#[derive(Debug, Clone, PartialEq, CustomErrorCode)]
+#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
 pub enum WfCode {
-    /// `e2e_wf_fail`: the deliberate failure of a node.
-    DeliberateFailure,
-    /// A context node ran without a workflow context.
-    NoCtx,
-    /// A context node did not find the node it reads.
-    NotInContext,
-    /// The codes that `e2e_wf_fail_with` and `e2e_sub_int_fail` take by
-    /// name (Python passes the code text).
-    OptionalFail,
-    RequiredFail,
-    Case1Fail,
-    FirstError,
-    SecondError,
-    E2eSubChildFail,
-    E2eUpstreamFail,
-    /// `e2e_wf_fail_with` or `e2e_sub_int_fail` got a code text that this
-    /// enum does not name.
-    UnlistedCode,
-    /// `e2e_wf_retry_then_ok` before its successful attempt.
-    RetryNeeded,
-    /// A marker operation failed in the child.
-    MarkerFailed,
+    #[horsies(code = "DELIBERATE_FAIL")]
+    DeliberateFail { detail: String },
+    #[horsies(code = "UPSTREAM_NOT_OK")]
+    UpstreamNotOk { detail: String },
+    #[horsies(code = "REJECTED")]
+    Rejected { reason: String },
+    #[horsies(code = "TRANSIENT")]
+    Transient { detail: String },
 }
 
-impl WfCode {
-    /// The code of `text`, or [`WfCode::UnlistedCode`] for a text that this
-    /// enum does not name.
-    pub fn of_text(text: &str) -> WfCode {
-        WfCode::from_code(text).unwrap_or(WfCode::UnlistedCode)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalMsg {
+    pub approved: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalReply {
+    pub accepted: bool,
+}
+
+fn isolated_exec() -> Execution<horsies::AnyBody> {
+    Execution::isolated(
+        DEFAULT_QUEUE,
+        Duration::from_secs(2),
+        OnStopRequest::KillAfterGrace,
+    )
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepInput {
+    pub step: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlowStepInput {
+    pub step: String,
+    pub sleep_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntInput {
+    pub value: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DoubleNodeInput {
+    pub upstream: NodeOutcome<i64, WfCode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SumTwoInput {
+    pub a: NodeOutcome<i64, WfCode>,
+    pub b: NodeOutcome<i64, WfCode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FanInSummaryInput {
+    pub outcomes: Vec<NodeOutcome<i64, WfCode>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FanInSummary {
+    pub succeeded: Vec<i64>,
+    pub failed: usize,
+    pub sum: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictPayload {
+    pub entries: BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReceiveDictInput {
+    pub upstream: NodeOutcome<DictPayload, NoError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaybeFailInput {
+    pub value: i64,
+    pub should_fail: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarkInput {
+    pub token: String,
+    pub label: String,
+}
+
+pub struct StepTask;
+impl Task for StepTask {
+    const NAME: &'static str = "e2e_wf_step";
+    type Input = StepInput;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: StepInput) -> Result<String, NoError> {
+        Ok(format!("completed_{}", input.step))
     }
 }
 
-fn node_run() {
-    std::thread::sleep(NODE_RUN);
-}
-
-/// The error of a node that fails with the code named `error_code`.
-fn failure(error_code: &str, message: String) -> TaskError<WfCode> {
-    TaskError::custom(WfCode::of_text(error_code), message)
-}
-
-/// Python `e2e_wf_step`.
-#[blocking_task("e2e_wf_step")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the parameters of a task are its wire contract: the task attribute decodes each \
-              input as an owned value"
-)]
-pub fn step(step: String) -> Result<String, TaskError<WfCode>> {
-    node_run();
-    Ok(format!("completed_{step}"))
-}
-
-/// Python `e2e_wf_slow_step`.
-#[blocking_task("e2e_wf_slow_step")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the parameters of a task are its wire contract: the task attribute decodes each \
-              input as an owned value"
-)]
-pub fn slow_step(step: String, delay_ms: u64) -> Result<String, TaskError<WfCode>> {
-    std::thread::sleep(Duration::from_millis(delay_ms));
-    Ok(format!("completed_{step}"))
-}
-
-/// Python `e2e_wf_final_result`.
-#[blocking_task("e2e_wf_final_result")]
-pub fn final_result() -> Result<serde_json::Value, TaskError<WfCode>> {
-    node_run();
-    Ok(serde_json::json!({ "final": "result", "count": 42 }))
-}
-
-/// Python `e2e_wf_fail`: always fails with `DELIBERATE_FAILURE`.
-#[blocking_task("e2e_wf_fail")]
-pub fn fail() -> Result<i64, TaskError<WfCode>> {
-    node_run();
-    Err(TaskError::custom(
-        WfCode::DeliberateFailure,
-        "Failed: DELIBERATE_FAILURE",
-    ))
-}
-
-/// Python `e2e_wf_fail_with`: always fails with the code named
-/// `error_code`.
-#[blocking_task("e2e_wf_fail_with")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the parameters of a task are its wire contract: the task attribute decodes each \
-              input as an owned value"
-)]
-pub fn fail_with(error_code: String) -> Result<i64, TaskError<WfCode>> {
-    node_run();
-    Err(failure(&error_code, format!("Failed with {error_code}")))
-}
-
-/// Python `e2e_wf_mark`: returns `value`.
-#[blocking_task("e2e_wf_mark")]
-pub fn mark(value: String) -> Result<String, TaskError<WfCode>> {
-    node_run();
-    Ok(value)
-}
-
-/// Python `e2e_wf_slow_mark`: returns `value` after `delay_ms`.
-#[blocking_task("e2e_wf_slow_mark")]
-pub fn slow_mark(value: String, delay_ms: u64) -> Result<String, TaskError<WfCode>> {
-    std::thread::sleep(Duration::from_millis(delay_ms));
-    Ok(value)
-}
-
-/// Python `e2e_wf_retry_then_ok`: `RETRY_NEEDED` until the attempt
-/// `succeed_on_attempt` of `token`, then `succeeded_on_attempt_<n>`. The
-/// retry policy comes from the registration: three retries 1 s, 2 s and
-/// 4 s apart. The attempts are counted with marker files, which every child
-/// of the worker sees.
-#[blocking_task(
-    "e2e_wf_retry_then_ok",
-    retry_policy = RetryPolicy::exponential(1, 3, false).expect("a valid exponential policy"),
-    retry_for = ["RETRY_NEEDED"]
-)]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the parameters of a task are its wire contract: the task attribute decodes each \
-              input as an owned value"
-)]
-pub fn retry_then_ok(token: String, succeed_on_attempt: u32) -> Result<String, TaskError<WfCode>> {
-    node_run();
-    let attempt = markers::next_attempt(&token)
-        .map_err(|cause| TaskError::custom(WfCode::MarkerFailed, cause.to_string()))?;
-    match attempt < succeed_on_attempt {
-        true => Err(TaskError::custom(
-            WfCode::RetryNeeded,
-            format!("attempt {attempt} of {succeed_on_attempt}"),
-        )),
-        false => Ok(format!("succeeded_on_attempt_{attempt}")),
+pub struct SlowStepTask;
+impl Task for SlowStepTask {
+    const NAME: &'static str = "e2e_wf_slow_step";
+    type Input = SlowStepInput;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(60),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: SlowStepInput) -> Result<String, NoError> {
+        tokio::time::sleep(Duration::from_millis(input.sleep_ms)).await;
+        Ok(format!("completed_{}", input.step))
     }
 }
 
-/// Python `e2e_wf_produce_int`.
-#[blocking_task("e2e_wf_produce_int")]
-pub fn produce_int(value: i64) -> Result<i64, TaskError<WfCode>> {
-    node_run();
-    Ok(value)
-}
-
-/// Python `e2e_wf_double`: twice its upstream value, or the upstream error.
-#[task("e2e_wf_double")]
-pub async fn double(input_result: TaskOutcome<i64, WfCode>) -> Result<i64, TaskError<WfCode>> {
-    match input_result {
-        TaskOutcome::Succeeded(value) => Ok(value * 2),
-        TaskOutcome::Failed(error) => Err(error),
+pub struct ProduceIntTask;
+impl Task for ProduceIntTask {
+    const NAME: &'static str = "e2e_wf_produce_int";
+    type Input = MaybeFailInput;
+    type Output = i64;
+    type Error = WfCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
     }
-}
-
-/// Python `e2e_wf_sum_two`.
-#[task("e2e_wf_sum_two")]
-pub async fn sum_two(
-    first: TaskOutcome<i64, WfCode>,
-    second: TaskOutcome<i64, WfCode>,
-) -> Result<i64, TaskError<WfCode>> {
-    match (first, second) {
-        (TaskOutcome::Succeeded(first), TaskOutcome::Succeeded(second)) => Ok(first + second),
-        (TaskOutcome::Failed(error), _) | (_, TaskOutcome::Failed(error)) => Err(error),
-    }
-}
-
-/// Python `e2e_wf_check_upstream_skipped`: which outcome reached it.
-#[task("e2e_wf_check_upstream_skipped")]
-pub async fn check_upstream_skipped(
-    input_result: TaskOutcome<i64, WfCode>,
-) -> Result<String, TaskError<WfCode>> {
-    Ok(match input_result {
-        TaskOutcome::Succeeded(value) => format!("received_value_{value}"),
-        TaskOutcome::Failed(error) if error.code().as_str() == "UPSTREAM_SKIPPED" => {
-            "received_upstream_skipped".to_owned()
+    async fn run(_attempt: Attempt, input: MaybeFailInput) -> Result<i64, WfCode> {
+        if input.should_fail {
+            return Err(WfCode::DeliberateFail {
+                detail: format!("failed_{}", input.value),
+            });
         }
-        TaskOutcome::Failed(error) => format!("received_error_{}", error.code().as_str()),
-    })
-}
-
-/// Python `e2e_wf_produce_dict`.
-#[task("e2e_wf_produce_dict")]
-pub async fn produce_dict(value: String) -> Result<serde_json::Value, TaskError<WfCode>> {
-    Ok(serde_json::json!({ "key": value, "count": 42, "nested": { "inner": true } }))
-}
-
-/// Python `e2e_wf_receive_dict`.
-#[task("e2e_wf_receive_dict")]
-pub async fn receive_dict(
-    input_result: TaskOutcome<serde_json::Value, WfCode>,
-) -> Result<serde_json::Value, TaskError<WfCode>> {
-    match input_result {
-        TaskOutcome::Succeeded(value) => Ok(value),
-        TaskOutcome::Failed(error) => Err(error),
+        Ok(input.value)
     }
 }
 
-/// The value of node `node_id` in `context`, read as an integer.
-fn context_value(
-    context: Option<&WorkflowContext>,
-    node_id: &str,
-) -> Result<i64, TaskError<WfCode>> {
-    let context =
-        context.ok_or_else(|| TaskError::custom(WfCode::NoCtx, "WorkflowContext not provided"))?;
-    match context.result_for::<i64, WfCode>(&NodeKey::new(node_id)) {
-        Ok(TaskOutcome::Succeeded(value)) => Ok(value),
-        Ok(TaskOutcome::Failed(error)) => Err(error),
-        Err(missing) => Err(TaskError::custom(WfCode::NotInContext, missing.to_string())),
+pub struct DoubleNodeTask;
+impl Task for DoubleNodeTask {
+    const NAME: &'static str = "e2e_wf_double";
+    type Input = DoubleNodeInput;
+    type Output = i64;
+    type Error = WfCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: DoubleNodeInput) -> Result<i64, WfCode> {
+        match input.upstream {
+            NodeOutcome::Completed(v) => Ok(v * 2),
+            other => Err(WfCode::UpstreamNotOk {
+                detail: format!("{other:?}"),
+            }),
+        }
     }
 }
 
-/// Python `e2e_wf_ctx_reader`: the value of node `source` from the context.
-#[task("e2e_wf_ctx_reader", workflow_context)]
-pub async fn ctx_reader(
-    source: String,
-    workflow_context: Option<WorkflowContext>,
-) -> Result<i64, TaskError<WfCode>> {
-    context_value(workflow_context.as_ref(), &source)
-}
-
-/// Python `e2e_wf_ctx_reader_str`: the text value of node `source` from the
-/// context, or that node's error.
-#[task("e2e_wf_ctx_reader_str", workflow_context)]
-pub async fn ctx_reader_str(
-    source: String,
-    workflow_context: Option<WorkflowContext>,
-) -> Result<String, TaskError<WfCode>> {
-    let context = workflow_context
-        .ok_or_else(|| TaskError::custom(WfCode::NoCtx, "WorkflowContext not provided"))?;
-    match context.result_for::<String, WfCode>(&NodeKey::new(source)) {
-        Ok(TaskOutcome::Succeeded(value)) => Ok(value),
-        Ok(TaskOutcome::Failed(error)) => Err(error),
-        Err(missing) => Err(TaskError::custom(WfCode::NotInContext, missing.to_string())),
+pub struct SumTwoTask;
+impl Task for SumTwoTask {
+    const NAME: &'static str = "e2e_wf_sum_two";
+    type Input = SumTwoInput;
+    type Output = i64;
+    type Error = WfCode;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: SumTwoInput) -> Result<i64, WfCode> {
+        let a = match input.a {
+            NodeOutcome::Completed(v) => v,
+            other => {
+                return Err(WfCode::UpstreamNotOk {
+                    detail: format!("a={other:?}"),
+                })
+            }
+        };
+        let b = match input.b {
+            NodeOutcome::Completed(v) => v,
+            other => {
+                return Err(WfCode::UpstreamNotOk {
+                    detail: format!("b={other:?}"),
+                })
+            }
+        };
+        Ok(a + b)
     }
 }
 
-/// Python `e2e_wf_ctx_sum`: the sum of nodes `first` and `second` from the
-/// context.
-#[task("e2e_wf_ctx_sum", workflow_context)]
-pub async fn ctx_sum(
-    first: String,
-    second: String,
-    workflow_context: Option<WorkflowContext>,
-) -> Result<i64, TaskError<WfCode>> {
-    let first = context_value(workflow_context.as_ref(), &first)?;
-    let second = context_value(workflow_context.as_ref(), &second)?;
-    Ok(first + second)
+pub struct FanInSummaryTask;
+impl Task for FanInSummaryTask {
+    const NAME: &'static str = "e2e_wf_fan_in_summary";
+    type Input = FanInSummaryInput;
+    type Output = FanInSummary;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: FanInSummaryInput) -> Result<FanInSummary, NoError> {
+        let mut succeeded = Vec::new();
+        let mut failed = 0usize;
+        for outcome in input.outcomes {
+            match outcome {
+                NodeOutcome::Completed(v) => succeeded.push(v),
+                _ => failed += 1,
+            }
+        }
+        let sum = succeeded.iter().sum();
+        Ok(FanInSummary {
+            succeeded,
+            failed,
+            sum,
+        })
+    }
 }
 
-/// Python `e2e_wf_mixed_reader` and `e2e_wf_dual_reader`: one value from
-/// `args_from`, one from the context node `ctx_source`.
-#[task("e2e_wf_mixed_reader", workflow_context)]
-pub async fn mixed_reader(
-    from_args: TaskOutcome<i64, WfCode>,
-    ctx_source: String,
-    workflow_context: Option<WorkflowContext>,
-) -> Result<BTreeMap<String, i64>, TaskError<WfCode>> {
-    let from_args = match from_args {
-        TaskOutcome::Succeeded(value) => value,
-        TaskOutcome::Failed(error) => return Err(error),
-    };
-    let from_ctx = context_value(workflow_context.as_ref(), &ctx_source)?;
-    Ok(BTreeMap::from([
-        ("from_args".to_owned(), from_args),
-        ("from_ctx".to_owned(), from_ctx),
-    ]))
+pub struct ProduceDictTask;
+impl Task for ProduceDictTask {
+    const NAME: &'static str = "e2e_wf_produce_dict";
+    type Input = ();
+    type Output = DictPayload;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<DictPayload, NoError> {
+        Ok(DictPayload {
+            entries: BTreeMap::from([("alpha".to_owned(), 10), ("beta".to_owned(), 25)]),
+        })
+    }
+}
+
+pub struct ReceiveDictTask;
+impl Task for ReceiveDictTask {
+    const NAME: &'static str = "e2e_wf_receive_dict";
+    type Input = ReceiveDictInput;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: ReceiveDictInput) -> Result<i64, NoError> {
+        match input.upstream {
+            NodeOutcome::Completed(dict) => Ok(dict.entries.values().sum()),
+            _ => Ok(-1),
+        }
+    }
+}
+
+pub struct MarkTask;
+impl Task for MarkTask {
+    const NAME: &'static str = "e2e_wf_mark";
+    type Input = MarkInput;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(_attempt: Attempt, input: MarkInput) -> Result<String, NoError> {
+        let _ = markers::append_line(&input.token, &input.label);
+        Ok(input.label)
+    }
+}
+
+pub struct RecordHookTask;
+impl Task for RecordHookTask {
+    const NAME: &'static str = "e2e_wf_record_hook";
+    type Input = RunEndHookInput<DurableApprovalInput, String, WfCode>;
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskDefinitionSpec<Self> {
+        TaskDefinitionSpec::new(
+            isolated_exec(),
+            Duration::from_secs(30),
+            Retry::none(),
+            Retention::days(7),
+        )
+    }
+    async fn run(
+        _attempt: Attempt,
+        input: RunEndHookInput<DurableApprovalInput, String, WfCode>,
+    ) -> Result<(), NoError> {
+        let _ = markers::append_line(&format!("hook-{}", input.input.token), "hook_ran");
+        Ok(())
+    }
+}
+
+// ---- Graphs ----
+
+/// Linear + diamond graph: produce(base) -> left(double), right(double) -> sum.
+pub struct DiamondGraph;
+impl Graph for DiamondGraph {
+    const NAME: &'static str = "e2e_diamond_graph";
+    const VERSION: u16 = 1;
+    type Input = MaybeFailInput;
+    type Output = i64;
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::isolated(DEFAULT_QUEUE),
+            None,
+            Retention::days(7),
+            (
+                MaybeFailInput {
+                    value: 5,
+                    should_fail: false,
+                },
+                Vec::new(),
+            ),
+        )
+    }
+    fn build(g: &mut GraphBuilder, input: MaybeFailInput) -> GraphEnd<i64> {
+        let root = g.task("root", ProduceIntTask::call(input));
+        let left = g.task_after(
+            "left",
+            DoubleNodeTask::call(DoubleNodeInput {
+                upstream: root.outcome(),
+            }),
+            AllOf::new().completed(&root),
+        );
+        let right = g.task_after(
+            "right",
+            DoubleNodeTask::call(DoubleNodeInput {
+                upstream: root.outcome(),
+            }),
+            AllOf::new().completed(&root),
+        );
+        let sum = g.task_after(
+            "sum",
+            SumTwoTask::call(SumTwoInput {
+                a: left.outcome(),
+                b: right.outcome(),
+            }),
+            AllOf::new().completed(&left).completed(&right),
+        );
+        g.end(&sum, AllOf::new().completed(&sum))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FanOutInput {
+    pub items: Vec<MaybeFailInput>,
+    pub quorum: usize,
+}
+
+/// Fan-out with QuorumOf + FanInSummary reading all ended outcomes.
+pub struct FanOutQuorumGraph;
+impl Graph for FanOutQuorumGraph {
+    const NAME: &'static str = "e2e_fanout_quorum_graph";
+    const VERSION: u16 = 1;
+    type Input = FanOutInput;
+    type Output = FanInSummary;
+    fn spec() -> GraphDefinitionSpec<Self> {
+        let check_in = FanOutInput {
+            items: vec![
+                MaybeFailInput {
+                    value: 1,
+                    should_fail: false,
+                },
+                MaybeFailInput {
+                    value: 2,
+                    should_fail: false,
+                },
+            ],
+            quorum: 1,
+        };
+        GraphDefinitionSpec::new(
+            WorkflowExecution::isolated(DEFAULT_QUEUE),
+            None,
+            Retention::days(7),
+            (check_in, Vec::new()),
+        )
+    }
+    fn build(g: &mut GraphBuilder, input: FanOutInput) -> GraphEnd<FanInSummary> {
+        let nodes: Vec<_> = input
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| g.task(format!("item_{i}"), ProduceIntTask::call(item)))
+            .collect();
+        let quorum = g.join("quorum", QuorumOf::new(input.quorum).all_completed(&nodes));
+        let summary = g.task_after(
+            "summary",
+            FanInSummaryTask::call(FanInSummaryInput {
+                outcomes: outcomes_of(&nodes),
+            }),
+            AllOf::new().completed(&quorum).all_ended(&nodes),
+        );
+        g.end(&summary, AllOf::new().completed(&summary))
+    }
+}
+
+/// Dict dataflow graph: ProduceDict -> ReceiveDict.
+pub struct DictDataflowGraph;
+impl Graph for DictDataflowGraph {
+    const NAME: &'static str = "e2e_dict_dataflow_graph";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = i64;
+    fn spec() -> GraphDefinitionSpec<Self> {
+        GraphDefinitionSpec::new(
+            WorkflowExecution::isolated(DEFAULT_QUEUE),
+            None,
+            Retention::days(7),
+            ((), Vec::new()),
+        )
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
+        let p = g.task("produce", ProduceDictTask::call(()));
+        let r = g.task_after(
+            "receive",
+            ReceiveDictTask::call(ReceiveDictInput {
+                upstream: p.outcome(),
+            }),
+            AllOf::new().completed(&p),
+        );
+        g.end(&r, AllOf::new().completed(&r))
+    }
+}
+
+/// AnyOf join graph: two branches, proceeds when either succeeds.
+pub struct AnyOfGraph;
+impl Graph for AnyOfGraph {
+    const NAME: &'static str = "e2e_anyof_graph";
+    const VERSION: u16 = 1;
+    type Input = (MaybeFailInput, MaybeFailInput);
+    type Output = FanInSummary;
+    fn spec() -> GraphDefinitionSpec<Self> {
+        let check_in = (
+            MaybeFailInput {
+                value: 1,
+                should_fail: false,
+            },
+            MaybeFailInput {
+                value: 2,
+                should_fail: false,
+            },
+        );
+        GraphDefinitionSpec::new(
+            WorkflowExecution::isolated(DEFAULT_QUEUE),
+            None,
+            Retention::days(7),
+            (check_in, Vec::new()),
+        )
+    }
+    fn build(
+        g: &mut GraphBuilder,
+        input: (MaybeFailInput, MaybeFailInput),
+    ) -> GraphEnd<FanInSummary> {
+        let a = g.task("a", ProduceIntTask::call(input.0));
+        let b = g.task("b", ProduceIntTask::call(input.1));
+        let any = g.join("any_ok", AnyOf::new().completed(&a).completed(&b));
+        let sum = g.task_after(
+            "summary",
+            FanInSummaryTask::call(FanInSummaryInput {
+                outcomes: vec![a.outcome(), b.outcome()],
+            }),
+            AllOf::new().completed(&any).ended(&a).ended(&b),
+        );
+        g.end(&sum, AllOf::new().completed(&sum))
+    }
+}
+
+// ---- Durable Functions ----
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DurableApprovalInput {
+    pub token: String,
+    pub value: i64,
+}
+
+/// Durable function: runs a step, publishes stage, waits for approval signal
+/// with reply, then completes or fails, with an end hook.
+pub struct DurableApprovalWf;
+impl DurableFunction for DurableApprovalWf {
+    const NAME: &'static str = "e2e_durable_approval";
+    const VERSION: u16 = 1;
+    type Input = DurableApprovalInput;
+    type Output = String;
+    type Error = WfCode;
+    fn spec() -> DurableFunctionDefinitionSpec<Self> {
+        DurableFunctionDefinitionSpec::new(
+            WorkflowExecution::isolated(DEFAULT_QUEUE),
+            Some(Duration::from_secs(300)),
+            Retention::days(7),
+        )
+        .signal(WF_APPROVAL)
+        .publish(WF_STAGE)
+        .end_hook(EndHook::task(
+            RecordHookTask::definition(),
+            Some(Duration::from_secs(30)),
+        ))
+    }
+    async fn run(
+        ctx: WorkflowContext,
+        input: DurableApprovalInput,
+    ) -> WorkflowResult<String, WfCode> {
+        let _ = ctx.publish(WF_STAGE, "step_started".to_owned()).await;
+        let Ok(step_val) = ctx
+            .run_step(ProduceIntTask::call(MaybeFailInput {
+                value: input.value,
+                should_fail: false,
+            }))
+            .await
+        else {
+            return WorkflowResult::Failed(WfCode::DeliberateFail {
+                detail: "step failed".to_owned(),
+            });
+        };
+        let _ = ctx.publish(WF_STAGE, "awaiting_approval".to_owned()).await;
+        match ctx
+            .wait_first(
+                (WF_APPROVAL.arrival(), EndRequest::arrival()),
+                Duration::from_secs(60),
+            )
+            .await
+        {
+            FirstOf2::First(arrival) => {
+                if arrival.payload.approved {
+                    let _ = ctx.reply(&arrival, ApprovalReply { accepted: true }).await;
+                    WorkflowResult::Completed(format!(
+                        "approved:{step_val}:{}",
+                        arrival.payload.note
+                    ))
+                } else {
+                    let _ = ctx.reply(&arrival, ApprovalReply { accepted: false }).await;
+                    WorkflowResult::Failed(WfCode::Rejected {
+                        reason: arrival.payload.note,
+                    })
+                }
+            }
+            FirstOf2::Second(req) => req.end_run_cancelled(),
+            FirstOf2::TimeReached(_) => WorkflowResult::Failed(WfCode::Rejected {
+                reason: "approval timed out".to_owned(),
+            }),
+        }
+    }
 }

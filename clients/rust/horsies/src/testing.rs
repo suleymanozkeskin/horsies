@@ -85,7 +85,7 @@ fn transient(code: crate::results::TransientCode, detail: String) -> TransientEr
 }
 
 /// The refusal of a clock call that the database did not serve.
-fn clock_failure(error: horsies_core::testing::ClockError) -> TransientError {
+fn clock_failure(error: &horsies_core::testing::ClockError) -> TransientError {
     transient(
         crate::results::TransientCode::DatabaseConnectionLost,
         error.to_string(),
@@ -114,13 +114,13 @@ impl TestClock {
                 error @ (ClockError::Statement { .. }
                 | ClockError::Coverage { .. }
                 | ClockError::Answer(_)),
-            ) => Err(InfrastructureRefusal::TransientError(clock_failure(error))),
+            ) => Err(InfrastructureRefusal::TransientError(clock_failure(&error))),
         }
     }
     pub async fn now(&self) -> Result<DateTime<Utc>, ServiceRefusal> {
         match crate::link::with_v9_defects(self.runtime.clock().now()).await {
             Ok(now) => Ok(now),
-            Err(error) => Err(ServiceRefusal::TransientError(clock_failure(error))),
+            Err(error) => Err(ServiceRefusal::TransientError(clock_failure(&error))),
         }
     }
 }
@@ -285,7 +285,7 @@ impl TestRuntime {
     pub fn lose_next_reply(&self, call: CallName) {
         crate::link::with_v9_defects_sync(|| {
             self.runtime
-                .lose_next_reply(crate::mirror::call_name_to_core(call))
+                .lose_next_reply(crate::mirror::call_name_to_core(call));
         });
     }
     /// Runs due work until none is due; answers the step count. `max_steps`: 1 to 1,000,000.
@@ -413,7 +413,7 @@ impl TestRuntime {
     pub fn with_database_step_body<D: DatabaseStepTask, F>(&self, stand_in: F)
     where
         F: for<'c> Fn(
-                &'c mut CallerTransaction<'c, D::Connection>,
+                &'c mut CallerTransaction<'c>,
                 D::Input,
             )
                 -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
@@ -421,20 +421,35 @@ impl TestRuntime {
             + Sync
             + 'static,
     {
-        todo!("awaiting owner decision [20688] on DatabaseStepTask::Connection")
+        let body: horsies_core::testing::DatabaseStepStandIn =
+            std::sync::Arc::new(AsyncStepStandIn::<D, F> {
+                specs: std::sync::Arc::clone(&self.app.shared.specs),
+                stand_in: std::sync::Arc::new(stand_in),
+                definition: std::marker::PhantomData,
+            });
+        match self.runtime.with_database_step_body(D::NAME, body) {
+            Ok(()) => {}
+            Err(refused) => crate::link::defect("test runtime".to_owned(), refused.to_string()),
+        }
     }
     /// Runs `stand_in` in place of the body of blocking database step task `D`.
     pub fn with_blocking_database_step_body<D: BlockingDatabaseStepTask, F>(&self, stand_in: F)
     where
-        F: Fn(
-                &mut blocking::CallerTransaction<'_, D::Connection>,
-                D::Input,
-            ) -> Result<D::Output, D::Error>
+        F: Fn(&mut blocking::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
             + Send
             + Sync
             + 'static,
     {
-        todo!("awaiting owner decision [20688] on DatabaseStepTask::Connection")
+        let body: horsies_core::testing::DatabaseStepStandIn =
+            std::sync::Arc::new(BlockingStepStandIn::<D, F> {
+                specs: std::sync::Arc::clone(&self.app.shared.specs),
+                stand_in: std::sync::Arc::new(stand_in),
+                definition: std::marker::PhantomData,
+            });
+        match self.runtime.with_database_step_body(D::NAME, body) {
+            Ok(()) => {}
+            Err(refused) => crate::link::defect("test runtime".to_owned(), refused.to_string()),
+        }
     }
     pub async fn close(self) {
         let TestRuntime {
@@ -503,4 +518,68 @@ fn stand_in_failure(
         error_message: Some(message),
         error_data: data.map(String::into_bytes),
     })
+}
+
+/// The stand-in of an async database step: the caller's closure runs on a caller transaction over the step.
+struct AsyncStepStandIn<D, F> {
+    specs: std::sync::Arc<crate::registry::CallSpecs>,
+    stand_in: std::sync::Arc<F>,
+    definition: std::marker::PhantomData<fn() -> D>,
+}
+
+impl<D, F> horsies_core::host::DatabaseStepBody for AsyncStepStandIn<D, F>
+where
+    D: DatabaseStepTask,
+    F: for<'c> Fn(
+            &'c mut CallerTransaction<'c>,
+            D::Input,
+        )
+            -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
+        + Send
+        + Sync
+        + 'static,
+{
+    fn run<'a, 'tx>(
+        &self,
+        tx: horsies_core::host::DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> horsies_core::host::DatabaseStepFuture<'a> {
+        let stand_in = std::sync::Arc::clone(&self.stand_in);
+        crate::bodies::run_async_step::<D::Input, D::Output, D::Error, _>(
+            std::sync::Arc::clone(&self.specs),
+            tx,
+            plain_input,
+            move |transaction, input| stand_in(transaction, input),
+        )
+    }
+}
+
+/// The stand-in of a blocking database step: the caller's closure runs on a blocking caller transaction over the step.
+struct BlockingStepStandIn<D, F> {
+    specs: std::sync::Arc<crate::registry::CallSpecs>,
+    stand_in: std::sync::Arc<F>,
+    definition: std::marker::PhantomData<fn() -> D>,
+}
+
+impl<D, F> horsies_core::host::DatabaseStepBody for BlockingStepStandIn<D, F>
+where
+    D: BlockingDatabaseStepTask,
+    F: Fn(&mut blocking::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
+        + Send
+        + Sync
+        + 'static,
+{
+    fn run<'a, 'tx>(
+        &self,
+        tx: horsies_core::host::DatabaseStepTx<'a, 'tx>,
+        plain_input: Vec<u8>,
+    ) -> horsies_core::host::DatabaseStepFuture<'a> {
+        let stand_in = std::sync::Arc::clone(&self.stand_in);
+        crate::bodies::run_blocking_step::<D::Input, D::Output, D::Error, _>(
+            std::sync::Arc::clone(&self.specs),
+            tx,
+            plain_input,
+            move |transaction, input| stand_in(transaction, input),
+        )
+    }
 }

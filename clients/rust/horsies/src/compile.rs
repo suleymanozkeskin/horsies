@@ -22,13 +22,13 @@ use horsies_core::definitions::{
     WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 use horsies_core::host::{
-    AppCodeParts, DatabaseStepBody, StoredValueOwner, StoredValueTypeCheck, TaskRegistry,
-    WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    AppCodeParts, DatabaseStepBody, GraphNodeKind, StoredValueOwner, StoredValueTypeCheck,
+    TaskRegistry, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::refusal::RegisteredName;
 
 use crate::app::{ChildProcessStart, Cluster, ValueCodec};
-use crate::definitions::{Cap, ExecutionKind, Retention, WhenFull};
+use crate::definitions::{Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, EndHookTargetData, Registry, RetryData, RetryPolicy,
     RunLimitData, ScheduleTargetKind, ScopeData, TaskEntry, WaitTargetData, WorkflowKindEntry,
@@ -62,7 +62,7 @@ fn milliseconds(
     duration: Duration,
     problems: &mut Vec<CheckProblem>,
 ) -> u64 {
-    if duration.subsec_nanos() % 1_000_000 != 0 {
+    if !duration.subsec_nanos().is_multiple_of(1_000_000) {
         problems.push(problem(
             CoreCheckCode::ValueOutOfBound,
             subject,
@@ -237,14 +237,19 @@ fn task_declaration(
     let spec = &entry.spec;
     let execution_mode = execution_mode_of(spec.execution.kind);
     let timeout = milliseconds(entry.name, "the timeout", spec.timeout, problems);
-    let cancel_grace = match spec.execution.cancel_grace {
-        Some(grace) => DeclaredMilliseconds::Set(milliseconds(
+    let cancel_grace = match (
+        spec.execution.kind,
+        spec.execution.on_stop_request,
+        spec.execution.cancel_grace,
+    ) {
+        (ExecutionKind::Isolated, OnStopRequest::LeaveToBody, _) => DeclaredMilliseconds::NotSet,
+        (_, _, Some(grace)) => DeclaredMilliseconds::Set(milliseconds(
             entry.name,
             "the cancel grace",
             grace,
             problems,
         )),
-        None => DeclaredMilliseconds::NotSet,
+        (_, _, None) => DeclaredMilliseconds::NotSet,
     };
     let mut allowed_retry_codes: Vec<String> = entry
         .error_codes
@@ -392,6 +397,87 @@ fn wait_target_of(target: WaitTargetData) -> WaitTarget {
     }
 }
 
+fn check_queues(registry: &Registry, problems: &mut Vec<CheckProblem>) {
+    let mut seen: BTreeMap<&'static str, (u8, Option<u32>)> = BTreeMap::new();
+    let mut check_one = |queue: crate::definitions::Queue| {
+        let name = queue.name();
+        let priority = queue.priority();
+        let cap = queue.cap_limit();
+        let subject = format!("queue {name}");
+        if priority == 0 || priority > 100 {
+            problems.push(problem(
+                CoreCheckCode::ValueOutOfBound,
+                &subject,
+                format!("queue priority {priority} is outside 1..=100"),
+            ));
+        }
+        if cap == Some(0) {
+            problems.push(problem(
+                CoreCheckCode::ValueOutOfBound,
+                &subject,
+                "queue cap is 0; a cap is at least 1",
+            ));
+        }
+        if let Some(&(prev_prio, prev_cap)) = seen.get(name) {
+            if prev_prio != priority || prev_cap != cap {
+                problems.push(problem(
+                    CoreCheckCode::QueueNameRepeated,
+                    &subject,
+                    format!(
+                        "queue `{name}` is declared with conflicting settings \
+                         (priority {prev_prio} / cap {prev_cap:?} vs priority {priority} / cap {cap:?})"
+                    ),
+                ));
+            }
+        } else {
+            seen.insert(name, (priority, cap));
+        }
+    };
+    for entry in &registry.tasks {
+        check_one(entry.spec.execution.queue);
+    }
+    for entry in &registry.workflows {
+        check_one(entry.execution().queue);
+    }
+}
+
+fn push_unique_wait_target(targets: &mut Vec<WaitTarget>, target: WaitTarget) {
+    if !targets.contains(&target) {
+        targets.push(target);
+    }
+}
+
+fn durable_step_targets(
+    registry: &Registry,
+    entry: &crate::registry::WorkflowEntry,
+) -> Vec<WaitTarget> {
+    let holder_has_limit = entry.run_limit().is_some();
+    let mut targets: Vec<WaitTarget> = Vec::new();
+    for task in &registry.tasks {
+        if !holder_has_limit || task.spec.run_limit.is_none() {
+            push_unique_wait_target(&mut targets, WaitTarget::Task(task.name.to_owned()));
+        }
+    }
+    for db_step in &registry.database_steps {
+        push_unique_wait_target(&mut targets, WaitTarget::Task(db_step.name.to_owned()));
+    }
+    let mut limited_workflows: HashSet<&'static str> = HashSet::new();
+    for wf in &registry.workflows {
+        if wf.run_limit().is_some() {
+            limited_workflows.insert(wf.name);
+        }
+    }
+    for wf in &registry.workflows {
+        if !limited_workflows.contains(wf.name) {
+            push_unique_wait_target(&mut targets, WaitTarget::Workflow(wf.name.to_owned()));
+        }
+    }
+    for target in entry.waits_on().iter().copied().map(wait_target_of) {
+        push_unique_wait_target(&mut targets, target);
+    }
+    targets
+}
+
 fn compile_workflows(
     registry: &Registry,
     specs: &Arc<crate::registry::CallSpecs>,
@@ -405,22 +491,23 @@ fn compile_workflows(
 ) -> (Vec<WorkflowDeclaration>, Vec<WorkflowVersionDeclaration>) {
     let entries = &registry.workflows;
     let mut all_step_targets: Vec<WaitTarget> = Vec::new();
-    let mut seen_tasks: HashSet<&'static str> = HashSet::new();
     for task in &registry.tasks {
-        if seen_tasks.insert(task.name) {
-            all_step_targets.push(WaitTarget::Task(task.name.to_owned()));
-        }
+        push_unique_wait_target(
+            &mut all_step_targets,
+            WaitTarget::Task(task.name.to_owned()),
+        );
     }
     for db_step in &registry.database_steps {
-        if seen_tasks.insert(db_step.name) {
-            all_step_targets.push(WaitTarget::Task(db_step.name.to_owned()));
-        }
+        push_unique_wait_target(
+            &mut all_step_targets,
+            WaitTarget::Task(db_step.name.to_owned()),
+        );
     }
-    let mut seen_workflows: HashSet<&'static str> = HashSet::new();
     for wf in &registry.workflows {
-        if seen_workflows.insert(wf.name) {
-            all_step_targets.push(WaitTarget::Workflow(wf.name.to_owned()));
-        }
+        push_unique_wait_target(
+            &mut all_step_targets,
+            WaitTarget::Workflow(wf.name.to_owned()),
+        );
     }
     let mut workflows: Vec<WorkflowDeclaration> = Vec::new();
     let mut workflow_versions: Vec<WorkflowVersionDeclaration> = Vec::new();
@@ -542,6 +629,7 @@ fn compile_workflows(
             }
         };
 
+        let mut graph_step_targets: Vec<WaitTarget> = Vec::new();
         let body = match &entry.kind {
             WorkflowKindEntry::Durable {
                 spec,
@@ -646,6 +734,27 @@ fn compile_workflows(
                             };
                             match (build_check)(specs, &ctx) {
                                 Ok(blueprint) => {
+                                    for node in &blueprint.nodes {
+                                        match &node.kind {
+                                            GraphNodeKind::Task(task_node) => {
+                                                push_unique_wait_target(
+                                                    &mut graph_step_targets,
+                                                    WaitTarget::Task(task_node.task_name.clone()),
+                                                );
+                                            }
+                                            GraphNodeKind::ChildWorkflow(child_node) => {
+                                                push_unique_wait_target(
+                                                    &mut graph_step_targets,
+                                                    WaitTarget::Workflow(
+                                                        child_node.workflow_name.clone(),
+                                                    ),
+                                                );
+                                            }
+                                            GraphNodeKind::Sleep(_)
+                                            | GraphNodeKind::SignalWait(_)
+                                            | GraphNodeKind::Join => {}
+                                        }
+                                    }
                                     blueprints.push(BuiltBlueprint {
                                         workflow_name: entry.name.to_owned(),
                                         version: version_i16,
@@ -698,12 +807,15 @@ fn compile_workflows(
             .iter()
             .map(|hook| hook_target_spec(&owner, hook, problems))
             .collect();
-        let mut step_definitions = all_step_targets.clone();
-        for target in entry.waits_on().iter().copied().map(wait_target_of) {
-            if !step_definitions.contains(&target) {
-                step_definitions.push(target);
+        let step_definitions = match &entry.kind {
+            WorkflowKindEntry::Durable { .. } => durable_step_targets(registry, entry),
+            WorkflowKindEntry::Graph { .. } => {
+                for target in entry.waits_on().iter().copied().map(wait_target_of) {
+                    push_unique_wait_target(&mut graph_step_targets, target);
+                }
+                graph_step_targets
             }
-        }
+        };
         let signals = entry.signals().iter().map(|s| s.name.to_owned()).collect();
         workflow_versions.push(WorkflowVersionDeclaration {
             workflow_name: entry.name.to_owned(),
@@ -874,7 +986,7 @@ fn cluster_settings(
 ) -> ClusterSettingsDeclaration {
     const DAY: u64 = 24 * 60 * 60;
     let days = |field: &str, duration: Duration, problems: &mut Vec<CheckProblem>| -> i16 {
-        let whole = duration.subsec_nanos() == 0 && duration.as_secs() % DAY == 0;
+        let whole = duration.subsec_nanos() == 0 && duration.as_secs().is_multiple_of(DAY);
         match (whole, i16::try_from(duration.as_secs() / DAY)) {
             (true, Ok(days)) => days,
             (_, _) => {
@@ -933,6 +1045,8 @@ pub(crate) fn compile(
     let mut task_checks = Vec::new();
     let mut error_codes: Vec<String> = Vec::new();
     let mut run_limits: Vec<RunLimitDeclaration> = Vec::new();
+
+    check_queues(registry, &mut problems);
 
     for entry in &registry.tasks {
         if let Some(limit) = &entry.spec.run_limit {
@@ -1000,7 +1114,7 @@ pub(crate) fn compile(
     for entry in &registry.database_steps {
         if let Ok(reg_name) = RegisteredName::new(entry.name.to_owned()) {
             if database_steps
-                .insert(reg_name.clone(), Arc::clone(&entry.body))
+                .insert(reg_name.clone(), (entry.body)(Arc::clone(&specs)))
                 .is_some()
             {
                 problems.push(problem(

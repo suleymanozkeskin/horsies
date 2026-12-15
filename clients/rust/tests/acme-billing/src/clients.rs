@@ -46,8 +46,13 @@ impl StripeClient {
         amount_cents: i64,
         idempotency_key: &str,
     ) -> StripeChargeOutcome {
-        let _ = (customer_id, amount_cents, idempotency_key);
-        todo!("outside client")
+        let _ = (customer_id, amount_cents);
+        StripeChargeOutcome {
+            id: format!("ch_{idempotency_key}"),
+            declined: false,
+            decline_code: String::new(),
+            timed_out: false,
+        }
     }
     pub async fn refund(
         &self,
@@ -55,12 +60,15 @@ impl StripeClient {
         reason: &str,
         idempotency_key: &str,
     ) -> StripeRefundOutcome {
-        let _ = (charge_id, reason, idempotency_key);
-        todo!("outside client")
+        let _ = (charge_id, reason);
+        StripeRefundOutcome {
+            id: format!("re_{idempotency_key}"),
+            rejected: false,
+            reason: String::new(),
+        }
     }
-    pub async fn list_overdue(&self, lookback_hours: u32) -> Vec<OverdueInvoice> {
-        let _ = lookback_hours;
-        todo!("outside client")
+    pub async fn list_overdue(&self, _lookback_hours: u32) -> Vec<OverdueInvoice> {
+        Vec::new()
     }
 }
 
@@ -69,7 +77,6 @@ pub struct MailerClient;
 impl MailerClient {
     pub async fn send(&self, to: &str, subject: &str, body: &str) {
         let _ = (to, subject, body);
-        todo!("outside client")
     }
 }
 
@@ -78,7 +85,6 @@ pub struct MetricsClient;
 impl MetricsClient {
     pub async fn record_invoice_end(&self, invoice_id: &str, tenant_id: &str, end: InvoiceEnd) {
         let _ = (invoice_id, tenant_id, end);
-        todo!("outside client")
     }
 }
 
@@ -87,7 +93,10 @@ pub struct LedgerClient;
 impl LedgerClient {
     pub async fn compare_account(&self, tenant_id: &str, account_id: &str) -> LedgerCompareOutcome {
         let _ = (tenant_id, account_id);
-        todo!("outside client")
+        LedgerCompareOutcome {
+            diff_cents: 0,
+            api_down: false,
+        }
     }
     /// Saves the summary only when `fencing_token` is above the token stored for the tenant (the store compares
     /// tokens: `WHERE last_fencing_token < $token`), so an older attempt never overwrites a newer summary.
@@ -106,7 +115,6 @@ impl LedgerClient {
             total_discrepancy_cents,
             fencing_token,
         );
-        todo!("outside client")
     }
 }
 

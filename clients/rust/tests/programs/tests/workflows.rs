@@ -227,3 +227,185 @@ async fn graph_fanout_summarizes_mixed_and_empty_batches() {
 
     runtime.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keyed_send_repairs_lost_reply_replays_and_detects_conflict() {
+    use horsies::{CallName, KeyedSendError, Once, Task};
+    use horsies_standard_programs::keyed_send::app as report_app;
+    use horsies_standard_programs::keyed_send::domain::{ReportFormat, ReportInput, ReportOutput};
+    use horsies_standard_programs::keyed_send::tasks::GenerateReport;
+
+    let runtime = TestRuntime::create(report_app::definitions(), &database_url())
+        .await
+        .expect("keyed_send TestRuntime should create");
+
+    runtime.with_body::<GenerateReport, _, _>(|_attempt, input| async move {
+        Ok(ReportOutput {
+            download_url: format!(
+                "https://reports.test/{}.{:?}",
+                input.report_id, input.format
+            ),
+        })
+    });
+
+    // 1. Keyed send with lost reply repaired via `repeat`.
+    let key = Once::new("report-r1", Duration::from_secs(24 * 3_600));
+    let call = GenerateReport::call(ReportInput {
+        report_id: "r1".to_owned(),
+        format: ReportFormat::Pdf,
+    });
+    runtime.lose_next_reply(CallName::Send);
+    let lost = match runtime.app().send_keyed(call, key.clone()).await {
+        Err(KeyedSendError::OutcomeUnknown(lost)) => lost,
+        other => panic!("expected OutcomeUnknown after lose_next_reply, got {other:?}"),
+    };
+    let repaired = runtime
+        .app()
+        .repeat(lost)
+        .await
+        .expect("repeat of lost keyed send should succeed");
+    assert!(repaired.first_call_committed);
+    assert!(!repaired.answer.replayed);
+    let first_run = repaired.answer.run;
+
+    // 2. Identical keyed send replays the same run.
+    let replayed = runtime
+        .app()
+        .send_keyed(
+            GenerateReport::call(ReportInput {
+                report_id: "r1".to_owned(),
+                format: ReportFormat::Pdf,
+            }),
+            key.clone(),
+        )
+        .await
+        .expect("identical keyed send should replay");
+    assert!(replayed.replayed);
+    assert_eq!(replayed.run.id(), first_run.id());
+
+    // 3. Different input under the same key refuses with KeyConflict.
+    match runtime
+        .app()
+        .send_keyed(
+            GenerateReport::call(ReportInput {
+                report_id: "r1".to_owned(),
+                format: ReportFormat::Csv,
+            }),
+            key,
+        )
+        .await
+    {
+        Err(KeyedSendError::KeyConflict(conflict)) => {
+            assert_eq!(
+                conflict.existing,
+                horsies::RunId::Task(first_run.id().clone())
+            );
+        }
+        other => panic!("expected KeyConflict for differing input, got {other:?}"),
+    }
+
+    // 4. `run_for_key` locates the keyed run before and after completion.
+    let found = runtime
+        .app()
+        .run_for_key(GenerateReport::definition(), "report-r1")
+        .await
+        .expect("run_for_key should succeed")
+        .expect("key row should exist");
+    assert_eq!(found.run.id(), first_run.id());
+    assert!(found.end.is_none());
+
+    runtime
+        .run_until_idle(100)
+        .await
+        .expect("run_until_idle GenerateReport");
+    let output = runtime
+        .app()
+        .wait(&first_run, Duration::from_secs(5))
+        .await
+        .expect("GenerateReport should complete");
+    assert!(output.download_url.contains("r1"));
+
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn operator_repair_unblocks_quarantined_workflow_run() {
+    use horsies::{
+        Definitions, DurableFunction, DurableFunctionDefinitionSpec, NoError, Queue, Retention,
+        WorkflowContext, WorkflowExecution, WorkflowResult,
+    };
+    use horsies_standard_programs::operator_repair::domain::RepairAction;
+    use horsies_standard_programs::operator_repair::main::repair_quarantined_runs;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static SHOULD_PANIC: AtomicBool = AtomicBool::new(true);
+    const REPAIR_QUEUE: Queue = Queue::new("repair_q", 1);
+
+    struct FlakyWorkflow;
+    impl DurableFunction for FlakyWorkflow {
+        const NAME: &'static str = "flaky_repair_wf";
+        const VERSION: u16 = 1;
+        type Input = u32;
+        type Output = u32;
+        type Error = NoError;
+
+        fn spec() -> DurableFunctionDefinitionSpec<Self> {
+            DurableFunctionDefinitionSpec::new(
+                WorkflowExecution::shared_async(REPAIR_QUEUE),
+                None,
+                Retention::days(7),
+            )
+        }
+
+        async fn run(_ctx: WorkflowContext, input: u32) -> WorkflowResult<u32, NoError> {
+            if SHOULD_PANIC.load(Ordering::SeqCst) {
+                panic!("simulated transient workflow bug");
+            }
+            WorkflowResult::Completed(input + 1)
+        }
+    }
+
+    SHOULD_PANIC.store(true, Ordering::SeqCst);
+    let defs = Definitions::new().durable_function::<FlakyWorkflow>();
+    let runtime = TestRuntime::create(defs, &database_url())
+        .await
+        .expect("operator_repair TestRuntime should create");
+
+    let started = runtime
+        .app()
+        .start(FlakyWorkflow::call(41))
+        .await
+        .expect("start FlakyWorkflow");
+
+    // First pass panics and quarantines the run with WorkflowCodeRaised.
+    runtime
+        .run_until_idle(100)
+        .await
+        .expect("run_until_idle until quarantine");
+
+    // "Deploy" the fix and run the operator_repair program.
+    SHOULD_PANIC.store(false, Ordering::SeqCst);
+    let records = repair_quarantined_runs(runtime.app(), FlakyWorkflow::NAME)
+        .await
+        .expect("repair_quarantined_runs should succeed");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].run_id, started.run.id().to_text());
+    assert!(
+        matches!(records[0].action, RepairAction::Unblocked),
+        "expected Unblocked, got {:?}",
+        records[0].action
+    );
+
+    runtime
+        .run_until_idle(100)
+        .await
+        .expect("run_until_idle after unblock");
+    let answer = runtime
+        .app()
+        .wait(&started.run, Duration::from_secs(5))
+        .await
+        .expect("FlakyWorkflow should complete after repair");
+    assert_eq!(answer, 42);
+
+    runtime.close().await;
+}

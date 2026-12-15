@@ -503,12 +503,11 @@ impl Attempt {
         view: &horsies_core::testing::AttemptView,
         specs: std::sync::Arc<crate::registry::CallSpecs>,
     ) -> Attempt {
-        let number = match u32::try_from(view.attempt) {
-            Ok(number) => number,
-            Err(_) => crate::link::defect(
+        let Ok(number) = u32::try_from(view.attempt) else {
+            crate::link::defect(
                 "attempt".to_owned(),
                 format!("the test runtime gave the attempt number {}", view.attempt),
-            ),
+            )
         };
         let facts = match horsies_core::host::run_task_attempt() {
             Ok(attempt) => Self::facts_from_task_attempt(&attempt),
@@ -1854,16 +1853,16 @@ impl WorkflowContext {
     /// Requests cancellation of still-open steps (`StoppedByWorkflowCode`) and child workflows (`CancelledByParent`).
     /// Already-ended items keep their outcome; wait on them if you need each final outcome. 1 to 8 members.
     pub async fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
-        crate::calls_durable::stop_steps(&self.inner, pending.handles()).await
+        crate::calls_durable::stop_steps(&self.inner, pending.handles()).await;
     }
     /// Requests cancellation of a dynamic list of open steps or children (1 to 1,000).
     pub async fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
         let handles = items.into_iter().map(|item| item.core_handle()).collect();
-        crate::calls_durable::stop_steps(&self.inner, handles).await
+        crate::calls_durable::stop_steps(&self.inner, handles).await;
     }
     /// Durable sleep until `until` (a `Duration` from now, or a timestamp; no maximum).
     pub async fn sleep(&self, until: impl TimeBound) {
-        crate::calls_durable::sleep(&self.inner, crate::definitions::bound_of(&until)).await
+        crate::calls_durable::sleep(&self.inner, crate::definitions::bound_of(&until)).await;
     }
     /// Runs `compute` once and records its value; a replay returns the recorded value. Use it for non-deterministic
     /// local computation (such as generating a random value). `compute` must not do I/O or call horsies (use a step for
@@ -1897,7 +1896,7 @@ impl WorkflowContext {
         &self,
         input: D::Input,
     ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
-        crate::calls_durable::new_segment(&self.inner, D::NAME, D::VERSION, input)
+        crate::calls_durable::new_segment(&self.inner, D::NAME, D::VERSION, &input)
     }
     /// What created this run.
     pub fn origin(&self) -> &Origin {
@@ -2304,7 +2303,7 @@ impl GraphBuilder {
 
     pub(crate) fn finish<T>(
         &mut self,
-        end: GraphEnd<T>,
+        end: &GraphEnd<T>,
     ) -> Result<horsies_core::host::GraphBlueprint, horsies_core::host::GraphBuildUserError> {
         self.inner.finish(end)
     }
@@ -2315,7 +2314,7 @@ impl GraphBuilder {
         call: TaskCall<In, T, E>,
     ) -> WorkNode<T, E> {
         self.inner
-            .add_task(node_id.into(), call, None, std::iter::empty())
+            .add_task(node_id.into(), &call, None, std::iter::empty())
     }
     /// As `task`, with 1 to 8 end hooks that start when the node ends.
     pub fn task_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -2324,7 +2323,7 @@ impl GraphBuilder {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
-        self.inner.add_task(node_id.into(), call, None, hooks)
+        self.inner.add_task(node_id.into(), &call, None, hooks)
     }
     /// A node that runs when `waits_for` holds; a node whose join can no longer hold ends `NodeSkipped`.
     pub fn task_after<In: Value, T: Value, E: HorsiesError>(
@@ -2335,7 +2334,7 @@ impl GraphBuilder {
     ) -> WorkNode<T, E> {
         self.inner.add_task(
             node_id.into(),
-            call,
+            &call,
             Some(waits_for.into()),
             std::iter::empty(),
         )
@@ -2349,7 +2348,7 @@ impl GraphBuilder {
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> WorkNode<T, E> {
         self.inner
-            .add_task(node_id.into(), call, Some(waits_for.into()), hooks)
+            .add_task(node_id.into(), &call, Some(waits_for.into()), hooks)
     }
     pub fn child<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -2357,7 +2356,7 @@ impl GraphBuilder {
         call: WorkflowCall<In, T, E>,
     ) -> WorkNode<T, ChildError<E>> {
         self.inner
-            .add_child(node_id.into(), call, None, std::iter::empty())
+            .add_child(node_id.into(), &call, None, std::iter::empty())
     }
     /// As `child`, with 1 to 8 end hooks (hook error type is `ChildError<E>`).
     pub fn child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -2366,7 +2365,7 @@ impl GraphBuilder {
         call: WorkflowCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> WorkNode<T, ChildError<E>> {
-        self.inner.add_child(node_id.into(), call, None, hooks)
+        self.inner.add_child(node_id.into(), &call, None, hooks)
     }
     pub fn child_after<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -2376,7 +2375,7 @@ impl GraphBuilder {
     ) -> WorkNode<T, ChildError<E>> {
         self.inner.add_child(
             node_id.into(),
-            call,
+            &call,
             Some(waits_for.into()),
             std::iter::empty(),
         )
@@ -2390,10 +2389,14 @@ impl GraphBuilder {
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> WorkNode<T, ChildError<E>> {
         self.inner
-            .add_child(node_id.into(), call, Some(waits_for.into()), hooks)
+            .add_child(node_id.into(), &call, Some(waits_for.into()), hooks)
     }
     /// Waits for a signal with no reply (`Signal<P, Infallible>`), or fails `SignalWaitTimedOut` when `until` passes;
     /// downstream `.value()` consumers are `NodeSkipped` on timeout while `.ended()` joins proceed.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "frozen v9 public API signature"
+    )]
     pub fn signal_wait<P>(
         &mut self,
         node_id: impl Into<String>,
@@ -2403,6 +2406,10 @@ impl GraphBuilder {
         self.inner
             .add_signal_wait(node_id.into(), arrival, &until, None)
     }
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "frozen v9 public API signature"
+    )]
     pub fn signal_wait_after<P>(
         &mut self,
         node_id: impl Into<String>,
@@ -2414,10 +2421,18 @@ impl GraphBuilder {
             .add_signal_wait(node_id.into(), arrival, &until, Some(waits_for.into()))
     }
     /// Waits until `until` (a `Duration` counts from when this node becomes ready; a timestamp is an absolute UTC instant).
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "frozen v9 public API signature"
+    )]
     pub fn sleep(&mut self, node_id: impl Into<String>, until: impl TimeBound) -> SleepNode {
         self.inner.add_sleep(node_id.into(), &until, None)
     }
     /// As `sleep`, starting when `waits_for` holds (a `Duration` counts from when `waits_for` holds).
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "frozen v9 public API signature"
+    )]
     pub fn sleep_after(
         &mut self,
         node_id: impl Into<String>,
@@ -2433,7 +2448,7 @@ impl GraphBuilder {
     }
     /// The node's value is published under `value` when the node completes.
     pub fn publish_as<T, E>(&mut self, node: &WorkNode<T, E>, value: PublishedValue<T>) {
-        self.inner.set_publish_as(node, value)
+        self.inner.set_publish_as(node, value);
     }
     /// The run completes with `output`'s value when `completes_when` holds; else it fails `EndJoinNotMet`.
     pub fn end<T, E>(
