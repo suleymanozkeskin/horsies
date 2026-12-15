@@ -94,6 +94,7 @@ pub use crate::core::lifecycle::AttemptQueueState;
 pub use crate::failure_cause::{FailureCause, ServerErrorFacts};
 pub use crate::feed::event::TaskRunEndCause;
 pub use crate::workflow_engine::hooks::end_cause::{FailCommandIssuer, ResolvedEndCause};
+pub use crate::workflow_engine::hooks::model::HookRun;
 pub use crate::workflow_engine::quarantine::QuarantineId;
 pub use crate::workflow_engine::signals::{ReplyNotComingCause, SentSignalRef};
 pub(crate) use target::{check_task_run_target, check_workflow_run_target};

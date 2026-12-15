@@ -20,5 +20,7 @@ pub mod run_for_key;
 #[cfg(test)]
 mod tests;
 
+pub use crate::broker::history_reads::KeyedTaskRunRead;
+pub use crate::broker::workflow_reads::KeyedWorkflowRunRead;
 pub use call_answer::{CallAnswer, CallAnswerSource, CallAnswerState};
 pub use run_for_key::{TaskRunForKey, WorkflowRunForKey};
