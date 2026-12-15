@@ -33,13 +33,10 @@ const CLIENT_PROJECTS: readonly string[] = [
  * of the same files, for the same reason.
  */
 const BOUNDARY_PARSERS: readonly string[] = [
-  "horsies/src/_catalog/monitoring_models.ts",
+  "horsies/src/_catalog/events.ts",
+  "horsies/src/_catalog/wire_common.ts",
   "horsies/src/native/load.ts",
-  "horsies/src/worker/manifest-text.ts",
-  "horsies/src/zod/definition.ts",
-  "tests/packages/platforms.ts",
-  "tests/public-api/surface.ts",
-  "tests/unit/generated/support/wire-text.ts",
+  "horsies/src/v9/schema.ts",
 ];
 
 /** The config of README.md for the client's projects, and the rule option of the boundary parsers. Pure. */

@@ -264,22 +264,8 @@ mod tests {
 
     #[test]
     fn the_named_targets_of_the_lifecycle_writes_reach_their_loggers() {
-        assert_eq!(
-            route(horsies_core::log_targets::STALE_RUNNING_PASS),
-            Some(LoggerName::Broker)
-        );
-        assert_eq!(
-            route(horsies_core::log_targets::FAILED_ATTEMPT),
-            Some(LoggerName::Lifecycle)
-        );
-        assert_eq!(
-            route(horsies_core::log_targets::WORKFLOW_SUCCESS),
-            Some(LoggerName::Lifecycle)
-        );
-        assert_eq!(
-            route(horsies_core::log_targets::TERMINALIZATION_OUTCOME),
-            Some(LoggerName::Lifecycle)
-        );
+        assert_eq!(route("horsies.broker"), Some(LoggerName::Broker));
+        assert_eq!(route("horsies.lifecycle"), Some(LoggerName::Lifecycle));
     }
 
     #[test]

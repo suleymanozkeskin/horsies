@@ -22,7 +22,7 @@
 use std::time::Duration;
 
 use crate::client::defaults::CLIENT_DEFAULTS;
-use crate::core::config::worker_profile::ParentCpu;
+pub use crate::core::config::worker_profile::ParentCpu;
 use crate::worker::executor::supervisor::spawner::ChildCommand;
 use crate::worker_manifest::{ChildProgram, WorkerLogLevel};
 

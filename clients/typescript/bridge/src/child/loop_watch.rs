@@ -22,7 +22,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use horsies_core::{HostLoop, LoopSpanDefect};
+use horsies_core::host::{HostLoop, LoopSpanDefect};
 use napi_derive::napi;
 
 use crate::call::guard::sync_call;

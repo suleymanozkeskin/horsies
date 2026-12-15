@@ -13,6 +13,7 @@ export const TASK_SEND_DURATION_UNIT = "s";
 export const TASK_SEND_DURATION_DESCRIPTION = "Time of one send from this producer.";
 
 export const TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS: ReadonlyArray<number> = Object.freeze([
+  0.001,
   0.005,
   0.01,
   0.025,
@@ -21,25 +22,54 @@ export const TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS: ReadonlyArray<number> = O
   0.25,
   0.5,
   1,
-  2.5,
   5,
-  10,
-  30,
   60,
-  120,
-  300,
-  600,
-  1800,
-  3600,
-  7200,
-  21_600,
-  86_400,
+]);
+
+export const WORKFLOW_STARTED_NAME = "horsies.workflow.started";
+
+export const WORKFLOW_STARTED_UNIT = "1";
+
+export const WORKFLOW_STARTED_DESCRIPTION = "Starts of workflow runs from this producer, by workflow and result.";
+
+export const WORKFLOW_START_DURATION_NAME = "horsies.workflow.start.duration";
+
+export const WORKFLOW_START_DURATION_UNIT = "s";
+
+export const WORKFLOW_START_DURATION_DESCRIPTION = "Time of one start of a workflow run from this producer.";
+
+export const WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS: ReadonlyArray<number> = Object.freeze([
+  0.001,
+  0.005,
+  0.01,
+  0.025,
+  0.05,
+  0.1,
+  0.25,
+  0.5,
+  1,
+  5,
+  60,
 ]);
 
 export const TASK_ATTRIBUTE = "horsies.task.name";
+
+export const WORKFLOW_ATTRIBUTE = "horsies.workflow.name";
 
 export const QUEUE_ATTRIBUTE = "horsies.queue";
 
 export const RESULT_ATTRIBUTE = "horsies.result";
 
 export const SEND_OK_RESULT = "ok";
+
+export const CALL_RESULT_VALUES = [
+  "ok",
+  "KEY_CONFLICT",
+  "RUN_LIMIT_FULL",
+  "OUTCOME_UNKNOWN",
+  "INVALID_CALL",
+  "DEPLOY_ERROR",
+  "TRANSIENT_ERROR",
+] as const;
+
+export type CallResultValue = (typeof CALL_RESULT_VALUES)[number];

@@ -216,6 +216,24 @@ where
         ))?;
         answer_within(receiver, wait).await
     }
+
+    /// Blocking version of [`Self::call`] for synchronous core traits
+    /// (`ValueCodec`, `StoredValueTypeCheck`) invoked from core worker threads.
+    pub fn call_sync(&self, argument: Argument) -> Result<Answer, CallbackFailure> {
+        admit(self.javascript_thread, std::thread::current().id())?;
+        let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = oneshot::channel();
+        let _pending = PendingCall::insert(call_id, settler::<Answer>(call_id, sender))?;
+        queued(self.function.call(
+            FnArgs::from((bigint_of_u64(call_id), argument)),
+            ThreadsafeFunctionCallMode::NonBlocking,
+        ))?;
+        let received = match tokio::runtime::Handle::try_current() {
+            Ok(_) => tokio::task::block_in_place(|| receiver.blocking_recv()),
+            Err(_) => receiver.blocking_recv(),
+        };
+        answer_of(received)
+    }
 }
 
 /// The answer of a call from its channel, within `wait`. The caller keeps the

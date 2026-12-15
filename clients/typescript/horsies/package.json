@@ -19,18 +19,6 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./zod": {
-      "types": "./dist/zod.d.ts",
-      "default": "./dist/zod.js"
-    },
-    "./caller/pg": {
-      "types": "./dist/caller/pg.d.ts",
-      "default": "./dist/caller/pg.js"
-    },
-    "./caller/postgres": {
-      "types": "./dist/caller/postgres.d.ts",
-      "default": "./dist/caller/postgres.js"
-    },
     "./package.json": "./package.json"
   },
   "imports": {

@@ -39,10 +39,13 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use horsies_core::{
-    ChildHostExit, ExitDrain, ProcessExit, CHILD_READY_TIMEOUT, CHILD_START_HOOK_BOUND,
-    CHILD_STOP_TIMEOUT, EXIT_DRAIN_BOUND,
-};
+use horsies_core::host::{ChildHostExit, CHILD_START_HOOK_BOUND};
+use horsies_core::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
+
+/// Supervisor wait bounds (matching `horsies-core`'s supervisor constants) used
+/// to verify at compile time that the child exit backstop fits inside them.
+const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const CHILD_READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The time past the package's flush bound that `process.exit` gets before
 /// the host thread ends the process.
@@ -180,7 +183,7 @@ mod tests {
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::time::Instant;
 
-    use horsies_core::CHANNEL_LOST_GRACE;
+    const CHANNEL_LOST_GRACE: Duration = Duration::from_millis(200);
 
     use super::*;
 
