@@ -501,23 +501,29 @@ async fn begin_and_route(
         .map(|r| BeginAttemptItem::from_claimed(&r.read.claimed, r.read.deadline_scope))
         .collect();
     let begun_batch = begin_attempt_batch(pool, log, worker_id, &begin_items, drain).await?;
-    if let UnbegunClassification::Failed(failure) = &begun_batch.unbegun {
-        tracing::warn!(
-            worker_id,
-            not_classified = failure.not_classified.len(),
-            error = %failure.cause,
-            "the classification of the attempts that the begin batch did not begin failed ({}); \
-             the begun attempts run, the others stay claimed and not begun, and their claims expire",
-            failure.cause
-        );
-        outcome.left_claimed_after_failed_classification += failure.not_classified.len();
+    if let UnbegunClassification::Failed(failures) = &begun_batch.unbegun {
+        for failure in failures {
+            tracing::warn!(
+                worker_id,
+                not_classified = failure.not_classified.len(),
+                error = %failure.cause,
+                "a begin batch left {} attempt(s) without an outcome ({}); \
+                 the begun attempts run, the others stay claimed and not begun, and their claims expire",
+                failure.not_classified.len(),
+                failure.cause
+            );
+            outcome.left_claimed_after_failed_classification += failure.not_classified.len();
+        }
     }
     if !begin_items.is_empty() {
         crash_site(CrashPoint::AfterBeginCommit);
     }
     let failed_ids: HashSet<Uuid> = match &begun_batch.unbegun {
         UnbegunClassification::Complete => HashSet::new(),
-        UnbegunClassification::Failed(failure) => failure.not_classified.iter().copied().collect(),
+        UnbegunClassification::Failed(failures) => failures
+            .iter()
+            .flat_map(|failure| failure.not_classified.iter().copied())
+            .collect(),
     };
     for item in ready {
         let id = item.read.claimed.task_run_id;
@@ -806,8 +812,10 @@ pub(crate) async fn begin_attempt_confirmation(
     let id = read.claimed.task_run_id;
     let batch =
         begin_attempt_batch(pool, log, worker_id, std::slice::from_ref(&item), drain).await?;
-    if let UnbegunClassification::Failed(failure) = batch.unbegun {
-        return Err(failure.cause);
+    if let UnbegunClassification::Failed(mut failures) = batch.unbegun {
+        if let Some(failure) = failures.drain(..).next() {
+            return Err(failure.cause);
+        }
     }
     let Some(outcome) = batch.outcomes.get(&id) else {
         panic!("the begin of the task confirmation of task run {id} gave no outcome for it");

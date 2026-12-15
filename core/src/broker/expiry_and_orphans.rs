@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
+    checkout_reserved, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
     StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -194,7 +194,7 @@ pub async fn run_lease_expiry_pass(
 ) -> Result<usize, BrokerError> {
     let batch_size_i32 = batch_size.as_i32();
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LEASE_EXPIRY_PASS, deadline).await?;
+    let mut conn = checkout_reserved(pool, &LEASE_EXPIRY_PASS, deadline).await?;
     let stmt = LEASE_EXPIRY_PASS.bind().value(&batch_size_i32).finish();
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &LEASE_EXPIRY_PASS)?;
@@ -221,7 +221,7 @@ pub async fn run_deadline_pass(
 ) -> Result<DeadlinePassReport, BrokerError> {
     let batch_size_i32 = batch_size.as_i32();
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCAN_EXPIRED_DEADLINES, deadline).await?;
+    let mut conn = checkout_reserved(pool, &SCAN_EXPIRED_DEADLINES, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
 
     let scan_stmt = SCAN_EXPIRED_DEADLINES
@@ -360,7 +360,7 @@ async fn run_limit_waiter_deadline_pass(
     }
 
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCAN_EXPIRED_WAKE_UP_DEADLINES, deadline).await?;
+    let mut conn = checkout_reserved(pool, &SCAN_EXPIRED_WAKE_UP_DEADLINES, deadline).await?;
     let scan_stmt = SCAN_EXPIRED_WAKE_UP_DEADLINES
         .bind()
         .value(&batch_size)

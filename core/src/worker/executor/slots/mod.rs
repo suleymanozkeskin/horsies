@@ -138,8 +138,8 @@ pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotServic
 pub use budgets::{ClaimClasses, DrainingSeats};
 pub use budgets::{FreeCapacity, PoolService, SharedSlotService};
 pub use child_exit::{
-    ChildExitReport, ChildExitShare, ExitDecision, SettledChildExit, WakeUpExitShare,
-    WakeUpSettlement,
+    BlockedLoopCause, ChildExitReport, ChildExitShare, ExitDecision, SettledChildExit,
+    WakeUpExitShare, WakeUpSettlement,
 };
 pub use dispatch::TimeoutSeen;
 pub use dispatch::{

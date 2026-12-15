@@ -35,7 +35,7 @@ use super::dispatch::{Settlement, LOST_CHILD_REASON_PREFIX};
 use crate::broker::registries::ExecutionMode;
 use crate::catalog::ChildProcessExitKind;
 use crate::core::lifecycle::ExitFacts;
-use crate::worker::executor::protocol::FailureDetail;
+use crate::worker::executor::protocol::{BlockedWhere, FailureDetail};
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
 use crate::worker::probation::ChildExitTrigger;
 use crate::workflow_engine::wake_up::{FreshConfirmationOutcome, WakeUpReleaseOutcome};
@@ -103,6 +103,13 @@ pub struct SettledChildExit {
     pub wake_up_ends: HashMap<Uuid, WakeUpSettlement>,
 }
 
+/// What the child reported about the blocked event loop that caused its kill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockedLoopCause {
+    pub blocked_ms: u64,
+    pub location: BlockedWhere,
+}
+
 /// The exit of a child, with the occupants that it ended and the trigger
 /// of the exit. Built once by the slot of the child; settled once by the
 /// worker.
@@ -117,8 +124,11 @@ pub struct ChildExitReport {
     pub wake_ups: Vec<WakeUpSlotOccupant>,
     /// What the worker saw of the loss of the child (its cause, its exit
     /// and a partial frame), stored as the error message of each
-    /// occupant's end.
+    /// occupant's end unless a more specific cause applies.
     pub loss: FailureDetail,
+    /// Holder location and blocked duration when the child was killed for a
+    /// blocked shared event loop.
+    pub blocked_loop: Option<BlockedLoopCause>,
     settled: OnceCell<SettledChildExit>,
 }
 
@@ -134,6 +144,28 @@ impl ChildExitReport {
         wake_ups: Vec<WakeUpSlotOccupant>,
         lost: &ChildLost,
     ) -> Arc<ChildExitReport> {
+        Self::new_with_blocked_loop(
+            execution_mode,
+            occupants_done,
+            trigger,
+            occupants,
+            wake_ups,
+            lost,
+            None,
+        )
+    }
+
+    /// As [`Self::new`], carrying the blocked-loop cause reported by a shared
+    /// child when its event loop stalled.
+    pub fn new_with_blocked_loop(
+        execution_mode: ExecutionMode,
+        occupants_done: u64,
+        trigger: ChildExitTrigger,
+        occupants: Vec<SlotOccupant>,
+        wake_ups: Vec<WakeUpSlotOccupant>,
+        lost: &ChildLost,
+        blocked_loop: Option<BlockedLoopCause>,
+    ) -> Arc<ChildExitReport> {
         Arc::new(ChildExitReport {
             execution_mode,
             occupants_done,
@@ -141,6 +173,7 @@ impl ChildExitReport {
             occupants,
             wake_ups,
             loss: FailureDetail::cut(&format!("{LOST_CHILD_REASON_PREFIX}{lost}")),
+            blocked_loop,
             settled: OnceCell::new(),
         })
     }

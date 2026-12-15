@@ -41,7 +41,7 @@ use crate::worker::claim_skips::LearnedSkips;
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::executor::slots::outcome::compute_retry_delay;
 use crate::worker::executor::slots::{
-    ClaimedTask, ExitDecision, WakeUpSettlement, STOPPED_AT_STOP_REQUEST_CODE,
+    BlockedLoopCause, ClaimedTask, ExitDecision, WakeUpSettlement, STOPPED_AT_STOP_REQUEST_CODE,
 };
 use crate::worker::finalize_batch::{
     CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher,
@@ -191,9 +191,12 @@ pub struct ChildExitInput<'a> {
     pub trigger: ChildExitTrigger,
     pub occupants: &'a [ExitedOccupant],
     pub wake_ups: &'a [ExitedWakeUp],
-    /// What the worker saw of the loss of the child: the error message of
-    /// each occupant's end.
+    /// What the worker saw of the loss of the child: the fallback error
+    /// message of each occupant's end.
     pub loss: &'a str,
+    /// Holder location and blocked duration when the child was killed for a
+    /// blocked shared event loop.
+    pub blocked_loop: Option<&'a BlockedLoopCause>,
 }
 
 /// Whether the settlement of a child exit recorded its incident.
@@ -232,6 +235,56 @@ fn exited_occupant(occupants: &[ExitedOccupant], task_run_id: Uuid) -> &ExitedOc
     {
         Some(occupant) => occupant,
         None => panic!("the verdict of an exited child names task run {task_run_id}, which no occupant of the exit is"),
+    }
+}
+
+/// The stored error message of an exited child occupant: blocked-loop kills
+/// carry the culprit's holder location and blocked duration (or the neighbour
+/// message), while every other seat end stores the child loss detail.
+fn child_exit_error_message(
+    seat_end: SeatEndCode,
+    loss: &str,
+    blocked_loop: Option<&BlockedLoopCause>,
+) -> String {
+    match seat_end {
+        SeatEndCode::BlockedSharedEventLoop => match blocked_loop {
+            Some(cause) if !cause.location.as_str().is_empty() => format!(
+                "blocked shared event loop for {} ms at {}",
+                cause.blocked_ms, cause.location
+            ),
+            Some(cause) => format!("blocked shared event loop for {} ms", cause.blocked_ms),
+            None => loss.to_owned(),
+        },
+        SeatEndCode::KilledAsNeighbourOfBlockedLoop => match blocked_loop {
+            Some(cause) => format!(
+                "killed because another occupant blocked the shared event loop for {} ms",
+                cause.blocked_ms
+            ),
+            None => "killed because another occupant blocked the shared event loop".to_owned(),
+        },
+        SeatEndCode::Suspended
+        | SeatEndCode::ReArmed
+        | SeatEndCode::Yielded
+        | SeatEndCode::WorkflowRunEnded
+        | SeatEndCode::QuarantinedWorkflowRun
+        | SeatEndCode::NewSegment
+        | SeatEndCode::WorkerShutdownDrainBound
+        | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::TimeLimitAloneInOwnCode
+        | SeatEndCode::WorkerLost
+        | SeatEndCode::LostWithSharedChildProcess
+        | SeatEndCode::StuckChildKilled
+        | SeatEndCode::EndNotRecorded
+        | SeatEndCode::LostInReusedChildProcess
+        | SeatEndCode::TimeLimitOnSharedSeat
+        | SeatEndCode::TimeLimitInDatabaseCall
+        | SeatEndCode::BodyEnded
+        | SeatEndCode::StoppedAtStopRequest
+        | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+        | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::StoredInputUnreadable
+        | SeatEndCode::SeatOccupantLeaseExpired
+        | SeatEndCode::SeatDefect => loss.to_owned(),
     }
 }
 
@@ -724,7 +777,7 @@ impl WorkerCoordinator {
         let mut handles = Vec::with_capacity(verdicts.len());
         for verdict in verdicts {
             let occupant = exited_occupant(exit.occupants, verdict.task_run_id);
-            let item = self.child_exit_end_item(occupant, &verdict, exit.loss);
+            let item = self.child_exit_end_item(occupant, &verdict, exit.loss, exit.blocked_loop);
             let batcher = self.batcher.clone();
             let held_ends = self.held_ends.clone();
             let id = verdict.task_run_id;
@@ -777,6 +830,7 @@ impl WorkerCoordinator {
         occupant: &ExitedOccupant,
         verdict: &ProbationVerdict,
         loss: &str,
+        blocked_loop: Option<&BlockedLoopCause>,
     ) -> EndTaskRunItem {
         let attempt = &occupant.attempt;
         let fence = match attempt_fence_of(attempt) {
@@ -796,13 +850,14 @@ impl WorkerCoordinator {
             },
             next_suspect_count: Some(i16::from(verdict.routing.next_suspect_count())),
         });
+        let error_message = child_exit_error_message(verdict.seat_end, loss, blocked_loop);
         EndTaskRunItem::worker_failed(
             fence,
             attempt.retention_class_id,
             verdict.seat_end,
             Some(verdict.exit_facts),
             code,
-            Some(loss.to_owned()),
+            Some(error_message),
             None,
             retry,
         )
@@ -1549,6 +1604,7 @@ mod tests {
                 occupants: &exited,
                 wake_ups: &[],
                 loss: "Worker child lost: child died: killed by signal 11",
+                blocked_loop: None,
             })
             .await;
         assert!(matches!(exit_settle.incident, IncidentRecord::Recorded));
@@ -1856,6 +1912,7 @@ mod tests {
                 occupants: &[],
                 wake_ups: &exited,
                 loss: "Worker child lost: child died: killed by signal 11",
+                blocked_loop: None,
             })
             .await;
         assert!(matches!(settled.incident, IncidentRecord::Recorded));
@@ -2203,6 +2260,12 @@ mod tests {
         ];
         let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
 
+        let cause = BlockedLoopCause {
+            blocked_ms: 5_200,
+            location: crate::worker::executor::protocol::BlockedWhere::cut(
+                "app/tasks.py:42 in spin",
+            ),
+        };
         let settled = coord
             .settle_child_exit(&ChildExitInput {
                 execution_mode: ExecutionMode::SharedAsync,
@@ -2214,28 +2277,51 @@ mod tests {
                 occupants: &occupants,
                 wake_ups: &[],
                 loss: "Worker child lost: killed by parent: signal 9",
+                blocked_loop: Some(&cause),
             })
             .await;
         assert!(matches!(settled.incident, IncidentRecord::NotOwed));
 
-        for (task_id, expected_code, expected_how) in [
-            (culprit_id, "TASK_BLOCKED_EVENT_LOOP", 13_i16),
-            (neighbour_id, "NEIGHBOUR_BLOCKED_LOOP", 12_i16),
+        for (task_id, expected_code, expected_how, expected_needles) in [
+            (
+                culprit_id,
+                "TASK_BLOCKED_EVENT_LOOP",
+                13_i16,
+                &["app/tasks.py:42 in spin", "5200 ms"][..],
+            ),
+            (
+                neighbour_id,
+                "NEIGHBOUR_BLOCKED_LOOP",
+                12_i16,
+                &["another occupant blocked the shared event loop", "5200 ms"][..],
+            ),
         ] {
-            let (outcome, ended_how, code): (i16, Option<i16>, String) = sql::query_as(
-                "SELECT e.outcome, e.ended_how, c.code \
-                 FROM horsies.horsies_task_run_ends e \
-                 JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
-                 WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
-            )
-            .bind(task_id)
-            .bind(fx.period_14d_class)
-            .fetch_one(&fx.pool)
-            .await
-            .expect("end row");
+            let (outcome, ended_how, code, message): (i16, Option<i16>, String, Option<String>) =
+                sql::query_as(
+                    "SELECT e.outcome, e.ended_how, c.code, e.error_message \
+                     FROM horsies.horsies_task_run_ends e \
+                     JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                     WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+                )
+                .bind(task_id)
+                .bind(fx.period_14d_class)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("end row");
             assert_eq!(outcome, RunEndKind::Failed.to_db_code(), "{expected_code}");
             assert_eq!(ended_how, Some(expected_how), "{expected_code}");
             assert_eq!(code, expected_code);
+            let message = message.expect("stored error message");
+            assert!(
+                !message.starts_with("Worker child lost:"),
+                "{expected_code} must store its blocked-loop cause, not generic loss: {message}"
+            );
+            for needle in expected_needles {
+                assert!(
+                    message.contains(needle),
+                    "{expected_code} message missing '{needle}': {message}"
+                );
+            }
         }
         assert_eq!(coord.shutdown().await.batcher, CloseReport::FlushersDrained);
     }
@@ -2284,6 +2370,10 @@ mod tests {
             ),
         ];
         let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
+        let cause = BlockedLoopCause {
+            blocked_ms: 4_100,
+            location: crate::worker::executor::protocol::BlockedWhere::cut("app/tasks.py:99"),
+        };
         let _settled = coord
             .settle_child_exit(&ChildExitInput {
                 execution_mode: ExecutionMode::SharedAsync,
@@ -2295,6 +2385,7 @@ mod tests {
                 occupants: &occupants,
                 wake_ups: &[],
                 loss: "Worker child lost: killed by parent: signal 9",
+                blocked_loop: Some(&cause),
             })
             .await;
 

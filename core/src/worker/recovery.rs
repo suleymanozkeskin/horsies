@@ -1778,15 +1778,18 @@ mod dead_worker_releaser_tests {
         )
     }
 
-    /// The reserved steps of a reaper pass (death declaration, dead-worker
-    /// reaping including begun-attempt metadata lookup and end batch, and
-    /// operational sweeps) complete on the pool's reserved connections while
-    /// batch checkouts hold all non-reserved connections.
+    /// Every step of a reaper pass (death declaration, dead-worker reaping,
+    /// lease/deadline/wake-up expiry, run-limit arrivals/grow/idle sweep,
+    /// paused-queue timers, operational sweeps, same-db relay, change waiters,
+    /// and session-pool partition maintenance/purge) completes on the pool's
+    /// reserved connections while batch checkouts hold all non-reserved
+    /// connections on the main pool.
     #[tokio::test]
     async fn a_reaper_pass_completes_on_the_reserve_while_batch_checkouts_hold_the_pool() {
         let fx = TaskSendFixture::new().await;
         let (stalled_worker_id, task_run_id) = seed_stalled_worker_with_begun_attempt(&fx).await;
         let pool = reserved_reaper_test_pool(fx.pool.url());
+        let session_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
         let releaser = TaskEndDeadWorkerReleaser::new(
             crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
         );
@@ -1795,26 +1798,13 @@ mod dead_worker_releaser_tests {
             .await
             .expect("hold the single batch connection");
 
-        let options = ReaperPassOptions {
-            run_lease_expiry: false,
-            run_deadline_expiry: false,
-            run_wake_up_deadline_pass: false,
-            run_arrival_pass: false,
-            run_workflow_arrival_pass: false,
-            run_grow_pass: false,
-            run_idle_key_sweep: false,
-            run_partition_maintenance: false,
-            run_relay: false,
-            run_change_waiter_pass: false,
-            run_purge: false,
-            ..ReaperPassOptions::default()
-        };
+        let options = ReaperPassOptions::default();
         let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
         let stop = CancellationToken::new();
         let t0 = Instant::now();
         let ctx = ReaperPassContext {
             main_pool: &pool,
-            session_pool: &pool,
+            session_pool: &session_pool,
             log: StatementLog::Off,
             self_worker_id: Some(fx.ids.worker_id),
             release_hook: &releaser,
@@ -1835,6 +1825,23 @@ mod dead_worker_releaser_tests {
         assert_eq!(pass2.reaped.workers.len(), 1);
         assert_eq!(pass2.reaped.workers[0].begun_attempts_handled, 1);
         assert!(pass2.reaped.workers[0].reaped_at.is_some());
+        assert!(pass2.deadline_pass.is_some());
+        assert!(pass2.wake_up_deadline_pass.is_some());
+        assert!(pass2.arrival_pass.is_some());
+        assert!(pass2.workflow_arrival_pass.is_some());
+        assert!(pass2.grow_pass.is_some());
+        assert!(pass2.idle_keys_swept.is_some());
+        assert!(pass2.relay.is_some());
+        assert!(pass2.change_waiter_pass.is_some());
+
+        let paused = crate::broker::paused_queue_timers::run_paused_queue_timer_pass(
+            &pool,
+            StatementLog::Off,
+            16,
+        )
+        .await
+        .expect("paused queue timer pass completes on the reserve");
+        assert_eq!(paused.entered_ending_by_deadline, 0);
 
         let live: i64 = sql::query_scalar(
             "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
@@ -1846,6 +1853,7 @@ mod dead_worker_releaser_tests {
         assert_eq!(live, 0);
 
         drop(held_batch);
+        session_pool.close();
         pool.close();
     }
 }

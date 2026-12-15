@@ -58,8 +58,8 @@ use super::{
     READ_EXISTING_COMMAND_STATE,
 };
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, RowDecodeError,
-    StatementLog,
+    checkout_batch, checkout_reserved, column, execute_in, first_row, one_row, query_in, query_on,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{AppOutbox, CallerCommandAnswerCode, OutboxError};
@@ -332,7 +332,7 @@ async fn relay_next_held_command(
     position: PassPosition,
 ) -> Result<Option<HeldCommandRead>, RelayError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LOCK_NEXT_QUEUED_CALLER_COMMAND, deadline).await?;
+    let mut conn = checkout_reserved(pool, &LOCK_NEXT_QUEUED_CALLER_COMMAND, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
