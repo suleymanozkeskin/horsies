@@ -484,18 +484,19 @@ mod text_builder {
         }
         let body = json!({"TASK": body});
         json!({
-            "data_version": 1,
+            "data_version": 2,
             "nodes": [{
                 "step_seq": 1,
                 "node_id": "only",
-                "dependencies": [],
-                "join": "ALL_OF",
+                "waits_for": null,
                 "body": body,
             }],
             "end": {
                 "output_step_seq": 1,
-                "completes_when_members": [{"from_step_seq": 1, "allow_failure": false}],
-                "completes_when_rule": "ALL_OF",
+                "completes_when": {
+                    "rule": "ALL_OF",
+                    "members": [{"STEP": {"from_step_seq": 1, "allow_failure": false}}],
+                },
             },
         })
         .to_string()

@@ -82,6 +82,9 @@ use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::hooks::target_ids::{
     resolve_end_hook_targets_on, EndHookDeclarationRefusal, HookTargetCache, ResolveEndHooksError,
 };
+use crate::workflow_engine::join_tree::{
+    collect_unsatisfied_leaf_steps, evaluate_join_tree, JoinEval,
+};
 use crate::workflow_engine::quarantine::{
     self, quarantine_run_in, CodePlace, DetailProblem, DetailText, QuarantineDetail,
     QuarantineRequest, QuarantineWrite, StepCallKind, UnreadableRecord, WakeUpFence,
@@ -2650,11 +2653,10 @@ async fn advance_graph_state_in(
                 continue;
             };
             for &(to_seq, allow_failure) in outs {
-                let Some(target) = steps.get_mut(&to_seq) else {
-                    continue;
-                };
-                if target.state != 1 {
-                    // Already ready/started/terminal (e.g. AnyOf/QuorumOf already fired).
+                let was_pending = {
+                    let Some(target) = steps.get_mut(&to_seq) else {
+                        continue;
+                    };
                     target.remaining_dependencies = (target.remaining_dependencies - 1).max(0);
                     let edge_ok = allow_failure || ended_state == 4;
                     if edge_ok {
@@ -2663,46 +2665,45 @@ async fn advance_graph_state_in(
                         target.failed_dependencies += 1;
                     }
                     target.dirty = true;
+                    target.state == 1
+                };
+                if !was_pending {
                     continue;
                 }
-
-                target.remaining_dependencies = (target.remaining_dependencies - 1).max(0);
-                let edge_ok = allow_failure || ended_state == 4;
-                if edge_ok {
-                    target.succeeded_dependencies += 1;
-                } else {
-                    target.failed_dependencies += 1;
-                }
-                target.dirty = true;
-
-                let Some(target_meta) = shape.node(to_seq) else {
+                let Some(waits_for) = shape.node(to_seq).and_then(|meta| meta.waits_for.as_ref())
+                else {
                     continue;
                 };
-                let needed = target_meta.join_rule.needed(target_meta.dependencies.len());
-                let succ = usize::try_from(target.succeeded_dependencies.max(0)).unwrap_or(0);
-                let rem = usize::try_from(target.remaining_dependencies.max(0)).unwrap_or(0);
-
-                if succ >= needed {
-                    if target.kind == 17 {
-                        // Task-free join node succeeds immediately and propagates in this slice!
-                        target.state = 4;
-                        target.ended_at = Some(db_now);
-                        target.ended_rank = Some(run.next_ended_rank);
-                        run.next_ended_rank += 1;
-                        *steps_recorded += 1;
-                        newly_ended_steps.push_back(to_seq);
-                    } else {
-                        target.state = 2;
-                        ready_set.insert(to_seq);
+                let eval = evaluate_join_tree(waits_for, &|seq| steps.get(&seq).map(|s| s.state));
+                match eval {
+                    JoinEval::Met => {
+                        if let Some(target) = steps.get_mut(&to_seq) {
+                            if target.kind == 17 {
+                                // Task-free join node succeeds immediately and propagates in this slice!
+                                target.state = 4;
+                                target.ended_at = Some(db_now);
+                                target.ended_rank = Some(run.next_ended_rank);
+                                run.next_ended_rank += 1;
+                                *steps_recorded += 1;
+                                newly_ended_steps.push_back(to_seq);
+                            } else {
+                                target.state = 2;
+                                ready_set.insert(to_seq);
+                            }
+                        }
                     }
-                } else if succ + rem < needed {
-                    // Join rule can no longer be satisfied: SKIP this node and cascade!
-                    target.state = 6;
-                    target.ended_at = Some(db_now);
-                    target.ended_rank = Some(run.next_ended_rank);
-                    run.next_ended_rank += 1;
-                    *steps_recorded += 1;
-                    newly_ended_steps.push_back(to_seq);
+                    JoinEval::Impossible => {
+                        if let Some(target) = steps.get_mut(&to_seq) {
+                            // Join rule can no longer be satisfied: SKIP this node and cascade!
+                            target.state = 6;
+                            target.ended_at = Some(db_now);
+                            target.ended_rank = Some(run.next_ended_rank);
+                            run.next_ended_rank += 1;
+                            *steps_recorded += 1;
+                            newly_ended_steps.push_back(to_seq);
+                        }
+                    }
+                    JoinEval::Pending => {}
                 }
             }
         }
@@ -2712,7 +2713,7 @@ async fn advance_graph_state_in(
         //    `ending_task_policy = 2 [IncludeRunning]`) so open work drains cleanly.
         if run.state == 1 {
             let end_eval = evaluate_end_join(shape, steps);
-            if end_eval == EndJoinEval::Impossible {
+            if end_eval == JoinEval::Impossible {
                 let fail_env = build_graph_failure_envelope(shape, steps, outcomes);
                 if run.open_steps > 0 {
                     let _ = query_in(
@@ -3306,7 +3307,7 @@ async fn advance_graph_state_in(
         flush_dirty_steps_and_run_in(tx, log, flushed, run, steps, ready_set, deadline).await?;
 
         match evaluate_end_join(shape, steps) {
-            EndJoinEval::Met => {
+            JoinEval::Met => {
                 // Copy output step's exact opaque stored bytes without decoding.
                 let output_bytes = match shape.policy.output_step_seq {
                     Some(out_seq) => {
@@ -3343,7 +3344,7 @@ async fn advance_graph_state_in(
                     steps_recorded: *steps_recorded,
                 });
             }
-            EndJoinEval::Impossible | EndJoinEval::Pending => {
+            JoinEval::Impossible | JoinEval::Pending => {
                 // Unmet end join -> terminal FAILED with no output stored.
                 let fail_env = build_graph_failure_envelope(shape, steps, outcomes);
                 return Ok(PostSliceAction::EndRun {
@@ -3394,67 +3395,40 @@ enum DispatchStepResult {
 // End-Join Evaluation & Failure Envelope Construction
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EndJoinEval {
-    Met,
-    Impossible,
-    Pending,
+fn evaluate_end_join(shape: &DecodedGraphShape, steps: &BTreeMap<i32, StepRow>) -> JoinEval {
+    evaluate_join_tree(&shape.policy.completes_when, &|seq| {
+        steps.get(&seq).map(|s| s.state)
+    })
 }
 
-fn evaluate_end_join(shape: &DecodedGraphShape, steps: &BTreeMap<i32, StepRow>) -> EndJoinEval {
-    let members = &shape.policy.completes_when_members;
-    let needed = shape.policy.completes_when_rule.needed(members.len());
-    let mut met = 0usize;
-    let mut non_terminal = 0usize;
-
-    for edge in members {
-        match steps.get(&edge.from_step_seq).map(|s| s.state) {
-            Some(state) if state >= 4 => {
-                if edge.allow_failure || state == 4 {
-                    met += 1;
-                }
-            }
-            _ => {
-                non_terminal += 1;
-            }
-        }
-    }
-
-    if met >= needed {
-        EndJoinEval::Met
-    } else if met + non_terminal < needed {
-        EndJoinEval::Impossible
-    } else {
-        EndJoinEval::Pending
-    }
-}
-
-/// The end join members that did not complete, as node ids: the members that
-/// ended without counting for the join in the order of their ends, then the
-/// members that had not ended, in node order. Pure.
+/// The end join leaf members inside unsatisfied branches that did not hold, as
+/// node ids: the members that ended without counting for the join in the order
+/// of their ends, then the members that had not ended, in node order. Pure.
 fn end_join_not_completed(
     shape: &DecodedGraphShape,
     steps: &BTreeMap<i32, StepRow>,
 ) -> Vec<String> {
+    let mut unsatisfied = BTreeSet::new();
+    collect_unsatisfied_leaf_steps(
+        &shape.policy.completes_when,
+        &|seq| steps.get(&seq).map(|s| s.state),
+        &mut unsatisfied,
+    );
     let mut ended: Vec<(i32, i32, &str)> = Vec::new();
     let mut open: Vec<(i32, &str)> = Vec::new();
-    for edge in &shape.policy.completes_when_members {
-        let Some(node) = shape.node(edge.from_step_seq) else {
+    for step_seq in unsatisfied {
+        let Some(node) = shape.node(step_seq) else {
             continue;
         };
-        let Some(step) = steps.get(&edge.from_step_seq) else {
-            open.push((edge.from_step_seq, node.node_id.as_str()));
+        let Some(step) = steps.get(&step_seq) else {
+            open.push((step_seq, node.node_id.as_str()));
             continue;
         };
-        let completed = step.state == 4 || (step.state >= 4 && edge.allow_failure);
-        if completed {
-            continue;
-        }
         match step.ended_rank {
             Some(rank) if step.state >= 4 => {
-                ended.push((rank, edge.from_step_seq, node.node_id.as_str()));
+                ended.push((rank, step_seq, node.node_id.as_str()));
             }
-            Some(_) | None => open.push((edge.from_step_seq, node.node_id.as_str())),
+            Some(_) | None => open.push((step_seq, node.node_id.as_str())),
         }
     }
     ended.sort_unstable();
@@ -4498,6 +4472,10 @@ fn initial_steps(
                 | GraphNodeKind::Sleep(_)
                 | GraphNodeKind::Join => None,
             };
+            let dep_count = node
+                .waits_for
+                .as_ref()
+                .map_or(0, |tree| tree.distinct_edges().len());
             let step = StepRow {
                 step_seq: node.step_seq,
                 kind: node.kind.step_kind_code(),
@@ -4510,7 +4488,7 @@ fn initial_steps(
                 ended_at: None,
                 ended_rank: None,
                 input_rank_bound: None,
-                remaining_dependencies: i16::try_from(node.dependencies.len()).unwrap_or(i16::MAX),
+                remaining_dependencies: i16::try_from(dep_count).unwrap_or(i16::MAX),
                 succeeded_dependencies: 0,
                 failed_dependencies: 0,
                 static_input: static_inputs_by_seq.get(&node.step_seq).cloned(),

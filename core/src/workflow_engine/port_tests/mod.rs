@@ -12,6 +12,7 @@ mod error_handling;
 mod graph_inputs;
 mod handle_reads;
 mod joins_and_patterns;
+mod nested_joins;
 mod output_skipped;
 mod parent_propagation;
 mod pause_resume_cancel;

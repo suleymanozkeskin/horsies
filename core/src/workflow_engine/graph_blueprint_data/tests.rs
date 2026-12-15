@@ -13,13 +13,23 @@ use crate::catalog::InvalidCallCode;
 use crate::refusal::CallField;
 use crate::workflow_engine::graph_runtime::validate_graph_blueprint;
 
-fn node(step_seq: i32, node_id: &str, dependencies: Value, join: Value, body: Value) -> Value {
+fn node(step_seq: i32, node_id: &str, waits_for: Value, body: Value) -> Value {
     json!({
         "step_seq": step_seq,
         "node_id": node_id,
-        "dependencies": dependencies,
-        "join": join,
+        "waits_for": waits_for,
         "body": body,
+    })
+}
+
+fn step_member(from_step_seq: i32, allow_failure: bool) -> Value {
+    json!({"STEP": {"from_step_seq": from_step_seq, "allow_failure": allow_failure}})
+}
+
+fn join_tree(rule: Value, members: Vec<Value>) -> Value {
+    json!({
+        "rule": rule,
+        "members": members,
     })
 }
 
@@ -73,51 +83,46 @@ fn signal_wait_body() -> Value {
 
 fn every_kind() -> Value {
     json!({
-        "data_version": 1,
+        "data_version": 2,
         "nodes": [
-            node(1, "fetch", json!([]), json!("ALL_OF"), task_body()),
+            node(1, "fetch", json!(null), task_body()),
             node(
                 2,
                 "nap",
-                json!([{"from_step_seq": 1, "allow_failure": false}]),
-                json!("ALL_OF"),
+                join_tree(json!("ALL_OF"), vec![step_member(1, false)]),
                 json!({"SLEEP": {"target": {"AFTER_DURATION": {"duration_micros": 1500000}}}}),
             ),
             node(
                 3,
                 "wait",
-                json!([{"from_step_seq": 2, "allow_failure": true}]),
-                json!("ANY_OF"),
+                join_tree(json!("ANY_OF"), vec![step_member(2, true)]),
                 signal_wait_body(),
             ),
             node(
                 4,
                 "report",
-                json!([
-                    {"from_step_seq": 1, "allow_failure": false},
-                    {"from_step_seq": 3, "allow_failure": true},
-                ]),
-                json!("ALL_OF"),
+                join_tree(
+                    json!("ALL_OF"),
+                    vec![step_member(1, false), step_member(3, true)],
+                ),
                 child_body(),
             ),
             node(
                 5,
                 "done",
-                json!([
-                    {"from_step_seq": 4, "allow_failure": false},
-                    {"from_step_seq": 3, "allow_failure": false},
-                ]),
-                json!({"QUORUM_OF": {"min_met": 1}}),
+                join_tree(
+                    json!({"QUORUM_OF": {"min_met": 1}}),
+                    vec![step_member(4, false), step_member(3, false)],
+                ),
                 json!("JOIN"),
             ),
         ],
         "end": {
             "output_step_seq": 4,
-            "completes_when_members": [
-                {"from_step_seq": 4, "allow_failure": false},
-                {"from_step_seq": 5, "allow_failure": false},
-            ],
-            "completes_when_rule": "ALL_OF",
+            "completes_when": join_tree(
+                json!("ALL_OF"),
+                vec![step_member(4, false), step_member(5, false)],
+            ),
         },
     })
 }
@@ -187,8 +192,8 @@ fn every_node_kind_parses_to_its_blueprint() {
         })
     );
     assert_eq!(
-        blueprint.nodes[1].dependencies,
-        vec![GraphEdge::succeeded(1)]
+        blueprint.nodes[1].waits_for,
+        Some(GraphJoinTree::all_of(vec![GraphEdge::succeeded(1)]))
     );
 
     let GraphNodeKind::SignalWait(wait) = &blueprint.nodes[2].kind else {
@@ -205,8 +210,10 @@ fn every_node_kind_parses_to_its_blueprint() {
         wait.until,
         GraphTimerTarget::Until(Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap())
     );
-    assert_eq!(blueprint.nodes[2].join_rule, GraphJoinRule::AnyOf);
-    assert_eq!(blueprint.nodes[2].dependencies, vec![GraphEdge::ended(2)]);
+    assert_eq!(
+        blueprint.nodes[2].waits_for,
+        Some(GraphJoinTree::any_of(vec![GraphEdge::ended(2)]))
+    );
 
     let GraphNodeKind::ChildWorkflow(child) = &blueprint.nodes[3].kind else {
         panic!("node 3 is a child workflow");
@@ -227,19 +234,15 @@ fn every_node_kind_parses_to_its_blueprint() {
             },
         ]
     );
-    assert_eq!(blueprint.nodes[3].join_rule, GraphJoinRule::AllOf);
-    assert_eq!(
-        blueprint.nodes[4].join_rule,
-        GraphJoinRule::QuorumOf { min_met: 1 }
-    );
+    let rule_of = |i: usize| blueprint.nodes[i].waits_for.as_ref().map(|t| t.rule);
+    assert_eq!(rule_of(3), Some(GraphJoinRule::AllOf));
+    assert_eq!(rule_of(4), Some(GraphJoinRule::QuorumOf { min_met: 1 }));
     assert_eq!(blueprint.nodes[4].kind, GraphNodeKind::Join);
-    assert_eq!(
-        blueprint.end,
-        GraphEndRule::all_of(
-            Some(4),
-            vec![GraphEdge::succeeded(4), GraphEdge::succeeded(5)]
-        )
+    let expected_end = GraphEndRule::all_of(
+        Some(4),
+        vec![GraphEdge::succeeded(4), GraphEdge::succeeded(5)],
     );
+    assert_eq!(blueprint.end, expected_end);
     assert_eq!(validate_graph_blueprint(&blueprint), Ok(()));
 }
 
@@ -339,11 +342,11 @@ fn a_missing_field_is_refused_with_its_path() {
     text["nodes"][2]
         .as_object_mut()
         .expect("an object")
-        .remove("join");
+        .remove("waits_for");
     assert_eq!(
         refused_at(&text),
         (
-            "nodes[2].join".to_owned(),
+            "nodes[2].waits_for".to_owned(),
             "the field is missing".to_owned()
         )
     );
@@ -401,7 +404,7 @@ fn an_unnamed_kind_and_another_version_are_refused() {
         )
     );
     let mut text = every_kind();
-    text["data_version"] = json!(2);
+    text["data_version"] = json!(1);
     assert_eq!(refused_at(&text).0, "data_version");
 }
 
@@ -409,7 +412,7 @@ fn an_unnamed_kind_and_another_version_are_refused() {
 /// refused at the document.
 #[test]
 fn a_text_that_is_not_one_document_is_refused() {
-    let broken = parse_graph_blueprint_data("{\"data_version\": 1,").expect_err("refused");
+    let broken = parse_graph_blueprint_data("{\"data_version\": 2,").expect_err("refused");
     assert_eq!(broken.field_path(), ".");
     let more = format!("{} {{}}", every_kind());
     let trailing = parse_graph_blueprint_data(&more).expect_err("refused");
@@ -438,8 +441,8 @@ fn a_refused_blueprint_text_is_an_invalid_call_graph_build_refused_with_its_fiel
 
     let refused = parse_graph_blueprint_data(
         &json!({
-            "data_version": 1,
-            "nodes": [node(1, "a", json!([]), json!("ALL_OF"), json!({"UNNAMED": {}}))],
+            "data_version": 2,
+            "nodes": [node(1, "a", json!(null), json!({"UNNAMED": {}}))],
         })
         .to_string(),
     )
