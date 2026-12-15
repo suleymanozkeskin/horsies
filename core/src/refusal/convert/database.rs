@@ -192,12 +192,18 @@ fn classified(reach: Reach<'_>, site: &CallSite, detail: &str) -> Failure {
         Reach::NothingWritten(sqlstate) => (sqlstate, false),
         Reach::MayHaveWritten(sqlstate) => (sqlstate, true),
     };
-    let reads_as_read = match (site.access, may_have_written) {
-        (StatementAccess::ReadOnly | StatementAccess::CallerTransaction, _) => true,
-        (StatementAccess::Writes, false) => true,
-        (StatementAccess::Writes, true) => false,
-    };
-    match classify_transient_or_deploy(sqlstate, reads_as_read) {
+    match (site.access, may_have_written) {
+        // A write whose reply is lost or whose session ended may have
+        // committed: every SQLSTATE answers `OutcomeUnknown`, because a
+        // caller told "transient" may repeat an unkeyed write. The SQLSTATE
+        // stays in `detail`.
+        (StatementAccess::Writes, true) => return outcome_unknown(site, detail),
+        (StatementAccess::ReadOnly | StatementAccess::CallerTransaction, _)
+        | (StatementAccess::Writes, false) => {}
+    }
+    // Every remaining case reads the SQLSTATE as the answer of a read: a write
+    // that may have written has returned above.
+    match classify_transient_or_deploy(sqlstate, true) {
         SqlStateClassification::Transient(code) => transient(code, site, detail),
         SqlStateClassification::Deploy(code) => deploy(code, site, detail),
         SqlStateClassification::OutcomeUnknown => outcome_unknown(site, detail),

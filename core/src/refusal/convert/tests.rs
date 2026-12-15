@@ -258,17 +258,58 @@ fn a_lost_reply_on_the_callers_transaction_is_a_failed_caller_transaction_with_a
     );
 }
 
-#[tokio::test]
-async fn a_session_that_the_server_ended_after_the_send_is_classified_by_its_sqlstate() {
-    let failure = StatementFailure::OutcomeUnknown {
+/// One SQLSTATE of each family that the classification reads as transient:
+/// a terminated session, a lost connection, a server out of memory.
+const SESSION_ENDING_SQLSTATES: [&str; 3] = ["57P01", "08006", "53200"];
+
+async fn session_terminated(code: &str) -> StatementFailure {
+    StatementFailure::OutcomeUnknown {
         statement: "test_statement",
-        cause: UnknownOutcomeCause::SessionTerminated(Box::new(server_error("57P01").await)),
-    };
-    let answer = database_failure(&failure, &write_site());
-    assert_eq!(
-        kind_of(&answer),
-        &RefusalKind::Transient(TransientCode::DatabaseServerUnavailable)
-    );
+        cause: UnknownOutcomeCause::SessionTerminated(Box::new(server_error(code).await)),
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_the_server_ended_during_a_write_is_outcome_unknown_for_every_family() {
+    for code in SESSION_ENDING_SQLSTATES {
+        let answer = database_failure(&session_terminated(code).await, &write_site());
+        assert_eq!(
+            kind_of(&answer),
+            &RefusalKind::OutcomeUnknown {
+                lost_call: record()
+            },
+            "SQLSTATE {code}"
+        );
+        let again = database_failure(
+            &session_terminated(code).await,
+            &site(StatementAccess::Writes, LostReplyRepair::CallAgain),
+        );
+        assert_eq!(
+            kind_of(&again),
+            &RefusalKind::OutcomeUnknownCallAgain,
+            "SQLSTATE {code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_the_server_ended_during_a_read_is_classified_by_its_sqlstate() {
+    let expected = [
+        TransientCode::DatabaseServerUnavailable,
+        TransientCode::DatabaseConnectionLost,
+        TransientCode::DatabaseServerOutOfMemory,
+    ];
+    for (code, transient) in SESSION_ENDING_SQLSTATES.into_iter().zip(expected) {
+        let answer = database_failure(
+            &session_terminated(code).await,
+            &site(StatementAccess::ReadOnly, LostReplyRepair::ReadOnly),
+        );
+        assert_eq!(
+            kind_of(&answer),
+            &RefusalKind::Transient(transient),
+            "SQLSTATE {code}"
+        );
+    }
 }
 
 #[tokio::test]
