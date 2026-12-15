@@ -511,6 +511,12 @@ impl WorkerCoordinator {
         self.claim_lease / CLAIM_RENEWALS_PER_LEASE
     }
 
+    /// The longest time a claimed, not-begun attempt may be held before its
+    /// claim is released instead of renewed.
+    pub fn max_claim_renew_age(&self) -> Duration {
+        self.max_claim_renew_age
+    }
+
     /// Renews the lease of every held claim that is not older than the
     /// renewal age bound, in one statement. A claim that the statement did
     /// not renew has ended (its lease passed, or its entry left the

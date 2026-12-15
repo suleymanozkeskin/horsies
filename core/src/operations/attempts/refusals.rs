@@ -142,6 +142,8 @@ pub(super) const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::WaitNeedsUntil,
     RefusalCode::WaitAllSignalNotEarly,
     RefusalCode::TimeBeforeMinimum,
+    RefusalCode::TimeNotWholeMicroseconds,
+    RefusalCode::DurationNotWholeMicroseconds,
 ];
 
 /// The number of codes in `parts`.

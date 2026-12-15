@@ -21,24 +21,46 @@
 )]
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::worker::claim_pass::ClaimedAheadAttempt;
+use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker::executor::slots::{ExecutionMode, FreeCapacity};
+
+/// One claim-ahead attempt with the instant the worker began holding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HeldAhead {
+    pub(super) attempt: ClaimedAheadAttempt,
+    held_since: Instant,
+}
+
+/// Attempts drained from [`ClaimedAhead`] in one pass: those a free seat of
+/// their routed budget takes now, and those that must be released unstarted
+/// (unserved mode or held past the hold bound).
+#[derive(Debug, Default)]
+pub(super) struct TakenAhead {
+    pub(super) to_begin: Vec<HeldAhead>,
+    pub(super) to_release: Vec<ClaimedAheadAttempt>,
+}
 
 /// The claim-ahead attempts of a worker, oldest claim first.
 #[derive(Debug, Default)]
 pub(super) struct ClaimedAhead {
-    held: Mutex<Vec<ClaimedAheadAttempt>>,
+    held: Mutex<Vec<HeldAhead>>,
 }
 
 impl ClaimedAhead {
-    fn held(&self) -> MutexGuard<'_, Vec<ClaimedAheadAttempt>> {
+    fn held(&self) -> MutexGuard<'_, Vec<HeldAhead>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps `attempts`, after the attempts that are held.
-    pub(super) fn keep(&self, attempts: Vec<ClaimedAheadAttempt>) {
-        self.held().extend(attempts);
+    /// Keeps `attempts`, after the attempts that are held, stamped with `now`.
+    pub(super) fn keep(&self, attempts: Vec<ClaimedAheadAttempt>, now: Instant) {
+        self.held()
+            .extend(attempts.into_iter().map(|attempt| HeldAhead {
+                attempt,
+                held_since: now,
+            }));
     }
 
     /// The attempts that wait.
@@ -46,26 +68,47 @@ impl ClaimedAhead {
         self.held().len()
     }
 
-    /// The attempts of `budget` that wait.
-    pub(super) fn waiting_of(&self, budget: ExecutionMode) -> u32 {
+    /// The attempts routed to `budget` under `plan` that wait.
+    pub(super) fn waiting_of(&self, budget: ExecutionMode, plan: ClaimPlan) -> u32 {
         let waiting = self
             .held()
             .iter()
-            .filter(|attempt| attempt.read.claimed.execution_mode == budget)
+            .filter(|entry| {
+                plan.route(entry.attempt.read.claimed.execution_mode)
+                    == ClaimRoute::ServedBy(budget)
+            })
             .count();
         u32::try_from(waiting).unwrap_or(u32::MAX)
     }
 
-    /// Takes out, oldest first, the attempts that the free seats `free`
-    /// take: at most `free.of(mode)` attempts of each mode.
-    pub(super) fn take_for(&self, free: FreeCapacity) -> Vec<ClaimedAheadAttempt> {
+    /// Takes out, oldest first, the attempts that the free seats `free` take
+    /// via `plan.route`, and separates any unservable or over-age entries to
+    /// release unstarted.
+    pub(super) fn take_for(
+        &self,
+        free: FreeCapacity,
+        plan: ClaimPlan,
+        now: Instant,
+        max_hold: Duration,
+    ) -> TakenAhead {
         let mut left = free;
-        let mut taken = Vec::new();
+        let mut out = TakenAhead::default();
         let mut kept = Vec::new();
         let mut held = self.held();
-        for attempt in held.drain(..) {
-            let class = attempt.read.claimed.execution_mode;
-            let places = match class {
+        for entry in held.drain(..) {
+            let class = entry.attempt.read.claimed.execution_mode;
+            let budget = match plan.route(class) {
+                ClaimRoute::ServedBy(budget) => budget,
+                ClaimRoute::NotServed => {
+                    out.to_release.push(entry.attempt);
+                    continue;
+                }
+            };
+            if now.saturating_duration_since(entry.held_since) > max_hold {
+                out.to_release.push(entry.attempt);
+                continue;
+            }
+            let places = match budget {
                 ExecutionMode::Isolated => &mut left.isolated,
                 ExecutionMode::SharedAsync => &mut left.shared_async,
                 ExecutionMode::SharedThread => &mut left.shared_thread,
@@ -73,18 +116,19 @@ impl ClaimedAhead {
             match places.checked_sub(1) {
                 Some(rest) => {
                     *places = rest;
-                    taken.push(attempt);
+                    out.to_begin.push(entry);
                 }
-                None => kept.push(attempt),
+                None => kept.push(entry),
             }
         }
         *held = kept;
-        taken
+        out
     }
 
-    /// Puts `attempts` back at the front, in their order: their begin
-    /// failed, and they stay claimed.
-    pub(super) fn put_back(&self, attempts: Vec<ClaimedAheadAttempt>) {
+    /// Puts `attempts` back at the front, in their order, preserving each
+    /// entry's original hold start instant so repeated begin failures cannot
+    /// reset the hold bound.
+    pub(super) fn put_back(&self, attempts: Vec<HeldAhead>) {
         let mut held = self.held();
         let later = std::mem::take(&mut *held);
         *held = attempts;
@@ -94,6 +138,9 @@ impl ClaimedAhead {
     /// Takes out every attempt: the worker stops.
     pub(super) fn take_all(&self) -> Vec<ClaimedAheadAttempt> {
         std::mem::take(&mut *self.held())
+            .into_iter()
+            .map(|entry| entry.attempt)
+            .collect()
     }
 }
 
@@ -157,10 +204,20 @@ mod tests {
             .collect()
     }
 
+    fn held_ids_of(entries: &[HeldAhead]) -> Vec<Uuid> {
+        entries
+            .iter()
+            .map(|entry| entry.attempt.read.claimed.task_run_id)
+            .collect()
+    }
+
     /// The free seats of each mode take that many attempts of the mode,
     /// oldest first; the others stay, in their order.
     #[test]
     fn the_free_seats_of_each_mode_take_its_oldest_attempts_and_the_others_stay() {
+        let plan = ClaimPlan::for_children(1, 1, 1);
+        let now = Instant::now();
+        let max_hold = Duration::from_secs(180);
         let ahead = ClaimedAhead::default();
         let held = [
             attempt(ExecutionMode::Isolated),
@@ -169,24 +226,34 @@ mod tests {
             attempt(ExecutionMode::Isolated),
         ];
         let held_ids = ids(&held);
-        ahead.keep(held.to_vec());
-        assert_eq!(ahead.waiting_of(ExecutionMode::Isolated), 3);
-        assert_eq!(ahead.waiting_of(ExecutionMode::SharedThread), 0);
+        ahead.keep(held.to_vec(), now);
+        assert_eq!(ahead.waiting_of(ExecutionMode::Isolated, plan), 3);
+        assert_eq!(ahead.waiting_of(ExecutionMode::SharedThread, plan), 0);
 
-        let taken = ahead.take_for(FreeCapacity {
-            isolated: 2,
-            shared_async: 0,
-            shared_thread: 5,
-        });
-        assert_eq!(ids(&taken), vec![held_ids[0], held_ids[2]]);
+        let taken = ahead.take_for(
+            FreeCapacity {
+                isolated: 2,
+                shared_async: 0,
+                shared_thread: 5,
+            },
+            plan,
+            now,
+            max_hold,
+        );
+        assert!(taken.to_release.is_empty());
+        assert_eq!(held_ids_of(&taken.to_begin), vec![held_ids[0], held_ids[2]]);
         assert_eq!(ahead.len(), 2);
         assert_eq!(ids(&ahead.take_all()), vec![held_ids[1], held_ids[3]]);
         assert_eq!(ahead.len(), 0);
     }
 
-    /// Attempts put back after a failed begin return to the front.
+    /// Attempts put back after a failed begin return to the front and keep
+    /// their original hold start instant.
     #[test]
     fn attempts_put_back_after_a_failed_begin_return_to_the_front() {
+        let plan = ClaimPlan::for_children(1, 1, 1);
+        let start = Instant::now();
+        let max_hold = Duration::from_secs(180);
         let ahead = ClaimedAhead::default();
         let held = [
             attempt(ExecutionMode::Isolated),
@@ -194,13 +261,86 @@ mod tests {
             attempt(ExecutionMode::Isolated),
         ];
         let held_ids = ids(&held);
-        ahead.keep(held.to_vec());
-        let taken = ahead.take_for(FreeCapacity {
-            isolated: 2,
-            shared_async: 0,
-            shared_thread: 0,
-        });
-        ahead.put_back(taken);
+        ahead.keep(held.to_vec(), start);
+        let taken = ahead.take_for(
+            FreeCapacity {
+                isolated: 2,
+                shared_async: 0,
+                shared_thread: 0,
+            },
+            plan,
+            start,
+            max_hold,
+        );
+        ahead.put_back(taken.to_begin);
         assert_eq!(ids(&ahead.take_all()), held_ids);
+    }
+
+    /// Fallback-routed attempts count toward and take from their serving
+    /// budget (`Isolated` for `SharedThread` when `shared_thread == 0`), while
+    /// unserved modes and attempts held past `max_hold` are released.
+    #[test]
+    fn fallback_attempts_use_routed_budget_and_unbeginnable_claims_are_released() {
+        let fallback_plan = ClaimPlan::for_children(1, 1, 0);
+        let start = Instant::now();
+        let max_hold = Duration::from_secs(60);
+        let ahead = ClaimedAhead::default();
+        let st1 = attempt(ExecutionMode::SharedThread);
+        let st2 = attempt(ExecutionMode::SharedThread);
+        let id1 = st1.read.claimed.task_run_id;
+        let id2 = st2.read.claimed.task_run_id;
+        ahead.keep(vec![st1, st2], start);
+        assert_eq!(ahead.waiting_of(ExecutionMode::Isolated, fallback_plan), 2);
+        assert_eq!(
+            ahead.waiting_of(ExecutionMode::SharedThread, fallback_plan),
+            0
+        );
+
+        let first = ahead.take_for(
+            FreeCapacity {
+                isolated: 1,
+                shared_async: 4,
+                shared_thread: 0,
+            },
+            fallback_plan,
+            start + Duration::from_secs(5),
+            max_hold,
+        );
+        assert_eq!(held_ids_of(&first.to_begin), vec![id1]);
+        assert!(first.to_release.is_empty());
+
+        // Put st1 back; past max_hold both st1 and st2 are released instead of held forever.
+        ahead.put_back(first.to_begin);
+        let expired = ahead.take_for(
+            FreeCapacity {
+                isolated: 0,
+                shared_async: 4,
+                shared_thread: 0,
+            },
+            fallback_plan,
+            start + max_hold + Duration::from_secs(1),
+            max_hold,
+        );
+        assert!(expired.to_begin.is_empty());
+        assert_eq!(ids(&expired.to_release), vec![id1, id2]);
+        assert_eq!(ahead.len(), 0);
+
+        // An unserved mode is immediately released even before max_hold.
+        let shared_only = ClaimPlan::for_children(0, 1, 0);
+        let st3 = attempt(ExecutionMode::SharedThread);
+        let id3 = st3.read.claimed.task_run_id;
+        ahead.keep(vec![st3], start);
+        let unserved = ahead.take_for(
+            FreeCapacity {
+                isolated: 0,
+                shared_async: 4,
+                shared_thread: 0,
+            },
+            shared_only,
+            start,
+            max_hold,
+        );
+        assert!(unserved.to_begin.is_empty());
+        assert_eq!(ids(&unserved.to_release), vec![id3]);
     }
 }

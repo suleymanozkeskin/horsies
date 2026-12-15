@@ -90,6 +90,7 @@ async fn live_run(fx: &DurableFixture) -> Uuid {
         HostedCode {
             code: recorded,
             database_app: super::database_step_app_database(),
+            ids: crate::client::IdClock::Wall,
         },
         step_body(RECORDED_TASK).as_ref(),
     )

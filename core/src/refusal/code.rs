@@ -271,6 +271,10 @@ pub enum RefusalCode {
     WaitAllSignalNotEarly,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     TimeBeforeMinimum,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    TimeNotWholeMicroseconds,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    DurationNotWholeMicroseconds,
     /// The code of a domain or recovery class of refusal.
     KeyConflict,
     /// The code of a domain or recovery class of refusal.
@@ -537,6 +541,8 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::WaitNeedsUntil => Self::WaitNeedsUntil,
             InvalidCallCode::WaitAllSignalNotEarly => Self::WaitAllSignalNotEarly,
             InvalidCallCode::TimeBeforeMinimum => Self::TimeBeforeMinimum,
+            InvalidCallCode::TimeNotWholeMicroseconds => Self::TimeNotWholeMicroseconds,
+            InvalidCallCode::DurationNotWholeMicroseconds => Self::DurationNotWholeMicroseconds,
         }
     }
 }

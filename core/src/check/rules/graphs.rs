@@ -64,9 +64,13 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         }
         GraphValidationProblem::InvalidMaxAttempts { .. }
         | GraphValidationProblem::InvalidPriority { .. }
-        | GraphValidationProblem::InvalidDeadline { .. }
-        | GraphValidationProblem::JoinTreeTooDeep { .. } => Code(CheckProblemCode::ValueOutOfBound),
-        GraphValidationProblem::JoinTreeTooLarge { .. } => Code(CheckProblemCode::GraphTooLarge),
+        | GraphValidationProblem::InvalidDeadline { .. } => Code(CheckProblemCode::ValueOutOfBound),
+        GraphValidationProblem::JoinTreeTooDeep { .. } => {
+            Code(CheckProblemCode::GraphJoinTreeTooDeep)
+        }
+        GraphValidationProblem::JoinTreeTooLarge { .. } => {
+            Code(CheckProblemCode::GraphJoinTreeTooLarge)
+        }
         GraphValidationProblem::TimerDurationNotPositive { .. } => {
             Code(CheckProblemCode::DurationNotAboveZero)
         }

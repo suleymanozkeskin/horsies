@@ -152,6 +152,78 @@ const CORE: &str = "core/src/";
 /// with its reason.
 const KNOWN_SITES: &[Known] = &[
     Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "ObservedFactMeta",
+        kind: SiteKind::DeserializeField,
+        count: 4,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredChangeAnswer::decode_member_answer",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredRecordedRead::decode",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "StoredRecordedWaitAnswer::decode",
+        kind: SiteKind::FromValue,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "TaskStateMeta",
+        kind: SiteKind::DeserializeField,
+        count: 5,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "WorkflowEndMeta",
+        kind: SiteKind::DeserializeField,
+        count: 3,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "WorkflowStateMeta",
+        kind: SiteKind::DeserializeField,
+        count: 2,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
+        file: "core/src/workflow_engine/durable/journal_state.rs",
+        item: "decode_framed",
+        kind: SiteKind::TypedLetParse,
+        count: 1,
+        allowed: Allowed::NotUserValue(
+            "the metadata of a journal frame: public run facts and catalog codes; every user value is a binary slot of the frame",
+        ),
+    },
+    Known {
         file: "core/src/core/config/broker.rs",
         item: "PostgresConfig::deserialize",
         kind: SiteKind::FromValue,
@@ -1207,7 +1279,7 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 15);
+    assert_eq!(KNOWN_SITES.len(), 23);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);

@@ -533,7 +533,7 @@ async fn claim_tasks(serving: &Serving<'_>, stop: &CancellationToken) -> usize {
     };
     match serving
         .coordinator
-        .run_claim_turn(stop, room, begin_room_of(free))
+        .run_claim_turn(stop, room, begin_room_of(free, serving.claim_plan))
         .await
     {
         Ok(turn) => {
@@ -555,34 +555,75 @@ async fn claim_tasks(serving: &Serving<'_>, stop: &CancellationToken) -> usize {
     }
 }
 
-/// The places that the free seats `free` give a claim pass. Pure.
-fn begin_room_of(free: FreeCapacity) -> BeginRoom {
+/// The places that the free seats `free` give a claim pass under `plan`. Pure.
+fn begin_room_of(free: FreeCapacity, plan: ClaimPlan) -> BeginRoom {
     let places = |seats: u32| usize::try_from(seats).unwrap_or(usize::MAX);
-    BeginRoom {
-        isolated: places(free.isolated),
-        shared_async: places(free.shared_async),
-        shared_thread: places(free.shared_thread),
+    BeginRoom::for_plan(
+        places(free.isolated),
+        places(free.shared_async),
+        places(free.shared_thread),
+        plan,
+    )
+}
+
+/// Releases claimed-ahead attempts that can no longer begin (unserved mode or
+/// held past `max_claim_renew_age`).
+async fn release_unbeginnable_ahead(
+    coordinator: &WorkerCoordinator,
+    attempts: Vec<crate::worker::claim_pass::ClaimedAheadAttempt>,
+) {
+    for attempt in attempts {
+        let id = attempt.read.claimed.task_run_id;
+        coordinator.release_held_claim(id);
+        match coordinator.release_claimed_ahead(&attempt).await {
+            Ok(released) => tracing::warn!(
+                task_run_id = %id,
+                execution_mode = %attempt.read.claimed.execution_mode,
+                released = ?released,
+                "released a claimed-ahead attempt that could not begin within the hold bound"
+            ),
+            Err(error) => tracing::warn!(
+                task_run_id = %id,
+                %error,
+                "failed to release an unbeginnable claimed-ahead attempt ({error}); it waits for \
+                 its claim lease"
+            ),
+        }
     }
 }
 
-/// Begins the claim-ahead attempts that the free seats take now, oldest
-/// first, and dispatches each begun attempt. The held claim of an attempt
-/// ends at its begin. A failed begin is logged, and the attempts stay held
-/// and claimed; the next step begins them again. Returns how many it took.
+/// Begins the claim-ahead attempts that the free seats take now (routed
+/// through `serving.claim_plan`), oldest first, and dispatches each begun
+/// attempt. Unservable or over-age entries are released unstarted instead of
+/// held forever. Returns how many it took to begin or released.
 async fn begin_claimed_ahead(serving: &Serving<'_>) -> usize {
-    let taken = serving.ahead.take_for(serving.children.free_capacity());
-    if taken.is_empty() {
-        return 0;
+    let taken = serving.ahead.take_for(
+        serving.children.free_capacity(),
+        serving.claim_plan,
+        Instant::now(),
+        serving.coordinator.max_claim_renew_age(),
+    );
+    let released = taken.to_release.len();
+    if !taken.to_release.is_empty() {
+        release_unbeginnable_ahead(serving.coordinator, taken.to_release).await;
     }
-    match serving.coordinator.begin_claimed_ahead(&taken).await {
+    if taken.to_begin.is_empty() {
+        return released;
+    }
+    let attempts: Vec<_> = taken
+        .to_begin
+        .iter()
+        .map(|entry| entry.attempt.clone())
+        .collect();
+    match serving.coordinator.begin_claimed_ahead(&attempts).await {
         Ok(turn) => {
-            for attempt in &taken {
+            for attempt in &attempts {
                 serving
                     .coordinator
                     .release_held_claim(attempt.read.claimed.task_run_id);
             }
             dispatch_turn(serving, turn);
-            taken.len()
+            released.saturating_add(attempts.len())
         }
         Err(error) => {
             tracing::warn!(
@@ -590,8 +631,8 @@ async fn begin_claimed_ahead(serving: &Serving<'_>) -> usize {
                 "the begin of the claim-ahead attempts failed ({error}); they stay claimed and \
                  the next step begins them again"
             );
-            serving.ahead.put_back(taken);
-            0
+            serving.ahead.put_back(taken.to_begin);
+            released
         }
     }
 }
@@ -608,7 +649,7 @@ fn preempt_lingering_wake_ups(serving: &Serving<'_>, free: FreeCapacity, rung: &
             waiting_past_free: serving
                 .children
                 .waiting_past_free_of(budget)
-                .saturating_add(serving.ahead.waiting_of(budget)),
+                .saturating_add(serving.ahead.waiting_of(budget, serving.claim_plan)),
             open_seats: open_seats(free, budget),
             doorbell: match rung.rang(budget) {
                 true => Doorbell::Rang,
@@ -774,7 +815,7 @@ fn dispatch_turn(serving: &Serving<'_>, turn: WorkerClaimTurn) -> usize {
             .coordinator
             .hold_claim(claimed.task_run_id, claimed.claim_generation);
     }
-    serving.ahead.keep(turn.claimed_ahead);
+    serving.ahead.keep(turn.claimed_ahead, Instant::now());
     for dispatchable in turn.ready_to_dispatch {
         dispatch(serving, dispatchable);
     }

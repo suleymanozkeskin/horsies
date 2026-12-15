@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::HookTargetSpec;
 use crate::client::connected::ConnectedScope;
-use crate::client::{AttemptHandle, Connected, FaultSeam};
+use crate::client::{AttemptHandle, Connected, FaultSeam, IdClock};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::task::{RawTaskResult, RegisteredTask, TaskErrorCode};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
@@ -52,6 +52,8 @@ use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, WakeUpFenc
 pub struct HostedCode {
     pub code: Arc<AppCode>,
     pub database_app: AppDatabaseName,
+    /// Where the run ids of the calls that its database steps make come from.
+    pub ids: IdClock,
 }
 
 /// Whether a wake-up has registered code to run steps with.
@@ -264,6 +266,7 @@ pub(crate) async fn run_hosted_database_step(
     let target = DatabaseStepTarget {
         pool: context.pool(),
         app_database: hosted.database_app.clone(),
+        ids: hosted.ids,
     };
     let slot = Arc::clone(&services.open_step);
     let input = step.plain_input.clone();

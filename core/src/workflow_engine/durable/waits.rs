@@ -58,7 +58,6 @@ pub(super) use phase1::{
 };
 
 const STORED_MEMBERS_MAGIC: &[u8; 4] = b"HWM1";
-const RECORDED_ANSWER_MAGIC: &[u8; 4] = b"HWA1";
 
 // ---------------------------------------------------------------------------
 // Members
@@ -125,7 +124,7 @@ pub struct ReceivedSignal {
 }
 
 /// The answer of an other-run member.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeAnswer {
     /// The target's fact, past the member's token.
     Observed(ObservedFact),
@@ -271,31 +270,7 @@ impl StoredMembers {
     }
 }
 
-/// What answered a wait, as its outcome row records it (a signal answer is the
-/// outcome's `signal_seq` instead).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum RecordedWaitAnswer {
-    StepEnded { member: usize },
-    TimeReached { reached_at_micros: i64 },
-    Changed { member: usize, answer: ChangeAnswer },
-    AllEnded { changes: Vec<(usize, ChangeAnswer)> },
-}
-
-impl RecordedWaitAnswer {
-    pub(super) fn encode(&self) -> Result<Vec<u8>, String> {
-        let mut out = RECORDED_ANSWER_MAGIC.to_vec();
-        serde_json::to_writer(&mut out, self)
-            .map_err(|err| format!("wait answer did not encode: {err}"))?;
-        Ok(out)
-    }
-
-    pub(super) fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let body = bytes
-            .strip_prefix(RECORDED_ANSWER_MAGIC.as_slice())
-            .ok_or_else(|| "wait outcome lacks its answer header".to_owned())?;
-        serde_json::from_slice(body).map_err(|err| format!("wait answer did not decode: {err}"))
-    }
-}
+pub(super) use crate::workflow_engine::durable::journal_state::StoredRecordedWaitAnswer as RecordedWaitAnswer;
 
 /// The answer that a transaction gives a wait: a signal, or a recorded answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -597,10 +572,16 @@ mod pure_tests {
         );
         let answer = RecordedWaitAnswer::Changed {
             member: 1,
-            answer: ChangeAnswer::Observed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Paused,
-                state_change_seq: 2,
-            }),
+            answer: crate::workflow_engine::durable::journal_state::StoredChangeAnswer::Observed(
+                crate::workflow_engine::durable::journal_state::StoredObservedFact::WorkflowEnded {
+                    state: WorkflowRunState::Cancelled,
+                    ended_at: DateTime::<Utc>::from_timestamp_micros(5_000_000).expect("ts"),
+                    cancel_cause: Some(crate::catalog::CancelCause::CancelledByOperator),
+                    deadline_cause: None,
+                    stored_result: None,
+                    codec_root: Uuid::from_u128(5),
+                },
+            ),
         };
         let bytes = answer.encode().expect("encode");
         assert_eq!(RecordedWaitAnswer::decode(&bytes).expect("decode"), answer);

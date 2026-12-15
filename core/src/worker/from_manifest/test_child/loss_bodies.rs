@@ -195,7 +195,7 @@ fn inline_abort_once_flow() -> Arc<dyn DurableBody> {
             let ended = match step {
                 DurableStepOutcome::Succeeded(_) => "succeeded".to_owned(),
                 DurableStepOutcome::Failed { error_code, .. } => error_code,
-                other @ (DurableStepOutcome::Cancelled | DurableStepOutcome::Released) => {
+                other @ (DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::Released) => {
                     format!("{other:?}")
                 }
             };

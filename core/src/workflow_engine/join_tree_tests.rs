@@ -331,7 +331,7 @@ fn depth_bound_accepts_max_depth_and_refuses_depth_above_bound_on_nodes_and_end(
     );
     assert_eq!(
         route_of(deep[0]),
-        BlueprintProblemRoute::Code(CheckProblemCode::ValueOutOfBound)
+        BlueprintProblemRoute::Code(CheckProblemCode::GraphJoinTreeTooDeep)
     );
 }
 
@@ -356,7 +356,7 @@ fn size_bound_refuses_tree_above_max_nodes_and_deep_metrics_never_overflow() {
         .expect("JoinTreeTooLarge reported");
     assert_eq!(
         route_of(too_large),
-        BlueprintProblemRoute::Code(CheckProblemCode::GraphTooLarge)
+        BlueprintProblemRoute::Code(CheckProblemCode::GraphJoinTreeTooLarge)
     );
 
     // Depth 500 computes iteratively without stack overflow and is refused cleanly.

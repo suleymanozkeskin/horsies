@@ -134,7 +134,7 @@ pub const fn ending_event_cause(cause: WorkflowStateChangeCause) -> Option<Endin
         S::EndingByEndWindowWaitingForLimitPlace => {
             Some(E::Cancel(CancelCause::EndWindowPassedWaitingForLimitPlace))
         }
-        S::EndingByRunLimitRefusalAtArrival => Some(E::Cancel(CancelCause::RefusedByRunLimit)),
+        S::RefusedByRunLimit => Some(E::Cancel(CancelCause::RefusedByRunLimit)),
         S::EndingByDeadline => Some(E::Deadline(DeadlineCause::WorkflowRunDeadlinePassed)),
         S::EndingByDeadlineWhileQueuePaused => Some(E::Deadline(
             DeadlineCause::WorkflowRunDeadlinePassedWhileQueuePaused,

@@ -620,3 +620,63 @@ async fn an_ended_attempt_wakes_the_claim_wait_before_the_poll_interval() {
     assert_stopped_clean(&stopped);
     database.drop().await;
 }
+
+fn split_shared_manifest_on(url: &str, command: &ChildCommand) -> WorkerManifest {
+    let mut doc = worker_document_on(url, command);
+    doc["profiles"]["one_isolated"]["shared_async"] = json!({
+        "kind": "CHILDREN",
+        "count": 1,
+        "seats": 4,
+        "recycle": {"after": {"kind": "NO_LIMIT"}, "above": {"kind": "NO_LIMIT"}},
+        "pool": {"min_size": 1, "max_size": {"kind": "FROM_SEATS"}, "pre_ping": false},
+        "executor": {"kind": "THREADS", "threads": 2},
+        "max_drain_time_ms": 5000,
+        "database_step_connections": 0
+    });
+    doc["profiles"]["one_isolated"]["claim"]["per_queue_per_pass"] =
+        json!({"kind": "TASKS", "tasks": 2});
+    doc["claim"]["prefetch_buffer"] = json!(1);
+    parsed(&doc)
+}
+
+fn shared_thread_definitions() -> AppDefinitions {
+    use crate::broker::registries::{TaskOptionsSpec, TaskPlacement};
+    let mut defs = definitions();
+    defs.tasks[0].placement = TaskPlacement::Queued {
+        queue_name: "default".to_owned(),
+        execution_mode: ExecutionMode::SharedThread,
+        run_limit: None,
+    };
+    defs.tasks[0].options = TaskOptionsSpec::from_encoded(br#"{"timeout_ms":30000}"#.to_vec());
+    defs
+}
+
+/// A worker with isolated=1, shared_async=1x4, shared_thread=0 serves
+/// `SharedThread` tasks by fallback to `Isolated`: both the first task (direct
+/// begin via `BeginRoom::take`) and a second task (via `ClaimedAhead::take_for`)
+/// begin and complete instead of staying claimed forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_serving_shared_thread_by_fallback_to_isolated_begins_and_completes_tasks() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let worker = RunningWorker::start(
+        split_shared_manifest_on(database.url(), &command),
+        shared_thread_definitions(),
+    );
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+
+    let first = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    let second = send_when_open(&pool, class, br#"{"n":2}"#).await;
+    let r1 = ended_run(&pool, first).await;
+    let r2 = ended_run(&pool, second).await;
+    pool.close();
+
+    assert_eq!(r1.outcome, RunEndKind::Completed);
+    assert_eq!(r2.outcome, RunEndKind::Completed);
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    database.drop().await;
+}

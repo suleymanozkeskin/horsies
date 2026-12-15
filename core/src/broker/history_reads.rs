@@ -700,34 +700,45 @@ fn row_shape(statement: &'static str, reason: String) -> BrokerError {
     BrokerError::RowDecode(RowDecodeError::Shape { statement, reason })
 }
 
-/// The idempotency key text of a task run row, through the value codec. The key
-/// is encoded under the root of the run's value tree.
-fn decode_run_key_text(
-    row: &Row,
-    stmt: &'static str,
-    run_id: Uuid,
-    rerun_root: Option<Uuid>,
-    codec: Option<&dyn ValueCodec>,
-) -> Result<Option<RunKeyText>, TaskReadError> {
-    let stored: Option<Vec<u8>> = decode_col(row, stmt, "key_text")?;
-    let Some(bytes) = stored else {
-        return Ok(None);
-    };
-    let root = value_tree_root(None, rerun_root, run_id);
-    match decode_value_with_codec(codec, &bytes, CodecRole::KeyText, root)? {
-        DecodedValue::Decoded(plain) => String::from_utf8(plain)
-            .map(|text| Some(RunKeyText::Decoded(text)))
-            .map_err(|_| {
-                row_shape(stmt, "the idempotency key text is not UTF-8".to_owned()).into()
-            }),
-        DecodedValue::Erased(erased) => Ok(Some(RunKeyText::Erased(erased))),
-    }
-}
-
 fn decode_task_run_row(
     row: &Row,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<TaskRunRecord, TaskReadError> {
+    let (mut record, raw_key) = decode_task_run_row_raw(row)?;
+    record.idempotency_key = match raw_key {
+        Some(bytes) => Some(decode_run_key_bytes(
+            &bytes,
+            "history_reads_task_run_by_id",
+            record.task_run_id,
+            record.rerun_root_task_run_id,
+            codec,
+        )?),
+        None => None,
+    };
+    Ok(record)
+}
+
+fn decode_run_key_bytes(
+    bytes: &[u8],
+    stmt: &'static str,
+    run_id: Uuid,
+    rerun_root: Option<Uuid>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<RunKeyText, TaskReadError> {
+    let root = value_tree_root(None, rerun_root, run_id);
+    match decode_value_with_codec(codec, bytes, CodecRole::KeyText, root)? {
+        DecodedValue::Decoded(plain) => {
+            String::from_utf8(plain)
+                .map(RunKeyText::Decoded)
+                .map_err(|_| {
+                    row_shape(stmt, "the idempotency key text is not UTF-8".to_owned()).into()
+                })
+        }
+        DecodedValue::Erased(erased) => Ok(RunKeyText::Erased(erased)),
+    }
+}
+
+fn decode_task_run_row_raw(row: &Row) -> Result<(TaskRunRecord, Option<Vec<u8>>), BrokerError> {
     const STMT: &str = "history_reads_task_run_by_id";
     let origin_raw: i16 = decode_col(row, STMT, "origin")?;
     let origin = TaskRunOrigin::from_db_code(origin_raw)
@@ -769,7 +780,7 @@ fn decode_task_run_row(
         | TaskRunOrigin::SentByTaskRun => None,
     };
 
-    Ok(TaskRunRecord {
+    let record = TaskRunRecord {
         task_run_id,
         retention_class_id: decode_col(row, STMT, "retention_class_id")?,
         task_name_id: decode_col(row, STMT, "task_name_id")?,
@@ -799,20 +810,16 @@ fn decode_task_run_row(
         rerun_root_task_run_id,
         request_digest: decode_col(row, STMT, "request_digest")?,
         key_digest: decode_col(row, STMT, "key_digest")?,
-        idempotency_key: decode_run_key_text(
-            row,
-            STMT,
-            task_run_id,
-            rerun_root_task_run_id,
-            codec,
-        )?,
+        idempotency_key: None,
         trace_id: decode_col(row, STMT, "trace_id")?,
         trace_carrier: decode_col(row, STMT, "trace_carrier")?,
         sent_at: decode_col(row, STMT, "sent_at")?,
         due_at: decode_col(row, STMT, "due_at")?,
         deadline: decode_col(row, STMT, "deadline")?,
         deadline_scope,
-    })
+    };
+    let raw_key: Option<Vec<u8>> = decode_col(row, STMT, "key_text")?;
+    Ok((record, raw_key))
 }
 
 /// The seat end code of the nullable column `ended_how`.
@@ -887,6 +894,31 @@ fn decode_task_run_end_row(
     codec: Option<&dyn ValueCodec>,
     codec_root: CodecRoot,
 ) -> Result<TaskRunEndRecord, TaskReadError> {
+    let (mut record, raw_result, raw_error_data) = decode_task_run_end_row_raw(row)?;
+    record.result = match raw_result {
+        Some(bytes) => Some(decode_value_with_codec(
+            codec,
+            &bytes,
+            CodecRole::Output,
+            codec_root,
+        )?),
+        None => None,
+    };
+    record.error_data = match raw_error_data {
+        Some(bytes) => Some(decode_value_with_codec(
+            codec,
+            &bytes,
+            CodecRole::ErrorData,
+            codec_root,
+        )?),
+        None => None,
+    };
+    Ok(record)
+}
+
+type RawTaskRunEndRow = (TaskRunEndRecord, Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn decode_task_run_end_row_raw(row: &Row) -> Result<RawTaskRunEndRow, BrokerError> {
     const STMT: &str = "history_reads_task_run_end_by_id";
     let origin_raw: i16 = decode_col(row, STMT, "origin")?;
     let origin = TaskRunOrigin::from_db_code(origin_raw).ok_or_else(|| {
@@ -911,29 +943,9 @@ fn decode_task_run_end_row(
     })?;
 
     let raw_result: Option<Vec<u8>> = decode_col(row, STMT, "result")?;
-    let result = match raw_result {
-        Some(bytes) => Some(decode_value_with_codec(
-            codec,
-            &bytes,
-            CodecRole::Output,
-            codec_root,
-        )?),
-        None => None,
-    };
-
     let raw_error_data: Option<Vec<u8>> = decode_col(row, STMT, "error_data")?;
-    let error_data = match raw_error_data {
-        Some(bytes) => Some(decode_value_with_codec(
-            codec,
-            &bytes,
-            CodecRole::ErrorData,
-            codec_root,
-        )?),
-        None => None,
-    };
-
     let error_code: Option<String> = decode_col(row, STMT, "error_code")?;
-    Ok(TaskRunEndRecord {
+    let record = TaskRunEndRecord {
         task_run_id: decode_col(row, STMT, "task_run_id")?,
         retention_class_id: decode_col(row, STMT, "retention_class_id")?,
         xact_id: decode_col(row, STMT, "xact_id")?,
@@ -954,9 +966,10 @@ fn decode_task_run_end_row(
         cause: decode_end_cause(STMT, outcome, ended_by, error_code.as_deref())?,
         error_code,
         error_message: decode_col(row, STMT, "error_message")?,
-        result,
-        error_data,
-    })
+        result: None,
+        error_data: None,
+    };
+    Ok((record, raw_result, raw_error_data))
 }
 
 fn decode_superseded_attempt_row(
@@ -1342,6 +1355,185 @@ pub async fn read_task_run_detail(
         task_run_id,
         reason,
     })
+}
+
+/// Reads the full public state of a task run in codec-free stored form inside
+/// an already-open transaction (the leaf of `location` has already been
+/// verified present). Returns `Ok(None)` if the task run row does not exist.
+pub(crate) async fn read_stored_task_run_state_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: crate::workflow_engine::change_waiters::TaskRunLocation,
+    meta: RetentionClassMeta,
+    deadline: WorkDeadline,
+) -> Result<Option<crate::workflow_engine::durable::journal_state::StoredTaskRunState>, BrokerError>
+{
+    use crate::operations::reads::public_state::{
+        PublicLiveAttempt, PublicTaskRunFacts, PublicTaskRunLifecycle,
+    };
+    let task_run_id = location.task_run_id;
+    let class_id = location.retention_class_id;
+    let runs_leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+    let runs_sql = build_task_run_by_id_sql(&runs_leaf);
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "history_reads_task_run_by_id",
+        &runs_sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&task_run_id, &class_id],
+        deadline,
+    )
+    .await?;
+    let Some(run_row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let (run, stored_key_text) = decode_task_run_row_raw(&run_row)?;
+    let key_codec_root = value_tree_root(None, run.rerun_root_task_run_id, run.task_run_id);
+    let public_run = PublicTaskRunFacts::try_from(&run)
+        .map_err(|reason| row_shape("history_reads_task_run_by_id", reason.to_owned()))?;
+    let live_rows = query_in(
+        tx,
+        log,
+        &PROBE_ATTEMPT_QUEUE_BY_ID
+            .bind()
+            .value(&task_run_id)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    if let Some(live_row) = first_row(live_rows) {
+        let (_, live_facts) = decode_live_attempt_row(&live_row)?;
+        return Ok(Some(
+            crate::workflow_engine::durable::journal_state::StoredTaskRunState {
+                run: public_run,
+                state: PublicTaskRunLifecycle::Live(PublicLiveAttempt::from(&live_facts)),
+                limit_place: live_facts.limit_place,
+                key_codec_root,
+                value_codec_root: key_codec_root,
+                stored_key_text,
+                stored_result: None,
+                stored_error_data: None,
+            },
+        ));
+    }
+    read_stored_non_queued_task_state_in_tx(
+        tx,
+        log,
+        &run,
+        public_run,
+        key_codec_root,
+        stored_key_text,
+        class_id,
+        meta,
+        deadline,
+    )
+    .await
+    .map(Some)
+}
+
+async fn read_stored_non_queued_task_state_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &TaskRunRecord,
+    public_run: crate::operations::reads::public_state::PublicTaskRunFacts,
+    key_codec_root: CodecRoot,
+    stored_key_text: Option<Vec<u8>>,
+    class_id: i16,
+    meta: RetentionClassMeta,
+    deadline: WorkDeadline,
+) -> Result<crate::workflow_engine::durable::journal_state::StoredTaskRunState, BrokerError> {
+    use crate::catalog::LimitPlace;
+    use crate::operations::reads::public_state::{
+        PublicLiveAttempt, PublicTaskRunEnd, PublicTaskRunLifecycle,
+    };
+    let task_run_id = run.task_run_id;
+    let facts = TaskRunTreeFacts {
+        workflow_run_id: run.workflow_run_id,
+        rerun_root_task_run_id: run.rerun_root_task_run_id,
+        step_seq: run.step_seq,
+    };
+    let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
+    let ends_sql = build_task_run_end_by_id_sql(&ends_leaf);
+    let end_rows = query_unnamed_in(
+        tx,
+        log,
+        "history_reads_task_run_end_by_id",
+        &ends_sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&task_run_id, &class_id],
+        deadline,
+    )
+    .await?;
+    if let Some(end_row) = first_row(end_rows) {
+        let value_codec_root =
+            tree_root_in(tx, log, task_run_id, class_id, meta, facts, deadline).await?;
+        let (mut end, mut stored_result, mut stored_error_data) =
+            decode_task_run_end_row_raw(&end_row)?;
+        if let step_values::StepValuesSource::OutcomeRow(owner) =
+            step_values::values_source_of(&end, facts)?
+        {
+            let outcome_row = step_values::read_step_outcome_in(
+                tx,
+                log,
+                task_run_id,
+                owner,
+                class_id,
+                meta,
+                deadline,
+            )
+            .await
+            .map_err(task_read_error_to_broker)?;
+            let raw_values =
+                step_values::step_run_values_raw(task_run_id, end.outcome, &outcome_row)?;
+            stored_result = raw_values.result;
+            end.error_message = raw_values.error_message;
+            stored_error_data = raw_values.error_data;
+        }
+        let limit_place = match run.run_limit_id {
+            Some(_) => LimitPlace::PlaceReleased,
+            None => LimitPlace::NoRunLimit,
+        };
+        return Ok(
+            crate::workflow_engine::durable::journal_state::StoredTaskRunState {
+                run: public_run,
+                state: PublicTaskRunLifecycle::Ended(Box::new(PublicTaskRunEnd::from(&end))),
+                limit_place,
+                key_codec_root,
+                value_codec_root,
+                stored_key_text,
+                stored_result,
+                stored_error_data,
+            },
+        );
+    }
+    let live = inline_live_in(tx, log, run, class_id, meta, facts, deadline)
+        .await
+        .map_err(task_read_error_to_broker)?;
+    Ok(
+        crate::workflow_engine::durable::journal_state::StoredTaskRunState {
+            run: public_run,
+            state: PublicTaskRunLifecycle::Live(PublicLiveAttempt::from(&live)),
+            limit_place: live.limit_place,
+            key_codec_root,
+            value_codec_root: key_codec_root,
+            stored_key_text,
+            stored_result: None,
+            stored_error_data: None,
+        },
+    )
+}
+
+fn task_read_error_to_broker(error: TaskReadError) -> BrokerError {
+    match error {
+        TaskReadError::Broker(broker) => broker,
+        other @ (TaskReadError::Page(_)
+        | TaskReadError::InvalidTaskName { .. }
+        | TaskReadError::InvalidKey { .. }
+        | TaskReadError::Codec(_)
+        | TaskReadError::OutputChunk(_)
+        | TaskReadError::PublishedValue(_)) => BrokerError::HistoryReadContract(other.to_string()),
+    }
 }
 
 /// Builds the leaf-named query of the definition name of a task run on

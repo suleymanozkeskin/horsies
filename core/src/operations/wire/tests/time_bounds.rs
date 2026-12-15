@@ -131,3 +131,48 @@ fn an_instant_with_a_part_below_one_microsecond_is_refused_and_a_whole_one_is_ke
         Err(InstantRefused::AboveMaximum { .. })
     ));
 }
+
+#[test]
+fn an_instant_with_a_part_below_one_microsecond_answers_time_not_whole_microseconds() {
+    let base = Utc
+        .timestamp_opt(1_800_000_000, 0)
+        .single()
+        .expect("a time");
+    let refused = micros_of_instant(base + chrono::Duration::nanoseconds(500))
+        .expect_err("a part below one microsecond is refused");
+    assert_eq!(
+        refused.invalid_call(),
+        InvalidCallCode::TimeNotWholeMicroseconds
+    );
+    assert_eq!(
+        InvalidCallCode::TimeNotWholeMicroseconds.as_str(),
+        "TIME_NOT_WHOLE_MICROSECONDS"
+    );
+    assert_eq!(
+        InstantRefused::AboveMaximum { micros: i64::MAX }.invalid_call(),
+        InvalidCallCode::DueTimeOverMaximum,
+        "an instant above the wire maximum keeps its code"
+    );
+}
+
+#[test]
+fn a_length_with_a_part_below_one_microsecond_answers_duration_not_whole_microseconds() {
+    let refused =
+        Length::new(Duration::from_nanos(1_500)).expect_err("a part below one microsecond");
+    assert_eq!(
+        refused.invalid_call(),
+        InvalidCallCode::DurationNotWholeMicroseconds
+    );
+    assert_eq!(
+        InvalidCallCode::DurationNotWholeMicroseconds.as_str(),
+        "DURATION_NOT_WHOLE_MICROSECONDS"
+    );
+    let above = Duration::from_micros(JSON_INTEGER_MAXIMUM.unsigned_abs() + 1);
+    assert_eq!(
+        Length::new(above)
+            .expect_err("above the bound")
+            .invalid_call(),
+        InvalidCallCode::DurationOutOfRange,
+        "a length above its bound keeps its code"
+    );
+}

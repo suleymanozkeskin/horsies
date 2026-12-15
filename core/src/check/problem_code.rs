@@ -38,6 +38,10 @@ pub enum CheckProblemCode {
     GraphTooManyNodes,
     /// The graph blueprint text of a graph is over the bound of the stored blueprint text.
     GraphTooLarge,
+    /// A join tree of a graph is nested deeper than the bound of a join tree.
+    GraphJoinTreeTooDeep,
+    /// A join tree of a graph holds more items than the bound of a join tree.
+    GraphJoinTreeTooLarge,
     /// The check problem `GRAPH_BUILDER_READS_CLOCK`.
     GraphBuilderReadsClock,
     /// The check problem `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`.

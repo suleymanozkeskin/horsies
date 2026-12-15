@@ -570,6 +570,7 @@ impl TestRuntime {
             stand_ins: &self.stand_ins,
             code: &code,
             shared: &self.shared,
+            attempt_app: self.app.attempt_app(),
         };
         let outcome = crash::run_with_plan(self.shared.crash.clone(), stepper.step()).await;
         match outcome {

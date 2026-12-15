@@ -17,7 +17,7 @@ use crate::broker::core_rows::{checkout_batch, column, one_row, query_on, Statem
 use crate::broker::error::BrokerError;
 use crate::db::{CorePool, TypedStatement};
 
-static DATABASE_TIME: TypedStatement = TypedStatement::new(
+pub(crate) static DATABASE_TIME: TypedStatement = TypedStatement::new(
     "database_time_read",
     "SELECT horsies.horsies_now() AS database_time",
     &[],
