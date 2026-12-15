@@ -23,6 +23,32 @@ pub(crate) fn defect(subject: String, cause: String) -> ! {
     std::panic::panic_any(HorsiesDefect { subject, cause })
 }
 
+/// A fact that the core does not give yet: a defect that names the fact and the core package that adds it.
+pub(crate) fn missing_core_fact<T>(subject: &str, fact: &str) -> T {
+    defect(
+        subject.to_owned(),
+        format!("the core gives no {fact}; it comes with core follow-ups part 2"),
+    )
+}
+
+/// `value` as the narrower type `B`. A value that does not fit is a defect: it is never cut or replaced.
+pub(crate) fn narrowed<A, B>(subject: &str, value: A) -> B
+where
+    A: Copy + std::fmt::Display,
+    B: TryFrom<A>,
+{
+    match B::try_from(value) {
+        Ok(narrow) => narrow,
+        Err(_) => defect(
+            subject.to_owned(),
+            format!(
+                "the value {value} does not fit in {}",
+                std::any::type_name::<B>()
+            ),
+        ),
+    }
+}
+
 /// The text of a fixed-size text form. A fixed-size form is never too large, so the error arm is a defect of this
 /// client.
 pub(crate) fn text_of(text: Result<String, TextFormError>) -> String {

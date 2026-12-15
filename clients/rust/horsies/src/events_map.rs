@@ -51,7 +51,7 @@ pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
             },
             exit_kind: crate::mirror::child_process_exit_kind_of_core(*exit_kind),
             exit_value: optional_count_of(exit_value),
-            suspect_count: u16::try_from(suspect_count.get()).unwrap_or(u16::MAX),
+            suspect_count: crate::link::narrowed::<_, u16>("events_map.rs", suspect_count.get()),
             suspects: incident_suspects_of(suspects),
         },
         FeedEventNotice::ScheduleFireRefused {
@@ -217,7 +217,10 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
         } => WorkflowRunEvent::Started {
             run: workflow_run_id_of(*run),
             workflow_name: workflow_name.as_str().to_owned(),
-            workflow_version: u16::try_from(workflow_version.get()).unwrap_or(u16::MAX),
+            workflow_version: crate::link::narrowed::<_, u16>(
+                "events_map.rs",
+                workflow_version.get(),
+            ),
             origin: origin_of_notice(origin),
         },
         WorkflowRunNotice::Ended {
@@ -297,11 +300,11 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             run: workflow_run_id_of(*run),
             began_at: *began_at,
             ended_at: *ended_at,
-            steps_recorded: u32::try_from(*steps_recorded).unwrap_or(0),
+            steps_recorded: crate::link::narrowed::<_, u32>("events_map.rs", *steps_recorded),
             ended_how: wake_up_end_code_of(*ended_how),
             exit_kind: optional_exit_kind_of(exit_kind),
             exit_value: optional_count_of(exit_value),
-            generation: u64::try_from(*generation).unwrap_or(0),
+            generation: crate::link::narrowed::<_, u64>("events_map.rs", *generation),
             worker: WorkerId::of_core(WorkerIdText(*worker_id)),
         },
         WorkflowRunNotice::StateChanged {
@@ -414,7 +417,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             version,
         } => WorkflowRunEvent::VersionMoved {
             run: workflow_run_id_of(*run),
-            version: u16::try_from(version.get()).unwrap_or(u16::MAX),
+            version: crate::link::narrowed::<_, u16>("events_map.rs", version.get()),
         },
         WorkflowRunNotice::VersionMoveRefused {
             run,
@@ -423,7 +426,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
             detail,
         } => WorkflowRunEvent::VersionMoveRefused {
             run: workflow_run_id_of(*run),
-            version: u16::try_from(version.get()).unwrap_or(u16::MAX),
+            version: crate::link::narrowed::<_, u16>("events_map.rs", version.get()),
             detail: detail.as_str().to_owned(),
         },
     }
@@ -476,7 +479,10 @@ fn incident_suspects_of(suspects: &IncidentSuspectsNotice) -> IncidentSuspects {
                         runs,
                     } => SuspectGroup {
                         name: name.as_str().to_owned(),
-                        workflow_version: Some(u16::try_from(version.get()).unwrap_or(u16::MAX)),
+                        workflow_version: Some(crate::link::narrowed::<_, u16>(
+                            "events_map.rs",
+                            version.get(),
+                        )),
                         count: count.get(),
                         already_suspects: already_suspects.get(),
                         runs: runs

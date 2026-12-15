@@ -809,7 +809,7 @@ pub(crate) async fn wait_output<In, T, E>(
                 match row.data {
                     OutputChunkData::Decoded(data) => {
                         out.push(OutputChunk {
-                            number: u32::try_from(row.seq).unwrap_or(0),
+                            number: crate::link::narrowed::<_, u32>("calls_reads.rs", row.seq),
                             data,
                         });
                     }
@@ -826,7 +826,7 @@ pub(crate) async fn wait_output<In, T, E>(
                 }
             }
             Ok(OutputRead::Chunks {
-                attempt: u32::try_from(attempt).unwrap_or(1),
+                attempt: crate::link::narrowed::<_, u32>("calls_reads.rs", attempt),
                 chunks: out,
                 end_marker: end_marker.and_then(|n| u32::try_from(n).ok()),
             })
@@ -941,11 +941,11 @@ pub(crate) async fn attempts<In, T, E>(
                 }
             };
             AttemptFacts {
-                number: u32::try_from(entry.attempt).unwrap_or(1),
+                number: crate::link::narrowed::<_, u32>("calls_reads.rs", entry.attempt),
                 worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(
                     entry.worker_id.unwrap_or(0),
                 )),
-                claims: u32::try_from(entry.claims).unwrap_or(0),
+                claims: crate::link::narrowed::<_, u32>("calls_reads.rs", entry.claims),
                 claimed_at: entry.claimed_at.unwrap_or_else(|| {
                     entry.began_at.or(entry.ended_at).unwrap_or_else(|| {
                         crate::link::defect(
@@ -1016,7 +1016,7 @@ fn step_facts_of(
         })
     };
     StepFacts {
-        number: u32::try_from(step.step_seq).unwrap_or(1),
+        number: crate::link::narrowed::<_, u32>("calls_reads.rs", step.step_seq),
         state,
         node: step.node_id.clone(),
         kind,

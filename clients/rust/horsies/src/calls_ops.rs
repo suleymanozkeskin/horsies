@@ -515,13 +515,13 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
         CoreEntry::Reported(worker) => {
             let snap = worker.snapshot;
             let seats_busy = snap.seats_busy();
-            let seats_total = u32::try_from(snap.seats.total()).unwrap_or(u32::MAX);
+            let seats_total = crate::link::narrowed::<_, u32>("calls_ops.rs", snap.seats.total());
             WorkerEntry::Reported(WorkerFacts {
                 id: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(worker.worker_id)),
                 profile: snap.profile,
                 state: worker_state_of(worker.state),
                 hostname: snap.hostname,
-                pid: u32::try_from(snap.pid).unwrap_or(0),
+                pid: crate::link::narrowed::<_, u32>("calls_ops.rs", snap.pid),
                 started_at: worker.started_at,
                 snapshot_at: snap.snapshot_at,
                 last_beat_at: worker.last_beat_at,
@@ -547,11 +547,14 @@ fn worker_entry_of(entry: horsies_core::operations::ops::WorkerEntry) -> WorkerE
                     .child_processes
                     .into_iter()
                     .map(|child| ChildProcessFacts {
-                        pid: u32::try_from(child.pid).unwrap_or(0),
+                        pid: crate::link::narrowed::<_, u32>("calls_ops.rs", child.pid),
                         mode: crate::convert::execution_kind_of_mode(child.mode),
                         state: child_state_of(child.state),
-                        occupants: u32::try_from(child.occupants).unwrap_or(0),
-                        stuck: u32::try_from(child.stuck_occupants).unwrap_or(0),
+                        occupants: crate::link::narrowed::<_, u32>("calls_ops.rs", child.occupants),
+                        stuck: crate::link::narrowed::<_, u32>(
+                            "calls_ops.rs",
+                            child.stuck_occupants,
+                        ),
                     })
                     .collect(),
                 child_process_count: snap.child_process_count,
@@ -638,7 +641,10 @@ pub(crate) async fn replay_test(
                 .into_iter()
                 .map(|group| ReplayQuarantineGroup {
                     workflow_name: group.workflow_name,
-                    workflow_version: u16::try_from(group.workflow_version).unwrap_or(0),
+                    workflow_version: crate::link::narrowed::<_, u16>(
+                        "calls_ops.rs",
+                        group.workflow_version,
+                    ),
                     first_difference: group.first_difference,
                     runs: group
                         .runs
@@ -655,7 +661,10 @@ pub(crate) async fn replay_test(
                 .into_iter()
                 .map(|group| ReplayCouldNotTestGroup {
                     workflow_name: group.workflow_name,
-                    workflow_version: u16::try_from(group.workflow_version).unwrap_or(0),
+                    workflow_version: crate::link::narrowed::<_, u16>(
+                        "calls_ops.rs",
+                        group.workflow_version,
+                    ),
                     step: match group.step {
                         ReplayReachedStep::NoStepReached => ReplayStopStep::NoStepReached,
                         ReplayReachedStep::Step(n) => ReplayStopStep::Step(n),

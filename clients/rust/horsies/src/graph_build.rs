@@ -361,7 +361,7 @@ impl GraphBuilderInner {
 
         let task_spec = self.specs.task(call.task_name());
         let max_attempts = task_spec
-            .map(|spec| i16::try_from(spec.max_attempts).unwrap_or(i16::MAX))
+            .map(|spec| crate::link::narrowed::<_, i16>("graph_build.rs", spec.max_attempts))
             .unwrap_or(1);
         let run_limit = task_spec.and_then(|spec| spec.run_limit.clone());
         let (run_limit_key_field, static_limit_key_text) =

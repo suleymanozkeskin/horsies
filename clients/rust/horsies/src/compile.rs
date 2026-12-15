@@ -105,7 +105,7 @@ fn declared_retry(retry: &RetryData) -> DeclaredRetry {
         } => DeclaredRetry::Fixed {
             intervals: vec![*delay],
             max_retries: max_attempts.saturating_sub(1),
-            jitter_percent: u8::try_from(*jitter_pct).unwrap_or(u8::MAX),
+            jitter_percent: crate::link::narrowed::<_, u8>("compile.rs", *jitter_pct),
             retry_for: retry_texts(retry),
         },
         RetryPolicy::Exponential {
@@ -116,7 +116,7 @@ fn declared_retry(retry: &RetryData) -> DeclaredRetry {
         } => DeclaredRetry::Exponential {
             base: *base,
             max_retries: max_attempts.saturating_sub(1),
-            jitter_percent: u8::try_from(*jitter_pct).unwrap_or(u8::MAX),
+            jitter_percent: crate::link::narrowed::<_, u8>("compile.rs", *jitter_pct),
             max_delay: DeclaredMaxDelay::Duration(*max_delay),
             retry_for: retry_texts(retry),
         },
@@ -1000,11 +1000,14 @@ fn cluster_settings(
         }
     };
     ClusterSettingsDeclaration {
-        stored_value_limit: i64::try_from(cluster.stored_value_limit_bytes).unwrap_or(i64::MAX),
+        stored_value_limit: crate::link::narrowed::<_, i64>(
+            "compile.rs",
+            cluster.stored_value_limit_bytes,
+        ),
         cluster_cap: match cluster.cluster_cap {
             Cap::Unlimited => None,
             Cap::AtMost(limit) => Some(ClusterCapDeclaration {
-                limit: i32::try_from(limit).unwrap_or(i32::MAX),
+                limit: crate::link::narrowed::<_, i32>("compile.rs", limit),
                 stripes: None,
             }),
         },
@@ -1019,7 +1022,7 @@ fn cluster_settings(
             problems,
         ),
         request_record_days: days("cluster.repeat_records", cluster.repeat_records, problems),
-        batches_at_once: i32::try_from(cluster.batches_at_once).unwrap_or(i32::MAX),
+        batches_at_once: crate::link::narrowed::<_, i32>("compile.rs", cluster.batches_at_once),
         lock_entries_for_other_apps: cluster.lock_entries_for_other_apps,
     }
 }
@@ -1208,7 +1211,7 @@ pub(crate) fn queue_declaration(
         priority: i16::from(queue.priority()),
         permit_limit: queue
             .cap_limit()
-            .map(|limit| i32::try_from(limit).unwrap_or(i32::MAX)),
+            .map(|limit| crate::link::narrowed::<_, i32>("compile.rs", limit)),
         stripe_count: None,
     }
 }

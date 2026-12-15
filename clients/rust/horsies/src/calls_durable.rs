@@ -395,23 +395,33 @@ pub(crate) fn decode_task_step_outcome<T: Value, E: HorsiesError>(
             if let Some(cause) = deadline_cause_from_str(&error_code) {
                 return Err(StepError::DeadlinePassed(DeadlinePassed {
                     cause,
-                    ended_at: DateTime::UNIX_EPOCH,
+                    ended_at: crate::link::missing_core_fact(
+                        "durable ended fact",
+                        "ended_at of a durable end",
+                    ),
                 }));
             }
             if error_code == "STOPPED_BY_WORKFLOW_CODE"
                 || error_code == "CANCELLED_BY_WORKFLOW_ENDING"
             {
-                todo!("awaiting core durable ended facts (ended_at, cancel_cause) [20695]")
+                crate::link::missing_core_fact(
+                    "durable ended fact",
+                    "ended_at and cancel or deadline cause of a durable end",
+                )
             }
             Err(StepError::SystemFailure(SystemFailure {
                 code: decode_failure_code(&error_code),
                 detail: error_message.unwrap_or(error_code),
-                ended_at: DateTime::UNIX_EPOCH,
+                ended_at: crate::link::missing_core_fact(
+                    "durable ended fact",
+                    "ended_at of a durable end",
+                ),
             }))
         }
-        DurableStepOutcome::Cancelled => {
-            todo!("awaiting core durable ended facts (ended_at, cancel_cause) [20695]")
-        }
+        DurableStepOutcome::Cancelled => crate::link::missing_core_fact(
+            "durable ended fact",
+            "ended_at and cancel or deadline cause of a durable end",
+        ),
         DurableStepOutcome::Released => crate::link::defect(
             "step outcome".to_owned(),
             "task step ended as Released".to_owned(),
@@ -449,13 +459,19 @@ pub(crate) fn decode_child_step_outcome<T: Value, E: HorsiesError>(
                     .map_or((Vec::new(), 0), |detail| {
                         (
                             detail.not_completed_node_ids,
-                            u32::try_from(detail.total_not_completed).unwrap_or(u32::MAX),
+                            crate::link::narrowed::<_, u32>(
+                                "calls_durable.rs",
+                                detail.total_not_completed,
+                            ),
                         )
                     });
                 return RunEnd::EndJoinNotMet(EndJoinNotMet {
                     not_completed,
                     total,
-                    ended_at: DateTime::UNIX_EPOCH,
+                    ended_at: crate::link::missing_core_fact(
+                        "durable ended fact",
+                        "ended_at of a durable end",
+                    ),
                 });
             }
             if E::CODES.contains(&error_code.as_str()) {
@@ -472,17 +488,26 @@ pub(crate) fn decode_child_step_outcome<T: Value, E: HorsiesError>(
             if let Some(cause) = deadline_cause_from_str(&error_code) {
                 return RunEnd::DeadlinePassed(DeadlinePassed {
                     cause,
-                    ended_at: DateTime::UNIX_EPOCH,
+                    ended_at: crate::link::missing_core_fact(
+                        "durable ended fact",
+                        "ended_at of a durable end",
+                    ),
                 });
             }
             RunEnd::SystemFailure(SystemFailure {
                 code: decode_failure_code(&error_code),
                 detail: error_message.unwrap_or(error_code),
-                ended_at: DateTime::UNIX_EPOCH,
+                ended_at: crate::link::missing_core_fact(
+                    "durable ended fact",
+                    "ended_at of a durable end",
+                ),
             })
         }
         DurableStepOutcome::Cancelled | DurableStepOutcome::Released => {
-            todo!("awaiting core durable ended facts (ended_at, cancel_cause) [20695]")
+            crate::link::missing_core_fact(
+                "durable ended fact",
+                "ended_at and cancel or deadline cause of a durable end",
+            )
         }
     }
 }
@@ -1008,7 +1033,7 @@ fn build_task_step_request<In: Value, T: Value, E: HorsiesError>(
     })?;
     let spec = inner.specs.task(call.task_name());
     let max_attempts = spec
-        .map(|s| i16::try_from(s.max_attempts).unwrap_or(i16::MAX))
+        .map(|s| crate::link::narrowed::<_, i16>("calls_durable.rs", s.max_attempts))
         .unwrap_or(1);
     let limit_key_text =
         limit_key_text_of(name, spec.and_then(|s| s.run_limit.as_ref()), call.input())?;
@@ -1233,7 +1258,7 @@ fn build_send_call<In: Value, T: Value, E: HorsiesError>(
         .or_else(|| spec.map(|s| s.retention))
         .unwrap_or_else(Retention::forever);
     let max_attempts = spec
-        .map(|s| i16::try_from(s.max_attempts).unwrap_or(i16::MAX))
+        .map(|s| crate::link::narrowed::<_, i16>("calls_durable.rs", s.max_attempts))
         .unwrap_or(1);
     let priority = options.priority.map(i16::from).unwrap_or(50);
     let declared_run_limit = declared_limit_wire_of(
@@ -2099,8 +2124,13 @@ pub(crate) async fn reply<P, R: Value>(
     match outcome {
         RecordedReply::Replied => Ok(()),
         RecordedReply::AlreadyReplied { replied_at_micros } => {
-            let replied_at =
-                DateTime::from_timestamp_micros(replied_at_micros).unwrap_or(DateTime::UNIX_EPOCH);
+            let replied_at = match DateTime::from_timestamp_micros(replied_at_micros) {
+                Some(instant) => instant,
+                None => crate::link::defect(
+                    "signal reply".to_owned(),
+                    format!("replied_at of {replied_at_micros} microseconds is not an instant"),
+                ),
+            };
             Err(SignalAlreadyReplied {
                 replied_at,
                 subject: subject_none(call),
@@ -2290,7 +2320,7 @@ pub(crate) fn new_segment<In: Value>(
         Err(DurableBodyError::NewSegment(NewSegmentError::NewSegmentWithOpenSteps {
             open_steps,
         })) => Err(NewSegmentWithOpenSteps {
-            open_steps: u32::try_from(open_steps).unwrap_or(u32::MAX),
+            open_steps: crate::link::narrowed::<_, u32>("calls_durable.rs", open_steps),
             subject: subject_none(call),
             detail: format!("{open_steps} open step(s) remain in the current segment"),
         }),
@@ -2761,7 +2791,7 @@ pub(crate) async fn move_to_version<In, T, E>(
     match answer {
         ContextAnswer::Commanded(RecordedWorkflowCommand::Answered(ans)) => match ans {
             CommandAnswer::VersionMoveRecorded { version, .. } => Ok(VersionMoveRecorded {
-                version: u16::try_from(version).unwrap_or(0),
+                version: crate::link::narrowed::<_, u16>("calls_durable.rs", version),
             }),
             CommandAnswer::AlreadyInTargetState { .. }
             | CommandAnswer::Applied { .. }
@@ -3151,12 +3181,16 @@ fn decode_change_task_end_with<T, E>(
                 Ok(Err(StepError::SystemFailure(SystemFailure {
                     code: decode_failure_code(&code),
                     detail: code,
-                    ended_at: DateTime::UNIX_EPOCH,
+                    ended_at: crate::link::missing_core_fact(
+                        "durable ended fact",
+                        "ended_at of a durable end",
+                    ),
                 })))
             }
-            TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => {
-                todo!("awaiting core durable ended facts (ended_at, cancel_cause, deadline_cause) [20695]")
-            }
+            TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => crate::link::missing_core_fact(
+                "durable ended fact",
+                "ended_at and cancel or deadline cause of a durable end",
+            ),
         },
         other => crate::link::defect(
             "ChangeOf::end".to_owned(),
@@ -3283,11 +3317,17 @@ fn decode_change_workflow_end_with<T, E>(
                 Ok(RunEnd::SystemFailure(SystemFailure {
                     code: FailureCode::Workflow(WorkflowFailureCause::FailedByRun),
                     detail: "workflow failed".to_owned(),
-                    ended_at: DateTime::UNIX_EPOCH,
+                    ended_at: crate::link::missing_core_fact(
+                        "durable ended fact",
+                        "ended_at of a durable end",
+                    ),
                 }))
             }
             CoreWorkflowRunState::Cancelled | CoreWorkflowRunState::Expired => {
-                todo!("awaiting core durable ended facts (ended_at, cancel_cause, deadline_cause) [20695]")
+                crate::link::missing_core_fact(
+                    "durable ended fact",
+                    "ended_at and cancel or deadline cause of a durable end",
+                )
             }
             other => crate::link::defect(
                 "ChangeOf::end".to_owned(),
@@ -3529,9 +3569,10 @@ fn decode_change_published<V: Value>(
                     .to_bytes()
                     .to_vec(),
             ));
-            let skipped =
-                u32::try_from(publish_count.saturating_sub(seen_before).saturating_sub(1))
-                    .unwrap_or(0);
+            let skipped = crate::link::narrowed::<_, u32>(
+                "calls_durable.rs",
+                publish_count.saturating_sub(seen_before).saturating_sub(1),
+            );
             Ok(Seen {
                 value,
                 token,
@@ -3559,9 +3600,10 @@ fn decode_change_published<V: Value>(
                     .to_bytes()
                     .to_vec(),
             ));
-            let skipped =
-                u32::try_from(publish_count.saturating_sub(seen_before).saturating_sub(1))
-                    .unwrap_or(0);
+            let skipped = crate::link::narrowed::<_, u32>(
+                "calls_durable.rs",
+                publish_count.saturating_sub(seen_before).saturating_sub(1),
+            );
             Ok(Seen {
                 value,
                 token,

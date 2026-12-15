@@ -404,7 +404,10 @@ pub(crate) async fn fires(
                             run: RunId::Task(TaskRunId::of_core(
                                 horsies_core::refusal::TaskRunId::new(task_run_id),
                             )),
-                            skipped_before: u32::try_from(skipped_before).unwrap_or(0),
+                            skipped_before: crate::link::narrowed::<_, u32>(
+                                "calls_schedules.rs",
+                                skipped_before,
+                            ),
                             already_fired: false,
                         }),
                         ScheduleFireEntryKind::FiredWorkflowRun {
@@ -416,7 +419,10 @@ pub(crate) async fn fires(
                             run: RunId::Workflow(WorkflowRunId::of_core(
                                 horsies_core::refusal::WorkflowRunId::new(workflow_run_id),
                             )),
-                            skipped_before: u32::try_from(skipped_before).unwrap_or(0),
+                            skipped_before: crate::link::narrowed::<_, u32>(
+                                "calls_schedules.rs",
+                                skipped_before,
+                            ),
                             already_fired: false,
                         }),
                         ScheduleFireEntryKind::Refused {
@@ -440,7 +446,10 @@ pub(crate) async fn fires(
                                     FireRefusalCode::FireTimeTakenByAnotherRun
                                 }
                             },
-                            skipped_before: u32::try_from(skipped_before).unwrap_or(0),
+                            skipped_before: crate::link::narrowed::<_, u32>(
+                                "calls_schedules.rs",
+                                skipped_before,
+                            ),
                         }),
                     }
                 })

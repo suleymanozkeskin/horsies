@@ -386,7 +386,7 @@ fn task_run_state_of(state: &PublicTaskRunState) -> TaskRunState {
         deadline: facts.deadline,
         idempotency_key: crate::convert::run_key_text_of(&facts.idempotency_key),
         operation_key: facts.operation_key.to_text(),
-        priority: u8::try_from(facts.priority).unwrap_or(u8::MAX),
+        priority: crate::link::narrowed::<_, u8>("calls.rs", facts.priority),
         limit_place: crate::mirror::limit_place_of_core(state.limit_place),
         trace_id: facts.trace_id.map(|id| id.to_string()),
         end,

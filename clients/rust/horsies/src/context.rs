@@ -395,7 +395,8 @@ impl Attempt {
         match handle.fence() {
             HeldFence::Here(CallOrigin::Attempt(queued)) => {
                 let core_run = horsies_core::refusal::TaskRunId::new(queued.fence.task_run_id);
-                let attempt_num = u32::try_from(queued.fence.attempt).unwrap_or(1);
+                let attempt_num =
+                    crate::link::narrowed::<_, u32>("context.rs", queued.fence.attempt);
                 let retention_class = RetentionClassId::new(1).ok();
                 AttemptFacts {
                     run: TaskRunId::of_core(core_run),
@@ -1081,14 +1082,14 @@ impl ChangeOf {
     pub fn state<In, T, E>(
         _run: &WorkflowRunRef<In, T, E>,
     ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateError>> {
-        todo!("awaiting core durable full-state package [20695]")
+        crate::link::missing_core_fact("durable state read", "full run state in a durable read")
     }
     /// Waits for a workflow run's next state change after `after`.
     pub fn state_after<In, T, E>(
         _run: &WorkflowRunRef<In, T, E>,
         _after: ChangeToken,
     ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfAfterError>> {
-        todo!("awaiting core durable full-state package [20695]")
+        crate::link::missing_core_fact("durable state read", "full run state in a durable read")
     }
     /// Returns the latest published value immediately if one exists, or waits for the first publication.
     pub fn published<R: RunRef, V: Value>(
@@ -1608,7 +1609,7 @@ impl WorkflowContext {
         crate::calls_durable::signal_or_start(&self.inner, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, _run: &R) -> Result<R::State, RecordedReadRefusal> {
-        todo!("awaiting core durable full-state package [20695]")
+        crate::link::missing_core_fact("durable state read", "full run state in a durable read")
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
@@ -2037,7 +2038,7 @@ impl<T, E> WorkNode<T, E> {
 
     /// A stand-in for the node's value, only for a field of another node's input.
     pub fn value(&self) -> T {
-        todo!("awaiting owner decision on graph value placeholders [20692]/[20693]")
+        crate::link::defect("graph node value".to_owned(), "a node value placeholder cannot be built in Rust: the owner decides its form at the end-API review".to_owned())
     }
     /// A stand-in for the node's outcome, only for a field of another node's input.
     pub fn outcome(&self) -> NodeOutcome<T, E> {
@@ -2067,7 +2068,7 @@ impl<P> SignalWaitNode<P> {
 
     /// A stand-in for the signal's payload, only for a field of another node's input (runs only if the signal arrived before `until`).
     pub fn value(&self) -> P {
-        todo!("awaiting owner decision on graph value placeholders [20692]/[20693]")
+        crate::link::defect("graph node value".to_owned(), "a node value placeholder cannot be built in Rust: the owner decides its form at the end-API review".to_owned())
     }
 }
 
@@ -2259,7 +2260,7 @@ pub fn outcomes_of<T, E>(nodes: &[WorkNode<T, E>]) -> Vec<NodeOutcome<T, E>> {
 
 /// A stand-in for the values of `nodes`, in order (every node must complete), only for a field of another node's input.
 pub fn values_of<T, E>(_nodes: &[WorkNode<T, E>]) -> Vec<T> {
-    todo!("awaiting owner decision on graph value placeholders [20692]/[20693]")
+    crate::link::defect("graph node value".to_owned(), "a node value placeholder cannot be built in Rust: the owner decides its form at the end-API review".to_owned())
 }
 
 /// The end rule of a graph: its output node and its end join.
