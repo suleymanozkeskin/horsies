@@ -14,13 +14,16 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::wire::context::members::{
     AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText, NameText,
     ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire, StepOutcomeWire,
-    StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, TaskRunStateWire, WorkflowRunStateWire,
+    StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
 };
 use crate::operations::wire::context::scalars::{Count, Int32, Small};
+use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::scalars::{Decimal, Items, RawBytes, Text};
 use crate::workflow_engine::change_waiters::ObservedFact;
 use crate::workflow_engine::durable::recorded_calls::{
@@ -274,11 +277,12 @@ impl From<RecordedTaskRunCancel> for RecordedCancelWire {
 }
 
 context_union! {
-    /// The recorded answer of a read of another run. A published value is in
-    /// its stored form, next to its codec root.
+    /// The recorded answer of a read of another run. State reads cross as the
+    /// full public state (`PublicWorkflowRunState`, `PublicTaskRunState`); a
+    /// published value stays in its stored form next to its codec root.
     pub enum RecordedReadWire, tag "kind" {
-        WorkflowState = "workflow_state" { state: WorkflowRunStateWire },
-        TaskState = "task_state" { state: TaskRunStateWire },
+        WorkflowState = "workflow_state" { state: Box<PublicWorkflowRunState> },
+        TaskState = "task_state" { state: Box<PublicTaskRunState> },
         WorkflowPublished = "workflow_published" {
             step_seq: Int32,
             stored_value: StoredBytes,
@@ -293,12 +297,8 @@ context_union! {
 impl From<RecordedRead> for RecordedReadWire {
     fn from(read: RecordedRead) -> Self {
         match read {
-            RecordedRead::WorkflowState { state } => Self::WorkflowState {
-                state: state.into(),
-            },
-            RecordedRead::TaskState { state } => Self::TaskState {
-                state: state.into(),
-            },
+            RecordedRead::WorkflowState { state } => Self::WorkflowState { state },
+            RecordedRead::TaskState { state } => Self::TaskState { state },
             RecordedRead::WorkflowPublished {
                 step_seq,
                 stored_value,
@@ -324,16 +324,21 @@ impl From<RecordedRead> for RecordedReadWire {
 }
 
 context_union! {
-    /// A fact of another run that answered a wait member. Stored values stay in
-    /// their stored form, next to their codec root.
+    /// A fact of another run that answered a wait member. `WorkflowState`
+    /// crosses as the full public state; ended facts carry `ended_at` and
+    /// `cancel_cause` / `deadline_cause`; stored values stay in their stored
+    /// form next to their codec root.
     pub enum ObservedFactWire, tag "kind" {
         WorkflowEnded = "workflow_ended" {
             state: WorkflowRunStateWire,
+            ended_at: DateTime<Utc>,
+            cancel_cause: Option<Code<CancelCause>>,
+            deadline_cause: Option<Code<DeadlineCause>>,
             stored_result: Option<StoredBytes>,
             codec_root: Uuid,
         },
         WorkflowState = "workflow_state" {
-            state: WorkflowRunStateWire,
+            state: Box<PublicWorkflowRunState>,
             state_change_seq: Int32,
         },
         WorkflowPublished = "workflow_published" {
@@ -344,6 +349,9 @@ context_union! {
         },
         TaskEnded = "task_ended" {
             outcome: TaskEndOutcomeWire,
+            ended_at: DateTime<Utc>,
+            cancel_cause: Option<Code<CancelCause>>,
+            deadline_cause: Option<Code<DeadlineCause>>,
             error_code: Option<ErrorCodeText>,
             stored_result: Option<StoredBytes>,
         },
@@ -356,10 +364,16 @@ impl From<ObservedFact> for ObservedFactWire {
         match fact {
             ObservedFact::WorkflowEnded {
                 state,
+                ended_at,
+                cancel_cause,
+                deadline_cause,
                 stored_result,
                 codec_root,
             } => Self::WorkflowEnded {
                 state: state.into(),
+                ended_at,
+                cancel_cause: cancel_cause.map(Code),
+                deadline_cause: deadline_cause.map(Code),
                 stored_result: stored_result.map(RawBytes),
                 codec_root,
             },
@@ -367,7 +381,7 @@ impl From<ObservedFact> for ObservedFactWire {
                 state,
                 state_change_seq,
             } => Self::WorkflowState {
-                state: state.into(),
+                state,
                 state_change_seq: Int32(state_change_seq),
             },
             ObservedFact::WorkflowPublished {
@@ -383,10 +397,16 @@ impl From<ObservedFact> for ObservedFactWire {
             },
             ObservedFact::TaskEnded {
                 outcome,
+                ended_at,
+                cancel_cause,
+                deadline_cause,
                 error_code,
                 stored_result,
             } => Self::TaskEnded {
                 outcome: outcome.into(),
+                ended_at,
+                cancel_cause: cancel_cause.map(Code),
+                deadline_cause: deadline_cause.map(Code),
                 error_code: error_code.map(Text),
                 stored_result: stored_result.map(RawBytes),
             },

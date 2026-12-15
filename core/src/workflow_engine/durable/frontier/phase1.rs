@@ -13,6 +13,12 @@
 )]
 
 use super::*;
+use crate::broker::claims::load_retention_classes_in;
+use crate::catalog::{CancelCause, DeadlineCause, RunEndKind};
+use crate::workflow_engine::hooks::end_cause::{
+    cancel_cause_of_stopper, read_run_ending_event_in, run_end_cause, ResolvedEndCause,
+};
+use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
 use crate::workflow_engine::step_events::{
     record_duplicate_inbox_item_in, record_durable_step_change_in, DroppedInboxKind, StepEventScope,
 };
@@ -31,6 +37,7 @@ pub(super) struct Phase1Output {
     pub(super) stored_value_limit: usize,
     pub(super) steps: Vec<RecordedStepRow>,
     pub(super) outcomes: Vec<RecordedStepOutcomeRow>,
+    pub(super) cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
     pub(super) child_cascades: Vec<ChildCascadeAction>,
     pub(super) emitted_notices: bool,
     pub(super) quarantine_defect: Option<QuarantineDetail>,
@@ -352,12 +359,21 @@ async fn finish_phase1(
         cx.deadline,
     )
     .await?;
+    let cancelled_step_causes = resolve_cancelled_steps_causes_in(
+        tx,
+        cx.log,
+        cx.begun.retention_class_id,
+        &state.steps,
+        cx.deadline,
+    )
+    .await?;
     Ok(Phase1Result::Ready(Box::new(Phase1Output {
         run: state.run,
         version_meta,
         stored_value_limit,
         steps: state.steps,
         outcomes,
+        cancelled_step_causes,
         child_cascades: state.child_cascades,
         emitted_notices: state.emitted_notices,
         quarantine_defect,
@@ -365,6 +381,148 @@ async fn finish_phase1(
         step_hooks,
         open_with_work,
     })))
+}
+
+/// Resolves `(cancel_cause, deadline_cause)` for every cancelled step in `steps`.
+/// Runs zero database queries when no step is cancelled.
+pub(super) async fn resolve_cancelled_steps_causes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    retention_class_id: i16,
+    steps: &[RecordedStepRow],
+    deadline: WorkDeadline,
+) -> Result<HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>, BrokerError> {
+    let mut map = HashMap::new();
+    for step in steps {
+        if step.state != DurableStepState::Cancelled {
+            continue;
+        }
+        let cause = resolve_step_cancel_cause_in(
+            tx,
+            log,
+            retention_class_id,
+            step.kind,
+            step.task_run_id,
+            step.child_workflow_run_id,
+            deadline,
+        )
+        .await?;
+        if cause.is_some() {
+            map.insert(step.step_seq, (cause, None));
+        }
+    }
+    Ok(map)
+}
+
+/// Resolves the [`CancelCause`] of one cancelled step from its task run end row
+/// or child workflow ending event.
+pub(crate) async fn resolve_step_cancel_cause_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    retention_class_id: i16,
+    kind: DurableStepKind,
+    task_run_id: Option<Uuid>,
+    child_workflow_run_id: Option<Uuid>,
+    deadline: WorkDeadline,
+) -> Result<Option<CancelCause>, BrokerError> {
+    match kind {
+        DurableStepKind::QueuedTask
+        | DurableStepKind::InlineTask
+        | DurableStepKind::DatabaseTask => {
+            let Some(tid) = task_run_id else {
+                return Ok(None);
+            };
+            read_task_cancel_cause_in(tx, log, tid, retention_class_id, deadline).await
+        }
+        DurableStepKind::ChildWorkflow => {
+            let Some(cid) = child_workflow_run_id else {
+                return Ok(None);
+            };
+            read_child_cancel_cause_in(tx, log, cid, retention_class_id, deadline).await
+        }
+        DurableStepKind::Sleep => Ok(Some(CancelCause::StoppedByWorkflowCode)),
+        DurableStepKind::SignalWait
+        | DurableStepKind::RecordedCommand
+        | DurableStepKind::PublishedValue
+        | DurableStepKind::RecordedValue
+        | DurableStepKind::SignalReply
+        | DurableStepKind::RecordedRead
+        | DurableStepKind::SignalOrStart
+        | DurableStepKind::WaitFirst
+        | DurableStepKind::WaitAll
+        | DurableStepKind::StopSteps
+        | DurableStepKind::Signal
+        | DurableStepKind::JoinNode
+        | DurableStepKind::Send
+        | DurableStepKind::Start => Ok(None),
+    }
+}
+
+async fn read_task_cancel_cause_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<Option<CancelCause>, BrokerError> {
+    let classes = load_retention_classes_in(tx, log, &[retention_class_id], deadline).await?;
+    let Some(&meta) = classes.get(&retention_class_id) else {
+        return Ok(None);
+    };
+    let ends_leaf = retention_leaf_name(
+        "horsies_task_run_ends",
+        task_run_id,
+        retention_class_id,
+        meta,
+    )?;
+    let sql = format!(
+        "SELECT ended_by FROM horsies.{ends_leaf} \
+         WHERE task_run_id = $1 AND retention_class_id = $2"
+    );
+    let rows = match query_unnamed_in(
+        tx,
+        log,
+        "durable_phase1_read_task_cancel_cause",
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&task_run_id, &retention_class_id],
+        deadline,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) if is_undefined_table(&err) => return Ok(None),
+        Err(err) => return Err(BrokerError::from(err)),
+    };
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let ended_by_raw: i16 = get_col(row, "durable_phase1_read_task_cancel_cause", "ended_by")?;
+    Ok(AttemptEndedBy::from_db_code(ended_by_raw).and_then(cancel_cause_of_stopper))
+}
+
+async fn read_child_cancel_cause_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    child_run_id: Uuid,
+    retention_class_id: i16,
+    deadline: WorkDeadline,
+) -> Result<Option<CancelCause>, BrokerError> {
+    let child_loc = WorkflowRunLocation {
+        workflow_run_id: child_run_id,
+        retention_class_id,
+    };
+    let Some(leaves) = workflow_run_leaves_in(tx, log, child_loc, deadline).await? else {
+        return Ok(None);
+    };
+    let event = read_run_ending_event_in(tx, log, &leaves.events, child_loc, deadline).await?;
+    match run_end_cause(child_run_id, RunEndKind::Cancelled, event) {
+        ResolvedEndCause::Cancel(cause) => Ok(Some(cause)),
+        ResolvedEndCause::NoCause
+        | ResolvedEndCause::StoredError
+        | ResolvedEndCause::FailedByCommand { .. }
+        | ResolvedEndCause::Deadline(_) => Ok(None),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -574,23 +732,52 @@ fn child_failure_code_of(child_state: i16) -> String {
     }
 }
 
-/// The error code and envelope of the failed child `child_run`. Pure.
-fn child_failure_of(child_run: DurableRunRow) -> (String, Vec<u8>) {
+/// Resolves the error code and envelope of a failed or expired child workflow.
+async fn resolve_child_failure_in(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    child_run: DurableRunRow,
+) -> Result<(String, Vec<u8>), BrokerError> {
     let child_state = child_run.state;
-    match child_run.result_or_error {
-        Some(raw) => {
-            let code = crate::workflow_engine::args_merge::decode_step_error_envelope(&raw)
-                .map(|d| d.code)
-                .unwrap_or_else(|_| child_failure_code_of(child_state));
-            (code, raw)
+    if let Some(raw) = child_run.result_or_error {
+        if let Ok(decoded) = crate::workflow_engine::args_merge::decode_step_error_envelope(&raw) {
+            return Ok((decoded.code, raw));
         }
-        None => {
-            let code = child_failure_code_of(child_state);
-            let env =
-                encode_step_error_envelope(&code, Some("child workflow did not complete"), None);
-            (code, env)
-        }
+        return Ok((child_failure_code_of(child_state), raw));
     }
+    let child_loc = WorkflowRunLocation {
+        workflow_run_id: child_run.id,
+        retention_class_id: cx.begun.retention_class_id,
+    };
+    let end_kind = match child_state {
+        8 => Some(RunEndKind::Failed),
+        9 => Some(RunEndKind::Cancelled),
+        10 => Some(RunEndKind::DeadlinePassed),
+        _ => None,
+    };
+    if let (Some(kind), Some(leaves)) = (
+        end_kind,
+        workflow_run_leaves_in(tx, cx.log, child_loc, cx.deadline).await?,
+    ) {
+        let event =
+            read_run_ending_event_in(tx, cx.log, &leaves.events, child_loc, cx.deadline).await?;
+        let (code, message) = match run_end_cause(child_run.id, kind, event) {
+            ResolvedEndCause::Deadline(cause) => (cause.as_str().to_owned(), None),
+            ResolvedEndCause::Cancel(cause) => (cause.as_str().to_owned(), None),
+            ResolvedEndCause::FailedByCommand { issuer, reason } => {
+                (issuer.failure_cause().as_str().to_owned(), Some(reason))
+            }
+            ResolvedEndCause::NoCause | ResolvedEndCause::StoredError => (
+                child_failure_code_of(child_state),
+                Some("child workflow did not complete".to_owned()),
+            ),
+        };
+        let env = encode_step_error_envelope(&code, message.as_deref(), None);
+        return Ok((code, env));
+    }
+    let code = child_failure_code_of(child_state);
+    let env = encode_step_error_envelope(&code, Some("child workflow did not complete"), None);
+    Ok((code, env))
 }
 
 /// Inserts the failed outcome of a step that ended with its child's failure.
@@ -600,7 +787,7 @@ async fn insert_child_failed_outcome(
     step_seq: i32,
     child_run: DurableRunRow,
 ) -> Result<(), BrokerError> {
-    let (code_str, env) = child_failure_of(child_run);
+    let (code_str, env) = resolve_child_failure_in(tx, cx, child_run).await?;
     let code = stored_error_code_of(&code_str)?;
     let err_id = lookup_error_code_id_in(tx, cx.log, &code, cx.deadline).await?;
     let ins_out_sql = format!(

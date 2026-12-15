@@ -1899,17 +1899,15 @@ async fn execute_stage1_slice_in(
                             (code, raw)
                         }
                         _ => {
-                            let fallback_code = match child_state {
-                                9 => CancelCause::CancelledByOperator.as_str(),
-                                10 => BuiltInCode::DeadlinePassedBeforeAttempt.as_str(),
-                                _ => "END_JOIN_NOT_MET",
-                            };
-                            let env = encode_step_error_envelope(
-                                fallback_code,
-                                Some("child workflow did not complete"),
-                                None,
-                            );
-                            (fallback_code.to_owned(), env)
+                            resolve_graph_child_error_in(
+                                tx,
+                                log,
+                                child_id,
+                                begun.retention_class_id,
+                                child_state,
+                                deadline,
+                            )
+                            .await?
                         }
                     };
                     let err_code_id =
@@ -3479,11 +3477,70 @@ fn build_graph_failure_envelope(
     encode_end_join_not_met_envelope(&detail)
 }
 
+async fn resolve_graph_child_error_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    child_id: Option<Uuid>,
+    retention_class_id: i16,
+    child_state: i16,
+    deadline: WorkDeadline,
+) -> Result<(String, Vec<u8>), BrokerError> {
+    use crate::catalog::RunEndKind;
+    use crate::workflow_engine::hooks::end_cause::{
+        read_run_ending_event_in, run_end_cause, ResolvedEndCause,
+    };
+    use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
+
+    let end_kind = match child_state {
+        8 => Some(RunEndKind::Failed),
+        9 => Some(RunEndKind::Cancelled),
+        10 => Some(RunEndKind::DeadlinePassed),
+        _ => None,
+    };
+    if let (Some(cid), Some(kind)) = (child_id, end_kind) {
+        let child_loc = WorkflowRunLocation {
+            workflow_run_id: cid,
+            retention_class_id,
+        };
+        if let Some(leaves) = workflow_run_leaves_in(tx, log, child_loc, deadline).await? {
+            let event =
+                read_run_ending_event_in(tx, log, &leaves.events, child_loc, deadline).await?;
+            match run_end_cause(cid, kind, event) {
+                ResolvedEndCause::Cancel(cause) => {
+                    let code = cause.as_str().to_owned();
+                    let env = encode_step_error_envelope(&code, None, None);
+                    return Ok((code, env));
+                }
+                ResolvedEndCause::Deadline(cause) => {
+                    let code = cause.as_str().to_owned();
+                    let env = encode_step_error_envelope(&code, None, None);
+                    return Ok((code, env));
+                }
+                ResolvedEndCause::FailedByCommand { issuer, reason } => {
+                    let code = issuer.failure_cause().as_str().to_owned();
+                    let env = encode_step_error_envelope(&code, Some(&reason), None);
+                    return Ok((code, env));
+                }
+                ResolvedEndCause::NoCause | ResolvedEndCause::StoredError => {}
+            }
+        }
+    }
+    let fallback_code = match child_state {
+        9 => CancelCause::CancelledByOperator.as_str(),
+        10 => crate::catalog::DeadlineCause::WorkflowRunDeadlinePassed.as_str(),
+        _ => "END_JOIN_NOT_MET",
+    };
+    let env =
+        encode_step_error_envelope(fallback_code, Some("child workflow did not complete"), None);
+    Ok((fallback_code.to_owned(), env))
+}
+
 fn build_upstream_outcome_map(
     shape: &DecodedGraphShape,
     steps: &BTreeMap<i32, StepRow>,
     outcomes: &HashMap<i32, StepOutcomeRow>,
     signal_payloads: &HashMap<i32, Vec<u8>>,
+    cancelled_causes: &HashMap<i32, CancelCause>,
     rank_bound: i32,
 ) -> HashMap<i32, UpstreamStepOutcome> {
     let mut map = HashMap::with_capacity(steps.len());
@@ -3519,8 +3576,18 @@ fn build_upstream_outcome_map(
                         .get(&node.step_seq)
                         .and_then(|o| o.envelope.clone())
                         .unwrap_or_else(|| encode_step_error_envelope("STEP_FAILED", None, None));
+                    let decoded = decode_step_error_envelope(&env).ok();
+                    let cancel_cause = decoded
+                        .as_ref()
+                        .and_then(|e| CancelCause::from_str_code(&e.code));
+                    let deadline_cause = decoded
+                        .as_ref()
+                        .and_then(|e| crate::catalog::DeadlineCause::from_str_code(&e.code));
                     UpstreamStepOutcome::Failed {
                         error_envelope: env,
+                        ended_at: step.ended_at,
+                        cancel_cause,
+                        deadline_cause,
                     }
                 }
                 6 => UpstreamStepOutcome::Skipped {
@@ -3530,6 +3597,9 @@ fn build_upstream_outcome_map(
                 7 => UpstreamStepOutcome::Cancelled {
                     node_id: node.node_id.clone(),
                     step_seq: node.step_seq,
+                    ended_at: step.ended_at,
+                    cancel_cause: cancelled_causes.get(&node.step_seq).copied(),
+                    deadline_cause: None,
                 },
                 8 => UpstreamStepOutcome::Released {
                     node_id: node.node_id.clone(),

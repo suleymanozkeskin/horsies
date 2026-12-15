@@ -31,12 +31,18 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
-    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+    classify_absent_run_in, read_stored_workflow_run_state_in_tx, LeafPresence,
+    WorkflowAbsenceReason, WorkflowRunLocation,
 };
-use crate::catalog::WorkflowRunState;
+use crate::catalog::{AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowRunState};
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
+};
+use crate::operations::reads::public_state::PublicWorkflowRunState;
+use crate::workflow_engine::durable::journal_state::StoredObservedFact;
+use crate::workflow_engine::hooks::end_cause::{
+    cancel_cause_of_stopper, read_run_ending_event_in, run_end_cause, ResolvedEndCause,
 };
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, lock_runs_in_key_order_in, read_target_run_facts_in,
@@ -194,17 +200,21 @@ impl TaskEndOutcome {
     }
 }
 
-/// A fact of a target that answered a member, as the wait records it. Stored
-/// values stay in their stored form; `codec_root` names their codec context.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// A fact of a target that answered a member, as the wait returns it. Stored
+/// values of published/ended facts stay in their stored form; `codec_root`
+/// names their codec context. `WorkflowState` holds the full public state.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ObservedFact {
     WorkflowEnded {
         state: WorkflowRunState,
+        ended_at: DateTime<Utc>,
+        cancel_cause: Option<CancelCause>,
+        deadline_cause: Option<DeadlineCause>,
         stored_result: Option<Vec<u8>>,
         codec_root: Uuid,
     },
     WorkflowState {
-        state: WorkflowRunState,
+        state: Box<PublicWorkflowRunState>,
         /// The `state_change_seq` of the run at this read: the token of the member's next wait.
         state_change_seq: i32,
     },
@@ -217,6 +227,9 @@ pub enum ObservedFact {
     },
     TaskEnded {
         outcome: TaskEndOutcome,
+        ended_at: DateTime<Utc>,
+        cancel_cause: Option<CancelCause>,
+        deadline_cause: Option<DeadlineCause>,
         error_code: Option<String>,
         stored_result: Option<Vec<u8>>,
     },
@@ -237,11 +250,11 @@ pub enum ChangeMemberRefusal {
     WaitTargetRunsInsideWakeUp,
 }
 
-/// The fact read of one member at its registration or at its wake.
+/// The fact read of one member at its registration or at its wake (codec-free).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MemberFactRead {
     /// The fact is past the token: the member answers.
-    Changed(ObservedFact),
+    Changed(StoredObservedFact),
     /// No change past the token: the member waits with this token.
     Unchanged(SeenToken),
     Refused(ChangeMemberRefusal),
@@ -330,16 +343,84 @@ async fn read_workflow_fact(
     let Some(row) = first_row(rows) else {
         return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
     };
-    Ok(compare_workflow_fact(
-        &decode_workflow_fact(&row)?,
-        fact,
-        token,
-    ))
+    let decoded = decode_workflow_fact(&row)?;
+    if matches!(fact, WorkflowRunFact::State) {
+        if !state_wait_changed(decoded.state_change_seq, token) {
+            return Ok(MemberFactRead::Unchanged(token));
+        }
+        let Some((stored, state_change_seq)) =
+            read_stored_workflow_run_state_in_tx(tx, log, &leaves, location, deadline).await?
+        else {
+            return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
+        };
+        return Ok(MemberFactRead::Changed(StoredObservedFact::WorkflowState {
+            state: Box::new(stored),
+            state_change_seq,
+        }));
+    }
+    let (cancel_cause, deadline_cause) =
+        read_workflow_end_causes_in(tx, log, &leaves, location, fact, decoded.state, deadline)
+            .await?;
+    compare_workflow_fact(&decoded, fact, token, cancel_cause, deadline_cause).map_err(Into::into)
+}
+
+async fn read_workflow_end_causes_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    location: WorkflowRunLocation,
+    fact: WorkflowRunFact,
+    state: WorkflowRunState,
+    deadline: WorkDeadline,
+) -> Result<(Option<CancelCause>, Option<DeadlineCause>), BrokerError> {
+    let WorkflowRunFact::End = fact else {
+        return Ok((None, None));
+    };
+    match state {
+        WorkflowRunState::Cancelled => {
+            let event =
+                read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
+            match run_end_cause(location.workflow_run_id, RunEndKind::Cancelled, event) {
+                ResolvedEndCause::Cancel(cause) => Ok((Some(cause), None)),
+                other @ (ResolvedEndCause::NoCause
+                | ResolvedEndCause::StoredError
+                | ResolvedEndCause::FailedByCommand { .. }
+                | ResolvedEndCause::Deadline(_)) => Err(shape(
+                    WORKFLOW_FACT,
+                    format!("cancelled workflow run resolved end cause {other:?}"),
+                )
+                .into()),
+            }
+        }
+        WorkflowRunState::Expired => {
+            let event =
+                read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
+            match run_end_cause(location.workflow_run_id, RunEndKind::DeadlinePassed, event) {
+                ResolvedEndCause::Deadline(cause) => Ok((None, Some(cause))),
+                other @ (ResolvedEndCause::NoCause
+                | ResolvedEndCause::StoredError
+                | ResolvedEndCause::FailedByCommand { .. }
+                | ResolvedEndCause::Cancel(_)) => Err(shape(
+                    WORKFLOW_FACT,
+                    format!("expired workflow run resolved end cause {other:?}"),
+                )
+                .into()),
+            }
+        }
+        WorkflowRunState::Active
+        | WorkflowRunState::Paused
+        | WorkflowRunState::Quarantined
+        | WorkflowRunState::Ending
+        | WorkflowRunState::QuarantinedWhileEnding
+        | WorkflowRunState::QuarantinedWhilePaused
+        | WorkflowRunState::Completed
+        | WorkflowRunState::Failed => Ok((None, None)),
+    }
 }
 
 fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
-        "SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.result_or_error, \
+        "SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.ended_at, w.result_or_error, \
                 pv.step_seq AS published_step, pv.publish_count AS published_count, \
                 coalesce(o.envelope, sg.payload) AS published_value \
          FROM horsies.{runs} w \
@@ -362,6 +443,7 @@ struct WorkflowFactRow {
     state: WorkflowRunState,
     state_change_seq: i32,
     root: Uuid,
+    ended_at: Option<DateTime<Utc>>,
     result: Option<Vec<u8>>,
     published: Option<PublishedFact>,
 }
@@ -402,6 +484,7 @@ fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, RowDecodeError> {
         state,
         state_change_seq: value(row, WORKFLOW_FACT, "state_change_seq")?,
         root: value(row, WORKFLOW_FACT, "root_workflow_run_id")?,
+        ended_at: value(row, WORKFLOW_FACT, "ended_at")?,
         result: value(row, WORKFLOW_FACT, "result_or_error")?,
         published,
     })
@@ -422,35 +505,39 @@ fn is_ended(state: WorkflowRunState) -> bool {
     }
 }
 
-/// Compares a workflow run's fact with the member's token. Pure.
+/// Compares a workflow run's end or published-value fact with the member's
+/// token (`WorkflowRunFact::State` is handled directly in `read_workflow_fact`
+/// so the full state is loaded only past the token). Pure.
 fn compare_workflow_fact(
     row: &WorkflowFactRow,
     fact: WorkflowRunFact,
     token: SeenToken,
-) -> MemberFactRead {
-    match fact {
+    cancel_cause: Option<CancelCause>,
+    deadline_cause: Option<DeadlineCause>,
+) -> Result<MemberFactRead, RowDecodeError> {
+    Ok(match fact {
         WorkflowRunFact::End if is_ended(row.state) => {
-            MemberFactRead::Changed(ObservedFact::WorkflowEnded {
+            let ended_at = row.ended_at.ok_or_else(|| {
+                shape(
+                    WORKFLOW_FACT,
+                    "ended workflow run has NULL ended_at".to_owned(),
+                )
+            })?;
+            MemberFactRead::Changed(StoredObservedFact::WorkflowEnded {
                 state: row.state,
+                ended_at,
+                cancel_cause,
+                deadline_cause,
                 stored_result: row.result.clone(),
                 codec_root: row.root,
             })
         }
         WorkflowRunFact::End => MemberFactRead::Unchanged(SeenToken::NotSeenYet),
         WorkflowRunFact::State => {
-            let seen = match token {
-                SeenToken::StateChangeSeq(seen) => Some(seen),
-                SeenToken::NotSeenYet | SeenToken::PublishCount(_) => None,
-            };
-            match seen {
-                Some(seen) if row.state_change_seq <= seen => {
-                    MemberFactRead::Unchanged(SeenToken::StateChangeSeq(seen))
-                }
-                Some(_) | None => MemberFactRead::Changed(ObservedFact::WorkflowState {
-                    state: row.state,
-                    state_change_seq: row.state_change_seq,
-                }),
-            }
+            return Err(shape(
+                WORKFLOW_FACT,
+                "WorkflowRunFact::State must be resolved with full stored state".to_owned(),
+            ));
         }
         WorkflowRunFact::PublishedValue { .. } => {
             let seen_count = match token {
@@ -459,7 +546,7 @@ fn compare_workflow_fact(
             };
             match &row.published {
                 Some(published) if published.publish_count > seen_count => {
-                    MemberFactRead::Changed(ObservedFact::WorkflowPublished {
+                    MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
                         step_seq: published.step_seq,
                         publish_count: published.publish_count,
                         stored_value: published.stored_value.clone(),
@@ -469,6 +556,14 @@ fn compare_workflow_fact(
                 Some(_) | None => MemberFactRead::Unchanged(SeenToken::PublishCount(seen_count)),
             }
         }
+    })
+}
+
+/// Whether `state_change_seq` is past `token` for a state wait. Pure.
+fn state_wait_changed(state_change_seq: i32, token: SeenToken) -> bool {
+    match token {
+        SeenToken::StateChangeSeq(seen) => state_change_seq > seen,
+        SeenToken::NotSeenYet | SeenToken::PublishCount(_) => true,
     }
 }
 
@@ -596,7 +691,7 @@ async fn read_task_end(
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
     let sql = format!(
-        "SELECT e.outcome, c.code AS error_code, e.result \
+        "SELECT e.outcome, e.ended_at, e.ended_by, c.code AS error_code, e.result \
          FROM horsies.{} e LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         leaves.ends
@@ -617,9 +712,45 @@ async fn read_task_end(
             location.task_run_id
         )));
     };
-    Ok(MemberFactRead::Changed(ObservedFact::TaskEnded {
-        outcome: TaskEndOutcome::from_db_code(value(&row, TASK_END, "outcome")?)?,
-        error_code: value(&row, TASK_END, "error_code")?,
+    let outcome = TaskEndOutcome::from_db_code(value(&row, TASK_END, "outcome")?)?;
+    let ended_at: DateTime<Utc> = value(&row, TASK_END, "ended_at")?;
+    let ended_by_raw: i16 = value(&row, TASK_END, "ended_by")?;
+    let ended_by = AttemptEndedBy::from_db_code(ended_by_raw)
+        .ok_or_else(|| shape(TASK_END, format!("unknown task ended_by {ended_by_raw}")))?;
+    let error_code: Option<String> = value(&row, TASK_END, "error_code")?;
+    let (cancel_cause, deadline_cause) = match outcome {
+        TaskEndOutcome::Cancelled => {
+            let cause = cancel_cause_of_stopper(ended_by).ok_or_else(|| {
+                shape(
+                    TASK_END,
+                    format!(
+                        "cancelled task run ended by {}, which writes no cancel cause",
+                        ended_by.as_str()
+                    ),
+                )
+            })?;
+            (Some(cause), None)
+        }
+        TaskEndOutcome::Expired => {
+            let cause = error_code
+                .as_deref()
+                .and_then(DeadlineCause::from_str_code)
+                .ok_or_else(|| {
+                    shape(
+                        TASK_END,
+                        format!("expired task run error_code {error_code:?} is no deadline cause"),
+                    )
+                })?;
+            (None, Some(cause))
+        }
+        TaskEndOutcome::Completed | TaskEndOutcome::Failed => (None, None),
+    };
+    Ok(MemberFactRead::Changed(StoredObservedFact::TaskEnded {
+        outcome,
+        ended_at,
+        cancel_cause,
+        deadline_cause,
+        error_code,
         stored_result: value(&row, TASK_END, "result")?,
     }))
 }
@@ -671,7 +802,7 @@ async fn read_task_published(
             seen_count,
         )));
     }
-    Ok(MemberFactRead::Changed(ObservedFact::TaskPublished {
+    Ok(MemberFactRead::Changed(StoredObservedFact::TaskPublished {
         publish_count,
         stored_value: value(&row, TASK_FACT, "value")?,
     }))
@@ -1075,6 +1206,8 @@ mod pure_tests {
             state,
             state_change_seq,
             root: Uuid::nil(),
+            ended_at: is_ended(state)
+                .then(|| DateTime::<Utc>::from_timestamp_micros(1_000_000).expect("valid ts")),
             result: None,
             published,
         }
@@ -1090,40 +1223,15 @@ mod pure_tests {
 
     #[test]
     fn a_state_wait_answers_at_once_from_not_seen_yet_and_waits_while_the_count_is_the_seen_one() {
-        let active = row(WorkflowRunState::Active, 1, None);
-        assert!(matches!(
-            compare_workflow_fact(&active, WorkflowRunFact::State, SeenToken::NotSeenYet),
-            MemberFactRead::Changed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Active,
-                state_change_seq: 1,
-            })
-        ));
+        assert!(state_wait_changed(1, SeenToken::NotSeenYet));
         let token = SeenToken::StateChangeSeq(1);
-        assert_eq!(
-            compare_workflow_fact(&active, WorkflowRunFact::State, token),
-            MemberFactRead::Unchanged(token)
-        );
-        let paused = row(WorkflowRunState::Paused, 2, None);
-        assert!(matches!(
-            compare_workflow_fact(&paused, WorkflowRunFact::State, token),
-            MemberFactRead::Changed(_)
-        ));
+        assert!(!state_wait_changed(1, token));
+        assert!(state_wait_changed(2, token));
     }
 
     #[test]
     fn a_state_wait_answers_a_change_and_its_undo_that_the_state_alone_would_miss() {
-        let back_to_active = row(WorkflowRunState::Active, 3, None);
-        assert!(matches!(
-            compare_workflow_fact(
-                &back_to_active,
-                WorkflowRunFact::State,
-                SeenToken::StateChangeSeq(1)
-            ),
-            MemberFactRead::Changed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Active,
-                state_change_seq: 3,
-            })
-        ));
+        assert!(state_wait_changed(3, SeenToken::StateChangeSeq(1)));
     }
 
     #[test]
@@ -1131,20 +1239,22 @@ mod pure_tests {
         let fact = WorkflowRunFact::PublishedValue { value_name_id: 4 };
         let published = row(WorkflowRunState::Active, 1, Some(publish(7, 2)));
         assert!(matches!(
-            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet),
-            MemberFactRead::Changed(ObservedFact::WorkflowPublished {
+            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet, None, None)
+                .expect("compare"),
+            MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
                 step_seq: 7,
                 publish_count: 2,
                 ..
             })
         ));
         assert_eq!(
-            compare_workflow_fact(&published, fact, SeenToken::PublishCount(2)),
+            compare_workflow_fact(&published, fact, SeenToken::PublishCount(2), None, None)
+                .expect("compare"),
             MemberFactRead::Unchanged(SeenToken::PublishCount(2))
         );
         let none = row(WorkflowRunState::Active, 1, None);
         assert_eq!(
-            compare_workflow_fact(&none, fact, SeenToken::NotSeenYet),
+            compare_workflow_fact(&none, fact, SeenToken::NotSeenYet, None, None).expect("compare"),
             MemberFactRead::Unchanged(SeenToken::PublishCount(0))
         );
     }
@@ -1154,8 +1264,9 @@ mod pure_tests {
         let fact = WorkflowRunFact::PublishedValue { value_name_id: 4 };
         let published = row(WorkflowRunState::Active, 1, Some(publish(1, 1)));
         assert!(matches!(
-            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet),
-            MemberFactRead::Changed(ObservedFact::WorkflowPublished { step_seq: 1, .. })
+            compare_workflow_fact(&published, fact, SeenToken::NotSeenYet, None, None)
+                .expect("compare"),
+            MemberFactRead::Changed(StoredObservedFact::WorkflowPublished { step_seq: 1, .. })
         ));
     }
 
@@ -1163,13 +1274,27 @@ mod pure_tests {
     fn an_end_wait_answers_only_for_an_ended_run() {
         let ending = row(WorkflowRunState::Ending, 2, None);
         assert_eq!(
-            compare_workflow_fact(&ending, WorkflowRunFact::End, SeenToken::NotSeenYet),
+            compare_workflow_fact(
+                &ending,
+                WorkflowRunFact::End,
+                SeenToken::NotSeenYet,
+                None,
+                None
+            )
+            .expect("compare"),
             MemberFactRead::Unchanged(SeenToken::NotSeenYet)
         );
         let failed = row(WorkflowRunState::Failed, 3, None);
         assert!(matches!(
-            compare_workflow_fact(&failed, WorkflowRunFact::End, SeenToken::NotSeenYet),
-            MemberFactRead::Changed(ObservedFact::WorkflowEnded {
+            compare_workflow_fact(
+                &failed,
+                WorkflowRunFact::End,
+                SeenToken::NotSeenYet,
+                None,
+                None
+            )
+            .expect("compare"),
+            MemberFactRead::Changed(StoredObservedFact::WorkflowEnded {
                 state: WorkflowRunState::Failed,
                 ..
             })

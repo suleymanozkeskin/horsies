@@ -51,7 +51,7 @@ fn succeeded_output(outcome: DurableStepOutcome) -> Vec<u8> {
     match outcome {
         DurableStepOutcome::Succeeded(output) => output,
         other @ (DurableStepOutcome::Failed { .. }
-        | DurableStepOutcome::Cancelled
+        | DurableStepOutcome::Cancelled { .. }
         | DurableStepOutcome::Released) => panic!("the echo step ended {other:?}"),
     }
 }

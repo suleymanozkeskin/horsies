@@ -41,7 +41,7 @@ use super::{
 };
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::catalog::{BuiltInCode, DeployCode};
+use crate::catalog::{BuiltInCode, CancelCause, DeployCode};
 use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
 use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
@@ -570,9 +570,56 @@ async fn load_bound_signal_payloads_in(
     Ok(payloads)
 }
 
+/// Resolves [`CancelCause`] for cancelled upstream steps that `bindings`
+/// references and that ended before `rank_bound`. Runs zero database queries
+/// when no bound upstream step is cancelled.
+async fn load_bound_cancelled_causes_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    steps: &BTreeMap<i32, StepRow>,
+    rank_bound: i32,
+    bindings: &[NodeInputBinding],
+) -> Result<HashMap<i32, CancelCause>, BrokerError> {
+    use crate::workflow_engine::durable::frontier::resolve_step_cancel_cause_in;
+    use crate::workflow_engine::durable::DurableStepKind;
+
+    let mut causes = HashMap::new();
+    let mut seen: BTreeSet<i32> = BTreeSet::new();
+    for binding in bindings {
+        for step_seq in binding.source_step_seqs() {
+            if !seen.insert(step_seq) {
+                continue;
+            }
+            let Some(step) = steps.get(&step_seq) else {
+                continue;
+            };
+            if step.state != 7 || step.ended_rank.is_none_or(|r| r >= rank_bound) {
+                continue;
+            }
+            let Some(kind) = DurableStepKind::from_db_code(step.kind) else {
+                continue;
+            };
+            if let Some(cause) = resolve_step_cancel_cause_in(
+                tx,
+                ctx.log,
+                ctx.begun.retention_class_id,
+                kind,
+                step.task_run_id,
+                step.child_workflow_run_id,
+                ctx.deadline,
+            )
+            .await?
+            {
+                causes.insert(step_seq, cause);
+            }
+        }
+    }
+    Ok(causes)
+}
+
 /// The input of a root: its static input and its bindings to upstream values
 /// that ended before `rank_bound`, loading signal payloads for bound signal
-/// waits.
+/// waits and cancel causes for bound cancelled steps.
 ///
 /// Errors: a statement failure returns `Err(BrokerError)`. An unreadable stored
 /// record returns `Ok(Err(QuarantineDetail))` so the slice quarantines the run.
@@ -586,8 +633,16 @@ async fn assemble_root_input_in(
 ) -> Result<Result<Vec<u8>, QuarantineDetail>, BrokerError> {
     let signal_payloads =
         load_bound_signal_payloads_in(tx, ctx, steps, outcomes, rank_bound, spec.bindings).await?;
-    let upstream =
-        build_upstream_outcome_map(ctx.shape, steps, outcomes, &signal_payloads, rank_bound);
+    let cancelled_causes =
+        load_bound_cancelled_causes_in(tx, ctx, steps, rank_bound, spec.bindings).await?;
+    let upstream = build_upstream_outcome_map(
+        ctx.shape,
+        steps,
+        outcomes,
+        &signal_payloads,
+        &cancelled_causes,
+        rank_bound,
+    );
     let static_input = steps
         .get(&spec.step_seq)
         .and_then(|s| s.static_input.as_deref());

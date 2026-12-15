@@ -768,14 +768,12 @@ async fn a_change_wait_on_the_state_of_another_run_is_answered_by_its_quarantine
     let answers = answers.lock().expect("answers").clone();
     assert!(
         matches!(
-            answers[..],
+            &answers[..],
             [WaitFirstAnswer::Changed {
-                answer: ChangeAnswer::Observed(ObservedFact::WorkflowState {
-                    state: WorkflowRunState::Quarantined,
-                    ..
-                }),
+                answer: ChangeAnswer::Observed(ObservedFact::WorkflowState { state, .. }),
                 ..
-            }]
+            }] if state.run.state == WorkflowRunState::Quarantined
+                && state.run.workflow_run_id == target
         ),
         "{answers:?}"
     );

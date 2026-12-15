@@ -608,7 +608,7 @@ async fn queued_step_turn(fx: &DurableFixture) -> DurableTurnOutcome {
                         Ok(DurableBodyResult::Completed(output))
                     }
                     other @ (DurableStepOutcome::Failed { .. }
-                    | DurableStepOutcome::Cancelled
+                    | DurableStepOutcome::Cancelled { .. }
                     | DurableStepOutcome::Released) => panic!("the step ended {other:?}"),
                 }
             })

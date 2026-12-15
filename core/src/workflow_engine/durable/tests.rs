@@ -2812,7 +2812,17 @@ async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
                 // Explicitly cancel h1 while keeping h2 running!
                 ctx.stop_steps(&[h1]).await?;
                 let o1 = ctx.await_step(h1)?;
-                assert_eq!(o1, DurableStepOutcome::Cancelled);
+                assert!(
+                    matches!(
+                        o1,
+                        DurableStepOutcome::Cancelled {
+                            ended_at: Some(_),
+                            cancel_cause: Some(crate::catalog::CancelCause::StoppedByWorkflowCode),
+                            deadline_cause: None,
+                        }
+                    ),
+                    "expected Cancelled with StoppedByWorkflowCode, got {o1:?}"
+                );
                 let o2 = ctx.await_step(h2)?;
                 match o2 {
                     DurableStepOutcome::Succeeded(b) => Ok(DurableBodyResult::Completed(b)),
@@ -2865,7 +2875,18 @@ async fn durable_stop_steps_cancels_step_1_while_step_2_completes() {
                     .start_task(DurableTaskRequest::new("work.echo", b"\"two\"".to_vec()))
                     .await?;
                 ctx.stop_steps(&[h1]).await?;
-                assert_eq!(ctx.await_step(h1)?, DurableStepOutcome::Cancelled);
+                let o1 = ctx.await_step(h1)?;
+                assert!(
+                    matches!(
+                        o1,
+                        DurableStepOutcome::Cancelled {
+                            ended_at: Some(_),
+                            cancel_cause: Some(crate::catalog::CancelCause::StoppedByWorkflowCode),
+                            deadline_cause: None,
+                        }
+                    ),
+                    "expected replayed Cancelled with StoppedByWorkflowCode, got {o1:?}"
+                );
                 match ctx.await_step(h2)? {
                     DurableStepOutcome::Succeeded(b) => Ok(DurableBodyResult::Completed(b)),
                     other => panic!("unexpected {other:?}"),
@@ -3393,4 +3414,124 @@ async fn a_lost_inline_attempt_of_a_wake_up_that_wrote_no_end_quarantines_the_ru
         fx.read_run_state_and_quarantine(run_id).await,
         (3, Some(QuarantineReason::WakeUpEndNotRecorded.to_db_code()))
     );
+}
+
+#[tokio::test]
+async fn durable_step_outcome_deadline_expired_carries_ended_at_and_deadline_cause_on_replay() {
+    use std::sync::Mutex;
+
+    use crate::broker::expiry_and_orphans::run_deadline_pass;
+    use crate::catalog::DeadlineCause;
+    use crate::core::history::enqueue::TaskSendDeadline;
+    use crate::DeadlineScope;
+
+    let fx = DurableFixture::new().await;
+    fx.db
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+             VALUES (900901, 'DEADLINE_PASSED_BEFORE_ATTEMPT') \
+             ON CONFLICT (code) DO NOTHING",
+            &[],
+        )
+        .await
+        .unwrap();
+    let run_id = fx.start_parent(b"{}").await;
+    let seen: Arc<Mutex<Vec<DurableStepOutcome>>> = Arc::new(Mutex::new(Vec::new()));
+
+    async fn expired_step_body(
+        ctx: &mut DurableContext,
+        slot: Arc<Mutex<Vec<DurableStepOutcome>>>,
+    ) -> Result<DurableBodyResult, DurableBodyError> {
+        let mut req = DurableTaskRequest::new("work.echo", b"\"expire\"".to_vec());
+        req.deadline = Some(TaskSendDeadline::AfterDue {
+            duration: Duration::from_secs(60),
+            scope: DeadlineScope::BeforeFirstAttempt,
+        });
+        let h_exp = ctx.start_task(req).await?;
+        let out = ctx.await_step(h_exp)?;
+        slot.lock().unwrap().push(out);
+        let _done = ctx
+            .run_task(DurableTaskRequest::new("work.echo", b"\"after\"".to_vec()))
+            .await?;
+        Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+    }
+
+    // Wake-up 1: starts task step with deadline and suspends.
+    let b1 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let s1 = Arc::clone(&seen);
+    let r1 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b1,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| Box::pin(expired_step_body(ctx, s1)),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r1.outcome, DurableTurnOutcome::Suspend { .. }));
+
+    // Move the queued step's deadline into the past, then run the real deadline pass.
+    fx.db
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue SET deadline = now() - interval '5 seconds' \
+             WHERE workflow_run_id = $1",
+            &[&run_id],
+        )
+        .await
+        .unwrap();
+    let report = run_deadline_pass(&fx.pool, StatementLog::Off, 10)
+        .await
+        .expect("deadline pass");
+    assert_eq!(report.expired_before_attempt, 1);
+
+    // Wake-up 2: observes Failed with ended_at + DeadlinePassedBeforeAttempt, starts second task and suspends.
+    let b2 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let s2 = Arc::clone(&seen);
+    let r2 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b2,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| Box::pin(expired_step_body(ctx, s2)),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r2.outcome, DurableTurnOutcome::Suspend { .. }));
+
+    let _ = fx.complete_one_queued_task(b"\"after-ok\"").await;
+
+    // Wake-up 3: replays the expired step outcome and completes.
+    let b3 = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let s3 = Arc::clone(&seen);
+    let r3 = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &b3,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| Box::pin(expired_step_body(ctx, s3)),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(r3.outcome, DurableTurnOutcome::Completed { .. }));
+
+    let recorded = seen.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2, "live observation and replay");
+    assert_eq!(recorded[0], recorded[1], "replay matches live outcome");
+    assert!(
+        matches!(
+            &recorded[0],
+            DurableStepOutcome::Failed {
+                error_code,
+                ended_at: Some(_),
+                deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
+                ..
+            } if error_code == "DEADLINE_PASSED_BEFORE_ATTEMPT"
+        ),
+        "unexpected outcome: {:?}",
+        recorded[0]
+    );
+    let (st, _) = fx.read_run_state_and_quarantine(run_id).await;
+    assert_eq!(st, 7);
 }

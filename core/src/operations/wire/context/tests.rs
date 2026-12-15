@@ -390,3 +390,219 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let req_default: DurableChildRequest = call_default.into();
     assert_eq!(req_default.deadline, WorkflowStartDeadline::OfVersion);
 }
+
+fn sample_public_workflow_state(
+    wf_id: uuid::Uuid,
+    ts: chrono::DateTime<chrono::Utc>,
+) -> crate::operations::reads::public_state::PublicWorkflowRunState {
+    use crate::broker::registries::WorkflowForm;
+    use crate::catalog::{LimitPlace, WorkflowRunStateCode};
+    use crate::core::history::reads::detail::DecodedValue;
+    use crate::operations::reads::public_state::{
+        PublicRunOrigin, PublicWorkflowRunEnd, PublicWorkflowRunFacts, PublicWorkflowRunState,
+    };
+    PublicWorkflowRunState {
+        run: PublicWorkflowRunFacts {
+            workflow_run_id: wf_id,
+            root_workflow_run_id: wf_id,
+            workflow_name: "wf.full".to_owned(),
+            version: 2,
+            form: WorkflowForm::DurableFunction,
+            origin: PublicRunOrigin::SentByCaller,
+            idempotency_key: None,
+            depth: 0,
+            state: WorkflowRunState::Completed,
+            state_code: WorkflowRunStateCode::Ended,
+            allowed_commands: Vec::new(),
+            end_kind: Some(RunEndKind::Completed),
+            limit_place: LimitPlace::NoRunLimit,
+            build_stage: None,
+            segment: Some(1),
+            segment_first_seq: Some(0),
+            open_steps: 0,
+            failed_steps: 0,
+            pause_reason: None,
+            pause_event_seq: None,
+            quarantine: None,
+            pending_version: None,
+            end_requested_at: None,
+            intended_end: None,
+            ending_task_policy: None,
+            trace_id: None,
+            started_at: ts,
+            due_at: ts,
+            ended_at: Some(ts),
+            ending_started_at: None,
+            deadline: None,
+            end_window_ends_at: None,
+            wake_up_began_at: None,
+            wake_up_worker_id: None,
+            wake_up_crash_count: 0,
+            wake_up_suspect_count: 0,
+        },
+        live_wake_up: None,
+        end: Some(PublicWorkflowRunEnd::Completed {
+            value: Some(DecodedValue::Decoded(b"{\"ok\":true}".to_vec())),
+            ended_at: ts,
+        }),
+    }
+}
+
+fn sample_public_task_state(
+    task_id: uuid::Uuid,
+    ts: chrono::DateTime<chrono::Utc>,
+) -> crate::operations::reads::public_state::PublicTaskRunState {
+    use crate::catalog::LimitPlace;
+    use crate::core::history::reads::detail::{DecodedValue, RunQueue};
+    use crate::core::task::info::{InvocationKind, TaskRunOrigin};
+    use crate::operations::reads::public_state::{
+        OperationKey, PublicRunOrigin, PublicTaskRunEnd, PublicTaskRunFacts,
+        PublicTaskRunLifecycle, PublicTaskRunState,
+    };
+    PublicTaskRunState {
+        run: PublicTaskRunFacts {
+            task_run_id: task_id,
+            task_name: "t.full".to_owned(),
+            queue: RunQueue::Named("default".to_owned()),
+            operation_key: OperationKey::of_chain_root(task_id),
+            idempotency_key: None,
+            priority: 50,
+            max_attempts: 1,
+            origin: PublicRunOrigin::SentByCaller,
+            invocation: InvocationKind::Queued,
+            trace_id: None,
+            sent_at: ts,
+            due_at: ts,
+            deadline: None,
+            deadline_scope: None,
+        },
+        state: PublicTaskRunLifecycle::Ended(Box::new(PublicTaskRunEnd {
+            task_run_id: task_id,
+            origin: TaskRunOrigin::Send,
+            outcome: RunEndKind::Completed,
+            ended_by: crate::catalog::EndedBy::Worker,
+            ended_at: ts,
+            final_attempt: Some(1),
+            claims: Some(1),
+            worker_id: Some(7),
+            claimed_at: Some(ts),
+            began_at: Some(ts),
+            ended_how: None,
+            exit_kind: None,
+            exit_value: None,
+            cause: crate::feed::event::TaskRunEndCause::NoCause,
+            error_code: None,
+            error_message: None,
+            result: Some(DecodedValue::Decoded(b"42".to_vec())),
+            error_data: None,
+        })),
+        limit_place: LimitPlace::NoRunLimit,
+    }
+}
+
+#[test]
+fn recorded_read_and_observed_state_wire_emit_full_public_state() {
+    use chrono::DateTime;
+    use uuid::Uuid;
+
+    use super::wait_answers::{ObservedFactWire, RecordedReadWire};
+    use crate::operations::wire::write::WriteWire;
+    use crate::workflow_engine::change_waiters::ObservedFact;
+    use crate::workflow_engine::durable::recorded_calls::RecordedRead;
+
+    let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
+    let wf_state = sample_public_workflow_state(Uuid::from_u128(11), ts);
+    let task_state = sample_public_task_state(Uuid::from_u128(22), ts);
+    let mut out = WireOut::new();
+
+    let read_wf = RecordedReadWire::from(RecordedRead::WorkflowState {
+        state: Box::new(wf_state.clone()),
+    })
+    .write(&mut out);
+    assert_eq!(read_wf["kind"], "workflow_state");
+    assert_eq!(read_wf["state"]["run"]["workflow_name"], "wf.full");
+    assert_eq!(read_wf["state"]["end"]["kind"], "completed");
+
+    let read_task = RecordedReadWire::from(RecordedRead::TaskState {
+        state: Box::new(task_state),
+    })
+    .write(&mut out);
+    assert_eq!(read_task["kind"], "task_state");
+    assert_eq!(read_task["state"]["run"]["task_name"], "t.full");
+
+    let obs_state = ObservedFactWire::from(ObservedFact::WorkflowState {
+        state: Box::new(wf_state),
+        state_change_seq: 4,
+    })
+    .write(&mut out);
+    assert_eq!(obs_state["kind"], "workflow_state");
+    assert_eq!(obs_state["state"]["run"]["workflow_name"], "wf.full");
+    assert_eq!(obs_state["state_change_seq"], 4);
+}
+
+#[test]
+fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
+    use chrono::DateTime;
+    use uuid::Uuid;
+
+    use super::members::StepOutcomeWire;
+    use super::wait_answers::ObservedFactWire;
+    use crate::catalog::{CancelCause, DeadlineCause};
+    use crate::operations::wire::write::WriteWire;
+    use crate::workflow_engine::change_waiters::{ObservedFact, TaskEndOutcome};
+    use crate::workflow_engine::durable::DurableStepOutcome;
+
+    let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
+    let mut out = WireOut::new();
+
+    let obs_wf_end = ObservedFactWire::from(ObservedFact::WorkflowEnded {
+        state: WorkflowRunState::Cancelled,
+        ended_at: ts,
+        cancel_cause: Some(CancelCause::CancelledByRun),
+        deadline_cause: None,
+        stored_result: None,
+        codec_root: Uuid::from_u128(11),
+    })
+    .write(&mut out);
+    assert_eq!(obs_wf_end["ended_at"], ts.timestamp_micros());
+    assert_eq!(obs_wf_end["cancel_cause"], "CANCELLED_BY_RUN");
+    assert_eq!(obs_wf_end["deadline_cause"], Value::Null);
+
+    let obs_task_end = ObservedFactWire::from(ObservedFact::TaskEnded {
+        outcome: TaskEndOutcome::Expired,
+        ended_at: ts,
+        cancel_cause: None,
+        deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
+        error_code: Some("DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned()),
+        stored_result: None,
+    })
+    .write(&mut out);
+    assert_eq!(obs_task_end["ended_at"], ts.timestamp_micros());
+    assert_eq!(
+        obs_task_end["deadline_cause"],
+        "DEADLINE_PASSED_BEFORE_ATTEMPT"
+    );
+
+    let step_cancelled = StepOutcomeWire::from(DurableStepOutcome::Cancelled {
+        ended_at: Some(ts),
+        cancel_cause: Some(CancelCause::StoppedByWorkflowCode),
+        deadline_cause: None,
+    })
+    .write(&mut out);
+    assert_eq!(step_cancelled["ended_at"], ts.timestamp_micros());
+    assert_eq!(step_cancelled["cancel_cause"], "STOPPED_BY_WORKFLOW_CODE");
+
+    let step_failed = StepOutcomeWire::from(DurableStepOutcome::Failed {
+        error_code: "DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned(),
+        error_message: None,
+        error_data: None,
+        ended_at: Some(ts),
+        deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
+    })
+    .write(&mut out);
+    assert_eq!(step_failed["ended_at"], ts.timestamp_micros());
+    assert_eq!(
+        step_failed["deadline_cause"],
+        "DEADLINE_PASSED_BEFORE_ATTEMPT"
+    );
+}

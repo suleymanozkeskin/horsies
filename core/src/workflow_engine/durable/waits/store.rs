@@ -27,10 +27,11 @@ use crate::workflow_engine::change_waiters::{
     SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::LeafNames;
+use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::waits::answers::delete_member_answers_in_tx;
 use crate::workflow_engine::durable::waits::{
-    ArrivalKind, ChangeAnswer, ChangeOfMember, SignalArrival, StoredMember, StoredMembers,
-    StoredWaitKind, WaitAnswerDraft, WaitMember, WaitPlan,
+    ArrivalKind, ChangeOfMember, SignalArrival, StoredMember, StoredMembers, StoredWaitKind,
+    WaitAnswerDraft, WaitMember, WaitPlan,
 };
 use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
@@ -625,10 +626,10 @@ pub(super) fn open_signal_wait(
     wait
 }
 
-/// The read of one other-run member: its answer, or the token it waits with.
+/// The read of one other-run member: its codec-free answer, or the token it waits with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ChangeMemberRead {
-    Answered(ChangeAnswer),
+    Answered(StoredChangeAnswer),
     Waiting(SeenToken),
 }
 
@@ -644,10 +645,10 @@ pub(super) async fn read_change_member_in_tx(
             let read = read_change_fact_in_tx(tx, log, *watched, *after, deadline).await?;
             Ok(Some(match read {
                 MemberFactRead::Changed(fact) => {
-                    ChangeMemberRead::Answered(ChangeAnswer::Observed(fact))
+                    ChangeMemberRead::Answered(StoredChangeAnswer::Observed(fact))
                 }
                 MemberFactRead::Refused(refusal) => {
-                    ChangeMemberRead::Answered(ChangeAnswer::Refused(refusal))
+                    ChangeMemberRead::Answered(StoredChangeAnswer::Refused(refusal))
                 }
                 MemberFactRead::Unchanged(token) => ChangeMemberRead::Waiting(token),
             }))
@@ -670,23 +671,23 @@ async fn read_reply_member(
                 stored_value,
                 receiver_root,
                 ..
-            } => ChangeMemberRead::Answered(ChangeAnswer::Replied {
+            } => ChangeMemberRead::Answered(StoredChangeAnswer::Replied {
                 stored_value,
                 codec_root: receiver_root,
             }),
             ReplyFact::NotComing {
                 cause,
                 receiver_end,
-            } => ChangeMemberRead::Answered(ChangeAnswer::ReplyNotComing {
+            } => ChangeMemberRead::Answered(StoredChangeAnswer::ReplyNotComing {
                 cause,
                 receiver_end,
             }),
             ReplyFact::NotYet { .. } => ChangeMemberRead::Waiting(SeenToken::NotSeenYet),
             ReplyFact::SignalNotFound => {
-                ChangeMemberRead::Answered(ChangeAnswer::ReplySignalNotFound)
+                ChangeMemberRead::Answered(StoredChangeAnswer::ReplySignalNotFound)
             }
             ReplyFact::ReceiverAbsent(reason) => {
-                ChangeMemberRead::Answered(ChangeAnswer::Refused(match reason {
+                ChangeMemberRead::Answered(StoredChangeAnswer::Refused(match reason {
                     WorkflowAbsenceReason::RunDroppedByRetention => {
                         ChangeMemberRefusal::RunDroppedByRetention
                     }

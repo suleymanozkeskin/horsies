@@ -880,7 +880,7 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
              w.ending_started_at, w.deadline, w.end_window_ends_at, \
              w.wake_up_state, w.wake_up_generation, w.wake_up_began_at, \
              w.wake_up_worker_id, w.wake_up_crash_count, w.wake_up_suspect_count, \
-             w.wake_up_placement, w.result_or_error \
+             w.wake_up_placement, w.result_or_error, w.state_change_seq \
          FROM horsies.{leaf_name} w \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
@@ -1150,6 +1150,221 @@ pub async fn read_workflow_run(
         failure,
         end_cause: extras.end_cause,
     }))
+}
+
+/// Reads the full public state of a workflow run in codec-free stored form
+/// inside an already-open transaction (`leaves` already located; the caller
+/// holds `S(target)`). Returns `Ok(None)` if the run row does not exist.
+pub(crate) async fn read_stored_workflow_run_state_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<
+    Option<(
+        crate::workflow_engine::durable::journal_state::StoredWorkflowRunState,
+        i32,
+    )>,
+    BrokerError,
+> {
+    let sql = build_workflow_run_by_id_sql(&leaves.run);
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        "workflow_reads_by_id",
+        &sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&location.workflow_run_id, &location.retention_class_id],
+        deadline,
+    )
+    .await?;
+    let Some(run_row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let live_wake_up = probe_wake_up_queue_in(tx, log, location.workflow_run_id, deadline)
+        .await
+        .map_err(WorkflowReadError::into_broker)?
+        .map(|(_, facts)| facts);
+    let (mut run, stored_key_text, raw_outcome, state_change_seq) =
+        decode_workflow_run_row_raw(&run_row, live_wake_up.as_ref())
+            .map_err(WorkflowReadError::into_broker)?;
+    let extras = read_run_extras_in(tx, log, &run, location, deadline)
+        .await
+        .map_err(WorkflowReadError::into_broker)?;
+    run.end_requested_at = extras.end_requested_at;
+    let public_run = crate::operations::reads::public_state::PublicWorkflowRunFacts::try_from(&run)
+        .map_err(|reason| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "workflow_reads_by_id",
+                reason: reason.to_owned(),
+            })
+        })?;
+    let (end, stored_end_value) =
+        stored_workflow_end_of(&run, raw_outcome, extras.end_cause.as_ref())?;
+    let stored = crate::workflow_engine::durable::journal_state::StoredWorkflowRunState {
+        run: public_run,
+        live_wake_up: live_wake_up
+            .as_ref()
+            .map(crate::operations::reads::public_state::PublicLiveWakeUp::from),
+        end,
+        stored_key_text,
+        stored_end_value,
+    };
+    Ok(Some((stored, state_change_seq)))
+}
+
+fn stored_workflow_end_of(
+    run: &WorkflowRunRecord,
+    raw_outcome: Option<Vec<u8>>,
+    end_cause: Option<&ResolvedEndCause>,
+) -> Result<
+    (
+        Option<crate::workflow_engine::durable::journal_state::StoredWorkflowRunEnd>,
+        Option<Vec<u8>>,
+    ),
+    BrokerError,
+> {
+    use crate::workflow_engine::durable::journal_state::StoredWorkflowRunEnd;
+    let Some(end_kind) = run.end_kind else {
+        return Ok((None, None));
+    };
+    let shape = |reason: String| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: "workflow_reads_by_id",
+            reason,
+        })
+    };
+    let Some(ended_at) = run.ended_at else {
+        return Err(shape("an ended workflow run has no ended_at".to_owned()));
+    };
+    match end_kind {
+        RunEndKind::Completed => Ok((
+            Some(StoredWorkflowRunEnd::Completed { ended_at }),
+            raw_outcome,
+        )),
+        RunEndKind::Failed => stored_failed_end_of(raw_outcome, end_cause, ended_at),
+        RunEndKind::Cancelled => match end_cause {
+            Some(ResolvedEndCause::Cancel(cause)) => Ok((
+                Some(StoredWorkflowRunEnd::Cancelled {
+                    cause: *cause,
+                    ended_at,
+                }),
+                None,
+            )),
+            Some(
+                ResolvedEndCause::NoCause
+                | ResolvedEndCause::StoredError
+                | ResolvedEndCause::FailedByCommand { .. }
+                | ResolvedEndCause::Deadline(_),
+            )
+            | None => Err(shape(
+                "a cancelled workflow run has no cancel cause".to_owned(),
+            )),
+        },
+        RunEndKind::DeadlinePassed => match end_cause {
+            Some(ResolvedEndCause::Deadline(cause)) => Ok((
+                Some(StoredWorkflowRunEnd::DeadlinePassed {
+                    cause: *cause,
+                    ended_at,
+                }),
+                None,
+            )),
+            Some(
+                ResolvedEndCause::NoCause
+                | ResolvedEndCause::StoredError
+                | ResolvedEndCause::FailedByCommand { .. }
+                | ResolvedEndCause::Cancel(_),
+            )
+            | None => Err(shape(
+                "an expired workflow run has no deadline cause".to_owned(),
+            )),
+        },
+    }
+}
+
+fn stored_failed_end_of(
+    raw_outcome: Option<Vec<u8>>,
+    end_cause: Option<&ResolvedEndCause>,
+    ended_at: DateTime<Utc>,
+) -> Result<
+    (
+        Option<crate::workflow_engine::durable::journal_state::StoredWorkflowRunEnd>,
+        Option<Vec<u8>>,
+    ),
+    BrokerError,
+> {
+    use crate::workflow_engine::durable::journal_state::StoredWorkflowRunEnd;
+    let shape = |reason: String| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: "workflow_reads_by_id",
+            reason,
+        })
+    };
+    if let Some(bytes) = raw_outcome {
+        if is_step_error_envelope(&bytes) {
+            let env = decode_step_error_envelope(&bytes)
+                .map_err(|err| shape(format!("malformed workflow error envelope: {err}")))?;
+            if let Some(built_in) = BuiltInCode::from_str_code(&env.code) {
+                return Ok((
+                    Some(StoredWorkflowRunEnd::SystemFailure {
+                        code: StepFailureCode::BuiltIn(built_in),
+                        message: env.message,
+                        ended_at,
+                    }),
+                    None,
+                ));
+            }
+            return match WorkflowFailureCause::from_str_code(&env.code) {
+                Some(WorkflowFailureCause::FailedByOperator) => Ok((
+                    Some(StoredWorkflowRunEnd::SystemFailure {
+                        code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByOperator),
+                        message: env.message,
+                        ended_at,
+                    }),
+                    None,
+                )),
+                Some(WorkflowFailureCause::FailedByRun) => Ok((
+                    Some(StoredWorkflowRunEnd::SystemFailure {
+                        code: StepFailureCode::Workflow(WorkflowFailureCause::FailedByRun),
+                        message: env.message,
+                        ended_at,
+                    }),
+                    None,
+                )),
+                Some(WorkflowFailureCause::EndJoinNotMet) => Ok((
+                    Some(StoredWorkflowRunEnd::EndJoinNotMet { ended_at }),
+                    env.data_stored,
+                )),
+                None => {
+                    let _ = ErrorCodeText::parse(&env.code).map_err(|refusal| {
+                        shape(format!("the failure code is refused: {refusal}"))
+                    })?;
+                    Ok((
+                        Some(StoredWorkflowRunEnd::Failed {
+                            code: env.code,
+                            message: env.message,
+                            ended_at,
+                        }),
+                        env.data_stored,
+                    ))
+                }
+            };
+        }
+    }
+    if let Some(ResolvedEndCause::FailedByCommand { issuer, reason }) = end_cause {
+        return Ok((
+            Some(StoredWorkflowRunEnd::SystemFailure {
+                code: StepFailureCode::Workflow(issuer.failure_cause()),
+                message: Some(reason.clone()),
+                ended_at,
+            }),
+            None,
+        ));
+    }
+    Err(shape(
+        "a failed workflow run stores no failure envelope and no fail command cause".to_owned(),
+    ))
 }
 
 /// A workflow run found by its id: the id and the retention class that names its leaves.
@@ -3212,33 +3427,6 @@ where
     })
 }
 
-/// The idempotency key text of a workflow run row, through the value codec.
-/// A workflow key is encoded under the root of its own run.
-fn decode_workflow_key_text(
-    row: &Row,
-    run_id: Uuid,
-    codec: Option<&dyn ValueCodec>,
-) -> Result<Option<RunKeyText>, WorkflowReadError> {
-    const STMT: &str = "workflow_reads_by_id";
-    let stored: Option<Vec<u8>> = row_col(row, STMT, "key_text")?;
-    let Some(bytes) = stored else {
-        return Ok(None);
-    };
-    let ctx = CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(run_id));
-    match decode_value_with_erasure(codec, &bytes, &ctx)? {
-        DecodedValue::Decoded(plain) => String::from_utf8(plain)
-            .map(|text| Some(RunKeyText::Decoded(text)))
-            .map_err(|_| {
-                BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: STMT,
-                    reason: "the idempotency key text is not UTF-8".to_owned(),
-                })
-                .into()
-            }),
-        DecodedValue::Erased(erased) => Ok(Some(RunKeyText::Erased(erased))),
-    }
-}
-
 /// The current quarantine of a workflow run row. `None`: no quarantine. The
 /// reason, the event seq, the time and the detail are stored together.
 fn decode_quarantine(row: &Row) -> Result<Option<ListedQuarantine>, WorkflowReadError> {
@@ -3310,6 +3498,47 @@ fn decode_workflow_run_row(
     live_wake_up: Option<&LiveWakeUpFacts>,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<(WorkflowRunRecord, Option<Vec<u8>>), WorkflowReadError> {
+    let (mut record, raw_key, raw_outcome, _) = decode_workflow_run_row_raw(row, live_wake_up)?;
+    record.idempotency_key = match raw_key {
+        Some(bytes) => Some(decode_workflow_key_bytes(
+            &bytes,
+            record.workflow_run_id,
+            codec,
+        )?),
+        None => None,
+    };
+    Ok((record, raw_outcome))
+}
+
+fn decode_workflow_key_bytes(
+    bytes: &[u8],
+    run_id: Uuid,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<RunKeyText, WorkflowReadError> {
+    const STMT: &str = "workflow_reads_by_id";
+    let ctx = CodecContext::new(CodecRole::KeyText, CodecRoot::workflow_run(run_id));
+    match decode_value_with_erasure(codec, bytes, &ctx)? {
+        DecodedValue::Decoded(plain) => {
+            String::from_utf8(plain)
+                .map(RunKeyText::Decoded)
+                .map_err(|_| {
+                    BrokerError::RowDecode(RowDecodeError::Shape {
+                        statement: STMT,
+                        reason: "the idempotency key text is not UTF-8".to_owned(),
+                    })
+                    .into()
+                })
+        }
+        DecodedValue::Erased(erased) => Ok(RunKeyText::Erased(erased)),
+    }
+}
+
+type RawWorkflowRunRow = (WorkflowRunRecord, Option<Vec<u8>>, Option<Vec<u8>>, i32);
+
+fn decode_workflow_run_row_raw(
+    row: &Row,
+    live_wake_up: Option<&LiveWakeUpFacts>,
+) -> Result<RawWorkflowRunRow, WorkflowReadError> {
     const STMT: &str = "workflow_reads_by_id";
 
     let form_code: i16 = row_col(row, STMT, "form")?;
@@ -3458,7 +3687,7 @@ fn decode_workflow_run_row(
         limit_key_digest: row_col(row, STMT, "limit_key_digest")?,
         request_digest: row_col(row, STMT, "request_digest")?,
         key_digest: row_col(row, STMT, "key_digest")?,
-        idempotency_key: decode_workflow_key_text(row, workflow_run_id, codec)?,
+        idempotency_key: None,
         quarantine: decode_quarantine(row)?,
         schedule_name: row_col(row, STMT, "schedule_name")?,
         fire_time,
@@ -3487,8 +3716,10 @@ fn decode_workflow_run_row(
         wake_up_suspect_count: row_col(row, STMT, "wake_up_suspect_count")?,
         wake_up_placement: row_col(row, STMT, "wake_up_placement")?,
     };
+    let raw_key: Option<Vec<u8>> = row_col(row, STMT, "key_text")?;
+    let state_change_seq: i32 = row_col(row, STMT, "state_change_seq")?;
 
-    Ok((record, raw_outcome))
+    Ok((record, raw_key, raw_outcome, state_change_seq))
 }
 
 fn decode_workflow_event_row(row: &Row) -> Result<WorkflowRunEventRecord, WorkflowReadError> {

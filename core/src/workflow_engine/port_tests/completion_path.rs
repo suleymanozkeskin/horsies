@@ -754,3 +754,103 @@ async fn graph_signal_wait_value_and_outcome_reach_downstream_task_and_child() {
 
     h.teardown().await;
 }
+
+#[tokio::test]
+async fn graph_downstream_outcome_binding_carries_ended_at_and_causes() {
+    use crate::core::history::enqueue::TaskSendDeadline;
+    use crate::DeadlineScope;
+
+    let cfg = HarnessConfig::default()
+        .with_task("t.expire", None)
+        .with_task("t.inspect", None)
+        .with_workflow(WorkflowSpecConfig::graph("wf.child_fail"))
+        .with_workflow(WorkflowSpecConfig::graph("wf.outcome_facts"));
+    let mut h = GraphTestHarness::new(cfg).await;
+
+    h.on_task("t.fail", |_ctx| {
+        TaskHandlerOutcome::fail("BOOM", "child task failed")
+    });
+    let inspected: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&inspected);
+    h.on_task("t.inspect", move |ctx: &TaskExecContext| {
+        let parsed: Value = serde_json::from_str(&ctx.plain_text()).expect("inspect JSON");
+        *capture.lock().unwrap() = Some(parsed.clone());
+        TaskHandlerOutcome::ok_json(&parsed)
+    });
+
+    h.register_builder("wf.child_fail", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "failing",
+                GraphTaskNodeSpec::new("t.fail"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder("wf.outcome_facts", 1, |_| {
+        let mut exp_task = GraphTaskNodeSpec::new("t.expire");
+        exp_task.deadline = Some(TaskSendDeadline::At {
+            instant: Utc::now() - TimeDelta::seconds(5),
+            scope: DeadlineScope::BeforeFirstAttempt,
+        });
+        let child = GraphChildNodeSpec::new("wf.child_fail");
+        let mut inspect = GraphTaskNodeSpec::new("t.inspect");
+        inspect.input_bindings.push(NodeInputBinding::NodeOutcome {
+            field: "expired".to_owned(),
+            source_step_seq: 1,
+        });
+        inspect.input_bindings.push(NodeInputBinding::NodeOutcome {
+            field: "child_err".to_owned(),
+            source_step_seq: 2,
+        });
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "exp_node", exp_task, vec![]),
+                GraphNodeSpec::child(2, "child_node", child, vec![]),
+                GraphNodeSpec::task(
+                    3,
+                    "inspect_node",
+                    inspect,
+                    vec![GraphEdge::ended(1), GraphEdge::ended(2)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(3), vec![GraphEdge::succeeded(3)]),
+        })
+    });
+
+    let run_id = h.start_graph("wf.outcome_facts", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 40).await;
+
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    let seen = inspected.lock().unwrap().clone().expect("t.inspect ran");
+    assert_eq!(seen["expired"]["kind"], json!("err"));
+    assert_eq!(
+        seen["expired"]["code"],
+        json!("DEADLINE_PASSED_BEFORE_ATTEMPT")
+    );
+    assert!(
+        seen["expired"]["ended_at"].as_str().is_some(),
+        "expired outcome must carry ended_at: {seen}"
+    );
+    assert_eq!(seen["expired"]["cancel_cause"], Value::Null);
+    assert_eq!(
+        seen["expired"]["deadline_cause"],
+        json!("DEADLINE_PASSED_BEFORE_ATTEMPT")
+    );
+
+    assert_eq!(seen["child_err"]["kind"], json!("err"));
+    assert_eq!(seen["child_err"]["code"], json!("END_JOIN_NOT_MET"));
+    assert!(
+        seen["child_err"]["ended_at"].as_str().is_some(),
+        "EndJoinNotMet outcome must carry ended_at: {seen}"
+    );
+    assert_eq!(seen["child_err"]["cancel_cause"], Value::Null);
+    assert_eq!(seen["child_err"]["deadline_cause"], Value::Null);
+
+    h.teardown().await;
+}

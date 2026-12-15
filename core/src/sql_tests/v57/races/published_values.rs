@@ -205,7 +205,15 @@ async fn a_value_wait_registration_that_waits_for_a_publish_answers_the_new_publ
     let newer = published_step(&h, publisher).await;
     assert!(newer > seen, "the second publish moved the value");
     assert!(
-        matches!(&read, MemberFactRead::Changed(ObservedFact::WorkflowPublished { step_seq, .. }) if *step_seq == newer),
+        matches!(
+            &read,
+            MemberFactRead::Changed(
+                crate::workflow_engine::durable::journal_state::StoredObservedFact::WorkflowPublished {
+                    step_seq,
+                    ..
+                }
+            ) if *step_seq == newer
+        ),
         "the registration read the publish that held the run: {read:?}"
     );
     assert_eq!(waiters_and_notices(&h, publisher, VALUE_FACT).await, (0, 0));

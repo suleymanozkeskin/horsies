@@ -68,6 +68,14 @@ pub(super) struct StepRunValues {
     pub error_data: Option<DecodedValue>,
 }
 
+/// Codec-free raw stored values extracted from a step's outcome row.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct RawStepRunValues {
+    pub result: Option<Vec<u8>>,
+    pub error_message: Option<String>,
+    pub error_data: Option<Vec<u8>>,
+}
+
 /// The outcome row of a step as the read finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StepOutcomeRow {
@@ -318,6 +326,56 @@ fn error_values(
         error_message: parsed.message,
         error_data,
     })
+}
+
+/// Codec-free variant of [`step_run_values`]: keeps result and error_data in
+/// their raw codec-framed bytes without calling `ValueCodec`.
+pub(super) fn step_run_values_raw(
+    task_run_id: Uuid,
+    outcome: RunEndKind,
+    row: &StepOutcomeRow,
+) -> Result<RawStepRunValues, BrokerError> {
+    let shape = |reason: String| -> BrokerError {
+        row_shape(
+            STEP_OUTCOME_STATEMENT,
+            format!("task run {task_run_id}: {reason}"),
+        )
+    };
+    let Some(envelope) = row.envelope.as_deref() else {
+        return Err(shape(
+            "the outcome row of the step holds no envelope".to_owned(),
+        ));
+    };
+    match (outcome, row.outcome_kind) {
+        (RunEndKind::Completed, OUTCOME_KIND_SUCCEEDED) => Ok(RawStepRunValues {
+            result: Some(envelope.to_vec()),
+            ..RawStepRunValues::default()
+        }),
+        (RunEndKind::Failed | RunEndKind::DeadlinePassed, OUTCOME_KIND_FAILED) => {
+            if !is_step_error_envelope(envelope) {
+                return Ok(RawStepRunValues {
+                    error_data: Some(envelope.to_vec()),
+                    ..RawStepRunValues::default()
+                });
+            }
+            let parsed = decode_step_error_envelope(envelope).map_err(|cause| {
+                shape(format!(
+                    "the error envelope of the step is malformed: {cause}"
+                ))
+            })?;
+            Ok(RawStepRunValues {
+                result: None,
+                error_message: parsed.message,
+                error_data: parsed.data_stored,
+            })
+        }
+        (RunEndKind::Cancelled, _) => Err(shape(
+            "a cancelled end reads no outcome row of its step".to_owned(),
+        )),
+        (end, kind) => Err(shape(format!(
+            "an end of kind {end:?} has an outcome row of kind {kind}"
+        ))),
+    }
 }
 
 /// Puts the values of the outcome row of a step into the end record of its task

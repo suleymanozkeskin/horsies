@@ -504,6 +504,27 @@ impl<T: WriteWire> WriteWire for Option<T> {
     }
 }
 
+impl<T: WireShape> WireShape for Box<T> {
+    const SHAPE: WireType = T::SHAPE;
+    const PRESENCE: Presence = T::PRESENCE;
+}
+
+impl<T: ReadWire> ReadWire for Box<T> {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        T::read(from).map(Box::new)
+    }
+
+    fn read_absent() -> Option<Self> {
+        T::read_absent().map(Box::new)
+    }
+}
+
+impl<T: WriteWire> WriteWire for Box<T> {
+    fn write(&self, out: &mut WireOut) -> Value {
+        self.as_ref().write(out)
+    }
+}
+
 /// A list of at most `MAX` items. Only [`Items::new`] and the reader of the
 /// wire make one.
 #[derive(Debug, Clone, PartialEq, Eq)]

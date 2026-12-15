@@ -230,14 +230,17 @@ async fn a_change_member_answered_and_then_changed_back_still_counts_its_row_goe
         answered.as_slice(),
         [
             WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Paused,
+                state,
                 ..
             })),
             WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::WorkflowEnded {
                 state: WorkflowRunState::Completed,
+                ended_at: _,
+                cancel_cause: None,
+                deadline_cause: None,
                 ..
             })),
-        ]
+        ] if state.run.state == WorkflowRunState::Paused
     ));
 }
 
@@ -334,11 +337,11 @@ async fn a_live_state_wait_on_a_workflow_run_is_answered_by_its_change_to_ending
         seen.lock().expect("seen").clone(),
         Some(WaitFirstAnswer::Changed {
             answer: ChangeAnswer::Observed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Ending,
+                state,
                 ..
             }),
             ..
-        })
+        }) if state.run.state == WorkflowRunState::Ending
     ));
 }
 
@@ -708,10 +711,12 @@ async fn publish_first_then_registration(
     let read = registration.await.expect("join");
     assert!(matches!(
         read,
-        MemberFactRead::Changed(ObservedFact::TaskPublished {
-            publish_count: 2,
-            ..
-        })
+        MemberFactRead::Changed(
+            crate::workflow_engine::durable::journal_state::StoredObservedFact::TaskPublished {
+                publish_count: 2,
+                ..
+            }
+        )
     ));
 }
 
@@ -1218,15 +1223,19 @@ async fn a_recorded_read_records_a_state_a_refusal_and_an_unpublished_value_once
         seen[0], seen[1],
         "the replay reads the record, not the target"
     );
-    assert_eq!(
-        seen[0],
-        vec![
-            RecordedRead::WorkflowState {
-                state: WorkflowRunState::Active
-            },
-            RecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition),
-            RecordedRead::NotPublished,
-        ]
+    assert!(
+        matches!(
+            seen[0].as_slice(),
+            [
+                RecordedRead::WorkflowState { state },
+                RecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition),
+                RecordedRead::NotPublished,
+            ] if state.run.workflow_run_id == target
+                && state.run.workflow_name == "dur.peer"
+                && state.run.state == WorkflowRunState::Active
+        ),
+        "unexpected recorded reads: {:?}",
+        seen[0]
     );
     let reads =
         "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 11";
@@ -1278,14 +1287,20 @@ async fn a_recorded_read_of_a_task_run_records_its_state_and_a_replay_keeps_it_a
     let done = turn(&h, task_read_turn(class, &seen)).await;
     assert!(matches!(done.outcome, DurableTurnOutcome::Completed { .. }));
     let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), 2);
     assert_eq!(
-        seen,
-        vec![
-            RecordedRead::TaskState {
-                state: TaskRunStateCode::Waiting
-            };
-            2
-        ]
+        seen[0], seen[1],
+        "the replay reads the recorded full task state, not the ended task"
+    );
+    assert!(
+        matches!(
+            &seen[0],
+            RecordedRead::TaskState { state }
+                if state.run.task_name == "t.echo"
+                    && state.state.state_code() == TaskRunStateCode::Waiting
+        ),
+        "unexpected recorded task state: {:?}",
+        seen[0]
     );
 }
 
@@ -1501,4 +1516,210 @@ async fn a_read_of_a_definition_in_observed_definitions_is_recorded() {
         1,
         "the read is recorded"
     );
+}
+
+async fn read_and_wait_causes_body(
+    ctx: &mut DurableContext,
+    done_wf_loc: WorkflowRunLocation,
+    doomed_wf_loc: WorkflowRunLocation,
+    task_class: i16,
+    reads: Seen<(RecordedRead, RecordedRead)>,
+    waits: Seen<WaitAllAnswer>,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    use crate::operations::commands::CancelScope;
+    use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+    use crate::EndingTaskPolicy;
+
+    let item = TaskSendItem::new("t.echo", task_class, b"\"task-done\"".to_vec());
+    let RecordedSend::Sent { task_run_id, .. } = ctx.send(item).await? else {
+        panic!("expected sent task");
+    };
+    let task_loc = TaskRunLocation {
+        task_run_id,
+        retention_class_id: task_class,
+    };
+    let _ = ctx
+        .cancel_task_run(task_loc, CancelScope::OnlyIfNotRunning, "cancel task")
+        .await?;
+    let _ = ctx
+        .command_workflow_run(
+            doomed_wf_loc,
+            WorkflowRunCommandAction::Cancel {
+                running_steps: EndingTaskPolicy::IncludeRunning,
+            },
+            "cancel peer",
+        )
+        .await?;
+    let wf_read = ctx
+        .read_other_run(
+            RecordedReadTarget::WorkflowRun {
+                run: done_wf_loc,
+                workflow_name: "dur.peer".to_owned(),
+            },
+            RecordedReadWhat::State,
+        )
+        .await?;
+    let task_read = ctx
+        .read_other_run(
+            RecordedReadTarget::TaskRun {
+                run: task_loc,
+                task_name: "t.echo".to_owned(),
+            },
+            RecordedReadWhat::State,
+        )
+        .await?;
+    reads.lock().expect("reads").push((wf_read, task_read));
+    let wait_members = vec![
+        WaitMember::Change(ChangeOfMember::Observe {
+            watched: WatchedFact::WorkflowRun {
+                run: doomed_wf_loc,
+                fact: WorkflowRunFact::End,
+            },
+            after: SeenToken::NotSeenYet,
+        }),
+        WaitMember::Change(ChangeOfMember::Observe {
+            watched: WatchedFact::TaskRun {
+                run: task_loc,
+                fact: TaskRunFact::End,
+            },
+            after: SeenToken::NotSeenYet,
+        }),
+    ];
+    let waited = ctx.wait_all(&wait_members, &[], until_hour()).await?;
+    waits.lock().expect("waits").push(waited);
+    ctx.wait_first(&[approval()], until_hour()).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+fn assert_full_reads_and_wait_causes(
+    done_wf: Uuid,
+    reads: &[(RecordedRead, RecordedRead)],
+    waits: &[WaitAllAnswer],
+) {
+    use crate::catalog::{CancelCause, RunEndKind};
+    use crate::core::history::reads::detail::DecodedValue;
+    use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunEnd};
+    use crate::workflow_engine::change_waiters::TaskEndOutcome;
+
+    assert_eq!(reads.len(), 3);
+    assert_eq!(reads[0], reads[1]);
+    assert_eq!(reads[0], reads[2]);
+    let RecordedRead::WorkflowState { state: wf } = &reads[0].0 else {
+        panic!("expected WorkflowState, got {:?}", reads[0].0);
+    };
+    assert_eq!(wf.run.workflow_run_id, done_wf);
+    assert_eq!(wf.run.workflow_name, "dur.peer");
+    assert_eq!(wf.run.version, 1);
+    assert_eq!(wf.run.state, WorkflowRunState::Completed);
+    assert!(matches!(
+        &wf.end,
+        Some(PublicWorkflowRunEnd::Completed {
+            value: Some(DecodedValue::Decoded(bytes)),
+            ..
+        }) if bytes == b"\"peer-done\""
+    ));
+    let RecordedRead::TaskState { state: task } = &reads[0].1 else {
+        panic!("expected TaskState, got {:?}", reads[0].1);
+    };
+    assert_eq!(task.run.task_name, "t.echo");
+    assert!(matches!(
+        &task.state,
+        PublicTaskRunLifecycle::Ended(end) if end.outcome == RunEndKind::Cancelled
+    ));
+    assert_eq!(waits.len(), 2, "live wait_all answer and its replay");
+    assert_eq!(waits[0], waits[1], "replay preserves full wait_all answer");
+    let WaitAllAnswer::AllEnded { members } = &waits[0] else {
+        panic!("expected AllEnded, got {:?}", waits[0]);
+    };
+    assert!(
+        matches!(
+            members.as_slice(),
+            [
+                WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::WorkflowEnded {
+                    state: WorkflowRunState::Cancelled,
+                    cancel_cause: Some(CancelCause::CancelledByRun),
+                    deadline_cause: None,
+                    ..
+                })),
+                WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::TaskEnded {
+                    outcome: TaskEndOutcome::Cancelled,
+                    cancel_cause: Some(CancelCause::CancelledByRun),
+                    deadline_cause: None,
+                    ..
+                })),
+            ]
+        ),
+        "unexpected wait_all members: {members:?}"
+    );
+}
+
+#[tokio::test]
+async fn durable_read_and_wait_change_replay_full_state_and_ended_causes() {
+    let h = calls_fixture().await;
+    let done_wf = h.start_graph("dur.peer", 1, b"{}").await;
+    let done_wf_turn = turn(&h, |_ctx| {
+        Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"peer-done\"".to_vec())) })
+    })
+    .await;
+    assert!(matches!(
+        done_wf_turn.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    let doomed_wf = h.start_graph("dur.peer", 1, b"{}").await;
+    park(&h, |ctx| {
+        Box::pin(async move {
+            waits_for_ask_only(ctx).await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    })
+    .await;
+    let reader = h.start_graph("dur.sig", 1, b"{}").await;
+    let (done_loc, doomed_loc, task_class) = (at(&h, done_wf), at(&h, doomed_wf), h.task_class_id);
+    let reads_seen: Seen<(RecordedRead, RecordedRead)> = Arc::new(Mutex::new(Vec::new()));
+    let waits_seen: Seen<WaitAllAnswer> = Arc::new(Mutex::new(Vec::new()));
+
+    let (r1, w1) = (Arc::clone(&reads_seen), Arc::clone(&waits_seen));
+    park(&h, move |ctx| {
+        Box::pin(read_and_wait_causes_body(
+            ctx, done_loc, doomed_loc, task_class, r1, w1,
+        ))
+    })
+    .await;
+    let doomed_end = turn(&h, |_ctx| {
+        Box::pin(async move { panic!("ending run runs no code") })
+    })
+    .await;
+    assert!(matches!(
+        doomed_end.outcome,
+        DurableTurnOutcome::Cancelled { .. }
+    ));
+    assert!(pass(&h).await >= 1);
+
+    let (r2, w2) = (Arc::clone(&reads_seen), Arc::clone(&waits_seen));
+    park(&h, move |ctx| {
+        Box::pin(read_and_wait_causes_body(
+            ctx, done_loc, doomed_loc, task_class, r2, w2,
+        ))
+    })
+    .await;
+    send(&h, request(&h, reader, "dur.sig", "approval", b"1"))
+        .await
+        .expect("delivered");
+    let (r3, w3) = (Arc::clone(&reads_seen), Arc::clone(&waits_seen));
+    let finished = turn(&h, move |ctx| {
+        Box::pin(read_and_wait_causes_body(
+            ctx, done_loc, doomed_loc, task_class, r3, w3,
+        ))
+    })
+    .await;
+    assert!(matches!(
+        finished.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+    assert_full_reads_and_wait_causes(
+        done_wf,
+        &reads_seen.lock().expect("reads"),
+        &waits_seen.lock().expect("waits"),
+    );
+    h.teardown().await;
 }

@@ -252,11 +252,13 @@ async fn a_state_wait_registration_that_waits_for_a_resume_answers_the_change_an
     });
     assert!(
         matches!(
-            read,
-            MemberFactRead::Changed(ObservedFact::WorkflowState {
-                state: WorkflowRunState::Active,
-                ..
-            })
+            &read,
+            MemberFactRead::Changed(
+                crate::workflow_engine::durable::journal_state::StoredObservedFact::WorkflowState {
+                    state,
+                    ..
+                }
+            ) if state.run.state == WorkflowRunState::Active
         ),
         "got {read:?}"
     );
@@ -321,11 +323,16 @@ async fn an_end_wait_registration_that_waits_for_the_run_end_answers_the_end_and
     });
     assert!(
         matches!(
-            read,
-            MemberFactRead::Changed(ObservedFact::WorkflowEnded {
-                state: WorkflowRunState::Completed,
-                ..
-            })
+            &read,
+            MemberFactRead::Changed(
+                crate::workflow_engine::durable::journal_state::StoredObservedFact::WorkflowEnded {
+                    state: WorkflowRunState::Completed,
+                    ended_at: _,
+                    cancel_cause: None,
+                    deadline_cause: None,
+                    ..
+                }
+            )
         ),
         "got {read:?}"
     );
