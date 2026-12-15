@@ -116,7 +116,7 @@ async fn claim_respects_queue_pause_and_resume() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -147,7 +147,7 @@ async fn claim_respects_queue_pause_and_resume() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes,
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -321,7 +321,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: 5,
+            limit: crate::broker::claims::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -355,7 +355,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: 5,
+            limit: crate::broker::claims::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -386,7 +386,7 @@ async fn claim_enforces_queue_cap_cluster_cap_unlimited_and_release_frees_permit
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes,
-            limit: 5,
+            limit: crate::broker::claims::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -432,7 +432,7 @@ async fn claim_unlimited_cluster_claims_without_stripe_rows() {
                 queue_priority: 20,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 5,
+            limit: crate::broker::claims::ClaimLimit::from_constant(5),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -614,7 +614,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::from_ids([task_a_id]).unwrap(),
         },
@@ -706,7 +706,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
                     execution_mode: ExecutionMode::Isolated,
                 },
             ],
-            limit: 3,
+            limit: crate::broker::claims::ClaimLimit::from_constant(3),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -731,7 +731,7 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
             queue_priority: 50,
             execution_mode: ExecutionMode::Isolated,
         }],
-        limit: 12,
+        limit: crate::broker::claims::ClaimLimit::from_constant(12),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -901,7 +901,7 @@ async fn begin_attempt_batch_group_a_all_classifications() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 10,
+            limit: crate::broker::claims::ClaimLimit::from_constant(10),
             lease: Duration::from_secs(600),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1448,7 +1448,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 queue_priority: 20,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 10,
+            limit: crate::broker::claims::ClaimLimit::from_constant(10),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1562,7 +1562,7 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 3,
+            limit: crate::broker::claims::ClaimLimit::from_constant(3),
             lease: Duration::from_secs(30),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1846,7 +1846,7 @@ async fn a_queue_name_of_255_bytes_registers_sends_and_claims_and_256_bytes_is_r
                 queue_priority: 10,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1879,7 +1879,7 @@ fn claim_request(
     ClaimAttemptsRequest {
         worker_id: fx.ids.worker_id,
         routes: vec![route],
-        limit,
+        limit: crate::broker::claims::ClaimLimit::try_from(limit).expect("positive claim limit"),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     }
@@ -1906,6 +1906,7 @@ async fn a_claimed_row_of_a_class_outside_the_check_is_refused_and_stays_waiting
 
     match refused {
         BrokerError::RowDecode(RowDecodeError::Shape { reason, .. }) => {
+            assert!(reason.contains(&task.to_string()), "{reason}");
             assert!(reason.contains("unknown execution_mode code 9"), "{reason}");
         }
         other => panic!("expected a row contract refusal, got {other:?}"),
@@ -1921,25 +1922,22 @@ async fn a_claimed_row_of_a_class_outside_the_check_is_refused_and_stays_waiting
     assert_eq!(state, 1, "the refused pass claims nothing");
 }
 
-#[tokio::test]
-async fn a_claim_limit_past_the_integer_range_claims_what_is_due() {
-    let fx = TaskSendFixture::new().await;
-    let client = crate::test_support::connect(fx.pool.url()).await;
-    let route = default_isolated_route(&fx, &client).await;
-    for limit in [i32::MAX as usize + 1, usize::MAX] {
-        let task = send_plain(&fx, "plain_task", br#"{"n":1}"#).await;
-
-        let pass = claim_attempts(
-            &fx.core,
-            StatementLog::Off,
-            &claim_request(&fx, route, limit),
-        )
-        .await
-        .expect("a limit past the integer range is a limit with no practical bound");
-
-        let claimed: Vec<Uuid> = pass.claimed.iter().map(|row| row.task_run_id).collect();
-        assert_eq!(claimed, [task], "limit {limit}");
+#[test]
+fn a_claim_limit_past_the_integer_range_is_refused_by_the_bounded_type() {
+    use crate::broker::claims::ClaimLimit;
+    for limit in [0_usize, i32::MAX as usize + 1, usize::MAX] {
+        assert!(
+            ClaimLimit::try_from(limit).is_err(),
+            "limit {limit} must be refused at the config boundary"
+        );
     }
+    assert_eq!(ClaimLimit::try_from(1_usize).expect("1").as_i32(), 1);
+    assert_eq!(
+        ClaimLimit::try_from(i32::MAX as usize)
+            .expect("i32::MAX")
+            .as_i32(),
+        i32::MAX
+    );
 }
 
 #[tokio::test]
@@ -2132,7 +2130,7 @@ async fn a_dead_worker_is_reported_before_an_exhausted_cluster() {
     let request = ClaimAttemptsRequest {
         worker_id: fx.ids.worker_id,
         routes: vec![route],
-        limit: 4,
+        limit: crate::broker::claims::ClaimLimit::from_constant(4),
         lease: Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };

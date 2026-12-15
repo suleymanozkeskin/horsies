@@ -157,6 +157,7 @@ async fn check_step_definition(
         Failure::Refused {
             kind: RefusalKind::RunOfAnotherDefinition { .. },
             detail,
+            ..
         } => invalid_call(
             InvalidCallCode::StepOfAnotherDefinition,
             CallField::Step,

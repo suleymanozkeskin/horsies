@@ -251,13 +251,6 @@ const KNOWN_SITES: &[Known] = &[
         allowed: Allowed::NotUserValue("the metadata document of the reply of an attempt call: a user value is a slot of the value area and is read from its bytes"),
     },
     Known {
-        file: "core/src/operations/wire/families/commands/queues_limits.rs",
-        item: "LimitKeyArgs::read",
-        kind: SiteKind::TurbofishValue,
-        count: 1,
-        allowed: Allowed::NotUserValue("the key of a limit is a text or an integer of 64 bits: a number outside the integer range is refused, so an accepted key keeps every digit"),
-    },
-    Known {
         file: "core/src/operations/wire/families/commands/schedules.rs",
         item: "PatternDocument::read",
         kind: SiteKind::FromValue,
@@ -1214,7 +1207,7 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 16);
+    assert_eq!(KNOWN_SITES.len(), 15);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);

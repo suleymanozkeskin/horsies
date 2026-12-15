@@ -177,7 +177,12 @@ async fn a_deadline_pass_that_waits_for_an_end_wait_registration_writes_the_noti
         task_end(target),
         SeenToken::NotSeenYet,
         waiter,
-        run_deadline_pass(&h.pool, StatementLog::Off, DEADLINE_PASS_BATCH),
+        run_deadline_pass(
+            &h.pool,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::try_from(DEADLINE_PASS_BATCH)
+                .expect("positive batch"),
+        ),
         LockWait::Row,
     )
     .await

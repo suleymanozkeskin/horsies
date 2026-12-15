@@ -2,7 +2,7 @@
 
 use super::BASELINE_MIGRATION_VERSION;
 use crate::catalog::DeployCode;
-use crate::refusal::SchemaVersionFacts;
+use crate::refusal::SchemaVersions;
 
 /// The versions of this build's chain, in order.
 fn shipped_versions() -> Vec<i64> {
@@ -73,6 +73,8 @@ pub enum SchemaRefusal {
         .workers.total
     )]
     LiveWorkersBelowMinimum {
+        stored: i64,
+        build: i64,
         version: i64,
         minimum: i64,
         workers: LiveWorkersBelow,
@@ -92,23 +94,31 @@ pub enum SchemaRefusal {
 }
 
 impl SchemaRefusal {
-    /// The schema versions that the refusal states as numbers: the found and
-    /// the client version of a newer schema, none for any other
-    /// cause. Pure.
-    pub const fn version_facts(&self) -> SchemaVersionFacts {
+    /// The schema versions that the refusal carries as its refusal target:
+    /// `Some` for a newer-schema refusal and a blocked-migration refusal,
+    /// `None` for any other cause. Pure.
+    pub const fn schema_versions(&self) -> Option<SchemaVersions> {
         match self {
             Self::SchemaNewer {
                 stored,
                 own,
                 minimum,
-            } => SchemaVersionFacts::Newer {
+            } => Some(SchemaVersions {
                 found: *stored,
-                client: *own,
-                minimum_compatible: *minimum,
-            },
-            Self::NotOwnChain { .. }
-            | Self::LiveWorkersBelowMinimum { .. }
-            | Self::MigrationEdited { .. } => SchemaVersionFacts::NotStated,
+                build: *own,
+                oldest_served: Some(*minimum),
+            }),
+            Self::LiveWorkersBelowMinimum {
+                stored,
+                build,
+                minimum,
+                ..
+            } => Some(SchemaVersions {
+                found: *stored,
+                build: *build,
+                oldest_served: Some(*minimum),
+            }),
+            Self::NotOwnChain { .. } | Self::MigrationEdited { .. } => None,
         }
     }
 
@@ -116,9 +126,9 @@ impl SchemaRefusal {
     pub const fn deploy_code(&self) -> DeployCode {
         match self {
             Self::SchemaNewer { .. } => DeployCode::DatabaseSchemaNewerThanClient,
-            // The database is below the migration that this build installs, and live workers of
-            // an older schema version block it: the schema is older than the client requires.
-            Self::LiveWorkersBelowMinimum { .. } => DeployCode::DatabaseSchemaOlderThanClient,
+            Self::LiveWorkersBelowMinimum { .. } => {
+                DeployCode::SchemaMigrationBlockedByOlderWorkers
+            }
             Self::NotOwnChain { .. } => DeployCode::DatabaseSchemaNotOwnChain,
             Self::MigrationEdited { .. } => DeployCode::DatabaseSchemaVersionDiffersFromClient,
         }

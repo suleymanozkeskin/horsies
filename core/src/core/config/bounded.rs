@@ -174,6 +174,131 @@ impl<'de, const MIN: u64, const MAX: u64> Deserialize<'de> for BoundedU64<MIN, M
     }
 }
 
+/// The largest positive batch size accepted by maintenance pass SQL (`int4`).
+pub const MAX_PASS_BATCH_SIZE: u32 = i32::MAX as u32;
+
+/// A positive bounded batch size (`1..=i32::MAX`) for maintenance passes.
+/// Only compile-time constants and checked boundary conversions build one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PassBatchSize(BoundedU32<1, MAX_PASS_BATCH_SIZE>);
+
+impl PassBatchSize {
+    /// A compile-time constant batch size (panics at runtime if outside `1..=i32::MAX`).
+    pub const fn from_constant(value: u32) -> Self {
+        Self(BoundedU32::from_constant(value))
+    }
+
+    /// The batch size as `u32`.
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+
+    /// The batch size as PostgreSQL `int4` (`i32`), guaranteed `>= 1`.
+    pub const fn as_i32(self) -> i32 {
+        self.0.get() as i32
+    }
+}
+
+impl TryFrom<u32> for PassBatchSize {
+    type Error = OutOfBounds;
+
+    fn try_from(value: u32) -> Result<Self, OutOfBounds> {
+        BoundedU32::try_from(value).map(Self)
+    }
+}
+
+impl TryFrom<i32> for PassBatchSize {
+    type Error = OutOfBoundsU64;
+
+    fn try_from(value: i32) -> Result<Self, OutOfBoundsU64> {
+        if value < 1 {
+            return Err(OutOfBoundsU64 {
+                value: 0,
+                min: 1,
+                max: u64::from(MAX_PASS_BATCH_SIZE),
+            });
+        }
+        Ok(Self(BoundedU32::from_constant(value as u32)))
+    }
+}
+
+/// The largest positive claim limit accepted by claim pass SQL (`int4`).
+pub const MAX_CLAIM_LIMIT: u32 = i32::MAX as u32;
+
+/// A positive bounded claim limit (`1..=i32::MAX`).
+/// Refused at the config boundary when 0 or above `i32::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClaimLimit(BoundedU32<1, MAX_CLAIM_LIMIT>);
+
+impl ClaimLimit {
+    /// A compile-time constant claim limit (panics at runtime if outside `1..=i32::MAX`).
+    pub const fn from_constant(value: u32) -> Self {
+        Self(BoundedU32::from_constant(value))
+    }
+
+    /// The claim limit as `usize`, guaranteed `1..=i32::MAX`.
+    pub const fn get(self) -> usize {
+        self.0.get() as usize
+    }
+
+    /// The claim limit as PostgreSQL `int4` (`i32`), guaranteed `>= 1`.
+    pub const fn as_i32(self) -> i32 {
+        self.0.get() as i32
+    }
+
+    /// The smaller of `self` and `other` (still guaranteed `1..=i32::MAX`).
+    pub const fn min_usize(self, other: std::num::NonZeroUsize) -> Self {
+        let cap = other.get();
+        let own = self.0.get() as usize;
+        if cap < own {
+            Self(BoundedU32::from_constant(cap as u32))
+        } else {
+            self
+        }
+    }
+}
+
+impl TryFrom<u32> for ClaimLimit {
+    type Error = OutOfBounds;
+
+    fn try_from(value: u32) -> Result<Self, OutOfBounds> {
+        BoundedU32::try_from(value).map(Self)
+    }
+}
+
+impl TryFrom<usize> for ClaimLimit {
+    type Error = OutOfBoundsU64;
+
+    fn try_from(value: usize) -> Result<Self, OutOfBoundsU64> {
+        let as_u64 = value as u64;
+        if as_u64 < 1 || as_u64 > u64::from(MAX_CLAIM_LIMIT) {
+            return Err(OutOfBoundsU64 {
+                value: as_u64,
+                min: 1,
+                max: u64::from(MAX_CLAIM_LIMIT),
+            });
+        }
+        Ok(Self(BoundedU32::from_constant(value as u32)))
+    }
+}
+
+impl TryFrom<u64> for ClaimLimit {
+    type Error = OutOfBoundsU64;
+
+    fn try_from(value: u64) -> Result<Self, OutOfBoundsU64> {
+        if value < 1 || value > u64::from(MAX_CLAIM_LIMIT) {
+            return Err(OutOfBoundsU64 {
+                value,
+                min: 1,
+                max: u64::from(MAX_CLAIM_LIMIT),
+            });
+        }
+        Ok(Self(BoundedU32::from_constant(value as u32)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +342,38 @@ mod tests {
     fn a_count_from_one_converts_to_a_non_zero_number() {
         assert_eq!(NonZeroU32::from(OneToThree::SMALLEST).get(), 1);
         assert_eq!(NonZeroU32::from(OneToThree::LARGEST).get(), 3);
+    }
+
+    #[test]
+    fn pass_batch_size_refuses_zero_and_negative_and_accepts_positive_bounds() {
+        assert!(PassBatchSize::try_from(0_i32).is_err());
+        assert!(PassBatchSize::try_from(-5_i32).is_err());
+        assert!(PassBatchSize::try_from(0_u32).is_err());
+        assert!(PassBatchSize::try_from(MAX_PASS_BATCH_SIZE + 1).is_err());
+        assert!(serde_json::from_str::<PassBatchSize>("0").is_err());
+        assert!(serde_json::from_str::<PassBatchSize>("-1").is_err());
+        assert_eq!(PassBatchSize::try_from(1_i32).expect("1").as_i32(), 1);
+        assert_eq!(
+            PassBatchSize::try_from(i32::MAX).expect("max").as_i32(),
+            i32::MAX
+        );
+    }
+
+    #[test]
+    fn claim_limit_refuses_zero_and_values_above_i32_max() {
+        assert!(ClaimLimit::try_from(0_usize).is_err());
+        assert!(ClaimLimit::try_from(i32::MAX as usize + 1).is_err());
+        assert!(ClaimLimit::try_from(usize::MAX).is_err());
+        assert!(ClaimLimit::try_from(0_u32).is_err());
+        assert!(ClaimLimit::try_from(MAX_CLAIM_LIMIT + 1).is_err());
+        assert!(serde_json::from_str::<ClaimLimit>("0").is_err());
+        assert!(serde_json::from_str::<ClaimLimit>("2147483648").is_err());
+        assert_eq!(ClaimLimit::try_from(1_usize).expect("1").as_i32(), 1);
+        assert_eq!(
+            ClaimLimit::try_from(i32::MAX as usize)
+                .expect("max")
+                .as_i32(),
+            i32::MAX
+        );
     }
 }

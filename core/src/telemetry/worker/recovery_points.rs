@@ -45,39 +45,38 @@ pub(crate) fn failed_step_of(step: RecoveryStep) -> PassFailure {
 /// How many rows each action of a reaper pass changed, for the actions
 /// that changed one or more rows. Pure.
 pub(crate) fn recovery_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
-    let mut rows = vec![
-        (
-            ReaperAction::WorkerDeclaredDead,
-            count(report.declared_dead.len()),
-        ),
-        (
+    let mut rows = Vec::new();
+    if let Some(declared) = report.declared_dead.done() {
+        rows.push((ReaperAction::WorkerDeclaredDead, count(declared.len())));
+    }
+    if let Some(reaped) = report.reaped.done() {
+        rows.push((
             ReaperAction::WorkerReaped,
-            count(report.reaped.total_reaped_workers()),
-        ),
-        (
+            count(reaped.total_reaped_workers()),
+        ));
+        rows.push((
             ReaperAction::DeadWorkerClaimReleased,
-            report.reaped.total_claimed_attempts_released(),
-        ),
-        (
-            ReaperAction::ClaimLeaseExpired,
-            count(report.lease_expired_returned),
-        ),
-    ];
+            reaped.total_claimed_attempts_released(),
+        ));
+    }
+    if let Some(&expired) = report.lease_expired_returned.done() {
+        rows.push((ReaperAction::ClaimLeaseExpired, count(expired)));
+    }
     rows.extend(expiry_rows_of(report));
     rows.extend(arrival_rows_of(report));
-    if let Some(grow) = &report.grow_pass {
+    if let Some(grow) = report.grow_pass.done() {
         rows.push((
             ReaperAction::LimitWaiterPromoted,
             count(grow.waiters_promoted),
         ));
     }
-    if let Some(swept) = report.idle_keys_swept {
+    if let Some(&swept) = report.idle_keys_swept.done() {
         rows.push((ReaperAction::IdleLimitKeySwept, count(swept)));
     }
-    if let Some(change) = &report.change_waiter_pass {
+    if let Some(change) = report.change_waiter_pass.done() {
         rows.push((ReaperAction::ChangeWaiterWoken, count(change.waiters_woken)));
     }
-    if let Some(purge) = &report.purge {
+    if let Some(purge) = report.purge.done() {
         rows.extend(purge_rows_of(purge));
     }
     rows.retain(|(_, changed)| *changed > 0);
@@ -108,7 +107,7 @@ pub(crate) fn purge_rows_of(purge: &PurgePassReport) -> [(ReaperAction, u64); 4]
 /// The rows of the deadline passes of `report`. Pure.
 fn expiry_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
     let mut rows = Vec::new();
-    if let Some(deadline) = &report.deadline_pass {
+    if let Some(deadline) = report.deadline_pass.done() {
         rows.extend([
             (
                 ReaperAction::TaskRunExpiredBeforeAttempt,
@@ -124,7 +123,7 @@ fn expiry_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
             ),
         ]);
     }
-    if let Some(wake_up) = &report.wake_up_deadline_pass {
+    if let Some(wake_up) = report.wake_up_deadline_pass.done() {
         rows.extend([
             (
                 ReaperAction::WorkflowRunExpiredWaitingForPlace,
@@ -150,7 +149,7 @@ fn expiry_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
 /// The rows of the arrival passes of `report`. Pure.
 fn arrival_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
     let mut rows = Vec::new();
-    if let Some(arrival) = &report.arrival_pass {
+    if let Some(arrival) = report.arrival_pass.done() {
         rows.extend([
             (
                 ReaperAction::ArrivalAdmitted,
@@ -160,7 +159,7 @@ fn arrival_rows_of(report: &ReaperPassReport) -> Vec<(ReaperAction, u64)> {
             (ReaperAction::ArrivalRefused, count(arrival.refused_ended)),
         ]);
     }
-    if let Some(arrival) = &report.workflow_arrival_pass {
+    if let Some(arrival) = report.workflow_arrival_pass.done() {
         rows.extend([
             (
                 ReaperAction::WorkflowArrivalAdmitted,
@@ -198,7 +197,7 @@ impl WorkerTelemetry {
 
 impl TelemetryOn {
     fn reaper_pass(&self, report: &ReaperPassReport) {
-        for failure in &report.failures {
+        for failure in report.failures() {
             let _recorded = self
                 .metrics
                 .recovery_failures
@@ -207,7 +206,7 @@ impl TelemetryOn {
         for (action, changed) in recovery_rows_of(report) {
             let _recorded = self.metrics.recovery_rows.add((action,), changed);
         }
-        if let Some(relay) = &report.relay {
+        if let Some(relay) = report.relay.done() {
             self.relay_pass(RelaySource::HorsiesDatabase, relay);
         }
     }

@@ -252,6 +252,14 @@ pub enum LiveFinding {
         queue: String,
         execution: crate::core::task::ExecutionMode,
     },
+    /// A route holds waiting tasks or workflow wake-ups, and live workers
+    /// serve its queue with its execution class, but none currently has any
+    /// serving capacity (all seats are down).
+    WaitingWorkOnRouteWithNoCapacity {
+        queue: String,
+        execution: crate::core::task::ExecutionMode,
+        workers: usize,
+    },
     /// A commit does not wait for a synchronous standby: it is not replicated
     /// before it is acknowledged.
     SynchronousReplicationOff { cause: SynchronousReplicationGap },

@@ -85,6 +85,9 @@ pub(crate) enum ApiCode {
     DatabaseSchemaNewerThanClient,
     /// The schema is of a version below the one of this build.
     DatabaseSchemaOlderThanClient,
+    /// A schema migration was refused because live workers of an older schema
+    /// version are still running.
+    SchemaMigrationBlockedByOlderWorkers,
     /// A bookkeeping row of the schema records a text that is not the text of
     /// this build's migration.
     DatabaseSchemaVersionDiffersFromClient,
@@ -420,6 +423,9 @@ mod tests {
             ApiCode::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
             ApiCode::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             ApiCode::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
+            ApiCode::SchemaMigrationBlockedByOlderWorkers => {
+                "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
+            }
             ApiCode::DatabaseSchemaVersionDiffersFromClient => {
                 "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
             }
@@ -439,7 +445,7 @@ mod tests {
         }
     }
 
-    const EVERY_CODE: [ApiCode; 41] = [
+    const EVERY_CODE: [ApiCode; 42] = [
         ApiCode::NotAuthorized,
         ApiCode::IntentHeaderMissing,
         ApiCode::InvalidInput,
@@ -468,6 +474,7 @@ mod tests {
         ApiCode::DatabaseSchemaNotOwnChain,
         ApiCode::DatabaseSchemaNewerThanClient,
         ApiCode::DatabaseSchemaOlderThanClient,
+        ApiCode::SchemaMigrationBlockedByOlderWorkers,
         ApiCode::DatabaseSchemaVersionDiffersFromClient,
         ApiCode::DatabaseOfOtherClientFamily,
         ApiCode::DatabaseSchemaRowUnreadable,
@@ -495,7 +502,7 @@ mod tests {
             serde_json::to_value(ApiCode::UnexpectedRefusal).expect("JSON"),
             wire_text(ApiCode::UnexpectedRefusal)
         );
-        assert_eq!(seen.len(), 41);
+        assert_eq!(seen.len(), 42);
     }
 
     #[test]

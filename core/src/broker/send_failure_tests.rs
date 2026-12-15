@@ -207,7 +207,7 @@ async fn trace_pair_at_begin(
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: vec![isolated_route(fx).await],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(120),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },

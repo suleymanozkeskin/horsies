@@ -238,7 +238,7 @@ async fn a_stored_key_conflict_is_a_key_conflict_of_a_single_call_and_an_item_of
         item_index: 3,
         key_digest: Uuid::nil(),
         existing_task_run_id: existing,
-        existing_end_kind: None,
+        existing_end_kind: crate::broker::enqueue_task::ReplayedRunEnd::NotEnded,
         kept_until: None,
     };
     let single = stored(&fx, CallerCommandKind::TaskSend, refusal()).await;

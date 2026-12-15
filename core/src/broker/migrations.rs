@@ -476,6 +476,12 @@ static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
+static ACQUIRE_SCHEMA_REGISTRATION_LOCK: TypedStatement = TypedStatement::new(
+    "acquire_schema_registration_lock_exclusive",
+    "SELECT pg_advisory_xact_lock($1::integer, 0)",
+    &[ParameterType::Int4],
+);
+
 static RECORD_MIGRATION: TypedStatement = TypedStatement::new(
     "record_migration",
     "INSERT INTO horsies.horsies_migrations
@@ -1261,18 +1267,36 @@ async fn apply_later_migrations(
     stored: i64,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
+    let mut current_stored = stored;
+    let build = baseline
+        .later
+        .last()
+        .map_or(baseline.version, |later| later.version);
     for later in baseline.later.iter().filter(|later| later.version > stored) {
-        apply_later_transaction(&mut session.attempt.connection, &session.held, later, log).await?;
+        apply_later_transaction(
+            &mut session.attempt.connection,
+            &session.held,
+            later,
+            current_stored,
+            build,
+            log,
+        )
+        .await?;
+        current_stored = later.version;
     }
     Ok(())
 }
 
 /// One later migration in one transaction: the bounds of the transaction, the
-/// check of the live workers, the text, and the bookkeeping row.
+/// exclusive schema-registration lock (closing the race with concurrent worker
+/// registration), the check of the live workers, the text, and the bookkeeping
+/// row.
 async fn apply_later_transaction(
     connection: &mut PooledConnection,
     held: &InstallLockHeld,
     later: &EmbeddedLater,
+    stored: i64,
+    build: i64,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
     let lock_wait = exclusive_lock_wait(held.caller_work_bound());
@@ -1283,6 +1307,21 @@ async fn apply_later_transaction(
         .map_err(|failure| migration_failure(later.version, lock_wait, failure))?;
     let entered = enter_existing_schema(&mut transaction, lock_wait, log, deadline).await;
     if let Err(failure) = entered {
+        let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
+        return Err(migration_failure(later.version, lock_wait, failure));
+    }
+    let lock_ns = crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+    let locked = query_in(
+        &mut transaction,
+        log,
+        &ACQUIRE_SCHEMA_REGISTRATION_LOCK
+            .bind()
+            .value(&lock_ns)
+            .finish(),
+        deadline,
+    )
+    .await;
+    if let Err(failure) = locked {
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(later.version, lock_wait, failure));
     }
@@ -1304,6 +1343,8 @@ async fn apply_later_transaction(
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(RunFailure::Install(SchemaInstallError::Refused(
             SchemaRefusal::LiveWorkersBelowMinimum {
+                stored,
+                build,
                 version: later.version,
                 minimum: later.min_compatible_version,
                 workers,

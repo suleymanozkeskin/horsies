@@ -44,7 +44,7 @@ use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::convert::database::database_failure;
 use crate::refusal::{
     BoundedRunIds, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject,
-    HorsiesDefect, RefusalKind, RunId, SchemaVersionFacts, StoredWhat, TaskRunId,
+    HorsiesDefect, RefusalKind, RunId, SchemaVersions, StoredWhat, SubjectTarget, TaskRunId,
     UnclassifiedSqlState,
 };
 use crate::worker::liveness::SchemaStop;
@@ -582,10 +582,6 @@ fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
             defect_of(ContractDefect::ClaimContract),
         ),
         (
-            BrokerError::InvalidClaimArgument("x".to_owned()),
-            defect_of(ContractDefect::InvalidClaimArgument),
-        ),
-        (
             BrokerError::EndingCauseMissing {
                 workflow_run_id: uuid::Uuid::nil(),
                 end_state: crate::catalog::WorkflowRunState::Cancelled,
@@ -616,7 +612,7 @@ fn every_broker_error_variant_has_its_failure() {
     .into_iter()
     .flatten()
     .collect();
-    assert_eq!(cases.len(), 19);
+    assert_eq!(cases.len(), 18);
     for (error, expected) in cases {
         let text = error.to_string();
         let answer = error.failure(&write_site());
@@ -729,11 +725,18 @@ fn connect_cases_of_the_database() -> Vec<ConnectCase> {
     ]
 }
 
-/// The numbers of the schema versions of a failure, or the panic of a
-/// failure that is not a refusal.
-fn schema_versions_of(failure: &Failure) -> SchemaVersionFacts {
+/// The schema-version refusal target of a failure, or `None` when the failure
+/// carries no target override.
+fn schema_versions_of(failure: &Failure) -> Option<SchemaVersions> {
     match failure {
-        Failure::Refused { detail, .. } => detail.schema_versions(),
+        Failure::Refused {
+            target: Some(SubjectTarget::SchemaVersions(versions)),
+            ..
+        } => Some(*versions),
+        Failure::Refused { target: None, .. } => None,
+        Failure::Refused { target, .. } => {
+            panic!("expected SchemaVersions or None target, met {target:?}")
+        }
         Failure::Defect(defect) => panic!("expected a refusal, met {defect:?}"),
     }
 }
@@ -748,19 +751,20 @@ fn a_schema_refusal_of_the_connect_carries_the_found_and_the_client_versions_as_
     .failure(&write_site());
     assert_eq!(
         schema_versions_of(&newer),
-        SchemaVersionFacts::Newer {
+        Some(SchemaVersions {
             found: 7,
-            client: 3,
-            minimum_compatible: 5,
-        }
+            build: 3,
+            oldest_served: Some(5),
+        })
     );
     let older = ProcessConnectError::SchemaOlder { stored: 1, own: 4 }.failure(&write_site());
     assert_eq!(
         schema_versions_of(&older),
-        SchemaVersionFacts::Older {
+        Some(SchemaVersions {
             found: 1,
-            client: 4,
-        }
+            build: 4,
+            oldest_served: None,
+        })
     );
     let install = BrokerError::SchemaRefused(crate::SchemaRefusal::SchemaNewer {
         stored: 9,
@@ -770,17 +774,37 @@ fn a_schema_refusal_of_the_connect_carries_the_found_and_the_client_versions_as_
     .failure(&write_site());
     assert_eq!(
         schema_versions_of(&install),
-        SchemaVersionFacts::Newer {
+        Some(SchemaVersions {
             found: 9,
-            client: 2,
-            minimum_compatible: 8,
-        }
+            build: 2,
+            oldest_served: Some(8),
+        })
+    );
+    let blocked = BrokerError::SchemaRefused(crate::SchemaRefusal::LiveWorkersBelowMinimum {
+        stored: 1,
+        build: 2,
+        version: 2,
+        minimum: 2,
+        workers: crate::broker::migrations::LiveWorkersBelow {
+            total: 1,
+            named: Vec::new(),
+        },
+    })
+    .failure(&write_site());
+    assert_eq!(
+        kind_of(&blocked),
+        &RefusalKind::Deploy(DeployCode::SchemaMigrationBlockedByOlderWorkers)
+    );
+    assert_eq!(
+        schema_versions_of(&blocked),
+        Some(SchemaVersions {
+            found: 1,
+            build: 2,
+            oldest_served: Some(2),
+        })
     );
     let not_a_version = ProcessConnectError::SchemaEdited { version: 1 }.failure(&write_site());
-    assert_eq!(
-        schema_versions_of(&not_a_version),
-        SchemaVersionFacts::NotStated
-    );
+    assert_eq!(schema_versions_of(&not_a_version), None);
 }
 
 #[test]
@@ -797,11 +821,11 @@ fn the_failure_of_a_schema_stop_is_the_newer_than_client_refusal_with_its_versio
     );
     assert_eq!(
         schema_versions_of(&failure),
-        SchemaVersionFacts::Newer {
+        Some(SchemaVersions {
             found: 6,
-            client: 2,
-            minimum_compatible: 4,
-        }
+            build: 2,
+            oldest_served: Some(4),
+        })
     );
     match failure {
         Failure::Refused { detail, .. } => assert!(

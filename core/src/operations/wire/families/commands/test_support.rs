@@ -134,7 +134,7 @@ async fn begin_wake_up_of(harness: &GraphTestHarness, run: Uuid) -> BegunWakeUp 
     let request = ClaimWakeUpsRequest {
         worker_id: harness.ids.worker_id,
         routes: harness.all_wake_up_routes(),
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
     };
     let entry = claim_wake_ups(&harness.pool, StatementLog::Off, &request)
         .await

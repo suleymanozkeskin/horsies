@@ -39,13 +39,14 @@ const TRANSIENT_CODES: [RefusalCode; 15] = [
 
 /// The codes of a `DeployError`: the call is valid and the deployment is not
 /// ready.
-const DEPLOY_CODES: [RefusalCode; 55] = [
+const DEPLOY_CODES: [RefusalCode; 56] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
     RefusalCode::DatabaseSchemaObjectMissing,
     RefusalCode::DatabaseSchemaNewerThanClient,
     RefusalCode::DatabaseSchemaOlderThanClient,
+    RefusalCode::SchemaMigrationBlockedByOlderWorkers,
     RefusalCode::DatabaseSchemaNotOwnChain,
     RefusalCode::DatabaseSchemaVersionDiffersFromClient,
     RefusalCode::DatabaseOfOtherClientFamily,
@@ -170,9 +171,9 @@ pub(crate) const fn join<const N: usize>(
     joined
 }
 
-const SERVICE_JOINED: [RefusalCode; 70] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
+const SERVICE_JOINED: [RefusalCode; 71] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
 
-const INFRASTRUCTURE_JOINED: [RefusalCode; 115] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+const INFRASTRUCTURE_JOINED: [RefusalCode; 116] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
 
 /// `DeployError | TransientError`: the refusals of a call with no validated
 /// input.

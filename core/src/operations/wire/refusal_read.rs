@@ -33,7 +33,7 @@ use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
     CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalDetail,
     RefusalKind, RefusalSubject, RegisteredName, RunId, RunKey, RunStateCode, RunsToReconcile,
-    SubjectTarget, WorkflowRunId,
+    SchemaVersions, SubjectTarget, WorkflowRunId,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
 
@@ -406,6 +406,20 @@ fn kind_of(record: &Reader<'_>) -> Result<RefusalKind, ReadFailure> {
     cause_payload_kind(class, record)?.ok_or_else(|| class_reader.shape(ShapeCause::VariantUnknown))
 }
 
+fn schema_versions_of(from: &Reader<'_>) -> Result<SchemaVersions, ReadFailure> {
+    let found = from.member("found")?.integer()?;
+    let build = from.member("build")?.integer()?;
+    let oldest_served = match from.optional_member("oldest_served")? {
+        Some(member) => Some(member.integer()?),
+        None => None,
+    };
+    Ok(SchemaVersions {
+        found,
+        build,
+        oldest_served,
+    })
+}
+
 fn target_of(from: &Reader<'_>) -> Result<SubjectTarget, ReadFailure> {
     let Some(target) = from.optional_member("target")? else {
         return Ok(SubjectTarget::NoTarget);
@@ -414,6 +428,7 @@ fn target_of(from: &Reader<'_>) -> Result<SubjectTarget, ReadFailure> {
     match kind.text()? {
         "run" => run_of(&target, "run").map(SubjectTarget::Run),
         "named" => named_target_of(&target.member("named")?).map(SubjectTarget::Named),
+        "schema_versions" => schema_versions_of(&target).map(SubjectTarget::SchemaVersions),
         _ => Err(kind.shape(ShapeCause::VariantUnknown)),
     }
 }

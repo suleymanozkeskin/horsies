@@ -490,6 +490,7 @@ impl Stepper<'_> {
                 occupants: &occupants,
                 wake_ups: &[],
                 loss: CHILD_DIED_TEXT,
+                blocked_loop: None,
             })
             .await;
         Ok(())

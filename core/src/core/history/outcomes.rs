@@ -175,12 +175,12 @@ pub enum PartitionUnit {
     OpenLeaf { leaf_name: String },
 }
 
-/// One unit of a sub-step that failed, with the cause as text. The sub-step
+/// One unit of a sub-step that failed, carrying its typed error. The sub-step
 /// went on with its other units.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct PartitionUnitFailure {
     pub unit: PartitionUnit,
-    pub cause: String,
+    pub error: HistoryError,
 }
 
 /// Runs the outcome of one unit of a sub-step: `Ok(Some(value))` when the unit
@@ -198,17 +198,14 @@ pub(crate) fn contain_unit<T>(
         Ok(value) => Ok(Some(value)),
         Err(error) if error.pool_is_closed() => Err(error),
         Err(error) => {
-            failures.push(PartitionUnitFailure {
-                unit,
-                cause: error.to_string(),
-            });
+            failures.push(PartitionUnitFailure { unit, error });
             Ok(None)
         }
     }
 }
 
 /// Report returned by a partition coverage pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct CoveragePassReport {
     /// Number of retention classes inspected from `horsies_retention_classes`.
     pub classes_inspected: usize,
@@ -281,7 +278,7 @@ pub enum RangeCloseOutcome {
 }
 
 /// Report returned by a partition range close pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct ClosePassReport {
     pub candidates_checked: usize,
     pub outcomes: Vec<RangeCloseOutcome>,
@@ -377,7 +374,7 @@ pub enum FeedLeafDropOutcome {
 }
 
 /// What the drop of the expired feed leaves did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct FeedLeavesDropped {
     pub outcomes: Vec<FeedLeafDropOutcome>,
     /// The leaves whose detach or drop failed; the pass went on with the
@@ -386,7 +383,7 @@ pub struct FeedLeavesDropped {
 }
 
 /// Report returned by a partition drop pass (fact ranges and feed leaves).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct DropPassReport {
     pub fact_outcomes: Vec<RangeDropOutcome>,
     pub feed_outcomes: Vec<FeedLeafDropOutcome>,
@@ -396,7 +393,7 @@ pub struct DropPassReport {
 }
 
 /// Report returned by the 32-page open-leaf `ANALYZE` pass.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct AnalyzePassReport {
     pub candidates_inspected: usize,
     pub leaves_analyzed: Vec<String>,
@@ -413,24 +410,58 @@ pub enum PartitionSubStep {
     Analyze,
 }
 
-/// A sub-step that failed before or outside its units (its candidate read, an
-/// option it refuses). Its report is the default one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubStepFailure {
-    pub sub_step: PartitionSubStep,
-    pub cause: String,
+/// Outcome of one sub-step of a partition maintenance pass.
+#[derive(Debug, Default)]
+pub enum SubStepOutcome<T> {
+    /// The pass did not reach this sub-step.
+    #[default]
+    NotReached,
+    /// The sub-step failed before or outside its contained units, carrying its
+    /// typed error.
+    Failed(HistoryError),
+    /// The sub-step ran to completion (individual contained units may still
+    /// appear in its `failures` list).
+    Done(T),
+}
+
+impl<T> SubStepOutcome<T> {
+    /// The report when the sub-step ran to completion.
+    pub fn done(&self) -> Option<&T> {
+        match self {
+            Self::Done(report) => Some(report),
+            Self::NotReached | Self::Failed(_) => None,
+        }
+    }
+
+    /// The typed error when the sub-step failed on its own.
+    pub fn error(&self) -> Option<&HistoryError> {
+        match self {
+            Self::Failed(error) => Some(error),
+            Self::NotReached | Self::Done(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expect_done(&self) -> &T
+    where
+        T: std::fmt::Debug,
+    {
+        match self {
+            Self::Done(report) => report,
+            other => panic!("expected SubStepOutcome::Done, got {other:?}"),
+        }
+    }
 }
 
 /// Combined report from a full partition maintenance pass (coverage, close,
-/// drop, and open-leaf analyze). Each sub-step runs on its own: the report of
-/// a failed sub-step is the default one, and `failed_sub_steps` names it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// drop, and open-leaf analyze). Each sub-step carries its own typed outcome so
+/// an empty report never stands for a failure or an unreached sub-step.
+#[derive(Debug, Default)]
 pub struct MaintenancePassReport {
-    pub coverage: CoveragePassReport,
-    pub close: ClosePassReport,
-    pub drop: DropPassReport,
-    pub analyze: AnalyzePassReport,
-    pub failed_sub_steps: Vec<SubStepFailure>,
+    pub coverage: SubStepOutcome<CoveragePassReport>,
+    pub close: SubStepOutcome<ClosePassReport>,
+    pub drop: SubStepOutcome<DropPassReport>,
+    pub analyze: SubStepOutcome<AnalyzePassReport>,
 }
 
 #[cfg(test)]

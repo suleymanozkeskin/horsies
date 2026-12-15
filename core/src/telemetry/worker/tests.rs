@@ -638,19 +638,21 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
     use crate::broker::expiry_and_orphans::{DeadlinePassReport, WakeUpDeadlinePassReport};
     use crate::broker::paused_queue_timers::PausedQueueTimerReport;
     use crate::broker::run_limits::ArrivalPassReport;
-    use crate::worker::recovery::{OperationalSweepReport, RecoveryStep, RecoveryStepFailure};
+    use crate::broker::BrokerError;
+    use crate::core::history::errors::HistoryError;
+    use crate::core::history::outcomes::{MaintenancePassReport, SubStepOutcome};
+    use crate::worker::recovery::StepOutcome;
+    use crate::worker::relay::RelayError;
     let watched = WatchedTelemetry::new();
     let report = ReaperPassReport {
-        declared_dead: Vec::new(),
-        reaped: Default::default(),
-        lease_expired_returned: 4,
-        deadline_pass: Some(DeadlinePassReport {
+        lease_expired_returned: StepOutcome::Done(4),
+        deadline_pass: StepOutcome::Done(DeadlinePassReport {
             expired_before_attempt: 2,
             expired_while_queue_paused: 0,
             expired_waiting_for_limit_place: 1,
             skipped: 9,
         }),
-        wake_up_deadline_pass: Some(WakeUpDeadlinePassReport {
+        wake_up_deadline_pass: StepOutcome::Done(WakeUpDeadlinePassReport {
             expired_waiting_for_limit_place: 0,
             cancelled_by_end_window_waiting_for_limit_place: 0,
             skipped: 2,
@@ -660,33 +662,23 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
                 skipped: 1,
             },
         }),
-        arrival_pass: Some(ArrivalPassReport {
+        arrival_pass: StepOutcome::Done(ArrivalPassReport {
             admitted_waiting: 5,
             queued_waiter: 0,
             refused_ended: 3,
             skipped: 0,
         }),
-        workflow_arrival_pass: None,
-        grow_pass: None,
-        idle_keys_swept: Some(6),
-        partition_maintenance: None,
-        operational_sweep: OperationalSweepReport::default(),
-        relay: None,
-        change_waiter_pass: None,
-        purge: None,
-        failures: [
-            RecoveryStep::LeaseExpiry,
-            RecoveryStep::PartitionDrop,
-            RecoveryStep::Purge,
-            RecoveryStep::Relay,
-        ]
-        .map(|step| RecoveryStepFailure {
-            step,
-            cause: "x".to_owned(),
-        })
-        .to_vec(),
-        succeeded: Vec::new(),
-        end: Default::default(),
+        grow_pass: StepOutcome::Failed(BrokerError::ConnectionFailed("x".to_owned())),
+        idle_keys_swept: StepOutcome::Done(6),
+        partition_maintenance: StepOutcome::Done(MaintenancePassReport {
+            drop: SubStepOutcome::Failed(HistoryError::contract("x")),
+            ..MaintenancePassReport::default()
+        }),
+        relay: StepOutcome::Failed(RelayError::Broker(BrokerError::ConnectionFailed(
+            "x".to_owned(),
+        ))),
+        purge: StepOutcome::Failed(HistoryError::contract("x")),
+        ..ReaperPassReport::default()
     };
 
     watched.telemetry.reaper_pass(&report);
@@ -714,7 +706,7 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
     assert_eq!(
         counter_of(&watched, MetricId::RecoveryPassFailures),
         vec![
-            (texts(&["lease_expiry"]), 1),
+            (texts(&["limit_grow"]), 1),
             (texts(&["partition_drop"]), 1),
             (texts(&["purge"]), 1),
             (texts(&["relay"]), 1),
@@ -722,28 +714,82 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
     );
 }
 
+fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> ReaperPassReport {
+    use crate::broker::BrokerError;
+    use crate::core::history::errors::HistoryError;
+    use crate::core::history::outcomes::{MaintenancePassReport, SubStepOutcome};
+    use crate::worker::recovery::{RecoveryStep, StepOutcome};
+    use crate::worker::relay::RelayError;
+
+    let broker_err = || BrokerError::ConnectionFailed("x".to_owned());
+    let history_err = || HistoryError::contract("x");
+    let mut report = ReaperPassReport::default();
+    match step {
+        RecoveryStep::DeclareDead => report.declared_dead = StepOutcome::Failed(broker_err()),
+        RecoveryStep::ReapDeadWorkers => report.reaped = StepOutcome::Failed(broker_err()),
+        RecoveryStep::LeaseExpiry => {
+            report.lease_expired_returned = StepOutcome::Failed(broker_err());
+        }
+        RecoveryStep::TaskDeadlines => report.deadline_pass = StepOutcome::Failed(broker_err()),
+        RecoveryStep::WakeUpDeadlines => {
+            report.wake_up_deadline_pass = StepOutcome::Failed(broker_err());
+        }
+        RecoveryStep::TaskArrivals => report.arrival_pass = StepOutcome::Failed(broker_err()),
+        RecoveryStep::WorkflowArrivals => {
+            report.workflow_arrival_pass = StepOutcome::Failed(broker_err());
+        }
+        RecoveryStep::LimitGrow => report.grow_pass = StepOutcome::Failed(broker_err()),
+        RecoveryStep::IdleLimitKeys => report.idle_keys_swept = StepOutcome::Failed(broker_err()),
+        RecoveryStep::PartitionCoverage => {
+            report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
+                coverage: SubStepOutcome::Failed(history_err()),
+                ..MaintenancePassReport::default()
+            });
+        }
+        RecoveryStep::PartitionClose => {
+            report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
+                close: SubStepOutcome::Failed(history_err()),
+                ..MaintenancePassReport::default()
+            });
+        }
+        RecoveryStep::PartitionDrop => {
+            report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
+                drop: SubStepOutcome::Failed(history_err()),
+                ..MaintenancePassReport::default()
+            });
+        }
+        RecoveryStep::PartitionAnalyze => {
+            report.partition_maintenance = StepOutcome::Done(MaintenancePassReport {
+                analyze: SubStepOutcome::Failed(history_err()),
+                ..MaintenancePassReport::default()
+            });
+        }
+        RecoveryStep::OperationalSweeps => {
+            report.operational_sweep = StepOutcome::Failed(broker_err());
+        }
+        RecoveryStep::Relay => report.relay = StepOutcome::Failed(RelayError::Broker(broker_err())),
+        RecoveryStep::ChangeWaiters => {
+            report.change_waiter_pass = StepOutcome::Failed(broker_err());
+        }
+        RecoveryStep::Purge => report.purge = StepOutcome::Failed(history_err()),
+    }
+    report
+}
+
 /// Each of the 17 steps counts under `horsies.recovery.pass.failures` with
 /// the label of its own name, once for each pass in which it failed.
 #[test]
 fn each_failed_step_counts_under_the_label_of_its_name() {
-    use crate::worker::recovery::{ReaperPassReport, RecoveryStep, RecoveryStepFailure};
+    use crate::worker::recovery::RecoveryStep;
     let watched = WatchedTelemetry::new();
     for step in RecoveryStep::ALL {
-        watched.telemetry.reaper_pass(&ReaperPassReport {
-            failures: vec![RecoveryStepFailure {
-                step,
-                cause: "x".to_owned(),
-            }],
-            ..ReaperPassReport::default()
-        });
+        watched
+            .telemetry
+            .reaper_pass(&report_with_failed_step(step));
     }
-    watched.telemetry.reaper_pass(&ReaperPassReport {
-        failures: vec![RecoveryStepFailure {
-            step: RecoveryStep::Purge,
-            cause: "x".to_owned(),
-        }],
-        ..ReaperPassReport::default()
-    });
+    watched
+        .telemetry
+        .reaper_pass(&report_with_failed_step(RecoveryStep::Purge));
 
     let mut expected: Vec<(Vec<String>, u64)> = RecoveryStep::ALL
         .iter()

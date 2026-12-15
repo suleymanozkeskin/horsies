@@ -570,7 +570,10 @@ fn held_ends_of(
     telemetry: crate::telemetry::worker::WorkerTelemetry,
 ) -> HeldEnds {
     let capacity = HeldEndsCapacity::of_profile(&plan.selected.profile);
-    let budget = claim_budget(&plan.selected.profile, plan.prefetch_buffer);
+    let budget = std::num::NonZeroUsize::new(
+        claim_budget(&plan.selected.profile, plan.prefetch_buffer).get(),
+    )
+    .expect("ClaimLimit is >= 1");
     HeldEnds::new(
         capacity,
         HeldEndsBounds::of_worker(capacity, budget),
@@ -623,7 +626,7 @@ fn coordinator_of(
             wake_up_isolated_routes: setup.wake_up.isolated_routes.clone(),
             registered_workflow_versions: setup.wake_up.versions.clone(),
             wake_up_policy: plan.wake_up_policy,
-            claim_limit: claim_budget(profile, plan.prefetch_buffer).get(),
+            claim_limit: claim_budget(profile, plan.prefetch_buffer),
             claim_lease: plan.claim_lease,
             max_claim_renew_age: plan.max_claim_renew_age,
             end_batch_flushers: END_BATCH_FLUSHERS,

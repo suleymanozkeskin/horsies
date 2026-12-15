@@ -85,7 +85,9 @@ async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end
         matches!(
             answer,
             Err(SendTaskError::KeyConflict {
-                existing_end_kind: Some(1),
+                existing_end_kind: crate::broker::enqueue_task::ReplayedRunEnd::Ended(
+                    crate::catalog::RunEndKind::Completed
+                ),
                 ..
             })
         ),

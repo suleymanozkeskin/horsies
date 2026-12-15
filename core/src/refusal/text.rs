@@ -22,53 +22,17 @@ pub const TRUNCATION_MARK: &str = " [truncated]";
 /// message): the bound of the message of a task end.
 pub const HOST_TEXT_MAXIMUM_BYTES: usize = ERROR_MESSAGE_MAXIMUM;
 
-/// The schema versions that a schema refusal of the connect states as
-/// numbers. A refusal of any other cause states none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemaVersionFacts {
-    /// The refusal states no schema version.
-    NotStated,
-    /// The database holds a schema below this build: `found` is its newest
-    /// version, `client` the version of this build.
-    Older { found: i64, client: i64 },
-    /// The database holds a schema above this build, and the build is older
-    /// than the oldest version that the database serves: `found` is its
-    /// newest version, `client` the version of this build, `minimum_compatible`
-    /// the oldest build version that the database serves.
-    Newer {
-        found: i64,
-        client: i64,
-        minimum_compatible: i64,
-    },
-}
-
 /// The detail of a refusal: at most [`REFUSAL_DETAIL_MAXIMUM_BYTES`] bytes. A
 /// longer text is cut on a character boundary and ends with
-/// [`TRUNCATION_MARK`], so the whole text keeps within the bound. A schema
-/// refusal of the connect also carries its versions as numbers
-/// ([`SchemaVersionFacts`]); the numbers are not part of the text and do not
-/// cross a wire. Frozen.
+/// [`TRUNCATION_MARK`], so the whole text keeps within the bound. Frozen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefusalDetail {
-    /// A boxed text and boxed numbers take 24 bytes together, the size of a
-    /// `String`: a [`crate::refusal::Refusal`], which every fallible call
-    /// returns in its error, stays under the size that clippy allows for an
-    /// error.
     text: Box<str>,
-    /// `None` is [`SchemaVersionFacts::NotStated`].
-    schema_versions: Option<Box<SchemaVersionFacts>>,
 }
 
 impl RefusalDetail {
-    /// The detail of `text`: `text` itself when it fits, else its cut form.
-    /// It states no schema version. Pure.
+    /// The detail of `text`: `text` itself when it fits, else its cut form. Pure.
     pub fn new(text: &str) -> Self {
-        Self::with_schema_versions(text, SchemaVersionFacts::NotStated)
-    }
-
-    /// The detail of `text` (cut as in [`RefusalDetail::new`]) that carries
-    /// the schema versions `schema_versions`. Pure.
-    pub fn with_schema_versions(text: &str, schema_versions: SchemaVersionFacts) -> Self {
         let text = match text.len() <= REFUSAL_DETAIL_MAXIMUM_BYTES {
             true => text.to_owned(),
             false => {
@@ -78,29 +42,14 @@ impl RefusalDetail {
                 cut
             }
         };
-        let schema_versions = match schema_versions {
-            SchemaVersionFacts::NotStated => None,
-            stated @ (SchemaVersionFacts::Older { .. } | SchemaVersionFacts::Newer { .. }) => {
-                Some(Box::new(stated))
-            }
-        };
         Self {
             text: text.into_boxed_str(),
-            schema_versions,
         }
     }
 
     /// The detail text.
     pub fn as_str(&self) -> &str {
         &self.text
-    }
-
-    /// The schema versions that the refusal states as numbers.
-    pub fn schema_versions(&self) -> SchemaVersionFacts {
-        match &self.schema_versions {
-            None => SchemaVersionFacts::NotStated,
-            Some(stated) => **stated,
-        }
     }
 }
 
@@ -125,29 +74,9 @@ impl BoundedText {
 mod size_tests {
     use super::*;
 
-    /// A detail is as large as a `String`: the numbers of a schema refusal
-    /// do not grow the error of every fallible call.
+    /// A detail stays compact (no larger than a `String`).
     #[test]
-    fn a_detail_with_schema_versions_is_no_larger_than_a_string() {
-        assert_eq!(
-            std::mem::size_of::<RefusalDetail>(),
-            std::mem::size_of::<String>()
-        );
-    }
-
-    #[test]
-    fn a_detail_keeps_its_text_and_its_versions() {
-        let versions = SchemaVersionFacts::Newer {
-            found: 3,
-            client: 1,
-            minimum_compatible: 2,
-        };
-        let detail = RefusalDetail::with_schema_versions("text", versions);
-        assert_eq!(detail.as_str(), "text");
-        assert_eq!(detail.schema_versions(), versions);
-        assert_eq!(
-            RefusalDetail::new("plain").schema_versions(),
-            SchemaVersionFacts::NotStated
-        );
+    fn a_detail_is_no_larger_than_a_string() {
+        assert!(std::mem::size_of::<RefusalDetail>() <= std::mem::size_of::<String>());
     }
 }

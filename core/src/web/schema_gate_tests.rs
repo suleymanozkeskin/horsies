@@ -17,7 +17,7 @@ use crate::operations::wire::families::sends::test_support::client_on;
 use crate::operations::CallName;
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
-    RefusalDetail, RefusalKind, RefusalSubject, SchemaVersionFacts, StoredWhat, SubjectTarget,
+    RefusalDetail, RefusalKind, RefusalSubject, SchemaVersions, StoredWhat, SubjectTarget,
 };
 use crate::test_support::TestDatabase;
 
@@ -212,7 +212,7 @@ fn only_the_four_schema_states_of_the_page_come_from_a_refusal() {
     ] {
         let status = SchemaStatus::of_refusal(&refusal_of(
             RefusalKind::Deploy(code),
-            SchemaVersionFacts::NotStated,
+            SubjectTarget::NoTarget,
         ))
         .expect("a state");
         assert_eq!(status.state, state, "{code:?}");
@@ -221,23 +221,24 @@ fn only_the_four_schema_states_of_the_page_come_from_a_refusal() {
     for kind in [
         RefusalKind::Deploy(DeployCode::DatabaseSchemaVersionDiffersFromClient),
         RefusalKind::Deploy(DeployCode::DatabaseOfOtherClientFamily),
+        RefusalKind::Deploy(DeployCode::SchemaMigrationBlockedByOlderWorkers),
         RefusalKind::Transient(TransientCode::DatabaseUnreachable),
         RefusalKind::RunNotFound,
     ] {
-        let refusal = refusal_of(kind.clone(), SchemaVersionFacts::NotStated);
+        let refusal = refusal_of(kind.clone(), SubjectTarget::NoTarget);
         assert!(SchemaStatus::of_refusal(&refusal).is_none(), "{kind:?}");
     }
 }
 
-/// A refusal of `kind` for the gate call, with `versions` in its detail.
-fn refusal_of(kind: RefusalKind, versions: SchemaVersionFacts) -> Refusal {
+/// A refusal of `kind` for the gate call, with `target`.
+fn refusal_of(kind: RefusalKind, target: SubjectTarget) -> Refusal {
     Refusal::new(
         kind,
         RefusalSubject {
             call: CallName::Serve,
-            target: SubjectTarget::NoTarget,
+            target,
         },
-        RefusalDetail::with_schema_versions("the connect refused", versions),
+        RefusalDetail::new("the connect refused"),
     )
 }
 
@@ -245,11 +246,11 @@ fn refusal_of(kind: RefusalKind, versions: SchemaVersionFacts) -> Refusal {
 fn a_newer_or_older_schema_reports_the_found_and_the_client_version_as_numbers() {
     let newer = refusal_of(
         RefusalKind::Deploy(DeployCode::DatabaseSchemaNewerThanClient),
-        SchemaVersionFacts::Newer {
+        SubjectTarget::SchemaVersions(SchemaVersions {
             found: 7,
-            client: 3,
-            minimum_compatible: 5,
-        },
+            build: 3,
+            oldest_served: Some(5),
+        }),
     );
     let status = SchemaStatus::of_refusal(&newer).expect("a state");
     assert_eq!(status.state, SchemaState::Newer);
@@ -258,10 +259,11 @@ fn a_newer_or_older_schema_reports_the_found_and_the_client_version_as_numbers()
 
     let older = refusal_of(
         RefusalKind::Deploy(DeployCode::DatabaseSchemaOlderThanClient),
-        SchemaVersionFacts::Older {
+        SubjectTarget::SchemaVersions(SchemaVersions {
             found: 1,
-            client: 4,
-        },
+            build: 4,
+            oldest_served: None,
+        }),
     );
     let status = SchemaStatus::of_refusal(&older).expect("a state");
     assert_eq!(status.state, SchemaState::Older);

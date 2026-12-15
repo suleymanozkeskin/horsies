@@ -70,6 +70,20 @@ pub struct NamedTarget {
     pub name: RegisteredName,
 }
 
+/// The schema versions carried as the target of a schema refusal
+/// (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`,
+/// or `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SchemaVersions {
+    /// Highest schema version recorded in the database ledger.
+    pub found: i64,
+    /// Schema version of this build.
+    pub build: i64,
+    /// Oldest build schema version served by the database (or required by the
+    /// blocked migration); `None` when the database is older than this build.
+    pub oldest_served: Option<i64>,
+}
+
 /// What a call targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubjectTarget {
@@ -79,6 +93,8 @@ pub enum SubjectTarget {
     Run(RunId),
     /// The call targets a registered name.
     Named(NamedTarget),
+    /// The refusal is a schema version refusal and carries the version numbers.
+    SchemaVersions(SchemaVersions),
 }
 
 /// What was refused: the call and its target.

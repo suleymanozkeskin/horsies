@@ -87,7 +87,7 @@ async fn claim(
     let request = ClaimAttemptsRequest {
         worker_id: fx.ids.worker_id,
         routes: vec![*route],
-        limit,
+        limit: crate::broker::claims::ClaimLimit::try_from(limit).expect("positive claim limit"),
         lease,
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };
@@ -210,9 +210,14 @@ async fn a_lease_that_expires_during_a_pause_returns_its_attempt_and_the_resume_
     assert_eq!(leased, runs[..2].to_vec());
     paused(&fx).await;
     let _now = fx.advance_clock(PAST_SHORT_LEASE).await;
-    let returned = run_lease_expiry_pass(&fx.core, StatementLog::Off, PASS_BATCH)
-        .await
-        .expect("the lease expiry pass");
+    let returned = run_lease_expiry_pass(
+        &fx.core,
+        StatementLog::Off,
+        crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+            .expect("positive batch"),
+    )
+    .await
+    .expect("the lease expiry pass");
     assert_eq!(returned, 2, "a pause does not stop the lease expiry");
     assert_eq!(claim(&fx, &route, WAITING, LEASE).await, Vec::<Uuid>::new());
     resumed(&fx).await;
@@ -252,7 +257,12 @@ async fn a_deadline_pass_whose_snapshot_is_older_than_a_pause_commit_ends_with_t
         )
         .await;
     let (report, ()) = tokio::join!(
-        run_deadline_pass(&fx.core, StatementLog::Off, PASS_BATCH),
+        run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+                .expect("positive batch"),
+        ),
         async {
             let _pass_waits = wait_until_blocked_by(&observer, gate.pid(), LockWait::Row).await;
             finishes_without_waiting("the pause", paused(&fx)).await;
@@ -266,9 +276,14 @@ async fn a_deadline_pass_whose_snapshot_is_older_than_a_pause_commit_ends_with_t
         "the stated edge: the pass statement's snapshot holds no pause"
     );
     let second = expired(&fx, "second").await;
-    let report = run_deadline_pass(&fx.core, StatementLog::Off, PASS_BATCH)
-        .await
-        .expect("the second pass");
+    let report = run_deadline_pass(
+        &fx.core,
+        StatementLog::Off,
+        crate::broker::expiry_and_orphans::PassBatchSize::try_from(PASS_BATCH)
+            .expect("positive batch"),
+    )
+    .await
+    .expect("the second pass");
     assert_eq!(report.expired_while_queue_paused, 1);
     assert_eq!(
         end_row(&observer, second).await.error_code.as_deref(),

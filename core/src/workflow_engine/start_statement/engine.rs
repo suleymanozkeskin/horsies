@@ -586,7 +586,8 @@ fn judge_key(
             item_index: index,
             key_digest: key.digest,
             existing_workflow_run_id: key.subject,
-            existing_end_kind: end_kind,
+            existing_end_kind: ReplayedRunEnd::decode_row(LOCK_CONFLICTING_KEYS.name(), end_kind)
+                .map_err(broker)?,
             kept_until,
         }),
         (false, _) => Ok(KeyVerdict::Move),

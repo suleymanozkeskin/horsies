@@ -1823,7 +1823,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: all_routes.clone(),
-                limit: 3,
+                limit: crate::broker::claims::ClaimLimit::from_constant(3),
             },
         )
         .await
@@ -1869,7 +1869,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![all_routes[1]],
-                limit: 2,
+                limit: crate::broker::claims::ClaimLimit::from_constant(2),
             },
         )
         .await
@@ -1893,7 +1893,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: all_routes,
-                limit: 2,
+                limit: crate::broker::claims::ClaimLimit::from_constant(2),
             },
         )
         .await
@@ -1972,12 +1972,12 @@ mod tests {
         let req_a = ClaimWakeUpsRequest {
             worker_id: fx.worker_a,
             routes: vec![route],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
         };
         let req_b = ClaimWakeUpsRequest {
             worker_id: fx.worker_b,
             routes: vec![route],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
         };
 
         let (res_a, res_b) = tokio::join!(
@@ -2030,7 +2030,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -2065,7 +2065,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -2103,7 +2103,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -2180,7 +2180,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -2224,7 +2224,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -2269,7 +2269,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![capped_route],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -2392,7 +2392,7 @@ mod tests {
                 &ClaimWakeUpsRequest {
                     worker_id: fx.worker_a,
                     routes: vec![shared_route],
-                    limit: 1,
+                    limit: crate::broker::claims::ClaimLimit::from_constant(1),
                 },
             )
             .await
@@ -2454,7 +2454,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![shared_route],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -2519,7 +2519,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![isolated_route],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -2647,7 +2647,7 @@ mod tests {
             &ClaimWakeUpsRequest {
                 worker_id: fx.worker_a,
                 routes: vec![route],
-                limit: 3,
+                limit: crate::broker::claims::ClaimLimit::from_constant(3),
             },
         )
         .await

@@ -119,9 +119,6 @@ impl RefusalOf for BrokerError {
                 contract_broken(ContractDefect::HistoryReadContract)
             }
             BrokerError::ClaimContract(_) => contract_broken(ContractDefect::ClaimContract),
-            BrokerError::InvalidClaimArgument(_) => {
-                contract_broken(ContractDefect::InvalidClaimArgument)
-            }
             BrokerError::EndingCauseMissing { .. } => {
                 contract_broken(ContractDefect::EndingCauseMissing)
             }
@@ -134,11 +131,14 @@ impl RefusalOf for BrokerError {
                 RefusalKind::Deploy(DeployCode::DatabaseOfOtherClientFamily),
                 &detail,
             ),
-            BrokerError::SchemaRefused(refusal) => Failure::refused_with_schema_versions(
-                RefusalKind::Deploy(refusal.deploy_code()),
-                &detail,
-                refusal.version_facts(),
-            ),
+            BrokerError::SchemaRefused(refusal) => match refusal.schema_versions() {
+                Some(versions) => Failure::refused_with_target(
+                    RefusalKind::Deploy(refusal.deploy_code()),
+                    &detail,
+                    crate::refusal::SubjectTarget::SchemaVersions(versions),
+                ),
+                None => Failure::refused(RefusalKind::Deploy(refusal.deploy_code()), &detail),
+            },
             BrokerError::InstallLock(failure) => failure.failure(site),
             BrokerError::InvalidConnectionSettings(_) => {
                 contract_broken(ContractDefect::SettingsRefusedAfterCheck)

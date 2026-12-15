@@ -29,16 +29,19 @@ mod tests;
 mod worker_start_tests;
 
 use crate::operations::CallSite;
-use crate::refusal::{HorsiesDefect, RefusalDetail, RefusalKind, SchemaVersionFacts};
+use crate::refusal::{HorsiesDefect, RefusalDetail, RefusalKind, SubjectTarget};
 
 /// Why a call did not answer: it was refused, or it met a defect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     /// The call was refused. The kind and the detail say why; the subject is
-    /// added by the dispatch that knows the call and its target.
+    /// added by the dispatch that knows the call and its target (or overridden
+    /// by `target` for refusals whose target carries typed facts such as
+    /// [`SubjectTarget::SchemaVersions`]).
     Refused {
         kind: RefusalKind,
         detail: RefusalDetail,
+        target: Option<SubjectTarget>,
     },
     /// The call met a defect. It is raised, never returned to a client.
     Defect(HorsiesDefect),
@@ -50,19 +53,17 @@ impl Failure {
         Self::Refused {
             kind,
             detail: RefusalDetail::new(detail),
+            target: None,
         }
     }
 
-    /// A refusal of `kind` with the detail `detail` and the schema versions
-    /// `versions` as numbers. Pure.
-    pub fn refused_with_schema_versions(
-        kind: RefusalKind,
-        detail: &str,
-        versions: SchemaVersionFacts,
-    ) -> Self {
+    /// A refusal of `kind` with the detail `detail` and an explicit refusal
+    /// target `target` (such as [`SubjectTarget::SchemaVersions`]). Pure.
+    pub fn refused_with_target(kind: RefusalKind, detail: &str, target: SubjectTarget) -> Self {
         Self::Refused {
             kind,
-            detail: RefusalDetail::with_schema_versions(detail, versions),
+            detail: RefusalDetail::new(detail),
+            target: Some(target),
         }
     }
 }

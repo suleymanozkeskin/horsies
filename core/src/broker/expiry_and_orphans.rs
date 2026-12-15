@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
+    checkout_reserved, column, first_row, one_row, query_in, query_on, query_unnamed_in, roll_back,
     StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -20,6 +20,7 @@ use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueu
 use crate::broker::run_limits::acquire_limit_key_locks;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{BuiltInCode, WorkflowRunState};
+pub use crate::core::config::bounded::PassBatchSize;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 use crate::workflow_engine::hooks::run_end::{
@@ -189,15 +190,12 @@ impl DeadlinePassReport {
 pub async fn run_lease_expiry_pass(
     pool: &CorePool,
     log: StatementLog,
-    batch_size: i32,
+    batch_size: PassBatchSize,
 ) -> Result<usize, BrokerError> {
-    if batch_size <= 0 {
-        return Ok(0);
-    }
-
+    let batch_size_i32 = batch_size.as_i32();
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LEASE_EXPIRY_PASS, deadline).await?;
-    let stmt = LEASE_EXPIRY_PASS.bind().value(&batch_size).finish();
+    let mut conn = checkout_reserved(pool, &LEASE_EXPIRY_PASS, deadline).await?;
+    let stmt = LEASE_EXPIRY_PASS.bind().value(&batch_size_i32).finish();
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
     let row = one_row(rows, &LEASE_EXPIRY_PASS)?;
     let returned: i32 = column(&row, &LEASE_EXPIRY_PASS, "returned")?;
@@ -219,17 +217,17 @@ pub async fn run_lease_expiry_pass(
 pub async fn run_deadline_pass(
     pool: &CorePool,
     log: StatementLog,
-    batch_size: i32,
+    batch_size: PassBatchSize,
 ) -> Result<DeadlinePassReport, BrokerError> {
-    if batch_size <= 0 {
-        return Ok(DeadlinePassReport::default());
-    }
-
+    let batch_size_i32 = batch_size.as_i32();
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCAN_EXPIRED_DEADLINES, deadline).await?;
+    let mut conn = checkout_reserved(pool, &SCAN_EXPIRED_DEADLINES, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
 
-    let scan_stmt = SCAN_EXPIRED_DEADLINES.bind().value(&batch_size).finish();
+    let scan_stmt = SCAN_EXPIRED_DEADLINES
+        .bind()
+        .value(&batch_size_i32)
+        .finish();
     let scanned = query_in(&mut tx, log, &scan_stmt, deadline).await?;
     if scanned.is_empty() {
         roll_back(tx, deadline).await?;
@@ -362,7 +360,7 @@ async fn run_limit_waiter_deadline_pass(
     }
 
     let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCAN_EXPIRED_WAKE_UP_DEADLINES, deadline).await?;
+    let mut conn = checkout_reserved(pool, &SCAN_EXPIRED_WAKE_UP_DEADLINES, deadline).await?;
     let scan_stmt = SCAN_EXPIRED_WAKE_UP_DEADLINES
         .bind()
         .value(&batch_size)
@@ -683,16 +681,24 @@ mod tests {
         };
 
         // Before deadline: 0 expired.
-        let early = run_deadline_pass(&fx.core, StatementLog::Off, 64)
-            .await
-            .unwrap();
+        let early = run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        )
+        .await
+        .unwrap();
         assert_eq!(early.total_expired(), 0);
 
         // Advance past deadline -> all 3 expire with distinct built-in codes.
         fx.advance_clock(Duration::from_secs(15)).await;
-        let report = run_deadline_pass(&fx.core, StatementLog::Off, 64)
-            .await
-            .unwrap();
+        let report = run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        )
+        .await
+        .unwrap();
         assert_eq!(report.expired_before_attempt, 1);
         assert_eq!(report.expired_while_queue_paused, 1);
         assert_eq!(report.expired_waiting_for_limit_place, 1);
@@ -800,18 +806,26 @@ mod tests {
 
         // Before lease expiry: 0 reclaimed.
         assert_eq!(
-            run_lease_expiry_pass(&fx.core, StatementLog::Off, 64)
-                .await
-                .unwrap(),
+            run_lease_expiry_pass(
+                &fx.core,
+                StatementLog::Off,
+                crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64)
+            )
+            .await
+            .unwrap(),
             0
         );
 
         // Advance past lease_until -> reclaimed back to state 1.
         fx.advance_clock(Duration::from_secs(31)).await;
         assert_eq!(
-            run_lease_expiry_pass(&fx.core, StatementLog::Off, 64)
-                .await
-                .unwrap(),
+            run_lease_expiry_pass(
+                &fx.core,
+                StatementLog::Off,
+                crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64)
+            )
+            .await
+            .unwrap(),
             1
         );
 
@@ -904,9 +918,13 @@ mod tests {
         crate::test_support::owed_notices::send_every_owed_notice(&fx.pool).await;
         fx.advance_clock(Duration::from_secs(60)).await;
 
-        let report = run_deadline_pass(&fx.core, StatementLog::Off, 64)
-            .await
-            .unwrap();
+        let report = run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        )
+        .await
+        .unwrap();
 
         assert_eq!(report.total_expired(), 3);
         let mut owed: Vec<String> = sql::query_scalar(
@@ -929,9 +947,13 @@ mod tests {
         fx.advance_clock(Duration::from_secs(3_600)).await;
         let before = fx.db_now().await;
 
-        let report = run_deadline_pass(&fx.core, StatementLog::Off, 64)
-            .await
-            .unwrap();
+        let report = run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        )
+        .await
+        .unwrap();
         let after = fx.db_now().await;
 
         assert_eq!(report.total_expired(), 1);
@@ -978,15 +1000,23 @@ mod tests {
             ids
         };
 
-        let first = run_deadline_pass(&fx.core, StatementLog::Off, 2)
-            .await
-            .unwrap();
+        let first = run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(2),
+        )
+        .await
+        .unwrap();
         assert_eq!(first.total_expired(), 2);
         assert_eq!(ended_ids().await, sorted(&by_deadline[..2]));
 
-        let second = run_deadline_pass(&fx.core, StatementLog::Off, 64)
-            .await
-            .unwrap();
+        let second = run_deadline_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        )
+        .await
+        .unwrap();
         assert_eq!(second.total_expired(), 3);
         assert_eq!(ended_ids().await, sorted(&by_deadline));
     }
@@ -1016,7 +1046,8 @@ mod tests {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: count,
+                limit: crate::broker::claims::ClaimLimit::try_from(count)
+                    .expect("positive claim count"),
                 lease: Duration::from_secs(30),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
             },
@@ -1046,13 +1077,21 @@ mod tests {
                 .count()
         };
 
-        let first = run_lease_expiry_pass(&fx.core, StatementLog::Info, 2)
-            .await
-            .unwrap();
+        let first = run_lease_expiry_pass(
+            &fx.core,
+            StatementLog::Info,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(2),
+        )
+        .await
+        .unwrap();
         let statements_of_one_pass = statements_sent();
-        let rest = run_lease_expiry_pass(&fx.core, StatementLog::Off, 64)
-            .await
-            .unwrap();
+        let rest = run_lease_expiry_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+        )
+        .await
+        .unwrap();
 
         assert_eq!((first, rest), (2, 1));
         assert_eq!(statements_of_one_pass, 1, "a pass is one statement");

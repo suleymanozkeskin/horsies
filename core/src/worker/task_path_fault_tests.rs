@@ -605,7 +605,7 @@ async fn send_and_claim_begin(
                 queue_priority: 50,
                 execution_mode: mode,
             }],
-            limit: 16,
+            limit: crate::broker::claims::ClaimLimit::from_constant(16),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -707,7 +707,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -874,7 +874,7 @@ async fn claim_one_live_and_one_expired_attempt(
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -948,12 +948,13 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
     ));
     assert!(!result.outcomes.contains_key(&expired.task_run_id));
     match &result.unbegun {
-        UnbegunClassification::Failed(failure) => {
-            assert_eq!(failure.not_classified, vec![expired.task_run_id]);
+        UnbegunClassification::Failed(failures) => {
+            assert_eq!(failures.len(), 1);
+            assert_eq!(failures[0].not_classified, vec![expired.task_run_id]);
             assert!(
-                matches!(failure.cause, BrokerError::Statement(_)),
+                matches!(failures[0].cause, BrokerError::Statement(_)),
                 "the cause is the failed statement, got {:?}",
-                failure.cause
+                failures[0].cause
             );
         }
         UnbegunClassification::Complete => panic!("the classification failure was dropped"),
@@ -992,9 +993,13 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
     // The claim of the other attempt expires as a claim that never began, and the attempt
     // is claimed again as the same attempt.
     assert_eq!(
-        run_lease_expiry_pass(&fx.core, StatementLog::Off, 64)
-            .await
-            .expect("lease expiry pass"),
+        run_lease_expiry_pass(
+            &fx.core,
+            StatementLog::Off,
+            crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64)
+        )
+        .await
+        .expect("lease expiry pass"),
         1
     );
     assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 1);
@@ -1010,7 +1015,7 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1091,6 +1096,121 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
     assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 2);
 }
 
+/// When Group A commits and Group B fails, `begin_attempt_batch` returns the
+/// begun Group A items in `outcomes` and records the Group B items in
+/// `unbegun` so Group A still runs and Group B stays claimed without spending
+/// an attempt.
+#[tokio::test]
+async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbegun() {
+    let fx = TaskSendFixture::new().await;
+    seed_all_builtin_error_codes(&fx).await;
+    let mut sent_ids = Vec::new();
+    for payload in [b"group-a-item".as_slice(), b"group-b-item"] {
+        let prepared = prepare_plain_send(
+            &fx,
+            "plain_task",
+            payload,
+            3,
+            None,
+            TaskSendDue::Immediate,
+            None,
+        )
+        .await;
+        match send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("send task")
+        .item
+        {
+            SendItemOutcome::Sent { task_run_id, .. } => sent_ids.push(task_run_id),
+            other => panic!("expected Sent, got {other:?}"),
+        }
+    }
+    let (first, second) = (sent_ids[0], sent_ids[1]);
+    let wf_run_id = Uuid::new_v4();
+    sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET origin = 4, workflow_run_id = $1 \
+         WHERE task_run_id = $2",
+    )
+    .bind(wf_run_id)
+    .bind(second)
+    .execute(&fx.pool)
+    .await
+    .expect("mark second attempt as workflow-origin Group B");
+
+    let (route_id, queue_id) = route_for_queue_mode(&fx, "default", ExecutionMode::Isolated).await;
+    let claimed = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id,
+                queue_id,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
+            lease: Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+        },
+    )
+    .await
+    .expect("claim both")
+    .claimed;
+    let group_a = claimed
+        .iter()
+        .find(|c| c.task_run_id == first)
+        .expect("group A claimed");
+    let group_b = claimed
+        .iter()
+        .find(|c| c.task_run_id == second)
+        .expect("group B claimed");
+    assert_eq!(group_b.origin, 4);
+    assert_eq!(group_b.workflow_run_id, Some(wf_run_id));
+
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
+    // Group A runs in autocommit (no COMMIT); Group B runs in a transaction and hits this reset.
+    proxy.arm_reset_before_next_commit();
+    let result = begin_attempt_batch(
+        &proxy_pool,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &[
+            BeginAttemptItem::from_claimed(group_a, None),
+            BeginAttemptItem::from_claimed(group_b, None),
+        ],
+        NoticeDrain::LeaveInOutbox,
+    )
+    .await
+    .expect("Group B failure after Group A commit returns BeginBatchResult");
+    proxy_pool.close();
+
+    assert_eq!(proxy.intercepted_before_commits(), 1);
+    assert!(matches!(
+        result.outcomes.get(&first),
+        Some(BeginAttemptOutcome::Begun { .. })
+    ));
+    assert!(!result.outcomes.contains_key(&second));
+    match &result.unbegun {
+        UnbegunClassification::Failed(failures) => {
+            assert_eq!(failures.len(), 1);
+            assert_eq!(failures[0].not_classified, vec![second]);
+            assert!(matches!(failures[0].cause, BrokerError::Statement(_)));
+        }
+        UnbegunClassification::Complete => panic!("Group B failure must be recorded in unbegun"),
+    }
+    assert_eq!(attempt_queue_state(&fx, first).await, 3);
+    assert_eq!(attempt_queue_state(&fx, second).await, 2);
+}
+
 // ===========================================================================
 // 2. Lost end reply & reset_peer on 64-item unified end batch
 // ===========================================================================
@@ -1168,7 +1288,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
                 queue_priority: 30,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1264,7 +1384,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 64,
+            limit: crate::broker::claims::ClaimLimit::from_constant(64),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1612,7 +1732,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1754,7 +1874,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -2161,7 +2281,7 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -3100,7 +3220,7 @@ fn held_end_coordinator(
             registered_workflow_versions:
                 crate::worker::claim_pass::RegisteredWorkflowVersions::default(),
             wake_up_policy: None,
-            claim_limit: 4,
+            claim_limit: crate::broker::claims::ClaimLimit::from_constant(4),
             claim_lease: Duration::from_secs(60),
             max_claim_renew_age: Duration::from_secs(180),
             end_batch_flushers: std::num::NonZeroUsize::MIN,

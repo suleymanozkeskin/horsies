@@ -1123,6 +1123,16 @@ fn validate_scope_matches_key_field(limit: &RunLimitDeclaration) -> Result<(), R
 #[derive(Debug, thiserror::Error)]
 pub enum RegistrationError {
     #[error(
+        "database schema version {found} is newer than this build ({client}); \
+         the database serves builds of schema version {minimum_compatible} and newer"
+    )]
+    SchemaIncompatible {
+        found: i64,
+        client: i64,
+        minimum_compatible: i64,
+    },
+
+    #[error(
         "run limit `{limit_name}` definition conflict on `{field}`: stored {stored}, declared {declared}"
     )]
     RunLimitDefinitionConflict {
@@ -1871,6 +1881,42 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
 // ---------------------------------------------------------------------------
 // Internal registration transaction helpers
 // ---------------------------------------------------------------------------
+
+async fn acquire_schema_registration_lock_shared(
+    tx: &Transaction<'_>,
+) -> Result<(), RegistrationError> {
+    let lock_ns = crate::core::defaults::LOCK_NS_SCHEMA_REGISTRATION;
+    tx.execute(
+        "SELECT pg_advisory_xact_lock_shared($1::integer, 0)",
+        &[&lock_ns],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn check_schema_compatible_under_lock(
+    tx: &Transaction<'_>,
+    client: i64,
+) -> Result<(), RegistrationError> {
+    let row = tx
+        .query_one(
+            "SELECT COALESCE(MAX(version), 0)::bigint, \
+                    COALESCE(MAX(min_compatible_version), 0)::bigint \
+             FROM horsies.horsies_migrations",
+            &[],
+        )
+        .await?;
+    let found: i64 = row.get(0);
+    let minimum_compatible: i64 = row.get(1);
+    if minimum_compatible > client {
+        return Err(RegistrationError::SchemaIncompatible {
+            found,
+            client,
+            minimum_compatible,
+        });
+    }
+    Ok(())
+}
 
 async fn acquire_registry_order_lock(tx: &Transaction<'_>) -> Result<(), RegistrationError> {
     tx.execute(
@@ -2699,6 +2745,14 @@ async fn register_worker_in_tx(
     req: &RegistrationRequest,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<RegisteredIds, RegistrationError> {
+    // 0. Take the shared schema-registration lock first (before the exclusive
+    //    registry order lock) and re-check horsies_migrations so no older
+    //    worker can register while a breaking migration runs or after it
+    //    commits. Worker beats never take this lock.
+    let schema_version: i64 = crate::broker::migrations::expected_schema_version();
+    acquire_schema_registration_lock_shared(tx).await?;
+    check_schema_compatible_under_lock(tx, schema_version).await?;
+
     // 1. Acquire the exclusive registry order lock first and alone.
     acquire_registry_order_lock(tx).await?;
 

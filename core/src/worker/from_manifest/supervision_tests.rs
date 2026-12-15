@@ -16,8 +16,12 @@ use std::path::Path;
 
 use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorker};
 use super::supervision::LoopFault;
-use super::tests::{definitions, parsed, worker_document_on};
+use super::tests::{
+    definitions, ended_run, parsed, registered_class, send_when_open, worker_document_on,
+};
 use super::*;
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::catalog::RunEndKind;
 use crate::test_support::TestDatabase;
 use crate::worker::error::WorkerError;
 use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDir};
@@ -97,7 +101,13 @@ async fn a_stop_of_the_worker_ends_every_loop_with_no_death() {
     let command = child_answering_every_run(Path::new(&pid_file), 7);
     let manifest = parsed(&worker_document_on(database.url(), &command));
     let worker = RunningWorker::start(manifest, definitions());
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    // Wait for boot + service loops to serve a real task instead of a fixed sleep.
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let run = send_when_open(&pool, class, b"{}").await;
+    let record = ended_run(&pool, run).await;
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    pool.close();
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);
     assert_nothing_left(Path::new(&pid_file), &[&database]).await;

@@ -47,11 +47,12 @@ pub use kind::{
     RunKey, RunStateCode,
 };
 pub use subject::{
-    NameKind, NamedTarget, RefusalSubject, RegisteredName, RegisteredNameRefused, SubjectTarget,
+    NameKind, NamedTarget, RefusalSubject, RegisteredName, RegisteredNameRefused, SchemaVersions,
+    SubjectTarget,
 };
 pub use text::{
-    BoundedText, RefusalDetail, SchemaVersionFacts, HOST_TEXT_MAXIMUM_BYTES,
-    REFUSAL_DETAIL_MAXIMUM_BYTES, TRUNCATION_MARK,
+    BoundedText, RefusalDetail, HOST_TEXT_MAXIMUM_BYTES, REFUSAL_DETAIL_MAXIMUM_BYTES,
+    TRUNCATION_MARK,
 };
 
 use crate::catalog::RetryCondition;

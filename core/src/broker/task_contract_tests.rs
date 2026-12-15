@@ -415,7 +415,7 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(120),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -452,9 +452,13 @@ async fn begun_attempt_survives_deadline_pass_and_completes_after_deadline() {
 
     // Advance DB clock strictly past both deadlines and run the deadline pass.
     fx.advance_clock(Duration::from_secs(60)).await;
-    let report = run_deadline_pass(&fx.core, StatementLog::Off, 64)
-        .await
-        .expect("run deadline pass");
+    let report = run_deadline_pass(
+        &fx.core,
+        StatementLog::Off,
+        crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+    )
+    .await
+    .expect("run deadline pass");
     assert_eq!(report.total_expired(), 0, "begun attempts must not expire");
 
     // Both attempts remain state = 3 and can finish as Completed after deadline.
@@ -535,7 +539,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 2,
+            limit: crate::broker::claims::ClaimLimit::from_constant(2),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -575,7 +579,7 @@ async fn committed_cancelled_end_is_final_against_claim_begin_end_retry_and_reap
                 queue_priority: 50,
                 execution_mode: ExecutionMode::Isolated,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -730,7 +734,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -804,7 +808,7 @@ async fn retried_attempt_joins_claim_order_at_new_due_at() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes,
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -844,7 +848,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(15),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -897,7 +901,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: fx.ids.worker_id,
             routes: routes.clone(),
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(10),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -907,9 +911,13 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
     let gen2 = claim2.claimed[0].claim_generation;
 
     fx.advance_clock(Duration::from_secs(30)).await;
-    let returned = run_lease_expiry_pass(&fx.core, StatementLog::Off, 16)
-        .await
-        .expect("expire claim lease");
+    let returned = run_lease_expiry_pass(
+        &fx.core,
+        StatementLog::Off,
+        crate::broker::expiry_and_orphans::PassBatchSize::from_constant(16),
+    )
+    .await
+    .expect("expire claim lease");
     assert_eq!(returned, 1);
 
     let worker2_id: i32 = sql::query_scalar(
@@ -932,7 +940,7 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
         &ClaimAttemptsRequest {
             worker_id: worker2_id,
             routes,
-            limit: 1,
+            limit: crate::broker::claims::ClaimLimit::from_constant(1),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1417,7 +1425,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
                 queue_priority: 50,
                 execution_mode: ExecutionMode::SharedAsync,
             }],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },
@@ -1463,7 +1471,7 @@ async fn claim_routes_isolate_configured_modes_and_allow_isolation_upgrade() {
                     execution_mode: ExecutionMode::SharedAsync,
                 },
             ],
-            limit: 4,
+            limit: crate::broker::claims::ClaimLimit::from_constant(4),
             lease: Duration::from_secs(60),
             skipped_task_name_ids: SkippedTaskNameIds::none(),
         },

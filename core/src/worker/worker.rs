@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    release_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimRouteInput,
+    release_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput,
     ClaimWakeUpsRequest, ClaimedWakeUp, ReleaseAttemptOutcome, WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
@@ -41,7 +41,7 @@ use crate::worker::claim_skips::LearnedSkips;
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::executor::slots::outcome::compute_retry_delay;
 use crate::worker::executor::slots::{
-    ClaimedTask, ExitDecision, WakeUpSettlement, STOPPED_AT_STOP_REQUEST_CODE,
+    BlockedLoopCause, ClaimedTask, ExitDecision, WakeUpSettlement, STOPPED_AT_STOP_REQUEST_CODE,
 };
 use crate::worker::finalize_batch::{
     CloseReport, CoreEndBatchWriter, EndBatchWriteError, FinalizeBatcher,
@@ -101,7 +101,7 @@ pub struct WorkerCoordinatorConfig {
     pub registered_workflow_versions: RegisteredWorkflowVersions,
     /// Validated wake-up timing & crash-limit policy (`None` for task-only workers).
     pub wake_up_policy: Option<WakeUpPolicy>,
-    pub claim_limit: usize,
+    pub claim_limit: ClaimLimit,
     pub claim_lease: Duration,
     /// The oldest claimed, not begun attempt whose lease the worker renews.
     pub max_claim_renew_age: Duration,
@@ -191,9 +191,12 @@ pub struct ChildExitInput<'a> {
     pub trigger: ChildExitTrigger,
     pub occupants: &'a [ExitedOccupant],
     pub wake_ups: &'a [ExitedWakeUp],
-    /// What the worker saw of the loss of the child: the error message of
-    /// each occupant's end.
+    /// What the worker saw of the loss of the child: the fallback error
+    /// message of each occupant's end.
     pub loss: &'a str,
+    /// Holder location and blocked duration when the child was killed for a
+    /// blocked shared event loop.
+    pub blocked_loop: Option<&'a BlockedLoopCause>,
 }
 
 /// Whether the settlement of a child exit recorded its incident.
@@ -232,6 +235,56 @@ fn exited_occupant(occupants: &[ExitedOccupant], task_run_id: Uuid) -> &ExitedOc
     {
         Some(occupant) => occupant,
         None => panic!("the verdict of an exited child names task run {task_run_id}, which no occupant of the exit is"),
+    }
+}
+
+/// The stored error message of an exited child occupant: blocked-loop kills
+/// carry the culprit's holder location and blocked duration (or the neighbour
+/// message), while every other seat end stores the child loss detail.
+fn child_exit_error_message(
+    seat_end: SeatEndCode,
+    loss: &str,
+    blocked_loop: Option<&BlockedLoopCause>,
+) -> String {
+    match seat_end {
+        SeatEndCode::BlockedSharedEventLoop => match blocked_loop {
+            Some(cause) if !cause.location.as_str().is_empty() => format!(
+                "blocked shared event loop for {} ms at {}",
+                cause.blocked_ms, cause.location
+            ),
+            Some(cause) => format!("blocked shared event loop for {} ms", cause.blocked_ms),
+            None => loss.to_owned(),
+        },
+        SeatEndCode::KilledAsNeighbourOfBlockedLoop => match blocked_loop {
+            Some(cause) => format!(
+                "killed because another occupant blocked the shared event loop for {} ms",
+                cause.blocked_ms
+            ),
+            None => "killed because another occupant blocked the shared event loop".to_owned(),
+        },
+        SeatEndCode::Suspended
+        | SeatEndCode::ReArmed
+        | SeatEndCode::Yielded
+        | SeatEndCode::WorkflowRunEnded
+        | SeatEndCode::QuarantinedWorkflowRun
+        | SeatEndCode::NewSegment
+        | SeatEndCode::WorkerShutdownDrainBound
+        | SeatEndCode::CrashedAloneInFreshChildProcess
+        | SeatEndCode::TimeLimitAloneInOwnCode
+        | SeatEndCode::WorkerLost
+        | SeatEndCode::LostWithSharedChildProcess
+        | SeatEndCode::StuckChildKilled
+        | SeatEndCode::EndNotRecorded
+        | SeatEndCode::LostInReusedChildProcess
+        | SeatEndCode::TimeLimitOnSharedSeat
+        | SeatEndCode::TimeLimitInDatabaseCall
+        | SeatEndCode::BodyEnded
+        | SeatEndCode::StoppedAtStopRequest
+        | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+        | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::StoredInputUnreadable
+        | SeatEndCode::SeatOccupantLeaseExpired
+        | SeatEndCode::SeatDefect => loss.to_owned(),
     }
 }
 
@@ -352,7 +405,7 @@ pub struct WorkerCoordinator {
     wake_up_isolated_routes: HashMap<i32, i32>,
     registered_workflow_versions: RegisteredWorkflowVersions,
     wake_up_policy: Option<WakeUpPolicy>,
-    claim_limit: usize,
+    claim_limit: ClaimLimit,
     claim_lease: Duration,
     max_claim_renew_age: Duration,
     /// The claimed attempts that wait for a begin, whose leases the worker
@@ -414,7 +467,7 @@ impl WorkerCoordinator {
             wake_up_isolated_routes: config.wake_up_isolated_routes,
             registered_workflow_versions: config.registered_workflow_versions,
             wake_up_policy: config.wake_up_policy,
-            claim_limit: config.claim_limit.max(1),
+            claim_limit: config.claim_limit,
             claim_lease: config.claim_lease,
             max_claim_renew_age: config.max_claim_renew_age,
             held_claims: HeldClaims::default(),
@@ -520,7 +573,7 @@ impl WorkerCoordinator {
         let request = ClaimAttemptsRequest {
             worker_id: self.worker_id,
             routes: self.routes.clone(),
-            limit: self.claim_limit.min(room.get()),
+            limit: self.claim_limit.min_usize(room),
             lease: self.claim_lease,
             skipped_task_name_ids: skipped,
         };
@@ -724,7 +777,7 @@ impl WorkerCoordinator {
         let mut handles = Vec::with_capacity(verdicts.len());
         for verdict in verdicts {
             let occupant = exited_occupant(exit.occupants, verdict.task_run_id);
-            let item = self.child_exit_end_item(occupant, &verdict, exit.loss);
+            let item = self.child_exit_end_item(occupant, &verdict, exit.loss, exit.blocked_loop);
             let batcher = self.batcher.clone();
             let held_ends = self.held_ends.clone();
             let id = verdict.task_run_id;
@@ -777,6 +830,7 @@ impl WorkerCoordinator {
         occupant: &ExitedOccupant,
         verdict: &ProbationVerdict,
         loss: &str,
+        blocked_loop: Option<&BlockedLoopCause>,
     ) -> EndTaskRunItem {
         let attempt = &occupant.attempt;
         let fence = match attempt_fence_of(attempt) {
@@ -796,13 +850,14 @@ impl WorkerCoordinator {
             },
             next_suspect_count: Some(i16::from(verdict.routing.next_suspect_count())),
         });
+        let error_message = child_exit_error_message(verdict.seat_end, loss, blocked_loop);
         EndTaskRunItem::worker_failed(
             fence,
             attempt.retention_class_id,
             verdict.seat_end,
             Some(verdict.exit_facts),
             code,
-            Some(loss.to_owned()),
+            Some(error_message),
             None,
             retry,
         )
@@ -824,7 +879,14 @@ impl WorkerCoordinator {
             .filter(|route| modes.contains(&route.execution_mode))
             .cloned()
             .collect();
-        if free_seats == 0 || routes.is_empty() {
+        let Some(free_seats_nz) = NonZeroUsize::new(free_seats) else {
+            return Ok(WorkerWakeUpClaimTurn {
+                worker_live: true,
+                cut_at_stop: stop.is_cancelled(),
+                ..Default::default()
+            });
+        };
+        if routes.is_empty() {
             return Ok(WorkerWakeUpClaimTurn {
                 worker_live: true,
                 cut_at_stop: stop.is_cancelled(),
@@ -834,7 +896,7 @@ impl WorkerCoordinator {
         let req = ClaimWakeUpsRequest {
             worker_id: self.worker_id,
             routes,
-            limit: free_seats,
+            limit: self.claim_limit.min_usize(free_seats_nz),
         };
         let crash_limit = self.wake_up_policy.map(|p| p.wake_up_crash_limit);
         let pass = run_wake_up_claim_and_begin_pass(
@@ -1305,7 +1367,7 @@ mod tests {
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 wake_up_policy: None,
-                claim_limit: 16,
+                claim_limit: ClaimLimit::from_constant(16),
                 claim_lease: Duration::from_secs(60),
                 max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(2).unwrap(),
@@ -1542,6 +1604,7 @@ mod tests {
                 occupants: &exited,
                 wake_ups: &[],
                 loss: "Worker child lost: child died: killed by signal 11",
+                blocked_loop: None,
             })
             .await;
         assert!(matches!(exit_settle.incident, IncidentRecord::Recorded));
@@ -1749,7 +1812,7 @@ mod tests {
                     ExecutionMode::SharedAsync,
                 )]),
                 wake_up_policy: Some(WakeUpPolicy::with_crash_limit(3).unwrap()),
-                claim_limit: 8,
+                claim_limit: ClaimLimit::from_constant(8),
                 claim_lease: Duration::from_secs(60),
                 max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(1).unwrap(),
@@ -1849,6 +1912,7 @@ mod tests {
                 occupants: &[],
                 wake_ups: &exited,
                 loss: "Worker child lost: child died: killed by signal 11",
+                blocked_loop: None,
             })
             .await;
         assert!(matches!(settled.incident, IncidentRecord::Recorded));
@@ -1935,7 +1999,7 @@ mod tests {
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 wake_up_policy: None,
-                claim_limit: 1,
+                claim_limit: ClaimLimit::from_constant(1),
                 claim_lease: Duration::from_secs(60),
                 max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(1).unwrap(),
@@ -2058,7 +2122,7 @@ mod tests {
                 wake_up_isolated_routes: HashMap::new(),
                 registered_workflow_versions: RegisteredWorkflowVersions::default(),
                 wake_up_policy: None,
-                claim_limit: 16,
+                claim_limit: ClaimLimit::from_constant(16),
                 claim_lease: Duration::from_secs(60),
                 max_claim_renew_age: Duration::from_secs(180),
                 end_batch_flushers: NonZeroUsize::new(2).expect("2 flushers"),
@@ -2196,6 +2260,12 @@ mod tests {
         ];
         let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
 
+        let cause = BlockedLoopCause {
+            blocked_ms: 5_200,
+            location: crate::worker::executor::protocol::BlockedWhere::cut(
+                "app/tasks.py:42 in spin",
+            ),
+        };
         let settled = coord
             .settle_child_exit(&ChildExitInput {
                 execution_mode: ExecutionMode::SharedAsync,
@@ -2207,28 +2277,51 @@ mod tests {
                 occupants: &occupants,
                 wake_ups: &[],
                 loss: "Worker child lost: killed by parent: signal 9",
+                blocked_loop: Some(&cause),
             })
             .await;
         assert!(matches!(settled.incident, IncidentRecord::NotOwed));
 
-        for (task_id, expected_code, expected_how) in [
-            (culprit_id, "TASK_BLOCKED_EVENT_LOOP", 13_i16),
-            (neighbour_id, "NEIGHBOUR_BLOCKED_LOOP", 12_i16),
+        for (task_id, expected_code, expected_how, expected_needles) in [
+            (
+                culprit_id,
+                "TASK_BLOCKED_EVENT_LOOP",
+                13_i16,
+                &["app/tasks.py:42 in spin", "5200 ms"][..],
+            ),
+            (
+                neighbour_id,
+                "NEIGHBOUR_BLOCKED_LOOP",
+                12_i16,
+                &["another occupant blocked the shared event loop", "5200 ms"][..],
+            ),
         ] {
-            let (outcome, ended_how, code): (i16, Option<i16>, String) = sql::query_as(
-                "SELECT e.outcome, e.ended_how, c.code \
-                 FROM horsies.horsies_task_run_ends e \
-                 JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
-                 WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
-            )
-            .bind(task_id)
-            .bind(fx.period_14d_class)
-            .fetch_one(&fx.pool)
-            .await
-            .expect("end row");
+            let (outcome, ended_how, code, message): (i16, Option<i16>, String, Option<String>) =
+                sql::query_as(
+                    "SELECT e.outcome, e.ended_how, c.code, e.error_message \
+                     FROM horsies.horsies_task_run_ends e \
+                     JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                     WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+                )
+                .bind(task_id)
+                .bind(fx.period_14d_class)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("end row");
             assert_eq!(outcome, RunEndKind::Failed.to_db_code(), "{expected_code}");
             assert_eq!(ended_how, Some(expected_how), "{expected_code}");
             assert_eq!(code, expected_code);
+            let message = message.expect("stored error message");
+            assert!(
+                !message.starts_with("Worker child lost:"),
+                "{expected_code} must store its blocked-loop cause, not generic loss: {message}"
+            );
+            for needle in expected_needles {
+                assert!(
+                    message.contains(needle),
+                    "{expected_code} message missing '{needle}': {message}"
+                );
+            }
         }
         assert_eq!(coord.shutdown().await.batcher, CloseReport::FlushersDrained);
     }
@@ -2277,6 +2370,10 @@ mod tests {
             ),
         ];
         let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
+        let cause = BlockedLoopCause {
+            blocked_ms: 4_100,
+            location: crate::worker::executor::protocol::BlockedWhere::cut("app/tasks.py:99"),
+        };
         let _settled = coord
             .settle_child_exit(&ChildExitInput {
                 execution_mode: ExecutionMode::SharedAsync,
@@ -2288,6 +2385,7 @@ mod tests {
                 occupants: &occupants,
                 wake_ups: &[],
                 loss: "Worker child lost: killed by parent: signal 9",
+                blocked_loop: Some(&cause),
             })
             .await;
 

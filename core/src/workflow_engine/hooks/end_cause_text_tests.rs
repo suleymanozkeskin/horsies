@@ -400,9 +400,13 @@ async fn a_task_step_whose_deadline_passes_before_its_attempt_gives_both_hook_ta
         run,
     )
     .await;
-    let report = run_deadline_pass(&h.pool, StatementLog::Off, 16)
-        .await
-        .expect("deadline pass");
+    let report = run_deadline_pass(
+        &h.pool,
+        StatementLog::Off,
+        crate::broker::expiry_and_orphans::PassBatchSize::from_constant(16),
+    )
+    .await
+    .expect("deadline pass");
     assert_eq!(report.expired_before_attempt, 1, "{report:?}");
     let _ended = h.pump_one_wake_up(None).await.expect("step end wake-up");
     let text = hook_text(&h, run).await;

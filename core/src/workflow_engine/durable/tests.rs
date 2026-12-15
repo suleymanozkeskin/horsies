@@ -401,7 +401,7 @@ impl DurableFixture {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
             },
         )
         .await
@@ -440,7 +440,7 @@ impl DurableFixture {
                     queue_priority: 50,
                     execution_mode: ExecutionMode::Isolated,
                 }],
-                limit: 1,
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
                 lease: Duration::from_secs(30),
                 skipped_task_name_ids: SkippedTaskNameIds::none(),
             },

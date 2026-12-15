@@ -19,10 +19,11 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::core::history::commands::CoverageOptions;
+use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions};
+use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::{
-    ClosePassReport, CoveragePassReport, DropPassReport, PartitionUnit, PartitionUnitFailure,
-    SubStepFailure,
+    AnalyzePassReport, CoveragePassReport, DropPassReport, PartitionUnit, PartitionUnitFailure,
+    RangeCloseOutcome, SubStepOutcome,
 };
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -59,7 +60,11 @@ async fn one_pass(
 }
 
 fn failed_steps(report: &ReaperPassReport) -> Vec<RecoveryStep> {
-    report.failures.iter().map(|failure| failure.step).collect()
+    report
+        .failures()
+        .into_iter()
+        .map(|failure| failure.step)
+        .collect()
 }
 
 /// A step that fails on every pass (the idle key sweep: the table of the run
@@ -89,8 +94,17 @@ async fn a_step_that_fails_on_every_pass_does_not_stop_the_steps_after_it() {
         assert!(
             failed_steps(&report).contains(&RecoveryStep::IdleLimitKeys),
             "pass {pass}: {:?}",
-            report.failures
+            report.failures()
         );
+        assert!(
+            matches!(
+                report.idle_keys_swept,
+                StepOutcome::Failed(BrokerError::Statement(_))
+            ),
+            "pass {pass}: {:?}",
+            report.idle_keys_swept
+        );
+        let succeeded = report.succeeded_steps();
         for later in [
             RecoveryStep::PartitionCoverage,
             RecoveryStep::PartitionClose,
@@ -101,16 +115,16 @@ async fn a_step_that_fails_on_every_pass_does_not_stop_the_steps_after_it() {
             RecoveryStep::ChangeWaiters,
         ] {
             assert!(
-                report.succeeded.contains(&later),
+                succeeded.contains(&later),
                 "pass {pass}: {later:?} did not run after the failed step: {:?}",
-                report.failures
+                report.failures()
             );
         }
-        let coverage = &report
+        let coverage = report
             .partition_maintenance
-            .as_ref()
-            .expect("the partition steps ran")
-            .coverage;
+            .expect_done()
+            .coverage
+            .expect_done();
         assert!(coverage.class_partitions_created >= 1, "pass {pass}");
         let exists: bool = sql::query_scalar("SELECT to_regclass('horsies.' || $1) IS NOT NULL")
             .bind(leaf)
@@ -243,8 +257,13 @@ async fn a_cancelled_worker_stop_ends_the_pass_before_any_step_runs() {
     let report = one_pass(&fx, &releaser, &mut memory, &stop).await;
 
     assert_eq!(report.end, PassEnd::StoppedByWorker);
-    assert!(report.succeeded.is_empty(), "{:?}", report.succeeded);
-    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(matches!(report.declared_dead, StepOutcome::NotReached));
+    assert!(matches!(
+        report.partition_maintenance,
+        StepOutcome::NotReached
+    ));
+    assert!(report.succeeded_steps().is_empty());
+    assert!(report.failures().is_empty());
 }
 
 /// A closed pool ends the pass at the first step, and is not a failed step:
@@ -259,8 +278,9 @@ async fn a_closed_pool_ends_the_pass_and_is_not_a_failed_step() {
     let report = one_pass(&fx, &releaser, &mut memory, &CancellationToken::new()).await;
 
     assert_eq!(report.end, PassEnd::PoolClosed);
-    assert!(report.succeeded.is_empty(), "{:?}", report.succeeded);
-    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(matches!(report.declared_dead, StepOutcome::NotReached));
+    assert!(report.succeeded_steps().is_empty());
+    assert!(report.failures().is_empty());
 }
 
 fn unit_failure(retention_class_id: i16) -> PartitionUnitFailure {
@@ -269,47 +289,45 @@ fn unit_failure(retention_class_id: i16) -> PartitionUnitFailure {
             range_id: 1,
             retention_class_id,
         },
-        cause: "boom".to_owned(),
+        error: HistoryError::contract("boom"),
     }
 }
 
 /// The four partition steps are judged one by one: a sub-step that failed on
-/// its own, a sub-step with a failed unit, and the sub-steps that succeeded.
+/// its own (carrying its typed `HistoryError`), a sub-step with a failed unit,
+/// and the sub-steps that succeeded.
 #[test]
 fn each_partition_step_is_failed_or_succeeded_on_its_own() {
-    let stop = CancellationToken::new();
-    let mut run = PassRun {
-        stop: &stop,
-        report: ReaperPassReport::default(),
-    };
-    let report = MaintenancePassReport {
-        close: ClosePassReport::default(),
-        drop: DropPassReport {
-            failures: vec![unit_failure(3)],
-            ..DropPassReport::default()
-        },
-        failed_sub_steps: vec![SubStepFailure {
-            sub_step: PartitionSubStep::Close,
-            cause: "candidates unreadable".to_owned(),
-        }],
-        ..MaintenancePassReport::default()
+    let report = ReaperPassReport {
+        partition_maintenance: StepOutcome::Done(MaintenancePassReport {
+            coverage: SubStepOutcome::Done(CoveragePassReport::default()),
+            close: SubStepOutcome::Failed(HistoryError::contract("candidates unreadable")),
+            drop: SubStepOutcome::Done(DropPassReport {
+                failures: vec![unit_failure(3)],
+                ..DropPassReport::default()
+            }),
+            analyze: SubStepOutcome::Done(AnalyzePassReport::default()),
+        }),
+        ..ReaperPassReport::default()
     };
 
-    let kept = run.settle_partition(Ok(report));
-
-    assert!(kept.is_some());
+    let (failures, succeeded) = report.step_summaries();
     assert_eq!(
-        failed_steps(&run.report),
+        failures.iter().map(|f| f.step).collect::<Vec<_>>(),
         vec![RecoveryStep::PartitionClose, RecoveryStep::PartitionDrop]
     );
     assert_eq!(
-        run.report.succeeded,
+        succeeded,
         vec![
             RecoveryStep::PartitionCoverage,
             RecoveryStep::PartitionAnalyze
         ]
     );
-    assert_eq!(run.report.failures[0].cause, "candidates unreadable");
+    assert!(
+        failures[0].cause.contains("candidates unreadable"),
+        "{:?}",
+        failures[0]
+    );
 }
 
 #[tokio::test]
@@ -319,7 +337,12 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
     let closed_pool = crate::broker::pools::session_core_pool_for_test_url(fx.pool.url(), 2);
     closed_pool.close();
 
-    let err = run_deadline_pass(&closed_pool, StatementLog::Off, 64).await;
+    let err = run_deadline_pass(
+        &closed_pool,
+        StatementLog::Off,
+        crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64),
+    )
+    .await;
     assert!(
         matches!(err, Err(BrokerError::Statement(_))),
         "expected BrokerError::Statement on closed pool, got {err:?}"
@@ -364,11 +387,16 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
     .await;
 
     assert_eq!(report.end, PassEnd::Completed);
-    assert!(report.deadline_pass.is_none());
+    assert!(matches!(
+        report.deadline_pass,
+        StepOutcome::Failed(BrokerError::Statement(_))
+    ));
+    assert!(matches!(report.lease_expired_returned, StepOutcome::Off));
+    assert!(matches!(report.purge, StepOutcome::Off));
     assert!(
         failed_steps(&report).contains(&RecoveryStep::TaskDeadlines),
         "{:?}",
-        report.failures
+        report.failures()
     );
 }
 /// Appends `application_name=<name>` to `url` so triggers can distinguish
@@ -479,7 +507,7 @@ async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool(
     .await;
     main_pool.close();
     session_pool.close();
-    assert_eq!(report.end, PassEnd::Completed, "{:?}", report.failures);
+    assert_eq!(report.end, PassEnd::Completed, "{:?}", report.failures());
 
     let writes: Vec<(String, String)> =
         sql::query_as("SELECT relation_name, application_name FROM horsies.test_pool_writes")
@@ -511,5 +539,201 @@ async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool(
     assert!(
         range_writers.iter().all(|app| *app == "reaper_session"),
         "{writes:?}"
+    );
+}
+
+/// A failing close unit (an error on one range's update) is contained with its
+/// typed `HistoryError` and does not stop the next eligible range from closing.
+#[tokio::test]
+async fn a_failing_close_unit_does_not_block_the_other_ranges_of_the_close_pass() {
+    use crate::core::history::maintenance::pruning::close_eligible_ranges;
+
+    let fx = TaskSendFixture::new().await;
+    fx.advance_clock(Duration::from_secs(2 * 86_400)).await;
+    let eligible: Vec<(i32, i16)> = sql::query_as(
+        "SELECT DISTINCT ON (retention_class_id) range_id, retention_class_id \
+         FROM horsies.horsies_partition_ranges \
+         WHERE state = 1 \
+         ORDER BY retention_class_id, range_id ASC",
+    )
+    .fetch_all(&fx.pool)
+    .await
+    .expect("read eligible ranges");
+    assert!(
+        eligible.len() >= 2,
+        "need at least 2 eligible ranges: {eligible:?}"
+    );
+    let (fail_id, fail_class) = eligible[0];
+    let (ok_id, ok_class) = eligible[1];
+
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION horsies.test_fail_one_range_close() RETURNS trigger
+             LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.range_id = {fail_id} THEN
+                     RAISE EXCEPTION 'simulated close unit failure' USING ERRCODE = 'P0001';
+                 END IF;
+                 RETURN NEW;
+             END;
+             $$;
+             CREATE TRIGGER test_fail_one_range_close
+             BEFORE UPDATE ON horsies.horsies_partition_ranges
+             FOR EACH ROW EXECUTE FUNCTION horsies.test_fail_one_range_close();"
+        ))
+        .await
+        .expect("install close failure trigger");
+
+    let report = close_eligible_ranges(&fx.core, StatementLog::Off, &CloseOptions::default())
+        .await
+        .expect("a failing close unit is contained");
+
+    assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    assert_eq!(
+        report.failures[0].unit,
+        PartitionUnit::Range {
+            range_id: fail_id,
+            retention_class_id: fail_class,
+        }
+    );
+    assert!(
+        matches!(report.failures[0].error, HistoryError::Statement(_)),
+        "expected typed HistoryError::Statement, got {:?}",
+        report.failures[0].error
+    );
+    assert!(
+        report.outcomes.contains(&RangeCloseOutcome::Closed {
+            range_id: ok_id,
+            retention_class_id: ok_class,
+        }),
+        "healthy range must still close: {:?}",
+        report.outcomes
+    );
+}
+
+/// Seeds one ended task on `fx.forever_class` so both forever leaves
+/// (`horsies_task_run_ends_c{class}` and `horsies_task_runs_c{class}`) are at
+/// least one heap page and eligible for `ANALYZE`.
+async fn seed_two_nonempty_forever_leaves(fx: &TaskSendFixture) -> (String, String) {
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+    use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::core::lifecycle::AttemptFence;
+
+    let item = TaskSendItem::new("plain_task", fx.forever_class, b"{}".to_vec());
+    let prep = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let task_id = match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prep,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let gen: i64 = sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 3, worker_id = $2, claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1 \
+         RETURNING claim_generation",
+    )
+    .bind(task_id)
+    .bind(fx.ids.worker_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("mark begun");
+    end_task_run_batch(
+        &fx.core,
+        StatementLog::Off,
+        None,
+        &[EndTaskRunItem::worker_completed(
+            AttemptFence {
+                task_run_id: task_id,
+                worker_id: fx.ids.worker_id,
+                claim_generation: gen,
+                attempt: 1,
+            },
+            fx.forever_class,
+            Some(b"ok".to_vec()),
+        )],
+        EndBatchOptions::default(),
+        None,
+    )
+    .await
+    .expect("complete forever task");
+    let ends_leaf = format!("horsies_task_run_ends_c{}", fx.forever_class);
+    let runs_leaf = format!("horsies_task_runs_c{}", fx.forever_class);
+    (ends_leaf, runs_leaf)
+}
+
+/// A failing analyze unit (a lock-timed-out `ANALYZE` on one open leaf) is
+/// contained with its typed `HistoryError` and does not stop the next open
+/// leaf from being analyzed.
+#[tokio::test]
+async fn a_failing_analyze_unit_does_not_block_the_other_leaves_of_the_analyze_pass() {
+    use crate::broker::pools::session_core_pool_for_test_url;
+    use crate::core::history::maintenance::coverage::analyze_grown_open_leaves;
+
+    let fx = TaskSendFixture::new().await;
+    let (blocked_leaf, healthy_leaf) = seed_two_nonempty_forever_leaves(&fx).await;
+
+    let db_name: String = sql::query_scalar("SELECT current_database()")
+        .fetch_one(&fx.pool)
+        .await
+        .expect("db name");
+    sql::query(&format!(
+        "ALTER DATABASE \"{db_name}\" SET lock_timeout = '150ms'"
+    ))
+    .execute(&fx.pool)
+    .await
+    .expect("set short lock_timeout on test db");
+
+    let mut locker = crate::test_support::connect(fx.pool.url()).await;
+    let lock_tx = locker.transaction().await.expect("lock tx");
+    // SHARE UPDATE EXCLUSIVE allows pg_relation_size (AccessShareLock) in the candidate
+    // discovery query to succeed, while blocking ANALYZE (ShareUpdateExclusiveLock) on
+    // blocked_leaf so it hits lock_timeout (55P03) inside analyze_one_leaf.
+    lock_tx
+        .batch_execute(&format!(
+            "LOCK TABLE horsies.{blocked_leaf} IN SHARE UPDATE EXCLUSIVE MODE"
+        ))
+        .await
+        .expect("lock blocked leaf");
+
+    let analyze_pool = session_core_pool_for_test_url(fx.pool.url(), 2);
+    let options = AnalyzeOptions {
+        min_heap_pages: 1,
+        max_leaves_per_pass: None,
+    };
+    let report = analyze_grown_open_leaves(&analyze_pool, StatementLog::Off, &options)
+        .await
+        .expect("a failing analyze unit is contained");
+
+    lock_tx.rollback().await.expect("release lock");
+    analyze_pool.close();
+
+    assert!(
+        report.failures.iter().any(|failure| {
+            failure.unit
+                == PartitionUnit::OpenLeaf {
+                    leaf_name: blocked_leaf.clone(),
+                }
+                && matches!(failure.error, HistoryError::Statement(_))
+        }),
+        "blocked leaf must be recorded with typed HistoryError::Statement: {:?}",
+        report.failures
+    );
+    assert!(
+        report.leaves_analyzed.contains(&healthy_leaf),
+        "healthy leaf must still be analyzed after blocked leaf failed: {:?}",
+        report.leaves_analyzed
     );
 }

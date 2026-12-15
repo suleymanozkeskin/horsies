@@ -127,7 +127,7 @@ pub(crate) async fn try_begin_wake_up_of(
     let request = ClaimWakeUpsRequest {
         worker_id: h.ids.worker_id,
         routes,
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
     };
     let entry = claim_wake_ups(&h.pool, StatementLog::Off, &request)
         .await
@@ -193,7 +193,7 @@ pub(crate) async fn claim_without_begin(h: &GraphTestHarness) -> ClaimedAttempt 
     let request = ClaimAttemptsRequest {
         worker_id: h.ids.worker_id,
         routes: h.all_attempt_routes(),
-        limit: 1,
+        limit: crate::broker::claims::ClaimLimit::from_constant(1),
         lease: std::time::Duration::from_secs(60),
         skipped_task_name_ids: SkippedTaskNameIds::none(),
     };

@@ -159,7 +159,7 @@ pub enum WorkflowRerunRefusal {
     KeyConflict {
         key_digest: Uuid,
         existing_workflow_run_id: Uuid,
-        existing_end_kind: Option<i16>,
+        existing_end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     /// The REFUSE run limit of the source's version is full for its key.

@@ -44,6 +44,7 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseSchemaObjectMissing,
     RefusalCode::DatabaseSchemaNewerThanClient,
     RefusalCode::DatabaseSchemaOlderThanClient,
+    RefusalCode::SchemaMigrationBlockedByOlderWorkers,
     RefusalCode::DatabaseSchemaNotOwnChain,
     RefusalCode::DatabaseSchemaVersionDiffersFromClient,
     RefusalCode::DatabaseOfOtherClientFamily,

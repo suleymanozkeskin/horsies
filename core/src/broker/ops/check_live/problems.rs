@@ -200,6 +200,18 @@ pub fn live_problems_of(finding: &LiveFinding) -> CheckProblem {
             &format!("queue {queue} {execution}"),
             "work waits and no live worker serves the route",
         ),
+        LiveFinding::WaitingWorkOnRouteWithNoCapacity {
+            queue,
+            execution,
+            workers,
+        } => advice(
+            CheckProblemCode::WaitingWorkOnUnservedRoute,
+            &format!("queue {queue} {execution}"),
+            &format!(
+                "work waits and {workers} live worker(s) serve the route, but none has serving \
+                 capacity (all seats are down)"
+            ),
+        ),
         LiveFinding::SynchronousReplicationOff { cause } => advice(
             CheckProblemCode::SynchronousReplicationOff,
             "server",

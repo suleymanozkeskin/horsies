@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
+    checkout_reserved, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -181,8 +181,8 @@ pub async fn run_paused_queue_timer_pass(
     if batch_size <= 0 {
         return Ok(PausedQueueTimerReport::default());
     }
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCAN_PAUSED_QUEUE_TIMERS, deadline).await?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &SCAN_PAUSED_QUEUE_TIMERS, deadline).await?;
     let scan = SCAN_PAUSED_QUEUE_TIMERS.bind().value(&batch_size).finish();
     let scanned = query_on(&mut conn, log, &scan, deadline).await?;
     let mut candidates: Vec<(Uuid, i16)> = Vec::with_capacity(scanned.len());
@@ -257,7 +257,7 @@ async fn settle_candidate(
     run: Uuid,
     class: i16,
 ) -> Result<CandidateOutcome, BrokerError> {
-    let deadline = pool.caller_work_deadline();
+    let deadline = pool.worker_parent_work_deadline();
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let Some(timers) = lock_run_timers(&mut tx, log, run, class, deadline).await? else {
         roll_back(tx, deadline).await?;

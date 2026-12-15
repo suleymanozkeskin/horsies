@@ -232,7 +232,7 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         wake_up_isolated_routes: HashMap::new(),
         registered_workflow_versions: RegisteredWorkflowVersions::default(),
         wake_up_policy: None,
-        claim_limit: 1,
+        claim_limit: crate::broker::claims::ClaimLimit::from_constant(1),
         claim_lease: Duration::from_secs(60),
         max_claim_renew_age: Duration::from_secs(180),
         end_batch_flushers: NonZeroUsize::MIN,
@@ -435,7 +435,8 @@ async fn recovery_turn(world: &RelayWorld) -> ReaperPassReport {
         .worker
         .run_recovery_turn(Instant::now(), &CancellationToken::new())
         .await;
-    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let failures = report.failures();
+    assert!(failures.is_empty(), "{failures:?}");
     report
 }
 
@@ -664,7 +665,7 @@ async fn a_relayed_command_that_fails_without_a_retry_is_reported_stays_queued_a
     let calls = write_family_calls(&world).await;
 
     let report = recovery_turn(&world).await;
-    let same_db = report.relay.as_ref().expect("the relay ran");
+    let same_db = report.relay.done().expect("the relay ran");
     assert_eq!(failed_applies(same_db), vec![calls.refused_held_id]);
     assert_eq!((same_db.applied, same_db.transient_deferred), (1, 0));
     let reports = app_outbox_pass(&world).await;
@@ -690,7 +691,7 @@ async fn a_relayed_command_that_fails_without_a_retry_is_reported_stays_queued_a
     let relayed = orders_relay(&cleared);
     assert_eq!((relayed.applied, relayed.failed.len()), (3, 0));
     let cleared_same_db = recovery_turn(&world).await;
-    let same_db = cleared_same_db.relay.as_ref().expect("the relay ran");
+    let same_db = cleared_same_db.relay.done().expect("the relay ran");
     assert_eq!((same_db.applied, same_db.failed.len()), (1, 0));
     assert!(outbox_ids(&world).await.is_empty());
     world.teardown().await;
@@ -750,7 +751,7 @@ async fn commands_that_fail_for_good_at_the_head_of_a_queue_never_keep_the_comma
         "{answer:?}"
     );
     let report = recovery_turn(&world).await;
-    let same_db = report.relay.as_ref().expect("the relay ran");
+    let same_db = report.relay.done().expect("the relay ran");
     assert_eq!(failed_applies(same_db), calls.failing_held_ids);
     assert_eq!((same_db.applied, same_db.transient_deferred), (1, 0));
     let answer = held_answer(&world, &calls.behind_held).await;
@@ -768,7 +769,7 @@ async fn commands_that_fail_for_good_at_the_head_of_a_queue_never_keep_the_comma
     );
     assert_eq!(relayed_again.applied, 0);
     let report_again = recovery_turn(&world).await;
-    let same_db_again = report_again.relay.as_ref().expect("the relay ran");
+    let same_db_again = report_again.relay.done().expect("the relay ran");
     assert_eq!(failed_applies(same_db_again), calls.failing_held_ids);
     assert_eq!(outbox_ids(&world).await, calls.failing_outbox_ids);
     world.teardown().await;

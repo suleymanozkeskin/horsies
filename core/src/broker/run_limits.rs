@@ -19,8 +19,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, one_row, query_in, query_on, query_unnamed_in, roll_back,
-    RowDecodeError, StatementLog,
+    checkout_batch, checkout_reserved, column, execute_in, one_row, query_in, query_on,
+    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RunLimitWhenFull;
@@ -573,8 +573,8 @@ pub async fn run_arrival_pass(
         return Ok(ArrivalPassReport::default());
     }
 
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCAN_DUE_STATE7_BATCH, deadline).await?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &SCAN_DUE_STATE7_BATCH, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
 
     let scan_stmt = SCAN_DUE_STATE7_BATCH.bind().value(&batch_size).finish();
@@ -680,8 +680,8 @@ pub async fn run_workflow_arrival_pass(
         return Ok(ArrivalPassReport::default());
     }
 
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCAN_DUE_STATE7_WAKE_UP_BATCH, deadline).await?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &SCAN_DUE_STATE7_WAKE_UP_BATCH, deadline).await?;
 
     let scanned = query_on(
         &mut conn,
@@ -1066,8 +1066,8 @@ pub async fn run_grow_pass(
     }
     let batch_limit = i64::try_from(grow_batch).unwrap_or(DEFAULT_GROW_BATCH as i64);
 
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LIST_PENDING_GROWTHS, deadline).await?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &LIST_PENDING_GROWTHS, deadline).await?;
     let growth_rows = query_on(
         &mut conn,
         log,
@@ -1164,8 +1164,8 @@ pub async fn sweep_idle_limit_keys(
         return Ok(0);
     }
 
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &SCAN_IDLE_LIMIT_KEYS, deadline).await?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &SCAN_IDLE_LIMIT_KEYS, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
 
     let scan_stmt = SCAN_IDLE_LIMIT_KEYS.bind().value(&batch_size).finish();

@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    checkout_reserved, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
@@ -917,7 +917,7 @@ pub async fn run_change_waiter_pass(
     log: StatementLog,
 ) -> Result<ChangeWaiterPassReport, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &OLDEST_NOTICES, deadline).await?;
+    let mut conn = checkout_reserved(pool, &OLDEST_NOTICES, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
     let batches = read_notice_batches(&mut tx, log, deadline).await?;
     let mut report = ChangeWaiterPassReport {

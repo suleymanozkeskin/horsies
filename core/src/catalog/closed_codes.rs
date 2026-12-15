@@ -675,7 +675,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (55 variants)
+// 7. DeployCode (56 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -688,6 +688,7 @@ pub enum DeployCode {
     DatabaseSchemaObjectMissing,
     DatabaseSchemaNewerThanClient,
     DatabaseSchemaOlderThanClient,
+    SchemaMigrationBlockedByOlderWorkers,
     DatabaseSchemaNotOwnChain,
     DatabaseSchemaVersionDiffersFromClient,
     DatabaseOfOtherClientFamily,
@@ -740,13 +741,14 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
         Self::DatabaseSchemaObjectMissing,
         Self::DatabaseSchemaNewerThanClient,
         Self::DatabaseSchemaOlderThanClient,
+        Self::SchemaMigrationBlockedByOlderWorkers,
         Self::DatabaseSchemaNotOwnChain,
         Self::DatabaseSchemaVersionDiffersFromClient,
         Self::DatabaseOfOtherClientFamily,
@@ -806,6 +808,9 @@ impl DeployCode {
             Self::DatabaseSchemaObjectMissing => "DATABASE_SCHEMA_OBJECT_MISSING",
             Self::DatabaseSchemaNewerThanClient => "DATABASE_SCHEMA_NEWER_THAN_CLIENT",
             Self::DatabaseSchemaOlderThanClient => "DATABASE_SCHEMA_OLDER_THAN_CLIENT",
+            Self::SchemaMigrationBlockedByOlderWorkers => {
+                "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS"
+            }
             Self::DatabaseSchemaNotOwnChain => "DATABASE_SCHEMA_NOT_OWN_CHAIN",
             Self::DatabaseSchemaVersionDiffersFromClient => {
                 "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT"
@@ -868,6 +873,9 @@ impl DeployCode {
             "DATABASE_SCHEMA_OBJECT_MISSING" => Some(Self::DatabaseSchemaObjectMissing),
             "DATABASE_SCHEMA_NEWER_THAN_CLIENT" => Some(Self::DatabaseSchemaNewerThanClient),
             "DATABASE_SCHEMA_OLDER_THAN_CLIENT" => Some(Self::DatabaseSchemaOlderThanClient),
+            "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" => {
+                Some(Self::SchemaMigrationBlockedByOlderWorkers)
+            }
             "DATABASE_SCHEMA_NOT_OWN_CHAIN" => Some(Self::DatabaseSchemaNotOwnChain),
             "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" => {
                 Some(Self::DatabaseSchemaVersionDiffersFromClient)
@@ -3051,7 +3059,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
-        assert_eq!(DeployCode::ALL.len(), 55);
+        assert_eq!(DeployCode::ALL.len(), 56);
         assert_eq!(InvalidCallCode::ALL.len(), 45);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

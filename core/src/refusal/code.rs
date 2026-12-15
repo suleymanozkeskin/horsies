@@ -65,6 +65,8 @@ pub enum RefusalCode {
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseSchemaOlderThanClient,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
+    SchemaMigrationBlockedByOlderWorkers,
+    /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseSchemaNotOwnChain,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseSchemaVersionDiffersFromClient,
@@ -422,6 +424,9 @@ impl From<DeployCode> for RefusalCode {
             DeployCode::DatabaseSchemaObjectMissing => Self::DatabaseSchemaObjectMissing,
             DeployCode::DatabaseSchemaNewerThanClient => Self::DatabaseSchemaNewerThanClient,
             DeployCode::DatabaseSchemaOlderThanClient => Self::DatabaseSchemaOlderThanClient,
+            DeployCode::SchemaMigrationBlockedByOlderWorkers => {
+                Self::SchemaMigrationBlockedByOlderWorkers
+            }
             DeployCode::DatabaseSchemaNotOwnChain => Self::DatabaseSchemaNotOwnChain,
             DeployCode::DatabaseSchemaVersionDiffersFromClient => {
                 Self::DatabaseSchemaVersionDiffersFromClient

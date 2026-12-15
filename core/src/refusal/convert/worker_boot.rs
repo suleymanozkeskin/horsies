@@ -23,7 +23,7 @@ use crate::refusal::convert::database::{
     connect_error_failure, database_failure, defect, driver_error_failure, transient_refusal,
 };
 use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind};
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind, SubjectTarget};
 
 /// The defect of a worker setting that the check of the client passed and
 /// the worker start refused.
@@ -53,11 +53,14 @@ impl RefusalOf for SchemaInstallError {
     fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            SchemaInstallError::Refused(refusal) => Failure::refused_with_schema_versions(
-                RefusalKind::Deploy(refusal.deploy_code()),
-                &detail,
-                refusal.version_facts(),
-            ),
+            SchemaInstallError::Refused(refusal) => match refusal.schema_versions() {
+                Some(versions) => Failure::refused_with_target(
+                    RefusalKind::Deploy(refusal.deploy_code()),
+                    &detail,
+                    SubjectTarget::SchemaVersions(versions),
+                ),
+                None => Failure::refused(RefusalKind::Deploy(refusal.deploy_code()), &detail),
+            },
             SchemaInstallError::OtherFamily { .. } => {
                 deploy(DeployCode::DatabaseOfOtherClientFamily, &detail)
             }
