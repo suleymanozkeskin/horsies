@@ -23,6 +23,8 @@
 
 #[cfg(feature = "tokio-postgres")]
 mod adapters;
+#[cfg(feature = "sqlx")]
+mod adapters_sqlx;
 mod app;
 pub mod blocking;
 mod bodies;
