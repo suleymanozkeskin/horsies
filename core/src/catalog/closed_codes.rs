@@ -675,7 +675,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (55 variants)
+// 7. DeployCode (56 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -3059,7 +3059,7 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 16);
         assert_eq!(TransientCode::ALL.len(), 15);
-        assert_eq!(DeployCode::ALL.len(), 55);
+        assert_eq!(DeployCode::ALL.len(), 56);
         assert_eq!(InvalidCallCode::ALL.len(), 45);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);

@@ -227,29 +227,16 @@ pub(crate) static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
 );
 
 /// The claimed, begun and stop-requested task entries, by the lease index,
-/// and the parked, limit-waiting and arriving entries, probed per route and
-/// parked state through `horsies_attempt_queue_parked` with a bound so a large
-/// parked backlog is never scanned in full.
-pub(crate) static READ_OTHER_TASKS: TypedStatement = TypedStatement::new(
+/// and the parked, limit-waiting and arriving entries.
+static READ_OTHER_TASKS: TypedStatement = TypedStatement::new(
     "fleet_read_other_tasks",
     "SELECT q.name AS queue, r.execution_mode AS mode, a.state AS state, count(*)::int8 AS counted \
      FROM horsies.horsies_attempt_queue a \
      JOIN horsies.horsies_claim_routes r ON r.route_id = a.route_id \
      JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-     WHERE a.claimed_at IS NOT NULL \
-     GROUP BY 1, 2, 3 \
-     UNION ALL \
-     SELECT q.name AS queue, r.execution_mode AS mode, s.state AS state, c.n AS counted \
-     FROM horsies.horsies_claim_routes r \
-     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-     CROSS JOIN (VALUES (4::int2), (6::int2), (7::int2)) AS s(state) \
-     CROSS JOIN LATERAL ( \
-         SELECT count(*)::int8 AS n FROM ( \
-             SELECT 1 FROM horsies.horsies_attempt_queue a \
-             WHERE a.route_id = r.route_id AND a.state = s.state AND a.parked_at IS NOT NULL \
-             LIMIT $1) x) c \
-     WHERE r.kind = 1 AND c.n > 0",
-    &[ParameterType::Int8],
+     WHERE a.claimed_at IS NOT NULL OR a.parked_at IS NOT NULL \
+     GROUP BY 1, 2, 3",
+    &[],
 );
 
 /// The age of the oldest due waiting task entry of each class: one probe of
@@ -458,7 +445,7 @@ async fn read_class_ages(
 
 async fn read_queue_tasks(pool: &CorePool) -> Result<QueueTasksRead, QueryFailed> {
     let waiting = read_class_counts(pool, &READ_WAITING_TASKS).await?;
-    let rows = rows_of(pool, &READ_OTHER_TASKS, Some(FLEET_COUNT_LIMIT + 1)).await?;
+    let rows = rows_of(pool, &READ_OTHER_TASKS, None).await?;
     let mut other = Vec::with_capacity(rows.len());
     for row in &rows {
         let statement = &READ_OTHER_TASKS;

@@ -902,8 +902,8 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
 }
 
 #[tokio::test]
-async fn read_other_tasks_probes_the_parked_and_lease_indexes_without_scanning_a_parked_backlog() {
-    use crate::telemetry::fleet::{render_fleet, FleetErrors, FLEET_COUNT_LIMIT, READ_OTHER_TASKS};
+async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_backlog() {
+    use crate::telemetry::fleet::{render_fleet, FleetErrors};
     use crate::test_support::sql;
 
     let fx = TaskSendFixture::new().await;
@@ -971,28 +971,7 @@ async fn read_other_tasks_probes_the_parked_and_lease_indexes_without_scanning_a
         .await
         .expect("vacuum analyze");
 
-    let other_sql = READ_OTHER_TASKS
-        .sql()
-        .replace("$1", &(FLEET_COUNT_LIMIT + 1).to_string());
-    let plan: serde_json::Value = sql::query_scalar(&format!("EXPLAIN (FORMAT JSON) {other_sql}"))
-        .fetch_one(&fx.pool)
-        .await
-        .expect("explain");
-    let text = plan.to_string();
-    assert!(
-        text.contains("horsies_attempt_queue_parked"),
-        "READ_OTHER_TASKS must probe horsies_attempt_queue_parked: {text}"
-    );
-    assert!(
-        text.contains("horsies_attempt_queue_lease"),
-        "READ_OTHER_TASKS must probe horsies_attempt_queue_lease: {text}"
-    );
-    assert!(
-        !text.contains("\"Node Type\":\"Seq Scan\",\"Relation Name\":\"horsies_attempt_queue\""),
-        "READ_OTHER_TASKS must not seq scan horsies_attempt_queue: {text}"
-    );
-
-    // Pin the rendered fleet counts for both claimed (3) and parked (capped at FLEET_COUNT_LIMIT + 1).
+    // Pin the rendered fleet counts for both claimed (3) and parked (15000) entries.
     let reading = read_fleet(&fx.core).await;
     assert!(
         failed_queries(&reading).is_empty(),
