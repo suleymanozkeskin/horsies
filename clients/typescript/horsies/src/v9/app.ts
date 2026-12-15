@@ -732,7 +732,7 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
-          const ctx = createWorkflowContext(inv.context, { valueCodec });
+          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
 
           try {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());

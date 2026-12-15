@@ -82,6 +82,8 @@ export interface CtxRunStepAnsCancelled {
 
 export interface CtxRunStepAnsReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxRunStepAns =
@@ -187,6 +189,8 @@ export interface CtxAwaitStepAnsCancelled {
 
 export interface CtxAwaitStepAnsReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxAwaitStepAns =
@@ -273,6 +277,8 @@ export interface CtxRunInlineStepAnsCancelled {
 
 export interface CtxRunInlineStepAnsReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxRunInlineStepAns =
@@ -359,6 +365,8 @@ export interface CtxRunDatabaseStepAnsCancelled {
 
 export interface CtxRunDatabaseStepAnsReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxRunDatabaseStepAns =
@@ -640,6 +648,8 @@ export interface CtxRunChildAnsCancelled {
 
 export interface CtxRunChildAnsReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxRunChildAns =
@@ -772,6 +782,8 @@ export interface CtxRecordBeginAnsRecordedOutcomeCancelled {
 
 export interface CtxRecordBeginAnsRecordedOutcomeReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxRecordBeginAnsRecordedOutcome =
@@ -837,6 +849,8 @@ export interface CtxRecordFinishAnsCancelled {
 
 export interface CtxRecordFinishAnsReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxRecordFinishAns =
@@ -3219,6 +3233,8 @@ export interface CtxWaitFirstAnsStepEndedOutcomeCancelled {
 
 export interface CtxWaitFirstAnsStepEndedOutcomeReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxWaitFirstAnsStepEndedOutcome =
@@ -3260,12 +3276,31 @@ export interface CtxWaitFirstAnsEndRequested {
   readonly requested: CtxWaitFirstAnsEndRequestedRequested;
 }
 
+export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven {
+  readonly kind: "given";
+  readonly text: string;
+}
+
+export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven {
+  readonly kind: "not_given";
+}
+
+export type CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage =
+  | CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven
+  | CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven;
+
+export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure {
+  readonly errorCode: string;
+  readonly message: CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage;
+}
+
 export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded {
   readonly kind: "workflow_ended";
   readonly state: "ACTIVE" | "PAUSED" | "QUARANTINED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "QUARANTINED_WHILE_PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED";
   readonly endedAt: number;
   readonly cancelCause: "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED" | "REFUSED_BY_RUN_LIMIT" | null;
   readonly deadlineCause: "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | null;
+  readonly failure: CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure | null;
   readonly storedResult: Uint8Array | null;
   readonly codecRoot: string;
 }
@@ -3626,13 +3661,31 @@ export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished {
   readonly codecRoot: string;
 }
 
+export interface CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven {
+  readonly kind: "given";
+  readonly text: string;
+}
+
+export interface CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven {
+  readonly kind: "not_given";
+}
+
+export type CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage =
+  | CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven
+  | CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven;
+
+export interface CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure {
+  readonly errorCode: string;
+  readonly message: CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage;
+}
+
 export interface CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded {
   readonly kind: "task_ended";
   readonly outcome: "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED";
   readonly endedAt: number;
   readonly cancelCause: "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED" | "REFUSED_BY_RUN_LIMIT" | null;
   readonly deadlineCause: "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | null;
-  readonly errorCode: string | null;
+  readonly failure: CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure | null;
   readonly storedResult: Uint8Array | null;
 }
 
@@ -3979,6 +4032,8 @@ export interface CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled {
 
 export interface CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased {
   readonly kind: "released";
+  readonly childRun: string;
+  readonly releasedAt: number;
 }
 
 export type CtxWaitAllAnsAllEndedMembersItemStepOutcome =
@@ -3992,12 +4047,31 @@ export interface CtxWaitAllAnsAllEndedMembersItemStep {
   readonly outcome: CtxWaitAllAnsAllEndedMembersItemStepOutcome;
 }
 
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven {
+  readonly kind: "given";
+  readonly text: string;
+}
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven {
+  readonly kind: "not_given";
+}
+
+export type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage =
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven;
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure {
+  readonly errorCode: string;
+  readonly message: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage;
+}
+
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded {
   readonly kind: "workflow_ended";
   readonly state: "ACTIVE" | "PAUSED" | "QUARANTINED" | "ENDING" | "QUARANTINED_WHILE_ENDING" | "QUARANTINED_WHILE_PAUSED" | "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED";
   readonly endedAt: number;
   readonly cancelCause: "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED" | "REFUSED_BY_RUN_LIMIT" | null;
   readonly deadlineCause: "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | null;
+  readonly failure: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure | null;
   readonly storedResult: Uint8Array | null;
   readonly codecRoot: string;
 }
@@ -4358,13 +4432,31 @@ export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflo
   readonly codecRoot: string;
 }
 
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven {
+  readonly kind: "given";
+  readonly text: string;
+}
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven {
+  readonly kind: "not_given";
+}
+
+export type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage =
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven;
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure {
+  readonly errorCode: string;
+  readonly message: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage;
+}
+
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded {
   readonly kind: "task_ended";
   readonly outcome: "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED";
   readonly endedAt: number;
   readonly cancelCause: "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_RUN" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE" | "END_WINDOW_PASSED" | "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE" | "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED" | "REFUSED_BY_RUN_LIMIT" | null;
   readonly deadlineCause: "DEADLINE_PASSED_BEFORE_ATTEMPT" | "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | "WORKFLOW_RUN_DEADLINE_PASSED" | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE" | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED" | null;
-  readonly errorCode: string | null;
+  readonly failure: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure | null;
   readonly storedResult: Uint8Array | null;
 }
 
@@ -4470,6 +4562,7 @@ export interface CtxSegmentStepsLeftReq {}
 
 export interface CtxNewSegmentReq {
   readonly carry: Uint8Array;
+  readonly targetWorkflow: string;
   readonly targetVersion?: number | null | undefined;
 }
 
@@ -4858,9 +4951,27 @@ function decCtxRunStepAnsCancelled(raw: WireJson | undefined, dec: WireDecoder):
 }
 
 function decCtxRunStepAnsReleased(raw: WireJson | undefined, dec: WireDecoder): CtxRunStepAnsReleased {
-  dec.expectObject(raw, "CtxRunStepAnsReleased");
+  const obj = dec.expectObject(raw, "CtxRunStepAnsReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxRunStepAnsReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxRunStepAnsReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxRunStepAnsReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRunStepAnsReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxRunStepAns(raw: WireJson | undefined, dec: WireDecoder): CtxRunStepAns {
@@ -5099,9 +5210,27 @@ function decCtxAwaitStepAnsCancelled(raw: WireJson | undefined, dec: WireDecoder
 }
 
 function decCtxAwaitStepAnsReleased(raw: WireJson | undefined, dec: WireDecoder): CtxAwaitStepAnsReleased {
-  dec.expectObject(raw, "CtxAwaitStepAnsReleased");
+  const obj = dec.expectObject(raw, "CtxAwaitStepAnsReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxAwaitStepAnsReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxAwaitStepAnsReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxAwaitStepAnsReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxAwaitStepAnsReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxAwaitStepAns(raw: WireJson | undefined, dec: WireDecoder): CtxAwaitStepAns {
@@ -5273,9 +5402,27 @@ function decCtxRunInlineStepAnsCancelled(raw: WireJson | undefined, dec: WireDec
 }
 
 function decCtxRunInlineStepAnsReleased(raw: WireJson | undefined, dec: WireDecoder): CtxRunInlineStepAnsReleased {
-  dec.expectObject(raw, "CtxRunInlineStepAnsReleased");
+  const obj = dec.expectObject(raw, "CtxRunInlineStepAnsReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxRunInlineStepAnsReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxRunInlineStepAnsReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxRunInlineStepAnsReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRunInlineStepAnsReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxRunInlineStepAns(raw: WireJson | undefined, dec: WireDecoder): CtxRunInlineStepAns {
@@ -5447,9 +5594,27 @@ function decCtxRunDatabaseStepAnsCancelled(raw: WireJson | undefined, dec: WireD
 }
 
 function decCtxRunDatabaseStepAnsReleased(raw: WireJson | undefined, dec: WireDecoder): CtxRunDatabaseStepAnsReleased {
-  dec.expectObject(raw, "CtxRunDatabaseStepAnsReleased");
+  const obj = dec.expectObject(raw, "CtxRunDatabaseStepAnsReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxRunDatabaseStepAnsReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxRunDatabaseStepAnsReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxRunDatabaseStepAnsReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRunDatabaseStepAnsReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxRunDatabaseStepAns(raw: WireJson | undefined, dec: WireDecoder): CtxRunDatabaseStepAns {
@@ -6131,9 +6296,27 @@ function decCtxRunChildAnsCancelled(raw: WireJson | undefined, dec: WireDecoder)
 }
 
 function decCtxRunChildAnsReleased(raw: WireJson | undefined, dec: WireDecoder): CtxRunChildAnsReleased {
-  dec.expectObject(raw, "CtxRunChildAnsReleased");
+  const obj = dec.expectObject(raw, "CtxRunChildAnsReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxRunChildAnsReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxRunChildAnsReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxRunChildAnsReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRunChildAnsReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxRunChildAns(raw: WireJson | undefined, dec: WireDecoder): CtxRunChildAns {
@@ -6423,9 +6606,27 @@ function decCtxRecordBeginAnsRecordedOutcomeCancelled(raw: WireJson | undefined,
 }
 
 function decCtxRecordBeginAnsRecordedOutcomeReleased(raw: WireJson | undefined, dec: WireDecoder): CtxRecordBeginAnsRecordedOutcomeReleased {
-  dec.expectObject(raw, "CtxRecordBeginAnsRecordedOutcomeReleased");
+  const obj = dec.expectObject(raw, "CtxRecordBeginAnsRecordedOutcomeReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxRecordBeginAnsRecordedOutcomeReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxRecordBeginAnsRecordedOutcomeReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxRecordBeginAnsRecordedOutcomeReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRecordBeginAnsRecordedOutcomeReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxRecordBeginAnsRecordedOutcome(raw: WireJson | undefined, dec: WireDecoder): CtxRecordBeginAnsRecordedOutcome {
@@ -6586,9 +6787,27 @@ function decCtxRecordFinishAnsCancelled(raw: WireJson | undefined, dec: WireDeco
 }
 
 function decCtxRecordFinishAnsReleased(raw: WireJson | undefined, dec: WireDecoder): CtxRecordFinishAnsReleased {
-  dec.expectObject(raw, "CtxRecordFinishAnsReleased");
+  const obj = dec.expectObject(raw, "CtxRecordFinishAnsReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxRecordFinishAnsReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxRecordFinishAnsReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxRecordFinishAnsReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxRecordFinishAnsReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxRecordFinishAns(raw: WireJson | undefined, dec: WireDecoder): CtxRecordFinishAns {
@@ -13282,9 +13501,27 @@ function decCtxWaitFirstAnsStepEndedOutcomeCancelled(raw: WireJson | undefined, 
 }
 
 function decCtxWaitFirstAnsStepEndedOutcomeReleased(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsStepEndedOutcomeReleased {
-  dec.expectObject(raw, "CtxWaitFirstAnsStepEndedOutcomeReleased");
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsStepEndedOutcomeReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsStepEndedOutcomeReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxWaitFirstAnsStepEndedOutcomeReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsStepEndedOutcomeReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxWaitFirstAnsStepEndedOutcomeReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxWaitFirstAnsStepEndedOutcome(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsStepEndedOutcome {
@@ -13458,6 +13695,65 @@ function decCtxWaitFirstAnsEndRequested(raw: WireJson | undefined, dec: WireDeco
   };
 }
 
+function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven");
+
+  if (!Object.hasOwn(obj, "text")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven.text");
+  }
+
+  const rawText = obj["text"];
+  const fText = dec.expectStr(rawText, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven.text");
+
+  return {
+    kind: "given",
+    text: fText,
+  };
+}
+
+function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven {
+  dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven");
+
+  return { kind: "not_given" };
+}
+
+function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage");
+  const tagVal = dec.expectStr(obj["kind"], "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage.kind");
+
+  switch (tagVal) {
+    case "given":
+      return decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(obj, dec);
+    case "not_given":
+      return decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage`);
+  }
+}
+
+function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure");
+
+  if (!Object.hasOwn(obj, "error_code")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.error_code");
+  }
+
+  const rawErrorCode = obj["error_code"];
+  const fErrorCode = dec.expectStr(rawErrorCode, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.error_code");
+
+  if (!Object.hasOwn(obj, "message")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.message");
+  }
+
+  const rawMessage = obj["message"];
+  const fMessage = decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage(rawMessage, dec);
+
+  return {
+    errorCode: fErrorCode,
+    message: fMessage,
+  };
+}
+
 function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded {
   const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded");
 
@@ -13478,6 +13774,8 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: WireJson 
   const fCancelCause = rawCancelCause === undefined || rawCancelCause === null ? null : dec.expectChoice(rawCancelCause, ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "CANCELLED_BY_OPERATOR", "CANCELLED_BY_RUN", "CANCELLED_BY_PARENT", "END_REQUEST_ACCEPTED_BY_CODE", "END_WINDOW_PASSED", "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE", "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED", "REFUSED_BY_RUN_LIMIT"] as const, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.cancel_cause");
   const rawDeadlineCause = obj["deadline_cause"];
   const fDeadlineCause = rawDeadlineCause === undefined || rawDeadlineCause === null ? null : dec.expectChoice(rawDeadlineCause, ["DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "WORKFLOW_RUN_DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"] as const, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.deadline_cause");
+  const rawFailure = obj["failure"];
+  const fFailure = rawFailure === undefined || rawFailure === null ? null : decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(rawFailure, dec);
   const rawStoredResult = obj["stored_result"];
   const fStoredResult = rawStoredResult === undefined || rawStoredResult === null ? null : dec.expectSlot(rawStoredResult, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.stored_result");
 
@@ -13494,6 +13792,7 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: WireJson 
     endedAt: fEndedAt,
     cancelCause: fCancelCause,
     deadlineCause: fDeadlineCause,
+    failure: fFailure,
     storedResult: fStoredResult,
     codecRoot: fCodecRoot,
   };
@@ -14827,6 +15126,65 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: WireJ
   };
 }
 
+function decCtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven");
+
+  if (!Object.hasOwn(obj, "text")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven.text");
+  }
+
+  const rawText = obj["text"];
+  const fText = dec.expectStr(rawText, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven.text");
+
+  return {
+    kind: "given",
+    text: fText,
+  };
+}
+
+function decCtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven {
+  dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven");
+
+  return { kind: "not_given" };
+}
+
+function decCtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage");
+  const tagVal = dec.expectStr(obj["kind"], "CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage.kind");
+
+  switch (tagVal) {
+    case "given":
+      return decCtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven(obj, dec);
+    case "not_given":
+      return decCtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage`);
+  }
+}
+
+function decCtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure");
+
+  if (!Object.hasOwn(obj, "error_code")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.error_code");
+  }
+
+  const rawErrorCode = obj["error_code"];
+  const fErrorCode = dec.expectStr(rawErrorCode, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.error_code");
+
+  if (!Object.hasOwn(obj, "message")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.message");
+  }
+
+  const rawMessage = obj["message"];
+  const fMessage = decCtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage(rawMessage, dec);
+
+  return {
+    errorCode: fErrorCode,
+    message: fMessage,
+  };
+}
+
 function decCtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded {
   const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded");
 
@@ -14847,8 +15205,8 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: WireJson | un
   const fCancelCause = rawCancelCause === undefined || rawCancelCause === null ? null : dec.expectChoice(rawCancelCause, ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "CANCELLED_BY_OPERATOR", "CANCELLED_BY_RUN", "CANCELLED_BY_PARENT", "END_REQUEST_ACCEPTED_BY_CODE", "END_WINDOW_PASSED", "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE", "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED", "REFUSED_BY_RUN_LIMIT"] as const, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.cancel_cause");
   const rawDeadlineCause = obj["deadline_cause"];
   const fDeadlineCause = rawDeadlineCause === undefined || rawDeadlineCause === null ? null : dec.expectChoice(rawDeadlineCause, ["DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "WORKFLOW_RUN_DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"] as const, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.deadline_cause");
-  const rawErrorCode = obj["error_code"];
-  const fErrorCode = rawErrorCode === undefined || rawErrorCode === null ? null : dec.expectStr(rawErrorCode, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.error_code");
+  const rawFailure = obj["failure"];
+  const fFailure = rawFailure === undefined || rawFailure === null ? null : decCtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(rawFailure, dec);
   const rawStoredResult = obj["stored_result"];
   const fStoredResult = rawStoredResult === undefined || rawStoredResult === null ? null : dec.expectSlot(rawStoredResult, "CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.stored_result");
 
@@ -14858,7 +15216,7 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: WireJson | un
     endedAt: fEndedAt,
     cancelCause: fCancelCause,
     deadlineCause: fDeadlineCause,
-    errorCode: fErrorCode,
+    failure: fFailure,
     storedResult: fStoredResult,
   };
 }
@@ -15537,9 +15895,27 @@ function decCtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled(raw: WireJson |
 }
 
 function decCtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased {
-  dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased");
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased");
 
-  return { kind: "released" };
+  if (!Object.hasOwn(obj, "child_run")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased.child_run");
+  }
+
+  const rawChildRun = obj["child_run"];
+  const fChildRun = dec.expectUuid(rawChildRun, "CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased.child_run");
+
+  if (!Object.hasOwn(obj, "released_at")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased.released_at");
+  }
+
+  const rawReleasedAt = obj["released_at"];
+  const fReleasedAt = dec.expectEpochMicros(rawReleasedAt, "CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased.released_at");
+
+  return {
+    kind: "released",
+    childRun: fChildRun,
+    releasedAt: fReleasedAt,
+  };
 }
 
 function decCtxWaitAllAnsAllEndedMembersItemStepOutcome(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemStepOutcome {
@@ -15576,6 +15952,65 @@ function decCtxWaitAllAnsAllEndedMembersItemStep(raw: WireJson | undefined, dec:
   };
 }
 
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven");
+
+  if (!Object.hasOwn(obj, "text")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven.text");
+  }
+
+  const rawText = obj["text"];
+  const fText = dec.expectStr(rawText, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven.text");
+
+  return {
+    kind: "given",
+    text: fText,
+  };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven {
+  dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven");
+
+  return { kind: "not_given" };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage");
+  const tagVal = dec.expectStr(obj["kind"], "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage.kind");
+
+  switch (tagVal) {
+    case "given":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven(obj, dec);
+    case "not_given":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage`);
+  }
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure");
+
+  if (!Object.hasOwn(obj, "error_code")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure.error_code");
+  }
+
+  const rawErrorCode = obj["error_code"];
+  const fErrorCode = dec.expectStr(rawErrorCode, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure.error_code");
+
+  if (!Object.hasOwn(obj, "message")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure.message");
+  }
+
+  const rawMessage = obj["message"];
+  const fMessage = decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage(rawMessage, dec);
+
+  return {
+    errorCode: fErrorCode,
+    message: fMessage,
+  };
+}
+
 function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded {
   const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded");
 
@@ -15596,6 +16031,8 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnde
   const fCancelCause = rawCancelCause === undefined || rawCancelCause === null ? null : dec.expectChoice(rawCancelCause, ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "CANCELLED_BY_OPERATOR", "CANCELLED_BY_RUN", "CANCELLED_BY_PARENT", "END_REQUEST_ACCEPTED_BY_CODE", "END_WINDOW_PASSED", "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE", "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED", "REFUSED_BY_RUN_LIMIT"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded.cancel_cause");
   const rawDeadlineCause = obj["deadline_cause"];
   const fDeadlineCause = rawDeadlineCause === undefined || rawDeadlineCause === null ? null : dec.expectChoice(rawDeadlineCause, ["DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "WORKFLOW_RUN_DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded.deadline_cause");
+  const rawFailure = obj["failure"];
+  const fFailure = rawFailure === undefined || rawFailure === null ? null : decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure(rawFailure, dec);
   const rawStoredResult = obj["stored_result"];
   const fStoredResult = rawStoredResult === undefined || rawStoredResult === null ? null : dec.expectSlot(rawStoredResult, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded.stored_result");
 
@@ -15612,6 +16049,7 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnde
     endedAt: fEndedAt,
     cancelCause: fCancelCause,
     deadlineCause: fDeadlineCause,
+    failure: fFailure,
     storedResult: fStoredResult,
     codecRoot: fCodecRoot,
   };
@@ -16945,6 +17383,65 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPubl
   };
 }
 
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven");
+
+  if (!Object.hasOwn(obj, "text")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven.text");
+  }
+
+  const rawText = obj["text"];
+  const fText = dec.expectStr(rawText, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven.text");
+
+  return {
+    kind: "given",
+    text: fText,
+  };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven {
+  dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven");
+
+  return { kind: "not_given" };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage");
+  const tagVal = dec.expectStr(obj["kind"], "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage.kind");
+
+  switch (tagVal) {
+    case "given":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven(obj, dec);
+    case "not_given":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage`);
+  }
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure");
+
+  if (!Object.hasOwn(obj, "error_code")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure.error_code");
+  }
+
+  const rawErrorCode = obj["error_code"];
+  const fErrorCode = dec.expectStr(rawErrorCode, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure.error_code");
+
+  if (!Object.hasOwn(obj, "message")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure.message");
+  }
+
+  const rawMessage = obj["message"];
+  const fMessage = decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage(rawMessage, dec);
+
+  return {
+    errorCode: fErrorCode,
+    message: fMessage,
+  };
+}
+
 function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded {
   const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded");
 
@@ -16965,8 +17462,8 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(ra
   const fCancelCause = rawCancelCause === undefined || rawCancelCause === null ? null : dec.expectChoice(rawCancelCause, ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "CANCELLED_BY_OPERATOR", "CANCELLED_BY_RUN", "CANCELLED_BY_PARENT", "END_REQUEST_ACCEPTED_BY_CODE", "END_WINDOW_PASSED", "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE", "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED", "REFUSED_BY_RUN_LIMIT"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.cancel_cause");
   const rawDeadlineCause = obj["deadline_cause"];
   const fDeadlineCause = rawDeadlineCause === undefined || rawDeadlineCause === null ? null : dec.expectChoice(rawDeadlineCause, ["DEADLINE_PASSED_BEFORE_ATTEMPT", "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "DEADLINE_PASSED_WHILE_QUEUE_PAUSED", "WORKFLOW_RUN_DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE", "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.deadline_cause");
-  const rawErrorCode = obj["error_code"];
-  const fErrorCode = rawErrorCode === undefined || rawErrorCode === null ? null : dec.expectStr(rawErrorCode, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.error_code");
+  const rawFailure = obj["failure"];
+  const fFailure = rawFailure === undefined || rawFailure === null ? null : decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure(rawFailure, dec);
   const rawStoredResult = obj["stored_result"];
   const fStoredResult = rawStoredResult === undefined || rawStoredResult === null ? null : dec.expectSlot(rawStoredResult, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.stored_result");
 
@@ -16976,7 +17473,7 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(ra
     endedAt: fEndedAt,
     cancelCause: fCancelCause,
     deadlineCause: fDeadlineCause,
-    errorCode: fErrorCode,
+    failure: fFailure,
     storedResult: fStoredResult,
   };
 }
@@ -17347,6 +17844,7 @@ function encCtxSegmentStepsLeftReq(_val: CtxSegmentStepsLeftReq, _enc: WireEncod
 function encCtxNewSegmentReq(val: CtxNewSegmentReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["carry"] = enc.slot(val.carry);
+  obj["target_workflow"] = val.targetWorkflow;
 
   if (val.targetVersion !== undefined && val.targetVersion !== null) {
     const vTargetVersion = val.targetVersion;

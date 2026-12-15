@@ -113,6 +113,8 @@ import type {
   CtxWaitAllReqMembersItemChangeMember,
   CtxWaitFirstAns,
   CtxWaitFirstAnsChangedAnswer,
+  CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure,
+  CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure,
   CtxWaitFirstReqMembersItem,
   CtxWaitFirstReqMembersItemChangeMember,
 } from "../_catalog/wire_context.ts";
@@ -162,6 +164,7 @@ import type {
   CallName,
   CancelCause,
   CancelRefusedTaskRunning,
+  ChildStepReleased,
   CancelScope,
   ChangeOfNamespace,
   ChangeToken,
@@ -822,7 +825,7 @@ function stripPlainHeader(bytes: Uint8Array): Uint8Array {
   return bytes;
 }
 
-function decodeStepOutcome<O, E>(
+export function decodeStepOutcome<O, E>(
   ans: CtxStepOutcomeAns | CtxWaitStepOutcome,
   outputSchema: Schema<O>,
   declaredErrors: readonly AnyErrorDefinition[],
@@ -872,13 +875,17 @@ function decodeStepOutcome<O, E>(
       // SAFETY: the cancelled or deadline outcome belongs to the step outcome union.
       return reviveCancelledStep("ctx.step", endedFactsOf(ans)) as StepOutcome<O, E>;
 
-    case "released":
-      // The core gives no released-at time and no child run for a released step, and
-      // `ChildStepReleased` needs both. The step stays a named defect until the core gives them.
-      throw new HorsiesDefect(
-        "ctx.step",
-        "core durable step outcome RELEASED carries no releasedAt or child run; ChildStepReleased cannot be built",
-      );
+    case "released": {
+      const released: ChildStepReleased = {
+        ok: false,
+        kind: "CHILD_STEP_RELEASED",
+        child: makeWorkflowRunIdFromUuid(ans.childRun),
+        releasedAt: microsToDate(ans.releasedAt),
+      };
+
+      // SAFETY: a released child step belongs to the step outcome union of a child workflow step.
+      return released as unknown as StepOutcome<O, E>;
+    }
   }
 }
 
@@ -893,6 +900,24 @@ function endedFactsOf(ans: {
     cancelCause: ans.cancelCause ?? undefined,
     deadlineCause: ans.deadlineCause ?? undefined,
   };
+}
+
+type EndedFailure =
+  | CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure
+  | CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure;
+
+/** The failure of a failed run's ended fact; a failed run whose fact holds none is a broken core contract. */
+export function requireEndedFailure(fact: string, failure: EndedFailure | null): EndedFailure {
+  if (failure === null) {
+    throw new HorsiesDefect("ChangeOf.end", `core contract broken: a failed ${fact} carries no failure`);
+  }
+
+  return failure;
+}
+
+/** The public `detail` of a system failure is text: a message that the run did not give is the empty text there. */
+export function failureMessageText(message: EndedFailure["message"]): string {
+  return message.kind === "given" ? message.text : "";
 }
 
 function decodeChangeAnswer(
@@ -1056,12 +1081,33 @@ function decodeChangeAnswer(
             case "CANCELLED":
             case "EXPIRED":
               return reviveCancelledStep("ChangeOf.end", endedFactsOf(fact));
-            case "FAILED":
-              // The core gives the ended time but no failure code or message of a failed workflow run on this fact.
-              throw new HorsiesDefect(
+            case "FAILED": {
+              const failure = requireEndedFailure("workflow_ended", fact.failure);
+              const root = makeWorkflowRunIdFromUuid(fact.codecRoot);
+              let parsedData: unknown = undefined;
+
+              if (fact.storedResult !== null && fact.storedResult.byteLength > 0) {
+                const unwrapped = unwrapStoredValueBytes(fact.storedResult, valueCodec, "ERROR_DATA", root);
+
+                if (!unwrapped.ok) {
+                  return makeValueErased("WAIT", "workflow error data erased by value codec");
+                }
+
+                if (unwrapped.bytes.byteLength > 0) {
+                  parsedData = JSON.parse(UTF8_DECODER.decode(unwrapped.bytes));
+                }
+              }
+
+              return reviveFailedStep(
                 "ChangeOf.end",
-                "core ObservedFact::WorkflowEnded (state=FAILED) carries no failure code; SystemFailure cannot be built",
+                failure.errorCode,
+                failureMessageText(failure.message),
+                parsedData,
+                cm._declaredErrors,
+                endedFactsOf(fact),
               );
+            }
+
             case "ACTIVE":
             case "PAUSED":
             case "QUARANTINED":
@@ -1100,9 +1146,11 @@ function decodeChangeAnswer(
             );
           }
 
-          if (fact.outcome === "FAILED" && fact.errorCode !== null) {
+          const taskFailure = fact.outcome === "FAILED" ? requireEndedFailure("task_ended", fact.failure) : null;
+
+          if (taskFailure !== null) {
             const root = makeTaskRunIdFromUuid(cm._runUuid);
-            const matchedDeclared = cm._declaredErrors.some((e) => e.code === fact.errorCode);
+            const matchedDeclared = cm._declaredErrors.some((e) => e.code === taskFailure.errorCode);
 
             if (matchedDeclared) {
               let parsedData: unknown = undefined;
@@ -1119,7 +1167,12 @@ function decodeChangeAnswer(
                 }
               }
 
-              return reviveDeclaredOrSystemError(fact.errorCode, "", parsedData, cm._declaredErrors);
+              return reviveDeclaredOrSystemError(
+                taskFailure.errorCode,
+                failureMessageText(taskFailure.message),
+                parsedData,
+                cm._declaredErrors,
+              );
             }
 
             if (cm._isUntyped && cm._declaredErrors.length === 0) {
@@ -1135,23 +1188,13 @@ function decodeChangeAnswer(
                 errBytes = unwrapped.bytes;
               }
 
-              return { ok: false as const, ...makeEncodedError(fact.errorCode, "", errBytes) };
-            }
-          }
-
-          if (fact.outcome === "FAILED") {
-            if (fact.errorCode === null) {
-              throw new HorsiesDefect(
-                "ChangeOf.end",
-                "core ObservedFact::TaskEnded (outcome=FAILED) carries no error code; SystemFailure cannot be built",
-              );
+              return { ok: false as const, ...makeEncodedError(taskFailure.errorCode, "", errBytes) };
             }
 
-            // The core gives no message of a built-in failure on this fact: the detail is empty.
             return reviveFailedStep(
               "ChangeOf.end",
-              fact.errorCode,
-              "",
+              taskFailure.errorCode,
+              failureMessageText(taskFailure.message),
               undefined,
               cm._declaredErrors,
               endedFactsOf(fact),
@@ -1846,10 +1889,12 @@ class DurableWorkflowContext implements WorkflowContext {
   readonly #valueCodec: ValueCodec | undefined;
   readonly #origin: Origin;
   readonly #rootOrigin: Origin;
+  readonly #workflowName: string;
 
-  constructor(nativeCtx: NativeCoreDurableContext, valueCodec: ValueCodec | undefined) {
+  constructor(nativeCtx: NativeCoreDurableContext, valueCodec: ValueCodec | undefined, workflowName: string) {
     this.#native = nativeCtx;
     this.#valueCodec = valueCodec;
+    this.#workflowName = workflowName;
     const meta = unwrapSync("CoreDurableContext.metadata", () => nativeCtx.metadata());
     this.#origin = parseOriginJson(meta.originJson);
     this.#rootOrigin = parseOriginJson(meta.rootOriginJson);
@@ -3212,8 +3257,16 @@ class DurableWorkflowContext implements WorkflowContext {
   ): Ok<NewSegment> | NewSegmentWithOpenSteps {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as DurableFunctionDefinitionInternal<I, unknown, unknown>;
+
+    if (def.name !== this.#workflowName) {
+      throw new HorsiesDefect(
+        "ctx.newSegment",
+        `newSegment names the workflow \`${def.name}\`; a segment continues the workflow \`${this.#workflowName}\` only`,
+      );
+    }
+
     const carry = encodeSchemaBytes(def._signature.input, input);
-    const call = encodeCtxNewSegment({ carry, targetVersion: def.version });
+    const call = encodeCtxNewSegment({ carry, targetWorkflow: def.name, targetVersion: def.version });
 
     const reply = unwrapSync("CoreDurableContext.newSegment", () =>
       this.#native.newSegment(call.meta, call.values),
@@ -3734,9 +3787,9 @@ class DurableWorkflowContext implements WorkflowContext {
 /** Build a v9 `WorkflowContext` backed by a native `CoreDurableContext`. */
 export function createWorkflowContext(
   nativeCtx: NativeCoreDurableContext,
-  options: { readonly valueCodec?: ValueCodec | undefined },
+  options: { readonly valueCodec?: ValueCodec | undefined; readonly workflowName: string },
 ): WorkflowContext {
-  return new DurableWorkflowContext(nativeCtx, options.valueCodec);
+  return new DurableWorkflowContext(nativeCtx, options.valueCodec, options.workflowName);
 }
 
 // Keep unused type alias referenced cleanly.
