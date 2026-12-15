@@ -1,0 +1,161 @@
+"""horsies public API, Python client: in-process deterministic test runtime backed by PostgreSQL."""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
+from types import TracebackType
+from typing import Any, Self, cast, final, overload
+
+import horsies._core as _core
+from horsies._app import AsyncCallerTransaction, AsyncHorsies, InvalidConfig
+from horsies._blocking import CallerTransaction
+from horsies._catalog import defaults as _defaults
+from horsies._catalog import wire_test_runtime as wt
+from horsies._catalog.catalog import CrashPoint as CrashPoint
+from horsies._context import AsyncAttempt, Attempt
+from horsies._definitions import DatabaseStepTask, Definitions, Task
+from horsies._results import CallName, DeployError, InvalidCall, Ok, StepLimitReached, TaskResult, TransientError
+from horsies.core.compile import (
+    compile_test_runtime_inputs,
+    decode_invalid_config,
+    wrap_database_step_body,
+    wrap_task_body,
+)
+from horsies.core.refusals import decode_refusal
+
+
+@final
+class TestClock:
+    """Database clock (`horsies_now()`) controlled by `TestRuntime`."""
+
+    __slots__ = ('_core',)
+    _core: _core.CoreTestRuntime
+
+    def __init__(self, core_runtime: _core.CoreTestRuntime) -> None:
+        self._core = core_runtime
+
+    async def advance(self, by: timedelta) -> Ok[datetime] | InvalidCall | DeployError | TransientError:
+        meta, values = wt.encode_test_clock_advance(by)
+        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+        if not answered:
+            return cast('InvalidCall | DeployError | TransientError', decode_refusal(ans_meta))
+        return Ok(wt.decode_test_clock_advance_answer(ans_meta, ans_values))
+
+    async def now(self) -> Ok[datetime] | DeployError | TransientError:
+        meta, values = wt.encode_test_clock_now()
+        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+        if not answered:
+            return cast('DeployError | TransientError', decode_refusal(ans_meta))
+        return Ok(wt.decode_test_clock_now_answer(ans_meta, ans_values))
+
+
+@final
+class TestRuntime:
+    """In-process deterministic test runtime backed by a real PostgreSQL test database."""
+
+    __slots__ = ('_core', '_app', '_clock')
+    _core: _core.CoreTestRuntime
+    _app: AsyncHorsies
+    _clock: TestClock
+
+    def __init__(self, core_runtime: _core.CoreTestRuntime, definitions: Definitions, url: str) -> None:
+        self._core = core_runtime
+        self._app = AsyncHorsies._from_test_runtime(core_runtime.app(), definitions, url)
+        self._clock = TestClock(core_runtime)
+
+    @staticmethod
+    async def create(
+        definitions: Definitions,
+        *,
+        url: str,
+        wake_up_crash_limit: int = _defaults.DEFAULT_WAKE_UP_CRASH_LIMIT,
+    ) -> Ok[TestRuntime] | InvalidConfig | InvalidCall | DeployError | TransientError:
+        inputs = compile_test_runtime_inputs(definitions)
+        raw = await _core.CoreTestRuntime.create_async(inputs, url, wake_up_crash_limit)
+        if raw.get('ok'):
+            core_rt = cast('_core.CoreTestRuntime', raw['runtime'])
+            return Ok(TestRuntime(core_rt, definitions, url))
+        if raw.get('kind') == 'invalid_config':
+            return decode_invalid_config(raw.get('problems', []))
+        meta = cast('bytes', raw['refusal_meta'])
+        return cast('InvalidCall | DeployError | TransientError', decode_refusal(meta))
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> None:
+        _ = (kind, error, trace)
+        await self._core.close_async()
+
+    @property
+    def app(self) -> AsyncHorsies:
+        return self._app
+
+    @property
+    def clock(self) -> TestClock:
+        return self._clock
+
+    def crash_at(self, point: CrashPoint) -> None:
+        """Simulates a process crash when the next engine pass reaches `point`, then recovers as a fresh worker."""
+        self._core.crash_at(point.value)
+
+    def lose_next_reply(self, call: CallName) -> None:
+        """Commits the next call of `call` and returns `OutcomeUnknown`."""
+        self._core.lose_next_reply(call.value)
+
+    async def step(self) -> Ok[bool] | DeployError | TransientError:
+        meta, values = wt.encode_test_step()
+        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+        if not answered:
+            return cast('DeployError | TransientError', decode_refusal(ans_meta))
+        return Ok(wt.decode_test_step_answer(ans_meta, ans_values))
+
+    async def lose_worker(self) -> Ok[None] | DeployError | TransientError:
+        meta, values = wt.encode_test_lose_worker()
+        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+        if not answered:
+            return cast('DeployError | TransientError', decode_refusal(ans_meta))
+        wt.decode_test_lose_worker_answer(ans_meta, ans_values)
+        return Ok(None)
+
+    @overload
+    def with_body[In, T, E](
+        self,
+        task: Task[In, T, E],
+        stand_in: Callable[[AsyncAttempt, In], Awaitable[TaskResult[T, E]]] | Callable[[Attempt, In], TaskResult[T, E]],
+    ) -> None: ...
+    @overload
+    def with_body[In, T, E](
+        self,
+        task: DatabaseStepTask[In, T, E],
+        stand_in: Callable[[AsyncCallerTransaction, In], Awaitable[TaskResult[T, E]]]
+        | Callable[[CallerTransaction, In], TaskResult[T, E]],
+    ) -> None: ...
+    def with_body(
+        self,
+        task: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any],
+        stand_in: Callable[..., Any],
+    ) -> None:
+        if isinstance(task, DatabaseStepTask):
+            runner, is_blocking = wrap_database_step_body(task, stand_in=stand_in)
+            self._core.with_database_step_body(task.name, runner, is_blocking)
+            return
+        runner, is_blocking = wrap_task_body(task, stand_in=stand_in)
+        if is_blocking:
+            self._core.with_blocking_body(task.name, runner)
+        else:
+            self._core.with_body(task.name, runner)
+
+    async def run_until_idle(self, *, max_steps: int) -> Ok[int] | StepLimitReached | DeployError | TransientError:
+        meta, values = wt.encode_test_run_until_idle(max_steps)
+        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+        if not answered:
+            return cast('StepLimitReached | DeployError | TransientError', decode_refusal(ans_meta))
+        return Ok(wt.decode_test_run_until_idle_answer(ans_meta, ans_values))
+
+
+__all__ = ['CrashPoint', 'TestClock', 'TestRuntime']

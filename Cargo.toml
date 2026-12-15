@@ -14,21 +14,17 @@ members = [
     "clients/rust/tests/parity",
     "clients/rust/tests/worker",
     "core/tests/outside-client",
+    "clients/python/bridge",
+    "clients/python/codegen",
     "clients/typescript/bridge",
     "clients/typescript/codegen",
 ]
-# Unported crates remain on disk and are re-included per phase as they port to 0.9.0:
-# - Rust client & tests: deferred to client phase
-# - Python bridge & codegen: deferred to client phase
-# - TypeScript bridge & codegen: deferred to client phase
-# - Contract check tool: deferred to client phase
-# - Rust examples & docs-check: deferred to verification phase
+# Crates on disk that the workspace does not build: the Rust examples, the Rust docs check and the
+# contract check tool.
 exclude = [
     "clients/rust/examples",
     "clients/rust/examples/showcase",
     "clients/rust/tests/docs-check",
-    "clients/python/bridge",
-    "clients/python/codegen",
     "tools/contract-check",
 ]
 

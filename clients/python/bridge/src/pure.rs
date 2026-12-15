@@ -1,0 +1,322 @@
+//! Pure text-form parsers/formatters, schedule fire-time preview, graph
+//! blueprint validation, and installation reset CLI bridge.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use chrono::{DateTime, Utc};
+use horsies_core::client::{
+    check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
+};
+use horsies_core::definitions::{fire_times_between, parse_schedule_pattern, FireTimesError};
+use horsies_core::host::parse_graph_blueprint_data as core_parse_graph_blueprint_data;
+use horsies_core::ops_cli::{
+    reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
+    ResetInstallationError,
+};
+use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect};
+use horsies_core::text_forms::{
+    subtag_of_text, ChangeTokenText, DeferredCallText, FeedPositionText, FeedPositionWithin,
+    LostCallSubtag, PageCursorText, QuarantineIdText, TaskRunIdText, TextFormError, WorkerIdText,
+    WorkflowRunIdText,
+};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use uuid::Uuid;
+
+use crate::bridge::blocking::call_blocking;
+use crate::bridge::completion_queue::call_async;
+use crate::bridge::CallKind;
+use crate::defect::catch_defect;
+use crate::errors::refusal_error;
+use crate::parse_config::parse_database_settings;
+use crate::process_core::core_for_call;
+
+fn text_form_err(err: &TextFormError) -> PyErr {
+    PyValueError::new_err(format!("{}|{err}", err.invalid_call_code().as_str()))
+}
+
+fn fire_times_err(err: &FireTimesError) -> PyErr {
+    PyValueError::new_err(format!("{}|{err}", err.invalid_call_code().as_str()))
+}
+
+fn timestamp_from_micros(field: &str, micros: i64) -> PyResult<DateTime<Utc>> {
+    DateTime::<Utc>::from_timestamp_micros(micros)
+        .ok_or_else(|| PyValueError::new_err(format!("DURATION_OUT_OF_RANGE|{field} out of range")))
+}
+
+#[pyfunction]
+pub fn parse_task_run_id(text: &str) -> PyResult<Uuid> {
+    TaskRunIdText::parse(text)
+        .map(|parsed| parsed.0)
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn format_task_run_id(value: Uuid) -> PyResult<String> {
+    TaskRunIdText(value)
+        .to_text()
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn parse_workflow_run_id(text: &str) -> PyResult<Uuid> {
+    WorkflowRunIdText::parse(text)
+        .map(|parsed| parsed.0)
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn format_workflow_run_id(value: Uuid) -> PyResult<String> {
+    WorkflowRunIdText(value)
+        .to_text()
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn parse_quarantine_id(text: &str) -> PyResult<(i64, Option<Uuid>)> {
+    QuarantineIdText::parse(text)
+        .map(|parsed| (parsed.event_seq, parsed.workflow_run_id))
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+#[pyo3(signature = (event_seq, workflow_run_id=None))]
+pub fn format_quarantine_id(event_seq: i64, workflow_run_id: Option<Uuid>) -> PyResult<String> {
+    QuarantineIdText {
+        event_seq,
+        workflow_run_id,
+    }
+    .to_text()
+    .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn parse_worker_id(text: &str) -> PyResult<i32> {
+    WorkerIdText::parse(text)
+        .map(|parsed| parsed.0)
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn format_worker_id(value: i32) -> PyResult<String> {
+    WorkerIdText(value).to_text().map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn parse_feed_position(text: &str) -> PyResult<(String, i64, u16)> {
+    let parsed = FeedPositionText::parse(text).map_err(|e| text_form_err(&e))?;
+    match parsed.within {
+        FeedPositionWithin::Event { index } => Ok(("EVENT".to_owned(), parsed.group, index)),
+        FeedPositionWithin::EndOfGroup => Ok(("END_OF_GROUP".to_owned(), parsed.group, 0)),
+    }
+}
+
+#[pyfunction]
+pub fn format_feed_position(kind: &str, group: i64, index: u16) -> PyResult<String> {
+    let within = match kind {
+        "EVENT" => FeedPositionWithin::Event { index },
+        "END_OF_GROUP" => {
+            if index != 0 {
+                return Err(PyValueError::new_err(
+                    "TEXT_FORM_MALFORMED|END_OF_GROUP feed position index must be 0",
+                ));
+            }
+            FeedPositionWithin::EndOfGroup
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "TEXT_FORM_MALFORMED|unknown feed position kind {other:?}"
+            )))
+        }
+    };
+    FeedPositionText { group, within }
+        .to_text()
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn parse_change_token(text: &str) -> PyResult<String> {
+    ChangeTokenText::parse(text)
+        .and_then(|parsed| parsed.to_text())
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn parse_page_cursor(text: &str) -> PyResult<String> {
+    PageCursorText::parse(text)
+        .and_then(|parsed| parsed.to_text())
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn parse_deferred_call(text: &str) -> PyResult<String> {
+    DeferredCallText::parse(text)
+        .and_then(|parsed| parsed.to_text())
+        .map_err(|e| text_form_err(&e))
+}
+
+#[pyfunction]
+pub fn lost_call_subtag(text: &str) -> PyResult<&'static str> {
+    let subtag = subtag_of_text(text).map_err(|e| text_form_err(&e))?;
+    Ok(match subtag {
+        LostCallSubtag::TaskSend => "TASK_SEND",
+        LostCallSubtag::TaskSendBatch => "TASK_SEND_BATCH",
+        LostCallSubtag::WorkflowStart => "WORKFLOW_START",
+        LostCallSubtag::WorkflowStartBatch => "WORKFLOW_START_BATCH",
+        LostCallSubtag::Signal => "SIGNAL",
+        LostCallSubtag::SignalOrStart => "SIGNAL_OR_START",
+        LostCallSubtag::TaskRerun => "TASK_RERUN",
+        LostCallSubtag::WorkflowRerun => "WORKFLOW_RERUN",
+    })
+}
+
+#[pyfunction]
+pub fn schedule_fire_times(
+    pattern_json: &str,
+    time_zone: &str,
+    start_micros: i64,
+    end_micros: i64,
+    limit: usize,
+) -> PyResult<Vec<i64>> {
+    let pattern = parse_schedule_pattern(pattern_json).map_err(|err| {
+        PyValueError::new_err(format!("TEXT_FORM_MALFORMED|invalid pattern: {err}"))
+    })?;
+    let start = timestamp_from_micros("start", start_micros)?;
+    let end = timestamp_from_micros("end", end_micros)?;
+    let times = fire_times_between(&pattern, time_zone, start, end, limit)
+        .map_err(|e| fire_times_err(&e))?;
+    Ok(times.into_iter().map(|t| t.timestamp_micros()).collect())
+}
+
+#[pyfunction]
+pub fn parse_graph_blueprint_data(text: &str) -> PyResult<()> {
+    core_parse_graph_blueprint_data(text)
+        .map(|_| ())
+        .map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
+struct PyResetOutcome(Result<InstallationReset, ResetInstallationError>);
+
+impl<'py> IntoPyObject<'py> for PyResetOutcome {
+    type Target = PyDict;
+    type Output = Bound<'py, PyDict>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let d = PyDict::new(py);
+        match self.0 {
+            Ok(InstallationReset::Reset { previous, current }) => {
+                d.set_item("kind", "RESET")?;
+                d.set_item("previous", previous.as_uuid())?;
+                d.set_item("current", current.as_uuid())?;
+            }
+            Ok(InstallationReset::CurrentDiffers { stored }) => {
+                d.set_item("kind", "CURRENT_DIFFERS")?;
+                d.set_item("stored", stored.as_uuid())?;
+            }
+            Ok(InstallationReset::NotRecorded) => {
+                d.set_item("kind", "NOT_RECORDED")?;
+            }
+            Ok(InstallationReset::NoInstallationTable) => {
+                d.set_item("kind", "NO_INSTALLATION_TABLE")?;
+            }
+            Err(err) => {
+                let kind = match err.state_after() {
+                    ResetAfterFailure::NothingChanged => "FAILED",
+                    ResetAfterFailure::MayHaveCommitted => "OUTCOME_UNKNOWN",
+                };
+                d.set_item("kind", kind)?;
+                d.set_item("message", err.to_string())?;
+            }
+        }
+        Ok(d)
+    }
+}
+
+fn connect_inputs_of(database_config: &Bound<'_, PyDict>) -> PyResult<ConnectInputs> {
+    let settings = parse_database_settings(database_config)?;
+    ConnectInputs::parse(&settings, PoolProfile::Producer)
+        .map_err(|err| PyValueError::new_err(err.to_string()))
+}
+
+#[pyfunction]
+pub fn reset_installation_async<'py>(
+    py: Python<'py>,
+    database_config: &Bound<'py, PyDict>,
+    current_id: Uuid,
+) -> PyResult<Bound<'py, PyAny>> {
+    let inputs = connect_inputs_of(database_config)?;
+    let core = core_for_call(py).map_err(refusal_error)?;
+    let id = InstallationId::from_uuid(current_id);
+    call_async(
+        py,
+        core,
+        "reset_installation_async",
+        CallKind::Write,
+        async move { PyResetOutcome(reset_installation(&inputs, id).await) },
+    )
+}
+
+#[pyfunction]
+pub fn reset_installation_blocking(
+    py: Python<'_>,
+    database_config: &Bound<'_, PyDict>,
+    current_id: Uuid,
+    host_loop_running: bool,
+) -> PyResult<Py<PyAny>> {
+    catch_defect(py, CoreComponent::ClientHandle, || {
+        let form = match host_loop_running {
+            true => CallForm::Blocking(HostLoopOnThread::LoopRuns),
+            false => CallForm::Blocking(HostLoopOnThread::NoLoop),
+        };
+        if let Err(cause) = check_call_guards(GuardFacts::of_calling_thread(), form) {
+            HorsiesDefect {
+                subject: DefectSubject::Component(CoreComponent::ClientHandle),
+                cause,
+            }
+            .raise();
+        }
+        Ok(())
+    })?;
+    let inputs = connect_inputs_of(database_config)?;
+    let core = core_for_call(py).map_err(refusal_error)?;
+    let id = InstallationId::from_uuid(current_id);
+    call_blocking(
+        py,
+        core,
+        "reset_installation_blocking",
+        CallKind::Write,
+        async move { PyResetOutcome(reset_installation(&inputs, id).await) },
+    )
+}
+
+/// Register all pure helpers on the `_core` module.
+pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(parse_task_run_id, module)?)?;
+    module.add_function(wrap_pyfunction!(format_task_run_id, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_workflow_run_id, module)?)?;
+    module.add_function(wrap_pyfunction!(format_workflow_run_id, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_quarantine_id, module)?)?;
+    module.add_function(wrap_pyfunction!(format_quarantine_id, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_worker_id, module)?)?;
+    module.add_function(wrap_pyfunction!(format_worker_id, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_feed_position, module)?)?;
+    module.add_function(wrap_pyfunction!(format_feed_position, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_change_token, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_page_cursor, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_deferred_call, module)?)?;
+    module.add_function(wrap_pyfunction!(lost_call_subtag, module)?)?;
+    module.add_function(wrap_pyfunction!(schedule_fire_times, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_graph_blueprint_data, module)?)?;
+    module.add_function(wrap_pyfunction!(reset_installation_async, module)?)?;
+    module.add_function(wrap_pyfunction!(reset_installation_blocking, module)?)?;
+    Ok(())
+}

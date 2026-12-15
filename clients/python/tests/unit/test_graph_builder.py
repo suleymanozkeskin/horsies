@@ -1,0 +1,357 @@
+"""Unit tests for `@horsies.graph`, `GraphBuilder`, nested v2 `JoinTreeData`, dataflow bindings, and graph checks."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+import horsies
+import horsies._core as _core
+from horsies import (
+    AllOf,
+    AnyOf,
+    AsyncAttempt,
+    AsyncWorkflowContext,
+    CheckPassed,
+    CheckProblemCode,
+    Deadline,
+    Definitions,
+    EndHook,
+    Execution,
+    GraphBuilder,
+    GraphEnd,
+    InvalidConfig,
+    NodeOutcome,
+    Ok,
+    PublishedValue,
+    Queue,
+    QuorumOf,
+    Retention,
+    Retry,
+    RunEndHookInput,
+    Signal,
+    StepEndHookInput,
+    TaskResult,
+    WorkflowExecution,
+    WorkflowResult,
+    outcomes_of,
+    values_of,
+)
+from horsies.core.graph import GraphBuildState
+
+
+def _build_graph_json(wf: Any, inp: Any) -> str:
+    state = GraphBuildState()
+    end_obj = wf._builder(GraphBuilder(state), inp)  # pyright: ignore[reportPrivateUsage]
+    return state.to_blueprint_json(end_obj)
+
+_Q = Queue('g_main', priority=1)
+_EXEC = Execution.shared_async(_Q, cancel_grace=timedelta(seconds=1))
+_WF_EXEC = WorkflowExecution.shared_async(_Q)
+_RET = Retention.days(7)
+_PROG = PublishedValue('progress', int)
+
+
+@dataclass(frozen=True)
+class _StepIn:
+    label: str
+    value: int
+
+
+@dataclass(frozen=True)
+class _ListIn:
+    items: list[int]
+
+
+@dataclass(frozen=True)
+class _OutcomeListIn:
+    outcomes: list[NodeOutcome[int, object]]
+
+
+@horsies.signal('go_signal', buffer_limit=4)
+@dataclass(frozen=True)
+class _GoSignal(Signal):
+    note: str
+
+
+@horsies.task('g_step', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+async def _g_step(attempt: AsyncAttempt, data: _StepIn) -> TaskResult[int]:
+    _ = attempt
+    return Ok(data.value * 2)
+
+
+@horsies.task('g_sum', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+async def _g_sum(attempt: AsyncAttempt, data: _ListIn) -> TaskResult[int]:
+    _ = attempt
+    return Ok(sum(data.items))
+
+
+@horsies.task('g_collect', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+async def _g_collect(attempt: AsyncAttempt, data: _OutcomeListIn) -> TaskResult[int]:
+    _ = attempt
+    return Ok(len(data.outcomes))
+
+
+@horsies.task('g_step_hook', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+async def _g_step_hook(attempt: AsyncAttempt, hook: StepEndHookInput[_StepIn, int, object]) -> TaskResult[None]:
+    _ = (attempt, hook)
+    return Ok(None)
+
+
+@horsies.task('g_run_hook', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+async def _g_run_hook(attempt: AsyncAttempt, hook: RunEndHookInput[_StepIn, int, object]) -> TaskResult[None]:
+    _ = (attempt, hook)
+    return Ok(None)
+
+
+@horsies.durable_function('g_child', version=1, execution=_WF_EXEC, deadline=timedelta(minutes=5), retention=_RET)
+async def _g_child(ctx: AsyncWorkflowContext, data: _StepIn) -> WorkflowResult[int]:
+    _ = ctx
+    return Ok(data.value)
+
+
+def _check_graph(wf: Any, *, extra_tasks: tuple[Any, ...] = (), extra_wfs: tuple[Any, ...] = ()) -> Any:
+    defs = Definitions(
+        tasks=(_g_step, _g_sum, _g_collect, _g_step_hook, _g_run_hook, *extra_tasks),
+        workflows=(_g_child, wf, *extra_wfs),
+    )
+    return horsies.check(defs)
+
+
+def test_graph_v2_blueprint_passes_core_parser() -> None:
+    """Linear task + child + sleep + signal_wait graph builds v2 JSON accepted by `parse_graph_blueprint_data`."""
+
+    @horsies.graph(
+        'g_full_v2',
+        version=1,
+        execution=_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        signals=(_GoSignal,),
+        published=(_PROG,),
+        check_inputs=(_StepIn(label='a', value=3),),
+        end_hooks=(EndHook.task(_g_run_hook),),
+    )
+    def g_full(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        first = g.task(
+            'first',
+            _g_step,
+            data,
+            deadline=Deadline.first_attempt(timedelta(seconds=30)),
+            publish_as=_PROG,
+            end_hooks=(EndHook.task(_g_step_hook),),
+        )
+        child = g.child('child', _g_child, data, waits_for=AllOf(first.ended()), deadline=timedelta(minutes=2))
+        nap = g.sleep('nap', timedelta(seconds=5))
+        sig = g.signal_wait('sig', _GoSignal, until=timedelta(minutes=1), waits_for=AnyOf(first, nap))
+        join = g.join('enough', QuorumOf(2, first, child, nap, sig))
+        last = g.task('last', _g_step, _StepIn(label='last', value=first.value()), waits_for=AllOf(join, first))
+        return g.end(output=last, completes_when=AllOf(last, child))
+
+    res = _check_graph(g_full)
+    assert isinstance(res, Ok) and isinstance(res.value, CheckPassed), res
+
+    raw = _build_graph_json(g_full, _StepIn(label='a', value=3))
+    doc = json.loads(raw)
+    assert doc['data_version'] == 2
+    _core.parse_graph_blueprint_data(raw)
+
+
+def test_graph_nested_join_tree_in_waits_for_and_end_completes_when() -> None:
+    """Nested `AllOf(AnyOf(...), QuorumOf(...))` encodes as v2 `JoinTreeData` without synthetic join nodes."""
+
+    @horsies.graph(
+        'g_nested_joins',
+        version=1,
+        execution=_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='n', value=1),),
+    )
+    def g_nested(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        b = g.task('b', _g_step, data)
+        c = g.task('c', _g_step, data)
+        d = g.task('d', _g_step, data)
+        e = g.task('e', _g_step, data)
+        final = g.task(
+            'final',
+            _g_step,
+            data,
+            waits_for=AllOf(AnyOf(a, b.ended()), QuorumOf(2, c, d, e.ended())),
+        )
+        return g.end(output=final, completes_when=AllOf(final, AnyOf(a.ended(), b.ended())))
+
+    res = _check_graph(g_nested)
+    assert isinstance(res, Ok), res
+    doc = json.loads(_build_graph_json(g_nested, _StepIn(label='n', value=1)))
+    node_ids = [n['node_id'] for n in doc['nodes']]
+    assert node_ids == ['a', 'b', 'c', 'd', 'e', 'final']
+    final_node = next(n for n in doc['nodes'] if n['node_id'] == 'final')
+    assert final_node['waits_for']['rule'] == 'ALL_OF'
+    assert doc['end']['completes_when']['rule'] == 'ALL_OF'
+
+
+def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
+    """`values_of` and `outcomes_of` emit bindings for non-empty sequences and static `[]` for empty sequences."""
+
+    @horsies.graph(
+        'g_fan_collect',
+        version=1,
+        execution=_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='x', value=2),),
+    )
+    def g_fan(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        b = g.task('b', _g_step, data)
+        s_non_empty = g.task('s1', _g_sum, _ListIn(items=values_of([a, b])), waits_for=AllOf(a, b))
+        s_empty = g.task('s2', _g_sum, _ListIn(items=values_of([])))
+        o_non_empty = g.task('o1', _g_collect, _OutcomeListIn(outcomes=outcomes_of([a, b])), waits_for=AllOf(a.ended(), b.ended()))
+        o_empty = g.task('o2', _g_collect, _OutcomeListIn(outcomes=outcomes_of([])))
+        return g.end(output=s_non_empty, completes_when=AllOf(s_non_empty, s_empty, o_non_empty, o_empty))
+
+    res = _check_graph(g_fan)
+    assert isinstance(res, Ok), res
+    doc = json.loads(_build_graph_json(g_fan, _StepIn(label='x', value=2)))
+    by_id = {n['node_id']: n for n in doc['nodes']}
+    assert len(by_id['s1']['body']['TASK']['input_bindings']) == 1
+    assert by_id['s2']['body']['TASK']['input_bindings'] == []
+    assert len(by_id['o1']['body']['TASK']['input_bindings']) == 1
+    assert by_id['o2']['body']['TASK']['input_bindings'] == []
+
+
+def test_graph_sleep_accepts_absolute_utc_datetime() -> None:
+    """`g.sleep` accepts both relative `timedelta` and absolute aware `datetime`."""
+
+    @horsies.graph(
+        'g_abs_sleep',
+        version=1,
+        execution=_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='t', value=1),),
+    )
+    def g_abs(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        nap = g.sleep('until_ts', datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc))
+        t = g.task('t', _g_step, data, waits_for=AllOf(nap))
+        return g.end(output=t, completes_when=AllOf(t))
+
+    res = _check_graph(g_abs)
+    assert isinstance(res, Ok), res
+
+
+@pytest.mark.parametrize(
+    ('kind', 'expected_code'),
+    [
+        pytest.param('dup_node', CheckProblemCode.NODE_ID_REPEATED, id='duplicate_node_name'),
+        pytest.param('quorum_zero', CheckProblemCode.QUORUM_NOT_ABOVE_ZERO, id='quorum_zero'),
+        pytest.param('quorum_too_high', CheckProblemCode.QUORUM_ABOVE_DEPENDENCY_COUNT, id='quorum_exceeds_members'),
+        pytest.param('value_not_dependency', CheckProblemCode.NODE_INPUT_NOT_A_DEPENDENCY, id='value_not_a_dependency'),
+        pytest.param('value_not_required', CheckProblemCode.NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR, id='value_not_required_by_waits_for'),
+        pytest.param('placeholder_in_bool', CheckProblemCode.NODE_VALUE_USED_OUTSIDE_INPUT, id='placeholder_in_bool'),
+        pytest.param('placeholder_in_len', CheckProblemCode.NODE_VALUE_USED_OUTSIDE_INPUT, id='placeholder_in_len'),
+        pytest.param('signal_undeclared', CheckProblemCode.SIGNAL_NOT_DECLARED, id='signal_not_declared'),
+        pytest.param('sink_not_in_end', CheckProblemCode.SINK_NODE_NOT_IN_END_JOIN, id='sink_node_not_in_end_join'),
+        pytest.param('missing_end', CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT, id='missing_graph_end'),
+    ],
+)
+def test_graph_builder_static_defect_detection(kind: str, expected_code: CheckProblemCode) -> None:
+    """Every graph structural or placeholder misuse produces its exact `CheckProblemCode`."""
+
+    def _build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        if kind == 'dup_node':
+            a = g.task('same', _g_step, data)
+            _b = g.task('same', _g_step, data)
+            return g.end(output=a, completes_when=AllOf(a))
+        if kind == 'quorum_zero':
+            a = g.task('a', _g_step, data)
+            j = g.join('j', QuorumOf(0, a))
+            b = g.task('b', _g_step, data, waits_for=AllOf(j))
+            return g.end(output=b, completes_when=AllOf(b))
+        if kind == 'quorum_too_high':
+            a = g.task('a', _g_step, data)
+            j = g.join('j', QuorumOf(3, a))
+            b = g.task('b', _g_step, data, waits_for=AllOf(j))
+            return g.end(output=b, completes_when=AllOf(b))
+        if kind == 'value_not_dependency':
+            a = g.task('a', _g_step, data)
+            b = g.task('b', _g_step, _StepIn(label='b', value=a.value()))
+            return g.end(output=b, completes_when=AllOf(a, b))
+        if kind == 'value_not_required':
+            a = g.task('a', _g_step, data)
+            other = g.task('other', _g_step, data)
+            b = g.task('b', _g_step, _StepIn(label='b', value=a.value()), waits_for=AnyOf(a, other))
+            return g.end(output=b, completes_when=AllOf(a, other, b))
+        if kind == 'placeholder_in_bool':
+            a = g.task('a', _g_step, data)
+            if a.value():
+                pass
+            return g.end(output=a, completes_when=AllOf(a))
+        if kind == 'placeholder_in_len':
+            a = g.task('a', _g_step, data)
+            _ = len(outcomes_of([a]))
+            return g.end(output=a, completes_when=AllOf(a))
+        if kind == 'signal_undeclared':
+            w = g.signal_wait('w', _GoSignal, until=timedelta(minutes=1))
+            a = g.task('a', _g_step, data, waits_for=AllOf(w))
+            return g.end(output=a, completes_when=AllOf(a))
+        if kind == 'sink_not_in_end':
+            a = g.task('a', _g_step, data)
+            _orphan = g.task('orphan', _g_step, data)
+            return g.end(output=a, completes_when=AllOf(a))
+        return None  # type: ignore[return-value]
+
+    _build.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
+    wf = horsies.graph(
+        f'g_bad_{kind}',
+        version=1,
+        execution=_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='x', value=1),),
+    )(_build)
+    res = _check_graph(wf)
+    assert isinstance(res, InvalidConfig), f'expected InvalidConfig for {kind}, got {res!r}'
+    codes = {p.code for p in res.problems}
+    assert expected_code in codes, f'for {kind}: expected {expected_code}, got {codes}: {res.problems}'
+
+
+def test_graph_cross_builder_node_reference_rejected() -> None:
+    """Referencing a node created in another `GraphBuilder` raises a graph check defect."""
+    captured: list[Any] = []
+
+    @horsies.graph(
+        'g_donor',
+        version=1,
+        execution=_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='d', value=1),),
+    )
+    def g_donor(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        captured.append(a)
+        return g.end(output=a, completes_when=AllOf(a))
+
+    @horsies.graph(
+        'g_thief',
+        version=1,
+        execution=_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(_StepIn(label='t', value=1),),
+    )
+    def g_thief(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        foreign = captured[0]
+        b = g.task('b', _g_step, data, waits_for=AllOf(foreign))
+        return g.end(output=b, completes_when=AllOf(b))
+
+    res = _check_graph(g_thief, extra_wfs=(g_donor,))
+    assert isinstance(res, InvalidConfig), res
+    assert len(res.problems) >= 1

@@ -1,33 +1,5 @@
-//! `horsies-codegen`: renders the Python files that come from horsies-core.
-//!
-//! - `_catalog/<module>.py`: the code catalogs (`StrEnum` or `Enum`
-//!   classes) of `horsies_core::catalog::CODE_CATALOGS`.
-//! - `_catalog/manifest.py`: the producer manifest
-//!   (`horsies_core::manifest_schema::PRODUCER_MANIFEST`) as frozen
-//!   dataclasses, its integer bounds and its dump function.
-//! - `_catalog/worker_manifest.py`: the worker manifest
-//!   (`horsies_core::manifest_schema::WORKER_MANIFEST`) in the same form.
-//! - `_catalog/scheduler_manifest.py`: the scheduler manifest
-//!   (`horsies_core::manifest_schema::SCHEDULER_MANIFEST`) in the same form.
-//! - `_catalog/workflow_spec.py`: the workflow spec data
-//!   (`horsies_core::manifest_schema::WORKFLOW_SPEC_DATA`) in the same form.
-//! - `_catalog/monitoring_bounds.py`, `_catalog/broker_bounds.py`,
-//!   `_catalog/broker_pool_defaults.py`, `_catalog/exit_codes.py` and
-//!   `_catalog/child_bounds.py`: integer constants of horsies-core
-//!   (`constants::CONSTANT_MODULES`).
-//! - `_catalog/broker_errors.py`, `_catalog/workflow_handle_errors.py`,
-//!   `_catalog/monitoring_errors.py`, `_catalog/task_send_errors.py` and
-//!   `_catalog/workflow_start_errors.py`: the
-//!   error classes, subsets, record classes and unions of
-//!   `horsies_core::error_catalog`; `_catalog/error_detail.py` with
-//!   `NoCause`; `_catalog/retention_class.py` with `RetentionClassKey`.
-//! - `_catalog/events.py`: the event classes of
-//!   `horsies_core::events::EVENT_CONTRACT` and `decode_event`, their
-//!   decoder.
-//! - `_catalog/producer_metrics.py`: the producer metrics of
-//!   `horsies_core::telemetry::catalog`: names, units, help texts, label
-//!   attribute keys and the bucket bounds of the send duration.
-//! - `_core.pyi`: the type stubs of the extension module `horsies._core`.
+//! `horsies-codegen`: renders the Python catalog, defaults, wire codec, event,
+//! producer-metric, and `_core.pyi` files from horsies-core.
 //!
 //! Usage:
 //!
@@ -35,20 +7,28 @@
 //! horsies-codegen write <package-dir>   write the files
 //! horsies-codegen check <package-dir>   compare; exit 1 when a file is stale
 //! ```
-//!
-//! `<package-dir>` is the folder of the `horsies` Python package. CI runs
-//! `check` and fails on a stale file.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
 mod catalogs;
-mod constants;
 mod core_stub;
-mod error_classes;
+mod defaults;
 mod events;
-mod manifest;
 mod output;
 mod producer_metrics;
 mod python_text;
-mod surface;
+mod wire_common;
+mod wire_context;
+mod wire_ops;
+mod wire_shape;
+mod wire_test_runtime;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -57,25 +37,19 @@ use std::process::ExitCode;
 
 use output::{check_all, render_all, write_all, CheckReport};
 
-/// The files are written, or they are current.
 const EXIT_DONE: u8 = 0;
-/// `check` found a stale file.
 const EXIT_STALE: u8 = 1;
-/// The arguments are not a command.
 const EXIT_USAGE: u8 = 2;
-/// A file operation failed.
 const EXIT_FILE_ERROR: u8 = 3;
 
 const USAGE: &str = "usage: horsies-codegen (write | check) <package-dir>";
 
-/// One run of the tool.
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Write { package_dir: PathBuf },
     Check { package_dir: PathBuf },
 }
 
-/// Why the arguments are not a command.
 #[derive(Debug, PartialEq, Eq)]
 enum UsageError {
     MissingCommand,
@@ -153,8 +127,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Write one message to stderr. A closed stderr is ignored: the exit code
-/// carries the outcome.
 fn report(message: &str) {
     let _write_failure_ignored = writeln!(std::io::stderr(), "{message}");
 }

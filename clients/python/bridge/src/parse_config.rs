@@ -1,0 +1,407 @@
+//! Parse Python configuration dicts into `horsies_core::client` boundary structs.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU16;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use horsies_core::client::{
+    AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
+    ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
+    OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
+    ProcessExit, QueueCapSettings, QueueSettings, RecycleAboveMemory, RecycleAfterCount,
+    RecycleSettings, RelayPollEveryMs, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
+    SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
+    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+};
+use horsies_core::host::{AppCodec, ChildCommand};
+use horsies_core::manifest::core_database_url;
+use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+
+/// Parse a Python config dict into `ClientConfigData`.
+pub fn parse_client_config(
+    config: &Bound<'_, PyDict>,
+    codec: AppCodec,
+) -> PyResult<ClientConfigData> {
+    let database = parse_database_settings(&req_dict(config, "database")?)?;
+    let app_databases = parse_app_databases(&req_dict(config, "app_databases")?)?;
+    let worker = match opt_dict(config, "worker")? {
+        Some(w) => WorkerChoice::Worker(Box::new(parse_worker_settings(&w)?)),
+        None => WorkerChoice::NoWorker,
+    };
+    let scheduler = parse_scheduler_settings(opt_dict(config, "scheduler")?.as_ref())?;
+    let telemetry = parse_telemetry_settings(&req_dict(config, "telemetry")?)?;
+    let sends_and_starts = match req_bool(config, "sends_and_starts_allowed")? {
+        true => SendsAndStarts::Allowed,
+        false => SendsAndStarts::TurnedOff,
+    };
+    Ok(ClientConfigData {
+        database,
+        app_databases,
+        worker,
+        scheduler,
+        telemetry,
+        codec,
+        sends_and_starts,
+        process_exit: ProcessExit::Standard,
+    })
+}
+
+/// Parse a Python database dict into `DatabaseSettings`.
+pub fn parse_database_settings(dict: &Bound<'_, PyDict>) -> PyResult<DatabaseSettings> {
+    let url = core_database_url(&req_str(dict, "url")?);
+    let session = match opt_str(dict, "pooler_session_url")? {
+        Some(session_url) => SessionConnection::PoolerSessionUrl(core_database_url(&session_url)),
+        None => SessionConnection::SameAsDatabaseUrl,
+    };
+    Ok(DatabaseSettings {
+        url,
+        session,
+        pool_size: req_u32(dict, "pool_size")?,
+        acquire_timeout: micros_duration(req_u64(dict, "acquire_timeout_us")?),
+        recycle_after: micros_duration(req_u64(dict, "recycle_after_us")?),
+        tcp_user_timeout: micros_duration(req_u64(dict, "tcp_user_timeout_us")?),
+    })
+}
+
+fn parse_app_databases(dict: &Bound<'_, PyDict>) -> PyResult<AppDatabasesManifest> {
+    let mut entries: BTreeMap<String, AppDatabaseManifest> = BTreeMap::new();
+    for (k, v) in dict.iter() {
+        let name: String = k.extract()?;
+        let entry_dict = v
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err(format!("app_databases[{name}] must be a dict")))?;
+        let entry = parse_app_database_entry(&name, entry_dict)?;
+        let _prev = entries.insert(name, entry);
+    }
+    AppDatabasesManifest::try_from(entries)
+        .map_err(|err| PyValueError::new_err(format!("invalid app_databases: {err}")))
+}
+
+fn parse_app_database_entry(name: &str, dict: &Bound<'_, PyDict>) -> PyResult<AppDatabaseManifest> {
+    match req_str(dict, "kind")?.as_str() {
+        "SAME_AS_HORSIES_DATABASE" => Ok(AppDatabaseManifest::SameAsHorsiesDatabase),
+        "SEPARATE" => {
+            let database_url = core_database_url(&req_str(dict, "url")?);
+            let schema_text = req_str(dict, "schema")?;
+            let schema = OutboxSchema::parse(&schema_text).map_err(|err| {
+                PyValueError::new_err(format!("app_databases[{name}].schema: {err}"))
+            })?;
+            let relay_wake = parse_relay_wake(&req_dict(dict, "relay_wake")?)?;
+            Ok(AppDatabaseManifest::Separate {
+                database_url,
+                schema,
+                relay_wake,
+            })
+        }
+        other => Err(PyValueError::new_err(format!(
+            "unknown app_database kind {other:?} for {name}"
+        ))),
+    }
+}
+
+fn parse_relay_wake(dict: &Bound<'_, PyDict>) -> PyResult<RelayWakeManifest> {
+    match req_str(dict, "kind")?.as_str() {
+        "LISTEN_ON_DATABASE_URL" => Ok(RelayWakeManifest::ListenOnDatabaseUrl),
+        "LISTEN_ON_SESSION_URL" => Ok(RelayWakeManifest::ListenOnSessionUrl {
+            session_url: core_database_url(&req_str(dict, "session_url")?),
+        }),
+        "POLL" => {
+            let ms = req_u64(dict, "every_ms")?;
+            let every_ms = RelayPollEveryMs::try_from(ms)
+                .map_err(|err| PyValueError::new_err(format!("relay poll every_ms: {err}")))?;
+            Ok(RelayWakeManifest::Poll { every_ms })
+        }
+        other => Err(PyValueError::new_err(format!(
+            "unknown relay_wake kind {other:?}"
+        ))),
+    }
+}
+
+fn parse_worker_settings(dict: &Bound<'_, PyDict>) -> PyResult<WorkerSettings> {
+    let name = req_str(dict, "name")?;
+    let queues = parse_queue_settings(&req_list(dict, "queues")?)?;
+    let launch = parse_child_launch(&req_dict(dict, "launch")?)?;
+    let mut settings = WorkerSettings::with_defaults(name, queues, launch);
+    settings.isolated = parse_isolated(opt_dict(dict, "isolated")?.as_ref())?;
+    settings.shared_async = parse_shared(opt_dict(dict, "shared_async")?.as_ref())?;
+    settings.shared_thread = parse_shared(opt_dict(dict, "shared_thread")?.as_ref())?;
+    settings.workflows = parse_workflow_policy(opt_dict(dict, "workflows")?.as_ref())?;
+    settings.prefetch_buffer = req_u32(dict, "prefetch_buffer")?;
+    settings.child_process_start = match opt_u64(dict, "child_process_start_timeout_us")? {
+        Some(us) => ChildProcessStartSettings::Within(micros_duration(us)),
+        None => ChildProcessStartSettings::NoStart,
+    };
+    settings.claim_lease = micros_duration(req_u64(dict, "claim_lease_us")?);
+    settings.beat_interval = micros_duration(req_u64(dict, "beat_interval_us")?);
+    settings.self_stop_after = micros_duration(req_u64(dict, "self_stop_after_us")?);
+    settings.liveness_margin = micros_duration(req_u64(dict, "liveness_margin_us")?);
+    settings.shutdown_wait_limit = micros_duration(req_u64(dict, "shutdown_wait_limit_us")?);
+    let parent_cpu_text = req_str(dict, "parent_cpu")?;
+    settings.parent_cpu = match parent_cpu_text.as_str() {
+        "SHARED" => ParentCpu::Shared,
+        "OWN_CORE" => ParentCpu::OwnCore,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "invalid parent_cpu {other:?}: expected 'SHARED' or 'OWN_CORE'"
+            )))
+        }
+    };
+    Ok(settings)
+}
+
+fn parse_isolated(dict: Option<&Bound<'_, PyDict>>) -> PyResult<IsolatedProcessesSettings> {
+    let Some(dict) = dict else {
+        return Ok(IsolatedProcessesSettings::NoProcesses);
+    };
+    Ok(IsolatedProcessesSettings::Processes {
+        count: req_u32(dict, "count")?,
+        recycle: parse_recycle(dict)?,
+    })
+}
+
+fn parse_shared(dict: Option<&Bound<'_, PyDict>>) -> PyResult<SharedProcessesSettings> {
+    let Some(dict) = dict else {
+        return Ok(SharedProcessesSettings::NoProcesses);
+    };
+    Ok(SharedProcessesSettings::Processes(SharedProcessSettings {
+        count: req_u32(dict, "count")?,
+        seats_per_process: req_u32(dict, "seats_per_process")?,
+        max_drain_time: micros_duration(req_u64(dict, "max_drain_time_us")?),
+        database_step_connections: opt_u32(dict, "database_step_connections")?.unwrap_or(0),
+        recycle: parse_recycle(dict)?,
+    }))
+}
+
+fn parse_recycle(dict: &Bound<'_, PyDict>) -> PyResult<RecycleSettings> {
+    let after_count = match opt_u32(dict, "recycle_after_count")? {
+        Some(n) => RecycleAfterCount::Attempts(n),
+        None => RecycleAfterCount::NoLimit,
+    };
+    let above_memory = match opt_u64(dict, "recycle_above_memory_bytes")? {
+        Some(bytes) => RecycleAboveMemory::Bytes(bytes),
+        None => RecycleAboveMemory::NoLimit,
+    };
+    Ok(RecycleSettings {
+        after_count,
+        above_memory,
+    })
+}
+
+fn parse_workflow_policy(dict: Option<&Bound<'_, PyDict>>) -> PyResult<WorkflowPolicySettings> {
+    let Some(dict) = dict else {
+        return Ok(WorkflowPolicySettings::NoPolicy);
+    };
+    Ok(WorkflowPolicySettings::Policy {
+        wake_up_crash_limit: req_u32(dict, "wake_up_crash_limit")?,
+        wake_up_time_limit: micros_duration(req_u64(dict, "wake_up_time_limit_us")?),
+        wake_up_time_slice: micros_duration(req_u64(dict, "wake_up_time_slice_us")?),
+        linger: micros_duration(req_u64(dict, "linger_us")?),
+    })
+}
+
+fn parse_queue_settings(list: &Bound<'_, PyList>) -> PyResult<Vec<QueueSettings>> {
+    let mut out = Vec::with_capacity(list.len());
+    for item in list.iter() {
+        let d = item
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("queue entry must be dict"))?;
+        let cap = match opt_u32(d, "cap")? {
+            Some(n) => QueueCapSettings::AtMost(n),
+            None => QueueCapSettings::Unlimited,
+        };
+        out.push(QueueSettings {
+            name: req_str(d, "name")?,
+            priority: req_u32(d, "priority")?,
+            cap,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_child_launch(dict: &Bound<'_, PyDict>) -> PyResult<ChildLaunchSettings> {
+    let command = parse_command(&req_dict(dict, "command")?)?;
+    let preload = match opt_dict(dict, "preload")? {
+        None => PreloadSettings::NoPreload,
+        Some(p) => {
+            let imports = match req_str(&p, "imports")?.as_str() {
+                "LIBRARY" => PreloadImports::Library,
+                "APP" => PreloadImports::App,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown preload imports {other:?}"
+                    )))
+                }
+            };
+            PreloadSettings::Preload {
+                imports,
+                command: parse_command(&req_dict(&p, "command")?)?,
+            }
+        }
+    };
+    let log_level = match req_str(dict, "log_level")?.as_str() {
+        "DEBUG" => WorkerLogLevel::Debug,
+        "INFO" => WorkerLogLevel::Info,
+        "WARNING" => WorkerLogLevel::Warning,
+        "ERROR" => WorkerLogLevel::Error,
+        "CRITICAL" => WorkerLogLevel::Critical,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown worker log_level {other:?}"
+            )))
+        }
+    };
+    Ok(ChildLaunchSettings {
+        command,
+        program: ChildProgram::Host,
+        preload,
+        log_level,
+    })
+}
+
+fn parse_command(dict: &Bound<'_, PyDict>) -> PyResult<ChildCommand> {
+    let program = PathBuf::from(req_str(dict, "program")?);
+    let args_list = req_list(dict, "args")?;
+    let mut args = Vec::with_capacity(args_list.len());
+    for item in args_list.iter() {
+        let s: String = item.extract()?;
+        args.push(s.into());
+    }
+    Ok(ChildCommand { program, args })
+}
+
+fn parse_scheduler_settings(dict: Option<&Bound<'_, PyDict>>) -> PyResult<SchedulerSettings> {
+    let Some(dict) = dict else {
+        return Ok(SchedulerSettings::NoScheduler);
+    };
+    Ok(SchedulerSettings::RunScheduler {
+        check_interval: micros_duration(req_u64(dict, "check_interval_us")?),
+    })
+}
+
+fn parse_telemetry_settings(dict: &Bound<'_, PyDict>) -> PyResult<TelemetrySettings> {
+    let logs = match req_str(dict, "logs")?.as_str() {
+        "TEXT" => LogFormat::Text,
+        "JSON" => LogFormat::Json,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown logs format {other:?}"
+            )))
+        }
+    };
+    let metrics = match opt_u16(dict, "metrics_port")? {
+        None => MetricsPort::Off,
+        Some(port) => {
+            let nz = NonZeroU16::new(port)
+                .ok_or_else(|| PyValueError::new_err("metrics_port must be 1..=65535"))?;
+            MetricsPort::Port(nz)
+        }
+    };
+    let otlp_trace = match opt_str(dict, "otlp_trace")? {
+        None => OtlpEndpoint::Off,
+        Some(text) => OtlpEndpoint::Endpoint(
+            OtlpEndpointText::new(text)
+                .map_err(|err| PyValueError::new_err(format!("otlp_trace: {err}")))?,
+        ),
+    };
+    Ok(TelemetrySettings {
+        logs,
+        metrics,
+        otlp_trace,
+    })
+}
+
+pub(crate) fn micros_duration(us: u64) -> Duration {
+    Duration::from_micros(us)
+}
+
+pub(crate) fn req_item<'py>(dict: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
+    dict.get_item(key)?
+        .ok_or_else(|| PyValueError::new_err(format!("missing required key {key:?}")))
+}
+
+pub(crate) fn req_dict<'py>(dict: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyDict>> {
+    req_item(dict, key)?
+        .cast_into::<PyDict>()
+        .map_err(|_| PyValueError::new_err(format!("key {key:?} must be a dict")))
+}
+
+pub(crate) fn opt_dict<'py>(
+    dict: &Bound<'py, PyDict>,
+    key: &str,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    match dict.get_item(key)? {
+        None => Ok(None),
+        Some(v) if v.is_none() => Ok(None),
+        Some(v) => v
+            .cast_into::<PyDict>()
+            .map(Some)
+            .map_err(|_| PyValueError::new_err(format!("key {key:?} must be a dict or None"))),
+    }
+}
+
+pub(crate) fn req_list<'py>(dict: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyList>> {
+    req_item(dict, key)?
+        .cast_into::<PyList>()
+        .map_err(|_| PyValueError::new_err(format!("key {key:?} must be a list")))
+}
+
+pub(crate) fn req_str(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
+    req_item(dict, key)?.extract()
+}
+
+pub(crate) fn opt_str(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<String>> {
+    match dict.get_item(key)? {
+        None => Ok(None),
+        Some(v) if v.is_none() => Ok(None),
+        Some(v) => v.extract().map(Some),
+    }
+}
+
+pub(crate) fn req_bool(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<bool> {
+    req_item(dict, key)?.extract()
+}
+
+pub(crate) fn req_u32(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<u32> {
+    req_item(dict, key)?.extract()
+}
+
+pub(crate) fn opt_u32(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u32>> {
+    match dict.get_item(key)? {
+        None => Ok(None),
+        Some(v) if v.is_none() => Ok(None),
+        Some(v) => v.extract().map(Some),
+    }
+}
+
+pub(crate) fn req_u64(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<u64> {
+    req_item(dict, key)?.extract()
+}
+
+pub(crate) fn opt_u64(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u64>> {
+    match dict.get_item(key)? {
+        None => Ok(None),
+        Some(v) if v.is_none() => Ok(None),
+        Some(v) => v.extract().map(Some),
+    }
+}
+
+pub(crate) fn opt_u16(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<u16>> {
+    match dict.get_item(key)? {
+        None => Ok(None),
+        Some(v) if v.is_none() => Ok(None),
+        Some(v) => v.extract().map(Some),
+    }
+}

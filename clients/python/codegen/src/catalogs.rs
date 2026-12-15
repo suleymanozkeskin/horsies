@@ -1,321 +1,379 @@
-//! Render the code catalogs of horsies-core as Python modules under
-//! `_catalog/`: one module per `module`, one enum class per catalog,
-//! in the order of `CODE_CATALOGS`. Each member is `NAME = 'value'` with its
-//! doc. A lifecycle status class also gets the `is_terminal` property, and
-//! the module gets the `frozenset` constant of its terminal members right
-//! after the class.
+//! Render `_catalog/catalog.py`: every closed code enum of horsies-core,
+//! generated once from core catalogs and closed-code tables.
+//!
+//! All public enums inherit `Enum` with string values equal to their wire
+//! texts. `_catalog/events.py` imports the event code enums from this module.
 
-use std::collections::BTreeMap;
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
 
-use horsies_core::catalog::{CodeCatalog, EnumValues, TerminalStates};
+use horsies_core::catalog::{
+    BuiltInCode, CancelCause, ChildProcessExitKind, CodeCatalog, CodeEnum, DeadlineCause,
+    LimitPlace, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode,
+    WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
+    WorkflowStateChangeCause, PROCESS_LOSS_CODES,
+};
+use horsies_core::check::CheckProblemCode;
+use horsies_core::client::ClientFamily;
+use horsies_core::definitions::{ExecutionMode, RunLimitWhenFull, Weekday};
+use horsies_core::operations::CallName;
+use horsies_core::refusal::{CallField, DefectCauseCode, RefusalCode};
+use horsies_core::testing::CrashPoint;
 
 use crate::python_text::{docstring, string_literal, GENERATED_HEADER};
 
-/// The folder of the catalog modules, inside the package folder.
+/// The folder of the generated catalog modules inside the Python package.
 pub const CATALOG_FOLDER: &str = "_catalog";
 
-/// The docstring of the generated `is_terminal` property.
-const IS_TERMINAL_DOC: &str =
-    "Whether this status represents a final state (no further transitions).";
+/// The file name of the closed code catalog module inside `_catalog/`.
+pub const CATALOG_MODULE_FILE: &str = "catalog.py";
 
-/// The catalogs grouped by module, modules in name order, catalogs in
-/// the given order.
-pub fn group_by_module(catalogs: &[CodeCatalog]) -> BTreeMap<&'static str, Vec<CodeCatalog>> {
-    let mut modules: BTreeMap<&'static str, Vec<CodeCatalog>> = BTreeMap::new();
-    for catalog in catalogs {
-        modules.entry(catalog.module).or_default().push(*catalog);
-    }
-    modules
+/// One enum member to render.
+struct MemberSpec {
+    name: String,
+    value: String,
+    doc: String,
 }
 
-/// The text of `_catalog/__init__.py`.
-pub fn render_package_init(modules: &BTreeMap<&'static str, Vec<CodeCatalog>>) -> String {
+/// One closed enum to render.
+struct EnumSpec {
+    class_name: &'static str,
+    doc: &'static str,
+    members: Vec<MemberSpec>,
+}
+
+/// Build an `EnumSpec` from a `CodeCatalog`.
+fn from_code_catalog(catalog: CodeCatalog) -> EnumSpec {
+    let members = catalog
+        .members
+        .iter()
+        .map(|member| MemberSpec {
+            name: member.name.to_owned(),
+            value: member.value.to_owned(),
+            doc: member.doc.to_owned(),
+        })
+        .collect();
+    EnumSpec {
+        class_name: catalog.type_name,
+        doc: catalog.doc,
+        members,
+    }
+}
+
+/// Build an `EnumSpec` from a slice of wire strings (`NAME = 'NAME'`).
+fn from_wire_texts(class_name: &'static str, doc: &'static str, texts: &[&str]) -> EnumSpec {
+    let members = texts
+        .iter()
+        .map(|&text| MemberSpec {
+            name: text.to_owned(),
+            value: text.to_owned(),
+            doc: String::new(),
+        })
+        .collect();
+    EnumSpec {
+        class_name,
+        doc,
+        members,
+    }
+}
+
+/// Build all closed enum specs in deterministic order.
+fn all_enum_specs() -> Vec<EnumSpec> {
+    let mut specs = catalog_enum_specs();
+    specs.extend(lifecycle_enum_specs());
+    specs.extend(execution_enum_specs());
+    specs
+}
+
+fn catalog_enum_specs() -> Vec<EnumSpec> {
+    let built_in: Vec<&str> = BuiltInCode::ALL.iter().map(|c| c.as_str()).collect();
+    let wf_failure: Vec<&str> = WorkflowFailureCause::ALL
+        .iter()
+        .map(|c| c.as_str())
+        .collect();
+    let cancel: Vec<&str> = CancelCause::ALL.iter().map(|c| c.as_str()).collect();
+    let deadline: Vec<&str> = DeadlineCause::ALL.iter().map(|c| c.as_str()).collect();
+    let quarantine: Vec<&str> = QuarantineReason::ALL.iter().map(|c| c.as_str()).collect();
+    let retry_cond: Vec<&str> = RetryCondition::ALL.iter().map(|c| c.as_str()).collect();
+    vec![
+        from_code_catalog(<CallName as CodeEnum>::CATALOG),
+        from_code_catalog(<RefusalCode as CodeEnum>::CATALOG),
+        from_code_catalog(<DefectCauseCode as CodeEnum>::CATALOG),
+        from_code_catalog(<CheckProblemCode as CodeEnum>::CATALOG),
+        from_code_catalog(<ClientFamily as CodeEnum>::CATALOG),
+        from_wire_texts(
+            "BuiltInCode",
+            "Built-in failure codes written by horsies for task runs, attempts, and steps.",
+            &built_in,
+        ),
+        from_wire_texts(
+            "WorkflowFailureCause",
+            "Why a workflow run failed when its code returned no declared error.",
+            &wf_failure,
+        ),
+        from_wire_texts("CancelCause", "Why a run ended cancelled.", &cancel),
+        from_wire_texts(
+            "DeadlineCause",
+            "Where a run waited when its deadline passed.",
+            &deadline,
+        ),
+        from_wire_texts(
+            "QuarantineReason",
+            "Why the engine quarantined a workflow run.",
+            &quarantine,
+        ),
+        from_wire_texts(
+            "RetryCondition",
+            "When the same call can succeed after a refusal.",
+            &retry_cond,
+        ),
+    ]
+}
+
+fn lifecycle_enum_specs() -> Vec<EnumSpec> {
+    let run_end: Vec<&str> = RunEndKind::ALL.iter().map(|c| c.as_str()).collect();
+    let task_state: Vec<&str> = TaskRunStateCode::ALL.iter().map(|c| c.as_str()).collect();
+    let wf_state: Vec<&str> = WorkflowRunStateCode::ALL
+        .iter()
+        .map(|c| c.as_str())
+        .collect();
+    let wf_cmd: Vec<&str> = WorkflowCommand::ALL.iter().map(|c| c.as_str()).collect();
+    let limit_place: Vec<&str> = LimitPlace::ALL.iter().map(|c| c.as_str()).collect();
+    let exit_kind: Vec<&str> = ChildProcessExitKind::ALL
+        .iter()
+        .map(|c| c.as_str())
+        .collect();
+    let seat_end: Vec<&str> = SeatEndCode::ALL.iter().map(|c| c.as_str()).collect();
+    let wake_up_end: Vec<&str> = WakeUpEndCode::ALL.iter().map(|c| c.as_str()).collect();
+    let state_change: Vec<&str> = WorkflowStateChangeCause::ALL
+        .iter()
+        .map(|c| c.as_str())
+        .collect();
+    vec![
+        from_wire_texts("RunEndKind", "How a run ended.", &run_end),
+        from_wire_texts(
+            "TaskRunStateCode",
+            "Lifecycle state of a task run.",
+            &task_state,
+        ),
+        from_wire_texts(
+            "WorkflowRunStateCode",
+            "Lifecycle state of a workflow run.",
+            &wf_state,
+        ),
+        from_wire_texts(
+            "WorkflowCommand",
+            "Operator or run command on a workflow run.",
+            &wf_cmd,
+        ),
+        from_wire_texts(
+            "LimitPlace",
+            "Whether a run holds or waits for a run-limit place.",
+            &limit_place,
+        ),
+        from_wire_texts(
+            "ChildProcessExitKind",
+            "How a worker child process exited.",
+            &exit_kind,
+        ),
+        from_wire_texts("SeatEndCode", "How a task seat ended.", &seat_end),
+        from_wire_texts(
+            "WakeUpEndCode",
+            "How a workflow wake-up ended.",
+            &wake_up_end,
+        ),
+        from_wire_texts(
+            "StateChangeCause",
+            "Causes of a workflow run state transition.",
+            &state_change,
+        ),
+    ]
+}
+
+fn execution_enum_specs() -> Vec<EnumSpec> {
+    let execution: Vec<&str> = ExecutionMode::ALL.iter().map(|c| c.as_str()).collect();
+    let crash_points: Vec<&str> = CrashPoint::ALL.iter().map(|c| c.wire_text()).collect();
+    vec![
+        from_wire_texts(
+            "ExecutionKind",
+            "Execution class of a task or workflow.",
+            &execution,
+        ),
+        from_wire_texts(
+            "WhenFull",
+            "Behaviour when a run limit key has no free place.",
+            &when_full_texts(),
+        ),
+        from_wire_texts(
+            "Weekday",
+            "Days of the week for schedules.",
+            &weekday_texts(),
+        ),
+        from_wire_texts(
+            "CrashPoint",
+            "Crash injection points of TestRuntime.",
+            &crash_points,
+        ),
+    ]
+}
+
+fn when_full_texts() -> [&'static str; 2] {
+    let variants = [RunLimitWhenFull::Wait, RunLimitWhenFull::Refuse];
+    let mut out = [""; 2];
+    for (index, variant) in variants.iter().enumerate() {
+        out[index] = match variant {
+            RunLimitWhenFull::Wait => "WAIT",
+            RunLimitWhenFull::Refuse => "REFUSE",
+        };
+    }
+    out
+}
+
+fn weekday_texts() -> [&'static str; 7] {
+    let days = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ];
+    let mut out = [""; 7];
+    for (index, day) in days.iter().enumerate() {
+        out[index] = match day {
+            Weekday::Monday => "MONDAY",
+            Weekday::Tuesday => "TUESDAY",
+            Weekday::Wednesday => "WEDNESDAY",
+            Weekday::Thursday => "THURSDAY",
+            Weekday::Friday => "FRIDAY",
+            Weekday::Saturday => "SATURDAY",
+            Weekday::Sunday => "SUNDAY",
+        };
+    }
+    out
+}
+
+/// Render `_catalog/__init__.py`.
+pub fn render_package_init(module_names: &[&str]) -> String {
     let mut text = format!("{GENERATED_HEADER}\n");
-    text.push_str("\"\"\"Code catalogs of horsies-core, one module per area.\n\nModules: ");
-    let names: Vec<&str> = modules.keys().copied().collect();
-    text.push_str(&names.join(", "));
+    text.push_str("\"\"\"Generated modules from horsies-core.\n\nModules: ");
+    text.push_str(&module_names.join(", "));
     text.push_str(".\n\"\"\"\n");
     text
 }
 
-/// The text of one catalog module.
-pub fn render_module(module: &str, catalogs: &[CodeCatalog]) -> String {
-    let classes: Vec<&str> = catalogs.iter().map(|catalog| catalog.type_name).collect();
+/// Render `_catalog/catalog.py`.
+pub fn render_catalog_module() -> String {
+    let specs = all_enum_specs();
     let mut text = format!("{GENERATED_HEADER}\n");
-    text.push_str(&format!(
-        "\"\"\"Code catalogs of the `{module}` area: {}.\"\"\"\n\n",
-        classes.join(", ")
-    ));
-    text.push_str(&format!(
-        "from __future__ import annotations\n\nfrom enum import {}\n\n",
-        enum_imports(catalogs)
-    ));
-    let exported: Vec<String> = catalogs
-        .iter()
-        .flat_map(exported_names)
-        .map(string_literal)
-        .collect();
-    text.push_str(&format!("__all__ = [{}]\n", exported.join(", ")));
-    for catalog in catalogs {
+    text.push_str("\"\"\"Closed code catalogs generated from horsies-core.\"\"\"\n\n");
+    text.push_str("from __future__ import annotations\n\n");
+    text.push_str("from enum import Enum\nfrom typing import Final\n\n");
+    text.push_str(&render_all_exports(&specs));
+    for spec in &specs {
         text.push_str("\n\n");
-        text.push_str(&render_class(catalog));
+        text.push_str(&render_enum(spec));
     }
+    text.push_str("\n\n# Alias matching the core event contract name.\n");
+    text.push_str("WorkflowStateChangeCause = StateChangeCause\n");
+    text.push_str(&render_process_loss_codes());
+    text.push_str(&render_call_fields());
     text
 }
 
-/// The names that a module imports from `enum`, in alphabetical order: the
-/// base classes that its catalogs use.
-fn enum_imports(catalogs: &[CodeCatalog]) -> &'static str {
-    let uses_plain = catalogs
-        .iter()
-        .any(|catalog| catalog.values == EnumValues::Opaque);
-    let uses_text = catalogs
-        .iter()
-        .any(|catalog| catalog.values == EnumValues::EqualText);
-    match (uses_plain, uses_text) {
-        (true, true) => "Enum, StrEnum",
-        (true, false) => "Enum",
-        (false, true) | (false, false) => "StrEnum",
+fn render_all_exports(specs: &[EnumSpec]) -> String {
+    let mut text = String::from("__all__ = [\n");
+    for spec in specs {
+        text.push_str(&format!("    {},\n", string_literal(spec.class_name)));
     }
+    for extra in [
+        "WorkflowStateChangeCause",
+        "PROCESS_LOSS_CODES",
+        "CALL_FIELDS_PYTHON",
+    ] {
+        text.push_str(&format!("    {},\n", string_literal(extra)));
+    }
+    text.push_str("]\n");
+    text
 }
 
-/// The module names of one catalog: the class, then the terminal constant
-/// of a lifecycle.
-fn exported_names(catalog: &CodeCatalog) -> Vec<&'static str> {
-    match catalog.terminal_states {
-        TerminalStates::Lifecycle { constant, .. } => vec![catalog.type_name, constant],
-        TerminalStates::NotALifecycle => vec![catalog.type_name],
-    }
-}
-
-fn render_class(catalog: &CodeCatalog) -> String {
-    let base = match catalog.values {
-        EnumValues::EqualText => "StrEnum",
-        EnumValues::Opaque => "Enum",
-    };
-    let mut text = format!("class {}({base}):\n", catalog.type_name);
-    let class_doc = docstring(catalog.doc, "    ");
+fn render_enum(spec: &EnumSpec) -> String {
+    let mut text = format!("class {}(Enum):\n", spec.class_name);
+    let class_doc = docstring(spec.doc, "    ");
     let has_doc = class_doc.is_some();
     if let Some(doc) = class_doc {
         text.push_str(&doc);
     }
-    if catalog.members.is_empty() && !has_doc {
-        text.push_str("    pass\n");
-    }
-    for (position, member) in catalog.members.iter().enumerate() {
-        // A blank line before each member, but not at the top of a class
-        // body without a docstring.
+    for (position, member) in spec.members.iter().enumerate() {
         if position > 0 || has_doc {
             text.push('\n');
         }
         text.push_str(&format!(
             "    {} = {}\n",
             member.name,
-            string_literal(member.value)
+            string_literal(&member.value)
         ));
-        if let Some(doc) = docstring(member.doc, "    ") {
+        if let Some(doc) = docstring(&member.doc, "    ") {
             text.push_str(&doc);
         }
-    }
-    match catalog.terminal_states {
-        TerminalStates::Lifecycle { constant, members } => {
-            text.push_str(&render_is_terminal(constant));
-            text.push_str("\n\n");
-            text.push_str(&render_terminal_constant(
-                catalog.type_name,
-                constant,
-                members,
-            ));
-        }
-        TerminalStates::NotALifecycle => {}
     }
     text
 }
 
-/// The `is_terminal` property, at the end of a class body.
-fn render_is_terminal(constant: &str) -> String {
-    format!(
-        "\n    @property\n    def is_terminal(self) -> bool:\n        \"\"\"{IS_TERMINAL_DOC}\"\"\"\n        return self in {constant}\n"
-    )
+fn render_process_loss_codes() -> String {
+    let mut text = String::from("\n\nPROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (\n");
+    for code in PROCESS_LOSS_CODES {
+        text.push_str(&format!("    BuiltInCode.{},\n", code.as_str()));
+    }
+    text.push_str(")\n");
+    text
 }
 
-/// The module constant of the terminal members of `class`.
-fn render_terminal_constant(class: &str, constant: &str, members: &[&str]) -> String {
-    let mut text = format!("{constant}: frozenset[{class}] = frozenset(\n    {{\n");
-    for member in members {
-        text.push_str(&format!("        {class}.{member},\n"));
+fn render_call_fields() -> String {
+    let mut text = String::from("\n\nCALL_FIELDS_PYTHON: Final[tuple[str, ...]] = (\n");
+    for field in CallField::ALL {
+        text.push_str(&format!(
+            "    {},\n",
+            string_literal(&field.text(ClientFamily::Python))
+        ));
     }
-    text.push_str("    }\n)\n");
+    text.push_str(")\n");
     text
 }
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::catalog::{CallForms, CatalogMember, CodeEnum, CODE_CATALOGS};
-    use horsies_core::HorsiesErrorCode;
-
     use super::*;
 
-    const MEMBERS: &[CatalogMember] = &[
-        CatalogMember {
-            name: "PENDING",
-            value: "PENDING",
-            doc: "Waits for a worker.",
-            forms: CallForms::AnyForm,
-        },
-        CatalogMember {
-            name: "RUNNING",
-            value: "RUNNING",
-            doc: "",
-            forms: CallForms::AnyForm,
-        },
-    ];
-
-    fn catalog(module: &'static str, class: &'static str, base: EnumValues) -> CodeCatalog {
-        CodeCatalog {
-            module,
-            type_name: class,
-            values: base,
-            doc: "Task status.",
-            members: MEMBERS,
-            terminal_states: TerminalStates::NotALifecycle,
+    #[test]
+    fn catalog_module_renders_every_closed_enum_and_process_loss_set() {
+        let rendered = render_catalog_module();
+        for name in [
+            "class CallName(Enum):",
+            "class RefusalCode(Enum):",
+            "class DefectCauseCode(Enum):",
+            "class CheckProblemCode(Enum):",
+            "class BuiltInCode(Enum):",
+            "class WakeUpEndCode(Enum):",
+            "class StateChangeCause(Enum):",
+            "class CrashPoint(Enum):",
+            "PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]]",
+        ] {
+            assert!(rendered.contains(name), "missing {name}");
         }
-    }
-
-    fn lifecycle_catalog() -> CodeCatalog {
-        CodeCatalog {
-            terminal_states: TerminalStates::Lifecycle {
-                constant: "STATUS_TERMINAL_STATES",
-                members: &["RUNNING"],
-            },
-            ..catalog("status", "Status", EnumValues::EqualText)
+        for code in PROCESS_LOSS_CODES {
+            assert!(
+                rendered.contains(&format!("BuiltInCode.{},", code.as_str())),
+                "missing process loss code {}",
+                code.as_str()
+            );
         }
-    }
-
-    #[test]
-    fn a_str_enum_renders_its_members_and_docs() {
-        let rendered = render_class(&catalog("status", "Status", EnumValues::EqualText));
-        assert_eq!(
-            rendered,
-            "class Status(StrEnum):\n    \"\"\"Task status.\"\"\"\n\n    PENDING = 'PENDING'\n    \"\"\"Waits for a worker.\"\"\"\n\n    RUNNING = 'RUNNING'\n"
-        );
-    }
-
-    #[test]
-    fn a_lifecycle_renders_is_terminal_and_its_constant() {
-        let rendered = render_class(&lifecycle_catalog());
-        assert_eq!(
-            rendered,
-            "class Status(StrEnum):\n    \"\"\"Task status.\"\"\"\n\n    PENDING = 'PENDING'\n    \"\"\"Waits for a worker.\"\"\"\n\n    RUNNING = 'RUNNING'\n\n    @property\n    def is_terminal(self) -> bool:\n        \"\"\"Whether this status represents a final state (no further transitions).\"\"\"\n        return self in STATUS_TERMINAL_STATES\n\n\nSTATUS_TERMINAL_STATES: frozenset[Status] = frozenset(\n    {\n        Status.RUNNING,\n    }\n)\n"
-        );
-    }
-
-    #[test]
-    fn a_module_exports_the_terminal_constant_after_its_class() {
-        let catalogs = [
-            lifecycle_catalog(),
-            catalog("status", "Outcome", EnumValues::EqualText),
-        ];
-        let rendered = render_module("status", &catalogs);
-        assert!(rendered.contains("__all__ = ['Status', 'STATUS_TERMINAL_STATES', 'Outcome']\n"));
-    }
-
-    #[test]
-    fn a_member_whose_value_is_not_its_name_renders_name_equals_value() {
-        let codes = CodeCatalog {
-            members: &[CatalogMember {
-                name: "WORKFLOW_NO_NAME",
-                value: "HRS-001",
-                doc: "The workflow has no name.",
-                forms: CallForms::AnyForm,
-            }],
-            ..catalog("error_codes", "HorsiesErrorCode", EnumValues::EqualText)
-        };
-        assert_eq!(
-            render_class(&codes),
-            "class HorsiesErrorCode(StrEnum):\n    \"\"\"Task status.\"\"\"\n\n    WORKFLOW_NO_NAME = 'HRS-001'\n    \"\"\"The workflow has no name.\"\"\"\n"
-        );
-    }
-
-    /// The `error_codes` module holds one member per core `HorsiesErrorCode`: the
-    /// variant name in SCREAMING_SNAKE_CASE, its `HRS-nnn` code and its
-    /// short text, in declaration order, and no other member.
-    #[test]
-    fn the_error_code_module_renders_every_hrs_code_with_its_name_and_text() {
-        let catalog = <HorsiesErrorCode as CodeEnum>::CATALOG;
-        let modules = group_by_module(CODE_CATALOGS);
-        let rendered = render_module("error_codes", &modules["error_codes"]);
-        assert!(rendered.contains("\n\n\nclass HorsiesErrorCode(StrEnum):\n"));
-        let mut expected_lines = Vec::new();
-        for (code, member) in <HorsiesErrorCode as CodeEnum>::VARIANTS
-            .iter()
-            .zip(catalog.members)
-        {
-            let name = screaming_snake_case(&format!("{code:?}"));
-            let line = format!("    {name} = '{}'\n", code.as_code_str());
-            let doc = docstring(member.doc, "    ").expect("each code has its short text");
-            assert!(rendered.contains(&format!("{line}{doc}")), "{line}");
-            expected_lines.push(line);
-        }
-        let member_lines: Vec<String> = rendered
-            .lines()
-            .filter(|line| line.contains(" = 'HRS-"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        assert_eq!(member_lines, expected_lines);
-    }
-
-    /// The Python name rule of the derive: an underscore before each
-    /// uppercase letter but the first, then all uppercase.
-    fn screaming_snake_case(variant: &str) -> String {
-        let mut name = String::with_capacity(variant.len() + 8);
-        for (position, character) in variant.char_indices() {
-            if position > 0 && character.is_uppercase() {
-                name.push('_');
-            }
-            name.push(character.to_ascii_uppercase());
-        }
-        name
-    }
-
-    #[test]
-    fn a_module_imports_the_bases_that_its_catalogs_use() {
-        let text = catalog("a", "A", EnumValues::EqualText);
-        let plain = catalog("a", "B", EnumValues::Opaque);
-        assert!(render_module("a", &[text]).contains("\nfrom enum import StrEnum\n"));
-        assert!(render_module("a", &[plain]).contains("\nfrom enum import Enum\n"));
-        assert!(render_module("a", &[text, plain]).contains("\nfrom enum import Enum, StrEnum\n"));
-    }
-
-    #[test]
-    fn a_plain_enum_has_the_plain_base() {
-        let rendered = render_class(&catalog("status", "Status", EnumValues::Opaque));
-        assert!(rendered.starts_with("class Status(Enum):\n"));
-    }
-
-    #[test]
-    fn catalogs_group_by_module_in_name_order() {
-        let catalogs = [
-            catalog("status", "TaskStatus", EnumValues::Opaque),
-            catalog("broker", "DatabaseErrorCode", EnumValues::EqualText),
-            catalog("status", "WorkflowStatus", EnumValues::EqualText),
-        ];
-        let modules = group_by_module(&catalogs);
-        let names: Vec<&str> = modules.keys().copied().collect();
-        assert_eq!(names, ["broker", "status"]);
-        let status: Vec<&str> = modules["status"]
-            .iter()
-            .map(|catalog| catalog.type_name)
-            .collect();
-        assert_eq!(status, ["TaskStatus", "WorkflowStatus"]);
-    }
-
-    #[test]
-    fn a_module_starts_with_the_header_and_exports_its_classes() {
-        let catalogs = [catalog("status", "TaskStatus", EnumValues::Opaque)];
-        let rendered = render_module("status", &catalogs);
-        assert!(rendered.starts_with(GENERATED_HEADER));
-        assert!(rendered.contains("__all__ = ['TaskStatus']\n"));
-        assert!(rendered.contains("\n\n\nclass TaskStatus(Enum):\n"));
     }
 }

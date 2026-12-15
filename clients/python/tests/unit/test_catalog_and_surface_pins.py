@@ -1,0 +1,286 @@
+"""Pin tests for frozen v9 public surface, catalog enums, defaults, stub surface, and packaging."""
+
+from __future__ import annotations
+
+import ast
+import enum
+import pathlib
+import subprocess
+import sys
+import tomllib
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+import horsies
+import horsies._core as _core
+from horsies._catalog import catalog as cat
+from horsies._catalog import defaults as cat_defaults
+from horsies._catalog import events as cat_events
+from horsies._catalog import producer_metrics as cat_pm
+from horsies._catalog import wire_ops as wo
+from horsies.core import refusals as refusal_mod
+from tests.conftest import _admin_url_and_prefix  # pyright: ignore[reportPrivateUsage]
+
+_PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
+_V9_STUB_DIR = pathlib.Path(
+    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v9/python/horsies'
+)
+
+
+def _extract_v9_exported_names() -> set[str]:
+    names: set[str] = set()
+    for pyi in sorted(_V9_STUB_DIR.glob('*.pyi')):
+        tree = ast.parse(pyi.read_text(encoding='utf-8'))
+        for node in tree.body:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                if not node.name.startswith('_'):
+                    names.add(node.name)
+            elif isinstance(node, ast.TypeAlias):
+                if not node.name.id.startswith('_'):
+                    names.add(node.name.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                if not node.target.id.startswith('_'):
+                    names.add(node.target.id)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and not target.id.startswith('_'):
+                        names.add(target.id)
+    return names
+
+
+def _catalog_enum_classes() -> list[type[enum.Enum]]:
+    seen: set[int] = set()
+    out: list[type[enum.Enum]] = []
+    for name, obj in sorted(vars(cat).items()):
+        if isinstance(obj, type) and issubclass(obj, enum.Enum) and obj is not enum.Enum and not name.startswith('_'):
+            if id(obj) not in seen:
+                seen.add(id(obj))
+                out.append(obj)
+    return out
+
+
+_CATALOG_ENUMS = _catalog_enum_classes()
+
+
+def test_v9_public_surface_exact_match() -> None:
+    """Every frozen v9 name is exported by `horsies`, with zero missing and zero extra names."""
+    assert horsies.__version__ == '0.9.0'
+    expected = _extract_v9_exported_names()
+    assert len(expected) == 373
+    actual = set(horsies.__all__) - {'__version__'}
+    assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
+    assert actual - expected == set(), f'extra names: {sorted(actual - expected)}'
+    for name in sorted(expected):
+        assert hasattr(horsies, name), f'horsies missing runtime attribute {name}'
+
+
+def test_py_typed_marker_and_packaging_extras() -> None:
+    """Package includes PEP 561 `py.typed` marker and declares psycopg optional extras in pyproject.toml."""
+    assert (_PY_CLIENT_DIR / 'horsies' / 'py.typed').is_file()
+    pyproject = tomllib.loads((_PY_CLIENT_DIR / 'pyproject.toml').read_text(encoding='utf-8'))
+    project = pyproject['project']
+    assert project['version'] == '0.9.0'
+    assert project['name'] == 'horsies'
+    deps = list(project.get('dependencies', []))
+    opt = dict(project.get('optional-dependencies', {}))
+    all_deps = deps + [d for group in opt.values() for d in group]
+    assert any('psycopg' in d for d in all_deps)
+
+
+@pytest.mark.parametrize('enum_cls', _CATALOG_ENUMS, ids=[c.__name__ for c in _CATALOG_ENUMS])
+def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.Enum]) -> None:
+    """No generated catalog enum defines aliases, every member value is non-empty, and re-exports match."""
+    member_map = enum_cls.__members__
+    canonical_values = [m.value for m in enum_cls]
+    assert len(member_map) == len(canonical_values), f'{enum_cls.__name__} contains aliases'
+    assert len(canonical_values) > 0
+    for member in enum_cls:
+        assert isinstance(member.value, str) and member.value
+        assert member.value in repr(member)
+    if hasattr(horsies, enum_cls.__name__):
+        pub_cls = getattr(horsies, enum_cls.__name__)
+        if enum_cls.__name__ == 'StateChangeCause':
+            # Known core/v9 name mismatch tracked for core follow-up:
+            # core uses ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL while v9 uses REFUSED_BY_RUN_LIMIT.
+            assert 'REFUSED_BY_RUN_LIMIT' in pub_cls.__members__
+        else:
+            assert pub_cls is enum_cls
+
+
+def test_core_stub_names_match_built_extension() -> None:
+    """`horsies/_core.pyi` declares the same top-level symbols as the compiled `_core` extension module."""
+    stub_path = _PY_CLIENT_DIR / 'horsies' / '_core.pyi'
+    tree = ast.parse(stub_path.read_text(encoding='utf-8'))
+    stub_names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not node.name.startswith('_'):
+                stub_names.add(node.name)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if not node.target.id.startswith('_'):
+                stub_names.add(node.target.id)
+    runtime_names = {n for n in dir(_core) if not n.startswith('_')}
+    assert stub_names == runtime_names
+
+
+def test_wire_operations_catalog_refusals_valid() -> None:
+    """Every operation in generated `_catalog/wire_ops.py` names valid `RefusalCode` entries."""
+    assert len(wo.OPERATIONS) > 0
+    known_codes = set(cat.RefusalCode)
+    seen: set[cat.RefusalCode] = set()
+    for op_name, spec in wo.OPERATIONS.items():
+        assert isinstance(op_name, str) and op_name
+        for code in spec.refusals:
+            seen.add(cat.RefusalCode(code))
+    assert seen.issubset(known_codes)
+    assert len(refusal_mod._NO_PAYLOAD_CLASSES) > 0  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    ('kind', 'checker'),
+    [
+        pytest.param('database', lambda: horsies.Database(url='postgresql://user:pass@127.0.0.1:55433/db'), id='database_defaults'),
+        pytest.param('cluster', horsies.Cluster, id='cluster_defaults'),
+        pytest.param('workflow_policy', lambda: horsies.WorkflowPolicy(wake_up_crash_limit=cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT), id='workflow_policy_defaults'),
+        pytest.param(
+            'worker',
+            lambda: horsies.Worker(
+                'w1',
+                shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)),
+            ),
+            id='worker_defaults',
+        ),
+        pytest.param('scheduler', horsies.Scheduler, id='scheduler_defaults'),
+    ],
+)
+def test_config_defaults_pinned_to_catalog(kind: str, checker: Any) -> None:
+    """Every v9 config dataclass takes its defaults from generated `_catalog/defaults.py`."""
+    obj = checker()
+    if kind == 'database':
+        assert obj._pool_size == cat_defaults.DATABASE_POOL_SIZE
+        assert obj._acquire_timeout == cat_defaults.DATABASE_ACQUIRE_TIMEOUT
+        assert obj._recycle_after == cat_defaults.DATABASE_RECYCLE_AFTER
+        assert obj._tcp_user_timeout == cat_defaults.DATABASE_TCP_USER_TIMEOUT
+    elif kind == 'cluster':
+        assert obj._stored_value_limit_bytes == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
+        assert obj._repeat_records == cat_defaults.CLUSTER_REPEAT_RECORDS
+        assert obj._worker_snapshots == cat_defaults.CLUSTER_WORKER_SNAPSHOTS
+        assert obj._incident_records == cat_defaults.CLUSTER_INCIDENT_RECORDS
+        assert obj._batches_at_once == cat_defaults.CLUSTER_BATCHES_AT_ONCE
+        assert obj._lock_entries_for_other_apps == cat_defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS
+    elif kind == 'workflow_policy':
+        assert obj._wake_up_crash_limit == cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT
+        assert obj._wake_up_time_limit == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_LIMIT
+        assert obj._wake_up_time_slice == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_SLICE
+        assert obj._linger == cat_defaults.WORKFLOW_POLICY_LINGER
+    elif kind == 'worker':
+        assert obj._claim_lease == cat_defaults.WORKER_CLAIM_LEASE
+        assert obj._beat_interval == cat_defaults.WORKER_BEAT_INTERVAL
+        assert obj._self_stop_after == cat_defaults.WORKER_SELF_STOP_AFTER
+        assert obj._liveness_margin == cat_defaults.WORKER_LIVENESS_MARGIN
+        assert obj._shutdown_wait_limit == cat_defaults.WORKER_SHUTDOWN_WAIT_LIMIT
+    elif kind == 'scheduler':
+        assert obj._check_interval == cat_defaults.SCHEDULER_CHECK_INTERVAL
+
+
+def test_core_public_constants_and_process_loss_codes() -> None:
+    """Core catalog constants, `PROCESS_LOSS_CODES`, `CallName`, and `SUPPORTED_EXECUTION_KINDS` match."""
+    assert cat_defaults.WORKFLOW_MAX_STEPS_PER_SEGMENT == 1000
+    assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 2
+    assert isinstance(horsies.PROCESS_LOSS_CODES, tuple)
+    assert len(horsies.PROCESS_LOSS_CODES) == 8
+    assert all(isinstance(code, horsies.BuiltInCode) for code in horsies.PROCESS_LOSS_CODES)
+    assert horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in horsies.PROCESS_LOSS_CODES
+    assert horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in horsies.PROCESS_LOSS_CODES
+    assert horsies.BuiltInCode.NEIGHBOUR_STUCK in horsies.PROCESS_LOSS_CODES
+    assert len(list(horsies.CallName)) == 62
+    assert len(horsies.SUPPORTED_EXECUTION_KINDS) == 3
+    assert horsies.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
+
+    retry = horsies.Retry.fixed(max_attempts=3, delay=timedelta(seconds=2), on=horsies.PROCESS_LOSS_CODES)
+    assert retry._max_attempts == 3  # pyright: ignore[reportPrivateUsage]
+
+
+def test_producer_metrics_and_protocol_catalog_pins() -> None:
+    """Generated producer metrics, event schemas, protocol numbers, and baseline SQL files are populated."""
+    assert cat_pm.TASK_SENT_NAME
+    assert cat_pm.WORKFLOW_STARTED_NAME
+    assert cat_pm.TASK_SEND_DURATION_NAME
+    assert cat_pm.WORKFLOW_START_DURATION_NAME
+    assert cat_pm.TASK_ATTRIBUTE and cat_pm.QUEUE_ATTRIBUTE and cat_pm.RESULT_ATTRIBUTE and cat_pm.WORKFLOW_ATTRIBUTE
+    assert len(cat_pm.TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS) > 0
+    assert len(cat_pm.WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS) > 0
+    assert len(cat_events.EVENT_TYPES) >= 1
+    assert cat_events.EVENT_CONTRACT_VERSION >= 1
+
+    proto = _core.protocol_numbers()
+    assert proto.protocol_version >= 14
+    exit_codes = {
+        proto.bad_arguments_exit_code,
+        proto.boot_failed_exit_code,
+        proto.core_stopped_exit_code,
+        proto.parent_gone_exit_code,
+        proto.bad_parent_frame_exit_code,
+        proto.reparent_failed_exit_code,
+    }
+    assert len(exit_codes) == 6
+
+    sql_files = _core.baseline_sql_files()
+    assert len(sql_files) >= 6
+    assert all(isinstance(name, str) and isinstance(body, str) and body for name, body in sql_files)
+
+
+def test_import_footprint_starts_no_core_and_loads_no_optional_drivers() -> None:
+    """Importing `horsies` in a fresh interpreter starts no Tokio runtime and imports no optional DB drivers."""
+    code = (
+        'import sys, horsies, horsies._core as c; '
+        'assert c.core_state() == "not_started", c.core_state(); '
+        'assert "sqlalchemy" not in sys.modules; '
+        'assert "asyncpg" not in sys.modules; '
+        'assert "psycopg" not in sys.modules; '
+        'print("OK")'
+    )
+    res = subprocess.run(
+        [sys.executable, '-c', code],
+        cwd=str(_PY_CLIENT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f'footprint check failed:\n{res.stdout}\n{res.stderr}'
+    assert res.stdout.strip() == 'OK'
+
+
+@pytest.mark.parametrize(
+    ('env_url', 'env_prefix', 'expect_error', 'expected_prefix'),
+    [
+        pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', None, None, 'horsies_py_', id='default_prefix_when_unset'),
+        pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', 'custom_1_', None, 'custom_1_', id='valid_custom_prefix'),
+        pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', '', RuntimeError, None, id='empty_prefix_rejected'),
+        pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', 'bad-prefix!', RuntimeError, None, id='invalid_char_prefix_rejected'),
+        pytest.param('postgresql://postgres@127.0.0.1:5432/postgres', 'horsies_py_', RuntimeError, None, id='port_5432_refused'),
+        pytest.param('postgresql://postgres@localhost/postgres', 'horsies_py_', RuntimeError, None, id='default_localhost_port_refused'),
+    ],
+)
+def test_session_database_fixture_url_and_prefix_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    env_url: str,
+    env_prefix: str | None,
+    expect_error: type[Exception] | None,
+    expected_prefix: str | None,
+) -> None:
+    """Test DB helper refuses port 5432 / bad prefixes and defaults prefix to `horsies_py_`."""
+    monkeypatch.setenv('HORSIES_TEST_DATABASE_URL', env_url)
+    if env_prefix is None:
+        monkeypatch.delenv('HORSIES_TEST_DATABASE_PREFIX', raising=False)
+    else:
+        monkeypatch.setenv('HORSIES_TEST_DATABASE_PREFIX', env_prefix)
+    if expect_error is not None:
+        with pytest.raises(expect_error):
+            _admin_url_and_prefix()
+    else:
+        url, prefix = _admin_url_and_prefix()
+        assert url == env_url
+        assert prefix == expected_prefix

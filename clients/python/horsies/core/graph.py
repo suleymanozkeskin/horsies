@@ -1,0 +1,422 @@
+"""Graph blueprint runtime compiler matching core GraphBlueprintData v1."""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any, Final, cast
+
+from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
+from horsies._results import HorsiesDefect
+from horsies._runs import Origin, SentByCaller
+from horsies.core.codec import (
+    SIGNAL_NAME_ATTR,
+    CodecError,
+    NodeBindingPlaceholder,
+    encode_value,
+    to_json_native,
+)
+
+if TYPE_CHECKING:
+    from horsies._context import GraphEnd, Join, Node, WorkNode
+    from horsies._definitions import (
+        AnyPublishedValue,
+        Deadline,
+        EndHook,
+        KeyedRunLimit,
+        RunLimit,
+        Task,
+        Workflow,
+    )
+
+_EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _timedelta_to_micros(td: timedelta) -> int:
+    return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
+
+
+def _encode_timer(until: timedelta | datetime) -> dict[str, object]:
+    if isinstance(until, timedelta):
+        return {'AFTER_DURATION': {'duration_micros': _timedelta_to_micros(until)}}
+    if until.tzinfo is None or until.utcoffset() is None:
+        raise ValueError('graph timer datetime must be timezone-aware')
+    utc_dt = until.astimezone(timezone.utc)
+    iso = utc_dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    return {'UNTIL': {'instant': iso}}
+
+
+def _encode_task_deadline(deadline: Deadline | None) -> dict[str, object] | None:
+    if deadline is None:
+        return None
+    scope = 'BEFORE_FIRST_ATTEMPT' if deadline._scope == 'FIRST_ATTEMPT' else 'BEFORE_EVERY_ATTEMPT'
+    start_by = deadline._start_by
+    if isinstance(start_by, timedelta):
+        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(start_by)), 'scope': scope}}
+    if start_by.tzinfo is None or start_by.utcoffset() is None:
+        raise ValueError('graph task deadline datetime must be timezone-aware')
+    iso = start_by.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    return {'AT': {'instant': iso, 'scope': scope}}
+
+
+def _encode_child_deadline(deadline: timedelta | datetime | None) -> object:
+    if deadline is None:
+        return 'OF_VERSION'
+    if isinstance(deadline, timedelta):
+        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(deadline))}}
+    if deadline.tzinfo is None or deadline.utcoffset() is None:
+        raise ValueError('graph child deadline datetime must be timezone-aware')
+    iso = deadline.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    return {'AT': {'instant': iso}}
+
+
+def _encode_hooks(hooks: Sequence[EndHook]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for hook in hooks:
+        if hook._kind == 'TASK':
+            if hook._deadline is None:
+                dl: object = 'NO_DEADLINE'
+            else:
+                us = _timedelta_to_micros(hook._deadline)
+                dl = {'AFTER_END': {'micros': max(0, us)}}
+            out.append({'TASK': {'task_name': hook._target.name, 'deadline': dl}})
+        else:
+            version = getattr(hook._target, 'version', 1)
+            out.append({'WORKFLOW_VERSION': {'workflow_name': hook._target.name, 'version': version}})
+    return out
+
+
+def _encode_join_rule(join: Join) -> object:
+    from horsies._context import AllOf, AnyOf, QuorumOf
+
+    if isinstance(join, AllOf):
+        return 'ALL_OF'
+    if isinstance(join, AnyOf):
+        return 'ANY_OF'
+    if isinstance(join, QuorumOf):
+        return {'QUORUM_OF': {'min_met': join._min_completed}}
+    raise HorsiesDefect('GraphBuilder', f'unknown Join subclass {type(join).__name__}')
+
+
+def _is_pydantic_instance(val: object) -> bool:
+    return not isinstance(val, type) and hasattr(type(val), 'model_fields') and hasattr(type(val), 'model_validate')
+
+
+def _extract_top_level_fields(input_val: object) -> dict[str, object] | None:
+    if isinstance(input_val, Mapping):
+        m = cast('Mapping[object, object]', input_val)
+        if all(isinstance(k, str) for k in m):
+            return {str(k): v for k, v in m.items()}
+        return None
+    if dataclasses.is_dataclass(input_val) and not isinstance(input_val, type):
+        return {f.name: getattr(input_val, f.name) for f in dataclasses.fields(input_val)}
+    if _is_pydantic_instance(input_val):
+        model_fields = cast('Mapping[str, object]', getattr(type(input_val), 'model_fields'))
+        return {name: getattr(input_val, name) for name in model_fields}
+    return None
+
+
+class GraphBuildState:
+    """Mutable state behind one `GraphBuilder` invocation."""
+
+    __slots__ = (
+        'builder_id',
+        'origin',
+        'root_origin',
+        'nodes',
+        'step_by_node_id',
+        'node_targets',
+        'final_end',
+    )
+    builder_id: int
+    origin: Origin
+    root_origin: Origin
+    nodes: list[dict[str, object]]
+    step_by_node_id: dict[str, int]
+    node_targets: list[tuple[str, str, int | None, bool, bool, object]]
+    final_end: dict[str, object] | None
+
+    def __init__(self, *, origin: Origin | None = None, root_origin: Origin | None = None) -> None:
+        self.builder_id = id(self)
+        self.origin = origin if origin is not None else SentByCaller()
+        self.root_origin = root_origin if root_origin is not None else SentByCaller()
+        self.nodes = []
+        self.step_by_node_id = {}
+        self.node_targets = []
+        self.final_end = None
+
+    def _next_step_seq(self) -> int:
+        return len(self.nodes) + 1
+
+    def _check_node_owner(self, node: Node) -> int:
+        if node._builder_id != self.builder_id:
+            raise HorsiesDefect(
+                'GraphBuilder',
+                f'NODE_OF_ANOTHER_BUILDER: node {node.id!r} belongs to another GraphBuilder',
+            )
+        return node._step_seq
+
+    def _compile_join_tree(self, join: Join) -> dict[str, object]:
+        from horsies._context import Ended, Node
+
+        encoded_members: list[dict[str, object]] = []
+        for member in join._members:
+            if isinstance(member, Node):
+                seq = self._check_node_owner(member)
+                encoded_members.append({'STEP': {'from_step_seq': seq, 'allow_failure': False}})
+            elif isinstance(member, Ended):
+                seq = self._check_node_owner(member._node)
+                encoded_members.append({'STEP': {'from_step_seq': seq, 'allow_failure': True}})
+            else:
+                encoded_members.append({'JOIN': self._compile_join_tree(member)})
+        return {'rule': _encode_join_rule(join), 'members': encoded_members}
+
+    def _compile_waits_for(self, join: Join | None) -> dict[str, object] | None:
+        if join is None:
+            return None
+        return self._compile_join_tree(join)
+
+    def _compile_input_and_bindings(
+        self,
+        input_val: object,
+        run_limit: RunLimit | KeyedRunLimit | None,
+    ) -> tuple[str | None, list[dict[str, object]], str | None, str | None]:
+        from horsies._definitions import KeyedRunLimit
+
+        key_field: str | None = None
+        key_fn = None
+        if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD':
+            key_field = run_limit._field
+            key_fn = run_limit._key_fn
+
+        fields = _extract_top_level_fields(input_val)
+        bindings: list[dict[str, object]] = []
+        bound_field_names: set[str] = set()
+        if fields is not None:
+            static_dict: dict[str, object] = {}
+            for name, val in fields.items():
+                if isinstance(val, NodeBindingPlaceholder):
+                    if val.kind in ('VALUES_OF', 'OUTCOMES_OF') and not val.node_ids:
+                        static_dict[name] = []
+                    else:
+                        bindings.append(self._compile_placeholder(name, val))
+                        bound_field_names.add(name)
+                else:
+                    static_dict[name] = to_json_native(val)
+            static_json: str | None = (
+                None if (not static_dict and bindings) else encode_value(static_dict).decode('utf-8')
+            )
+        else:
+            if isinstance(input_val, NodeBindingPlaceholder):
+                raise HorsiesDefect(
+                    'GraphBuilder',
+                    'NODE_VALUE_USED_OUTSIDE_INPUT: node placeholder must be placed in a field of a structured input',
+                )
+            static_json = encode_value(input_val).decode('utf-8')
+
+        static_limit_key: str | None = None
+        if key_field is not None and key_fn is not None and key_field not in bound_field_names:
+            try:
+                computed = key_fn(input_val)
+                static_limit_key = str(computed)
+            except Exception:
+                static_limit_key = None
+        return static_json, bindings, key_field, static_limit_key
+
+    def _compile_placeholder(self, field: str, ph: NodeBindingPlaceholder) -> dict[str, object]:
+        if ph.builder_id != self.builder_id:
+            raise HorsiesDefect(
+                'GraphBuilder',
+                f'NODE_OF_ANOTHER_BUILDER: binding for field {field!r} references another GraphBuilder',
+            )
+        if ph.kind == 'NODE_VALUE':
+            seq = self.step_by_node_id[ph.node_id or '']
+            return {'NODE_VALUE': {'field': field, 'source_step_seq': seq}}
+        if ph.kind == 'NODE_OUTCOME':
+            seq = self.step_by_node_id[ph.node_id or '']
+            return {'NODE_OUTCOME': {'field': field, 'source_step_seq': seq}}
+        if ph.kind == 'VALUES_OF':
+            seqs = [self.step_by_node_id[nid] for nid in ph.node_ids]
+            return {'VALUES_OF': {'field': field, 'source_step_seqs': seqs}}
+        if ph.kind == 'OUTCOMES_OF':
+            seqs = [self.step_by_node_id[nid] for nid in ph.node_ids]
+            return {'OUTCOMES_OF': {'field': field, 'source_step_seqs': seqs}}
+        raise HorsiesDefect('GraphBuilder', f'unknown placeholder kind {ph.kind!r}')
+
+    def add_task(
+        self,
+        node_id: str,
+        task: Task[Any, Any, Any],
+        input_val: object,
+        *,
+        waits_for: Join | None,
+        deadline: Deadline | None = None,
+        publish_as: AnyPublishedValue | None,
+        end_hooks: Sequence[EndHook],
+    ) -> int:
+        join_tree = self._compile_waits_for(waits_for)
+        static_json, bindings, key_field, static_limit_key = self._compile_input_and_bindings(
+            input_val, task._run_limit
+        )
+        max_attempts = 1 if task._retry._kind == 'NONE' else task._retry._max_attempts
+        seq = self._next_step_seq()
+        if node_id not in self.step_by_node_id:
+            self.step_by_node_id[node_id] = seq
+        self.nodes.append(
+            {
+                'step_seq': seq,
+                'node_id': node_id,
+                'waits_for': join_tree,
+                'body': {
+                    'TASK': {
+                        'task_name': task.name,
+                        'queue_override': None,
+                        'priority_override': None,
+                        'max_attempts': max_attempts,
+                        'static_input_json': static_json,
+                        'input_bindings': bindings,
+                        'publish_as': publish_as.name if publish_as is not None else None,
+                        'end_hooks': _encode_hooks(end_hooks),
+                        'run_limit_key_field': key_field,
+                        'static_limit_key_text': static_limit_key,
+                        'deadline': _encode_task_deadline(deadline),
+                    }
+                },
+            }
+        )
+        self.node_targets.append(('TASK', task.name, None, join_tree is not None, bool(bindings), input_val))
+        return seq
+
+    def add_child(
+        self,
+        node_id: str,
+        workflow: Workflow[Any, Any, Any],
+        input_val: object,
+        *,
+        waits_for: Join | None,
+        deadline: timedelta | datetime | None = None,
+        end_hooks: Sequence[EndHook],
+    ) -> int:
+        join_tree = self._compile_waits_for(waits_for)
+        static_json, bindings, key_field, static_limit_key = self._compile_input_and_bindings(
+            input_val, workflow._run_limit
+        )
+        seq = self._next_step_seq()
+        if node_id not in self.step_by_node_id:
+            self.step_by_node_id[node_id] = seq
+        self.nodes.append(
+            {
+                'step_seq': seq,
+                'node_id': node_id,
+                'waits_for': join_tree,
+                'body': {
+                    'CHILD_WORKFLOW': {
+                        'workflow_name': workflow.name,
+                        'version': workflow.version,
+                        'priority_override': None,
+                        'static_input_json': static_json,
+                        'input_bindings': bindings,
+                        'publish_as': None,
+                        'end_hooks': _encode_hooks(end_hooks),
+                        'when_parent_ends': 'CANCEL',
+                        'run_limit_key_field': key_field,
+                        'static_limit_key_text': static_limit_key,
+                        'deadline': _encode_child_deadline(deadline),
+                    }
+                },
+            }
+        )
+        self.node_targets.append(
+            ('WORKFLOW', workflow.name, workflow.version, join_tree is not None, bool(bindings), input_val)
+        )
+        return seq
+
+    def add_signal_wait(
+        self,
+        node_id: str,
+        signal_cls: type[object],
+        *,
+        until: timedelta | datetime,
+        match_key: str | None,
+        waits_for: Join | None,
+    ) -> int:
+        sig_name = getattr(signal_cls, SIGNAL_NAME_ATTR, None)
+        if not isinstance(sig_name, str):
+            raise CodecError(f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
+        join_tree = self._compile_waits_for(waits_for)
+        seq = self._next_step_seq()
+        if node_id not in self.step_by_node_id:
+            self.step_by_node_id[node_id] = seq
+        self.nodes.append(
+            {
+                'step_seq': seq,
+                'node_id': node_id,
+                'waits_for': join_tree,
+                'body': {
+                    'SIGNAL_WAIT': {
+                        'signal_name': sig_name,
+                        'match_key': match_key,
+                        'until': _encode_timer(until),
+                        'publish_as': None,
+                    }
+                },
+            }
+        )
+        return seq
+
+    def add_sleep(
+        self,
+        node_id: str,
+        until: timedelta | datetime,
+        *,
+        waits_for: Join | None,
+    ) -> int:
+        join_tree = self._compile_waits_for(waits_for)
+        seq = self._next_step_seq()
+        if node_id not in self.step_by_node_id:
+            self.step_by_node_id[node_id] = seq
+        self.nodes.append(
+            {
+                'step_seq': seq,
+                'node_id': node_id,
+                'waits_for': join_tree,
+                'body': {'SLEEP': {'target': _encode_timer(until)}},
+            }
+        )
+        return seq
+
+    def add_join(self, node_id: str, join: Join) -> int:
+        join_tree = self._compile_join_tree(join)
+        seq = self._next_step_seq()
+        if node_id not in self.step_by_node_id:
+            self.step_by_node_id[node_id] = seq
+        self.nodes.append(
+            {
+                'step_seq': seq,
+                'node_id': node_id,
+                'waits_for': join_tree,
+                'body': 'JOIN',
+            }
+        )
+        return seq
+
+    def set_end(self, *, output: WorkNode[Any, Any], completes_when: Join) -> None:
+        out_seq = self._check_node_owner(output)
+        self.final_end = {
+            'output_step_seq': out_seq,
+            'completes_when': self._compile_join_tree(completes_when),
+        }
+
+    def to_blueprint_json(self, end_obj: GraphEnd[Any]) -> str:
+        _ = end_obj
+        if self.final_end is None:
+            raise HorsiesDefect('GraphBuilder', 'graph builder did not call g.end(...)')
+        doc: dict[str, object] = {
+            'data_version': GRAPH_BLUEPRINT_DATA_VERSION,
+            'nodes': self.nodes,
+            'end': self.final_end,
+        }
+        return json.dumps(doc, separators=(',', ':'), ensure_ascii=False, allow_nan=False)

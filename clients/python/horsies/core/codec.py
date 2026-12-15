@@ -1,0 +1,1335 @@
+"""Strict JSON wire codec, type inspection, and ValueCodec adapter."""
+# pyright: reportPrivateUsage=false
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import enum
+import inspect
+import json
+import math
+import types
+import typing
+import uuid
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Any, Final, Literal, Never, cast, get_args, get_origin
+
+import horsies._core as _core
+from horsies._catalog.catalog import (
+    BuiltInCode,
+    CancelCause,
+    DeadlineCause,
+    WorkflowFailureCause,
+)
+from horsies._results import (
+    Err,
+    HorsiesDefect,
+    Ok,
+    RunEndKind,
+    StepEndKind,
+)
+from horsies._runs import (
+    Cancelled,
+    ChangeToken,
+    ChildStepReleased,
+    DeadlinePassed,
+    EncodedError,
+    EncodedValue,
+    EndJoinNotMet,
+    FeedPosition,
+    NodeSkipped,
+    PageCursor,
+    QuarantineId,
+    SystemFailure,
+    TaskRunId,
+    TaskRunRef,
+    WorkerId,
+    WorkflowRunId,
+    WorkflowRunRef,
+)
+
+MAX_ENCODE_DEPTH: Final[int] = 300
+ERROR_CODE_ATTR: Final[str] = '__horsies_error_code__'
+SIGNAL_NAME_ATTR: Final[str] = '__horsies_signal_name__'
+SIGNAL_BUFFER_LIMIT_ATTR: Final[str] = '__horsies_signal_buffer_limit__'
+SIGNAL_REPLY_TYPE_ATTR: Final[str] = '__horsies_signal_reply_type__'
+
+_BUILTIN_CODE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in BuiltInCode)
+_WORKFLOW_FAILURE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in WorkflowFailureCause)
+_CANCEL_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in CancelCause)
+_DEADLINE_CAUSE_VALUES: Final[frozenset[str]] = frozenset(c.value for c in DeadlineCause)
+
+def make_encoded_value(raw: bytes) -> EncodedValue:
+    """Wrap raw UTF-8 JSON bytes as an `EncodedValue`."""
+    return EncodedValue(text=raw.decode('utf-8', errors='replace'), size_bytes=len(raw))
+
+
+class CodecError(ValueError):
+    """Raised when a Python value cannot be encoded to or decoded from wire JSON."""
+
+
+class NodeBindingPlaceholder:
+    """Internal marker placed into graph node inputs by `node.value()`, `node.outcome()`, `values_of`, `outcomes_of`."""
+
+    __slots__ = ('kind', 'node_id', 'node_ids', 'builder_id')
+    kind: str
+    node_id: str | None
+    node_ids: tuple[str, ...]
+    builder_id: int
+
+    def __init__(
+        self,
+        *,
+        kind: str,
+        builder_id: int,
+        node_id: str | None = None,
+        node_ids: tuple[str, ...] = (),
+    ) -> None:
+        self.kind = kind
+        self.builder_id = builder_id
+        self.node_id = node_id
+        self.node_ids = node_ids
+
+    def _reject_direct_use(self, op: str) -> Never:
+        from horsies._results import HorsiesDefect
+
+        raise HorsiesDefect(
+            'GraphBuilder',
+            f'NODE_VALUE_USED_OUTSIDE_INPUT: graph placeholder used in {op} outside a node input',
+        )
+
+    def __bool__(self) -> bool:
+        self._reject_direct_use('bool()')
+
+    def __len__(self) -> int:
+        self._reject_direct_use('len()')
+
+    def __iter__(self) -> Never:
+        self._reject_direct_use('iteration')
+
+    def __getitem__(self, _key: object) -> Never:
+        self._reject_direct_use('indexing')
+
+    def __getattr__(self, name: str) -> Never:
+        if name.startswith('__') and name.endswith('__'):
+            raise AttributeError(name)
+        self._reject_direct_use(f'attribute access .{name}')
+
+    def __add__(self, _other: object) -> Never:
+        self._reject_direct_use('addition')
+
+    def __int__(self) -> int:
+        self._reject_direct_use('int()')
+
+    def __float__(self) -> float:
+        self._reject_direct_use('float()')
+
+
+def _is_pydantic_model_class(tp: object) -> bool:
+    if not isinstance(tp, type):
+        return False
+    return hasattr(tp, 'model_validate') and hasattr(tp, 'model_fields')
+
+
+def _is_pydantic_model_instance(val: object) -> bool:
+    return not isinstance(val, type) and _is_pydantic_model_class(type(val))
+
+
+def _substitute_type_params(tp: object, mapping: Mapping[object, object]) -> object:
+    """Substitute PEP 695 type parameters inside a type expression."""
+    if tp in mapping:
+        return mapping[tp]
+    if isinstance(tp, typing.TypeAliasType):
+        return _substitute_type_params(tp.__value__, mapping)
+    origin = get_origin(tp)
+    args = get_args(tp)
+    if origin is not None and args:
+        sub_args = tuple(_substitute_type_params(a, mapping) for a in args)
+        if isinstance(origin, typing.TypeAliasType):
+            return _expand_generic_alias(origin, sub_args)
+        if origin is typing.Union or origin is types.UnionType:
+            return _join_union(sub_args)
+        if origin is Annotated:
+            return sub_args[0]
+        try:
+            return origin[sub_args[0] if len(sub_args) == 1 else sub_args]
+        except TypeError:
+            return tp
+    return tp
+
+
+def _expand_generic_alias(alias: typing.TypeAliasType, args: tuple[object, ...]) -> object:
+    """Expand a parameterized PEP 695 `TypeAliasType` (e.g. `TaskResult[int, MyErr]`)."""
+    params = getattr(alias, '__type_params__', ())
+    mapping: dict[object, object] = {}
+    no_default = getattr(typing, 'NoDefault', object())
+    for idx, param in enumerate(params):
+        if idx < len(args):
+            mapping[param] = args[idx]
+        else:
+            default = getattr(param, '__default__', no_default)
+            mapping[param] = object if default is no_default else default
+    return _substitute_type_params(alias.__value__, mapping)
+
+
+def unwrap_type(tp: object) -> object:
+    """Unwrap `TypeAliasType` (plain or parameterized) and `Annotated` layers until the underlying type."""
+    seen: set[int] = set()
+    current = tp
+    while id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, typing.NewType):
+            current = current.__supertype__
+            continue
+        if isinstance(current, typing.TypeAliasType):
+            current = _expand_generic_alias(current, ())
+            continue
+        origin = get_origin(current)
+        if isinstance(origin, typing.TypeAliasType):
+            current = _expand_generic_alias(origin, get_args(current))
+            continue
+        if origin in (Annotated, typing.Required, typing.NotRequired):
+            args = get_args(current)
+            if args:
+                current = args[0]
+                continue
+        break
+    return current
+
+
+def is_never_type(tp: object) -> bool:
+    unwrapped = unwrap_type(tp)
+    return unwrapped is Never or unwrapped is typing.NoReturn
+
+
+def is_none_type(tp: object) -> bool:
+    unwrapped = unwrap_type(tp)
+    return unwrapped is None or unwrapped is type(None)
+
+
+def encode_value(value: object) -> bytes:
+    """Encode a supported Python value into strict canonical UTF-8 JSON bytes."""
+    if isinstance(value, EncodedValue):
+        return value.text.encode('utf-8')
+    native = to_json_native(value, depth=0)
+    try:
+        return _core.encode_user_value(native)
+    except (TypeError, ValueError) as err:
+        raise CodecError(str(err)) from err
+
+
+def to_json_native(value: object, *, depth: int = 0) -> object:
+    """Convert a supported Python value into JSON-native objects (`None|bool|int|float|str|list|dict`)."""
+    if depth > MAX_ENCODE_DEPTH:
+        raise CodecError(f'value nesting depth exceeds {MAX_ENCODE_DEPTH}')
+    if isinstance(value, NodeBindingPlaceholder):
+        raise CodecError('NODE_VALUE_USED_OUTSIDE_INPUT: graph placeholder cannot be serialized directly')
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise CodecError('non-finite float (NaN or Infinity) is not allowed')
+        return value
+    if isinstance(value, EncodedValue):
+        return json.loads(value.text)
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode('ascii')
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise CodecError('naive datetime is not allowed on wire; use timezone-aware datetime')
+        return value.astimezone(timezone.utc).isoformat()
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise CodecError('non-finite Decimal is not allowed')
+        return str(value)
+    if isinstance(value, timedelta):
+        return (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+    if isinstance(value, enum.Enum):
+        return to_json_native(value.value, depth=depth + 1)
+    return _convert_compound_to_json(value, depth=depth)
+
+
+def _convert_compound_to_json(value: object, *, depth: int) -> object:
+    if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
+        return value.to_text()
+    if isinstance(value, TaskRunRef):
+        ref = cast('TaskRunRef[object, object, object]', value)
+        return {'id': ref.id.to_text(), 'task_name': ref.task_name}
+    if isinstance(value, WorkflowRunRef):
+        wf_ref = cast('WorkflowRunRef[object, object, object]', value)
+        return {
+            'id': wf_ref.id.to_text(),
+            'workflow_name': wf_ref.workflow_name,
+            'workflow_version': wf_ref.workflow_version,
+        }
+    if isinstance(value, (list, tuple, frozenset, set)):
+        seq = (
+            cast('Sequence[object]', list(cast('set[object] | frozenset[object]', value)))
+            if isinstance(value, (frozenset, set))
+            else cast('Sequence[object]', value)
+        )
+        return [to_json_native(item, depth=depth + 1) for item in seq]
+    if isinstance(value, Mapping):
+        mapping = cast('Mapping[object, object]', value)
+        out: dict[str, object] = {}
+        for k, v in mapping.items():
+            if not isinstance(k, str):
+                raise CodecError(f'JSON object key must be str, got {type(k).__name__}')
+            out[k] = to_json_native(v, depth=depth + 1)
+        return out
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        fields = dataclasses.fields(value)
+        return {f.name: to_json_native(getattr(value, f.name), depth=depth + 1) for f in fields}
+    if _is_pydantic_model_instance(value):
+        fields_dict = cast('Mapping[str, object]', getattr(type(value), 'model_fields'))
+        return {name: to_json_native(getattr(value, name), depth=depth + 1) for name in fields_dict}
+    raise CodecError(f'value of type {type(value).__name__} cannot cross the wire')
+
+
+def parse_json_bytes(raw: bytes) -> object:
+    """Parse UTF-8 JSON bytes into Python primitives."""
+    try:
+        text = raw.decode('utf-8')
+        return json.loads(text)
+    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        raise CodecError(f'invalid JSON bytes: {err}') from err
+
+
+def decode_bytes(
+    raw: bytes,
+    target_type: object,
+    *,
+    error_map: Mapping[str, type] | None = None,
+) -> object:
+    """Decode UTF-8 JSON bytes into `target_type`."""
+    unwrapped = unwrap_type(target_type)
+    if unwrapped is EncodedValue:
+        return make_encoded_value(raw)
+    parsed = parse_json_bytes(raw)
+    return decode_parsed(parsed, unwrapped, error_map=error_map)
+
+
+def decode_parsed(
+    value: object,
+    target_type: object,
+    *,
+    error_map: Mapping[str, type] | None = None,
+) -> object:
+    """Decode an already-parsed JSON value into `target_type`."""
+    tp = unwrap_type(target_type)
+    if tp is Any or tp is object or isinstance(tp, typing.TypeVar):
+        return value
+    if tp is EncodedValue:
+        return make_encoded_value(encode_value(value))
+    if is_none_type(tp):
+        if value is not None:
+            raise CodecError(f'expected None, got {type(value).__name__}')
+        return None
+    if is_never_type(tp):
+        raise CodecError('cannot decode into Never')
+
+    origin = get_origin(tp)
+    args = get_args(tp)
+
+    if origin is Literal:
+        return _decode_literal(value, args)
+    if origin is typing.Union or origin is types.UnionType:
+        return _decode_union(value, args, error_map=error_map)
+    if origin is Ok:
+        return _decode_ok_wrapper(value, args, error_map=error_map)
+
+    hook_result = _try_decode_hook_input(value, tp, origin, args)
+    if hook_result is not _NOT_HANDLED:
+        return hook_result
+
+    if origin in (list, Sequence, typing.Sequence):
+        return _decode_list(value, args[0] if args else object, error_map=error_map)
+    if origin is tuple:
+        return _decode_tuple(value, args, error_map=error_map)
+    if origin in (frozenset, set):
+        elem = args[0] if args else object
+        items = _decode_list(value, elem, error_map=error_map)
+        return frozenset(items) if origin is frozenset else set(items)
+    if origin in (dict, Mapping, typing.Mapping):
+        return _decode_dict(value, args, error_map=error_map)
+    if origin is TaskRunRef:
+        return _decode_task_run_ref(value)
+    if origin is WorkflowRunRef:
+        return _decode_workflow_run_ref(value)
+    if isinstance(origin, type) and dataclasses.is_dataclass(origin):
+        params = cast('tuple[object, ...]', getattr(origin, '__parameters__', ()))
+        type_map = dict(zip(params, args, strict=False))
+        return _decode_dataclass(value, origin, error_map=error_map, type_map=type_map)
+
+    if isinstance(tp, type):
+        return _decode_concrete_type(value, tp, error_map=error_map)
+    raise CodecError(f'unsupported target type {tp!r}')
+
+
+class _Sentinel:
+    pass
+
+
+_NOT_HANDLED: Final[_Sentinel] = _Sentinel()
+
+
+def _decode_literal(value: object, allowed: tuple[object, ...]) -> object:
+    for item in allowed:
+        if type(value) is type(item) and value == item:
+            return value
+    raise CodecError(f'value {value!r} does not match Literal{allowed!r}')
+
+
+def _decode_ok_wrapper(
+    value: object,
+    args: tuple[object, ...],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> object:
+    if isinstance(value, dict):
+        d = cast('dict[str, object]', value)
+        if d.get('kind') == 'ok' and 'value' in d:
+            inner_tp = args[0] if args else object
+            return Ok(decode_parsed(d['value'], inner_tp, error_map=error_map))
+    raise CodecError('expected graph outcome ok object')
+
+
+def _decode_union(
+    value: object,
+    members: tuple[object, ...],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> object:
+    raw_value: object = value
+    # Fast-path for graph outcome / step outcome / run end JSON objects (`args_merge.rs`).
+    if isinstance(value, dict):
+        d = cast('dict[str, object]', value)
+        graph_res = _try_decode_graph_outcome_union(d, members, error_map=error_map)
+        if graph_res is not _NOT_HANDLED:
+            return graph_res
+
+    if raw_value is None:
+        for member in members:
+            if is_none_type(member):
+                return None
+
+    ordered = [m for m in members if not is_none_type(m) and not is_never_type(m)]
+    errors: list[str] = []
+    for member in ordered:
+        try:
+            return decode_parsed(raw_value, member, error_map=error_map)
+        except CodecError as err:
+            errors.append(f'{member!r}: {err}')
+    if raw_value is None:
+        raise CodecError(f'None not allowed in union {members!r}')
+    raise CodecError(f'no union branch matched {raw_value!r}: {"; ".join(errors)}')
+
+
+def _try_decode_graph_outcome_union(
+    d: dict[str, object],
+    members: tuple[object, ...],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> object:
+    kind = d.get('kind')
+    if not isinstance(kind, str):
+        return _NOT_HANDLED
+    outcome_types = cast('tuple[object, ...]', (SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet))
+    has_ok_member = any(get_origin(unwrap_type(m)) is Ok for m in members)
+    has_outcome_member = has_ok_member or any(unwrap_type(m) in outcome_types for m in members)
+    if not has_outcome_member:
+        return _NOT_HANDLED
+    if kind == 'ok' and 'value' in d:
+        for m in members:
+            u = unwrap_type(m)
+            if get_origin(u) is Ok:
+                ok_args = get_args(u)
+                inner_tp = ok_args[0] if ok_args else object
+                return Ok(decode_parsed(d['value'], inner_tp, error_map=error_map))
+    if kind == 'skipped':
+        node_name = d.get('node_id')
+        return NodeSkipped(node=node_name if isinstance(node_name, str) else '')
+    if kind == 'cancelled':
+        return cancelled_or_deadline_passed(
+            'graph.node_outcome',
+            ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
+            cancel_cause=_optional_text(d.get('cancel_cause')),
+            deadline_cause=_optional_text(d.get('deadline_cause')),
+        )
+    if kind == 'err':
+        return _decode_graph_err_object(d, members, error_map=error_map)
+    if kind == 'released':
+        raise HorsiesDefect(
+            'graph.node_outcome',
+            "core fact missing: the 'released' graph node outcome carries neither the child run id nor the released_at "
+            'instant that `ChildStepReleased` needs',
+        )
+    return _NOT_HANDLED
+
+
+def _decode_graph_err_object(
+    d: dict[str, object],
+    members: tuple[object, ...],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> object:
+    code = d.get('code')
+    if not isinstance(code, str):
+        raise CodecError('graph error outcome missing string code')
+    raw_msg = d.get('message')
+    msg = raw_msg if isinstance(raw_msg, str) else None
+    raw_data = d.get('data')
+    data_bytes = None if raw_data is None else encode_value(raw_data)
+    combined_map: dict[str, type] = {}
+    if error_map:
+        combined_map.update(error_map)
+    for m in members:
+        combined_map.update(extract_error_classes(m))
+    return decode_error_outcome(
+        code,
+        msg,
+        data_bytes,
+        combined_map,
+        ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
+    )
+
+
+def _decode_list(
+    value: object,
+    elem_type: object,
+    *,
+    error_map: Mapping[str, type] | None,
+) -> list[object]:
+    if not isinstance(value, list):
+        raise CodecError(f'expected list, got {type(value).__name__}')
+    raw_list = cast('list[object]', value)
+    return [decode_parsed(item, elem_type, error_map=error_map) for item in raw_list]
+
+
+def _decode_tuple(
+    value: object,
+    args: tuple[object, ...],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> tuple[object, ...]:
+    if not isinstance(value, list):
+        raise CodecError(f'expected list for tuple, got {type(value).__name__}')
+    raw_list = cast('list[object]', value)
+    if not args:
+        return tuple(raw_list)
+    if len(args) == 2 and args[1] is Ellipsis:
+        return tuple(decode_parsed(item, args[0], error_map=error_map) for item in raw_list)
+    if len(raw_list) != len(args):
+        raise CodecError(f'expected tuple of length {len(args)}, got {len(raw_list)}')
+    return tuple(
+        decode_parsed(item, elem_tp, error_map=error_map)
+        for item, elem_tp in zip(raw_list, args, strict=True)
+    )
+
+
+def _decode_dict(
+    value: object,
+    args: tuple[object, ...],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> dict[object, object]:
+    if not isinstance(value, dict):
+        raise CodecError(f'expected dict, got {type(value).__name__}')
+    raw_dict = cast('dict[object, object]', value)
+    key_tp = args[0] if len(args) >= 1 else str
+    val_tp = args[1] if len(args) >= 2 else object
+    out: dict[object, object] = {}
+    for k, v in raw_dict.items():
+        dk = decode_parsed(k, key_tp, error_map=error_map)
+        dv = decode_parsed(v, val_tp, error_map=error_map)
+        out[dk] = dv
+    return out
+
+
+def _decode_concrete_type(
+    value: object,
+    tp: type[object],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> object:
+    if tp is bool:
+        if not isinstance(value, bool):
+            raise CodecError(f'expected bool, got {type(value).__name__}')
+        return value
+    if tp is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise CodecError(f'expected int, got {type(value).__name__}')
+        return value
+    if tp is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise CodecError(f'expected float, got {type(value).__name__}')
+        res = float(value)
+        if not math.isfinite(res):
+            raise CodecError('non-finite float')
+        return res
+    if tp is str:
+        if not isinstance(value, str):
+            raise CodecError(f'expected str, got {type(value).__name__}')
+        return value
+    if tp is bytes:
+        raw_val: object = value
+        if isinstance(value, str):
+            try:
+                return base64.b64decode(value.encode('ascii'), validate=True)
+            except (ValueError, UnicodeEncodeError) as err:
+                raise CodecError(f'invalid base64 bytes: {err}') from err
+        if isinstance(value, list):
+            raw_ints = cast('list[object]', value)
+            if all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 255 for x in raw_ints):
+                return bytes(cast('list[int]', raw_ints))
+        raise CodecError(f'expected base64 str for bytes, got {type(raw_val).__name__}')
+    return _decode_rich_type(value, tp, error_map=error_map)
+
+
+def _decode_rich_type(
+    value: object,
+    tp: type[object],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> object:
+    if tp is uuid.UUID:
+        if not isinstance(value, str):
+            raise CodecError(f'expected UUID str, got {type(value).__name__}')
+        try:
+            return uuid.UUID(value)
+        except ValueError as err:
+            raise CodecError(f'invalid UUID: {err}') from err
+    if tp is datetime:
+        if not isinstance(value, str):
+            raise CodecError(f'expected ISO datetime str, got {type(value).__name__}')
+        return parse_iso_datetime(value)
+    if tp is date:
+        if not isinstance(value, str):
+            raise CodecError(f'expected ISO date str, got {type(value).__name__}')
+        try:
+            return date.fromisoformat(value)
+        except ValueError as err:
+            raise CodecError(f'invalid date: {err}') from err
+    if tp is time:
+        if not isinstance(value, str):
+            raise CodecError(f'expected ISO time str, got {type(value).__name__}')
+        try:
+            return time.fromisoformat(value)
+        except ValueError as err:
+            raise CodecError(f'invalid time: {err}') from err
+    if tp is Decimal:
+        if not isinstance(value, (str, int)):
+            raise CodecError(f'expected Decimal str, got {type(value).__name__}')
+        try:
+            dec = Decimal(str(value))
+        except InvalidOperation as err:
+            raise CodecError(f'invalid Decimal: {err}') from err
+        if not dec.is_finite():
+            raise CodecError('non-finite Decimal')
+        return dec
+    if tp is timedelta:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise CodecError(f'expected int microseconds for timedelta, got {type(value).__name__}')
+        return timedelta(microseconds=value)
+    if issubclass(tp, enum.Enum):
+        try:
+            return tp(value)
+        except ValueError as err:
+            raise CodecError(f'invalid {tp.__name__} value {value!r}') from err
+    return _decode_structured_type(value, tp, error_map=error_map)
+
+
+def _decode_structured_type(
+    value: object,
+    tp: type[object],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> object:
+    if tp in (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor):
+        if not isinstance(value, str):
+            raise CodecError(f'expected str for {tp.__name__}, got {type(value).__name__}')
+        parse_fn = getattr(tp, 'parse')
+        res = parse_fn(value)
+        if isinstance(res, Ok):
+            return cast('Ok[object]', res).value
+        raise CodecError(f'invalid {tp.__name__} text: {value!r}')
+    if tp is TaskRunRef:
+        return _decode_task_run_ref(value)
+    if tp is WorkflowRunRef:
+        return _decode_workflow_run_ref(value)
+    if tp is list:
+        return _decode_list(value, object, error_map=error_map)
+    if tp is tuple:
+        return _decode_tuple(value, (), error_map=error_map)
+    if tp is dict:
+        return _decode_dict(value, (str, object), error_map=error_map)
+    if tp is frozenset:
+        return frozenset(_decode_list(value, object, error_map=error_map))
+    if tp is set:
+        return set(_decode_list(value, object, error_map=error_map))
+    if typing.is_typeddict(tp):
+        return _decode_typed_dict(value, tp, error_map=error_map)
+    if dataclasses.is_dataclass(tp):
+        return _decode_dataclass(value, tp, error_map=error_map)
+    if _is_pydantic_model_class(tp):
+        validate = getattr(tp, 'model_validate')
+        try:
+            return validate(value)
+        except Exception as err:
+            raise CodecError(f'{tp.__name__} validation failed: {err}') from err
+    raise CodecError(f'cannot decode into unsupported type {tp.__name__}')
+
+
+def _decode_task_run_ref(value: object) -> TaskRunRef[object, object, object]:
+    if not isinstance(value, dict):
+        raise CodecError('expected object for TaskRunRef')
+    d = cast('dict[str, object]', value)
+    raw_id = d.get('id')
+    if not isinstance(raw_id, str):
+        raise CodecError('TaskRunRef missing id')
+    parsed = TaskRunId.parse(raw_id)
+    if not isinstance(parsed, Ok):
+        raise CodecError(f'invalid TaskRunRef id {raw_id!r}')
+    name = d.get('task_name')
+    return TaskRunRef(parsed.value, name if isinstance(name, str) else '', None)
+
+
+def _decode_workflow_run_ref(value: object) -> WorkflowRunRef[object, object, object]:
+    if not isinstance(value, dict):
+        raise CodecError('expected object for WorkflowRunRef')
+    d = cast('dict[str, object]', value)
+    raw_id = d.get('id')
+    if not isinstance(raw_id, str):
+        raise CodecError('WorkflowRunRef missing id')
+    parsed = WorkflowRunId.parse(raw_id)
+    if not isinstance(parsed, Ok):
+        raise CodecError(f'invalid WorkflowRunRef id {raw_id!r}')
+    name = d.get('workflow_name')
+    version = d.get('workflow_version')
+    return WorkflowRunRef(
+        parsed.value,
+        name if isinstance(name, str) else '',
+        version if isinstance(version, int) and not isinstance(version, bool) else 0,
+        None,
+    )
+
+
+def _safe_type_hints(cls: type[object]) -> dict[str, object]:
+    try:
+        return dict(typing.get_type_hints(cls, include_extras=True))
+    except Exception:
+        return dict(getattr(cls, '__annotations__', {}))
+
+
+def _decode_typed_dict(
+    value: object,
+    tp: type[object],
+    *,
+    error_map: Mapping[str, type] | None,
+) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise CodecError(f'expected dict for {tp.__name__}, got {type(value).__name__}')
+    d = cast('dict[str, object]', value)
+    hints = _safe_type_hints(tp)
+    required_keys: frozenset[str] = getattr(tp, '__required_keys__', frozenset())
+    out: dict[str, object] = {}
+    for key in required_keys:
+        if key not in d:
+            raise CodecError(f'{tp.__name__} missing required key {key!r}')
+    for key, val in d.items():
+        field_tp = hints.get(key, object)
+        out[key] = decode_parsed(val, field_tp, error_map=error_map)
+    return out
+
+
+def _decode_dataclass(
+    value: object,
+    tp: type[object],
+    *,
+    error_map: Mapping[str, type] | None,
+    type_map: Mapping[object, object] | None = None,
+) -> object:
+    if not isinstance(value, dict):
+        raise CodecError(f'expected object for {tp.__name__}, got {type(value).__name__}')
+    d = cast('dict[str, object]', value)
+    hints = _safe_type_hints(tp)
+    kwargs: dict[str, object] = {}
+    for field in dataclasses.fields(cast('Any', tp)):
+        if not field.init:
+            continue
+        if field.name in d:
+            field_tp = hints.get(field.name, object)
+            if type_map:
+                field_tp = _substitute_type_params(field_tp, type_map)
+            kwargs[field.name] = decode_parsed(d[field.name], field_tp, error_map=error_map)
+        elif field.default is not dataclasses.MISSING:
+            kwargs[field.name] = field.default
+        elif field.default_factory is not dataclasses.MISSING:
+            kwargs[field.name] = field.default_factory()
+        else:
+            raise CodecError(f'{tp.__name__} missing required field {field.name!r}')
+    return tp(**kwargs)
+
+
+def _try_decode_hook_input(
+    value: object,
+    tp: object,
+    origin: object,
+    args: tuple[object, ...],
+) -> object:
+    from horsies._context import RunEndHookInput, StepEndHookInput
+
+    if tp is RunEndHookInput or origin is RunEndHookInput:
+        in_tp = args[0] if len(args) >= 1 else object
+        out_tp = args[1] if len(args) >= 2 else object
+        err_tp = args[2] if len(args) >= 3 else Never
+        return _decode_run_end_hook_input(value, in_tp, out_tp, err_tp)
+    if tp is StepEndHookInput or origin is StepEndHookInput:
+        in_tp = args[0] if len(args) >= 1 else object
+        out_tp = args[1] if len(args) >= 2 else object
+        err_tp = args[2] if len(args) >= 3 else Never
+        return _decode_step_end_hook_input(value, in_tp, out_tp, err_tp)
+    return _NOT_HANDLED
+
+
+def _decode_run_end_hook_input(
+    value: object,
+    in_tp: object,
+    out_tp: object,
+    err_tp: object,
+) -> object:
+    from horsies._context import RunEndHookInput
+
+    if not isinstance(value, dict):
+        raise CodecError('RunEndHookInput expects JSON object')
+    d = cast('dict[str, object]', value)
+    run_id_str = d.get('run_id')
+    wf_name = d.get('workflow_name')
+    wf_ver = d.get('workflow_version')
+    end_kind_str = d.get('end_kind')
+    if not isinstance(run_id_str, str) or not isinstance(wf_name, str) or not isinstance(wf_ver, int):
+        raise CodecError('RunEndHookInput missing run identity fields')
+    if not isinstance(end_kind_str, str):
+        raise CodecError('RunEndHookInput missing end_kind')
+    run_id = WorkflowRunId._from_uuid(uuid.UUID(run_id_str))
+    run_ref: WorkflowRunRef[object, object, object] = WorkflowRunRef(run_id, wf_name, wf_ver, None)
+    decoded_input = decode_parsed(d.get('input'), in_tp)
+    end_kind = RunEndKind(end_kind_str)
+    ended_at = _required_hook_instant(d, 'RunEndHookInput')
+    end_val = _decode_hook_end_value(
+        end_kind_str=end_kind_str,
+        end_cause=d.get('end_cause'),
+        outcome=d.get('outcome'),
+        ended_at=ended_at,
+        out_tp=out_tp,
+        err_tp=err_tp,
+    )
+    return RunEndHookInput(run=run_ref, input=decoded_input, end=end_val, end_kind=end_kind)
+
+
+def _decode_step_end_hook_input(
+    value: object,
+    in_tp: object,
+    out_tp: object,
+    err_tp: object,
+) -> object:
+    from horsies._context import StepEndHookInput
+
+    if not isinstance(value, dict):
+        raise CodecError('StepEndHookInput expects JSON object')
+    d = cast('dict[str, object]', value)
+    run_id_str = d.get('run_id')
+    step_seq = d.get('step_seq')
+    step_state = d.get('step_state')
+    if not isinstance(run_id_str, str) or not isinstance(step_seq, int) or not isinstance(step_state, str):
+        raise CodecError('StepEndHookInput missing required fields')
+    run_id = WorkflowRunId._from_uuid(uuid.UUID(run_id_str))
+    decoded_input = decode_parsed(d.get('input'), in_tp)
+    end_cause = d.get('end_cause')
+    end_kind = _step_end_kind_from_hook(step_state, end_cause)
+    ended_at = _required_hook_instant(d, 'StepEndHookInput')
+    if step_state == 'RELEASED':
+        work_dict = cast('dict[str, object]', d.get('work')) if isinstance(d.get('work'), dict) else {}
+        child_id_str = work_dict.get('id')
+        if not isinstance(child_id_str, str):
+            raise HorsiesDefect(
+                'StepEndHookInput',
+                "core fact missing: the hook input of a RELEASED step carries no child run id in its 'work' member",
+            )
+        child_id = WorkflowRunId._from_uuid(uuid.UUID(child_id_str))
+        end_val: object = ChildStepReleased(child=child_id, released_at=ended_at)
+    else:
+        mapped_kind = 'COMPLETED' if step_state == 'SUCCEEDED' else step_state
+        if end_kind is StepEndKind.DEADLINE_PASSED:
+            mapped_kind = 'DEADLINE_PASSED'
+        end_val = _decode_hook_end_value(
+            end_kind_str=mapped_kind,
+            end_cause=end_cause,
+            outcome=d.get('outcome'),
+            ended_at=ended_at,
+            out_tp=out_tp,
+            err_tp=err_tp,
+        )
+    return StepEndHookInput[Any, Any, Any](
+        run=run_id, step=step_seq, input=decoded_input, end=cast('Any', end_val), end_kind=end_kind
+    )
+
+
+def _step_end_kind_from_hook(step_state: str, end_cause: object) -> StepEndKind:
+    if step_state == 'SUCCEEDED':
+        return StepEndKind.COMPLETED
+    if step_state == 'CANCELLED':
+        return StepEndKind.CANCELLED
+    if step_state == 'RELEASED':
+        return StepEndKind.CHILD_RELEASED
+    if isinstance(end_cause, dict):
+        c = cast('dict[str, object]', end_cause)
+        if c.get('kind') == 'DEADLINE':
+            return StepEndKind.DEADLINE_PASSED
+    return StepEndKind.FAILED
+
+
+def _decode_hook_end_value(
+    *,
+    end_kind_str: str,
+    end_cause: object,
+    outcome: object,
+    ended_at: datetime,
+    out_tp: object,
+    err_tp: object,
+) -> object:
+    cause_dict = cast('dict[str, object]', end_cause) if isinstance(end_cause, dict) else {}
+    out_dict = cast('dict[str, object]', outcome) if isinstance(outcome, dict) else {}
+    if end_kind_str == 'COMPLETED':
+        return Ok(decode_parsed(out_dict.get('value'), out_tp))
+    if end_kind_str == 'CANCELLED':
+        return Cancelled(cause=_parse_cancel_cause(cause_dict.get('code')), ended_at=ended_at)
+    if end_kind_str == 'DEADLINE_PASSED':
+        return DeadlinePassed(cause=_parse_deadline_cause(cause_dict.get('code')), ended_at=ended_at)
+    if cause_dict.get('kind') == 'WORKFLOW_FAILURE':
+        code_str = cause_dict.get('code')
+        reason_str = cause_dict.get('reason')
+        wf_code: BuiltInCode | WorkflowFailureCause = (
+            WorkflowFailureCause(code_str)
+            if isinstance(code_str, str) and code_str in _WORKFLOW_FAILURE_VALUES
+            else _parse_builtin_code(code_str, fallback=BuiltInCode.UNHANDLED_EXCEPTION)
+        )
+        return SystemFailure(
+            code=wf_code,
+            detail=reason_str if isinstance(reason_str, str) else '',
+            ended_at=ended_at,
+        )
+    err_code = out_dict.get('code')
+    err_msg = out_dict.get('message')
+    err_data = out_dict.get('data')
+    data_bytes = None if err_data is None else encode_value(err_data)
+    error_map = extract_error_classes(err_tp)
+    return decode_error_outcome(
+        err_code if isinstance(err_code, str) else BuiltInCode.UNHANDLED_EXCEPTION.value,
+        err_msg if isinstance(err_msg, str) else None,
+        data_bytes,
+        error_map,
+        ended_at=ended_at,
+    )
+
+
+def require_ended_at(ended_at: datetime | None, subject: str, what: str) -> datetime:
+    """Return `ended_at`; a missing instant is a `HorsiesDefect` that names the missing core fact."""
+    if ended_at is None:
+        raise HorsiesDefect(subject, f'core fact missing: the outcome {what} carries no ended_at instant')
+    return ended_at
+
+
+def cancelled_or_deadline_passed(
+    subject: str,
+    *,
+    ended_at: datetime | None,
+    cancel_cause: str | None,
+    deadline_cause: str | None,
+) -> Cancelled | DeadlinePassed:
+    """Build the ended-without-value outcome from the facts the core gives.
+
+    A `deadline_cause` makes `DeadlinePassed`; a `cancel_cause` makes `Cancelled`. A missing instant, or neither
+    cause, is a `HorsiesDefect` that names the missing core fact.
+    """
+    at = require_ended_at(ended_at, subject, 'of a cancelled step')
+    if deadline_cause is not None:
+        return DeadlinePassed(cause=DeadlineCause(deadline_cause), ended_at=at)
+    if cancel_cause is not None:
+        return Cancelled(cause=CancelCause(cancel_cause), ended_at=at)
+    raise HorsiesDefect(subject, 'core fact missing: a cancelled outcome carries neither cancel_cause nor deadline_cause')
+
+
+def _optional_text(raw: object) -> str | None:
+    return raw if isinstance(raw, str) else None
+
+
+def _optional_instant(raw: object, subject: str) -> datetime | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise HorsiesDefect(subject, f'core returned an ended_at that is not text: {raw!r}')
+    return parse_iso_datetime(raw)
+
+
+def _required_hook_instant(d: dict[str, object], subject: str) -> datetime:
+    return require_ended_at(_optional_instant(d.get('ended_at'), subject), subject, 'of a hook input')
+
+
+def parse_iso_datetime(text: str) -> datetime:
+    """Parse an RFC 3339 / ISO-8601 timezone-aware timestamp."""
+    normalized = text[:-1] + '+00:00' if text.endswith('Z') else text
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError as err:
+        raise CodecError(f'invalid ISO datetime {text!r}: {err}') from err
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise CodecError(f'datetime {text!r} must be timezone-aware')
+    return dt
+
+
+def extract_error_classes(error_type: object) -> dict[str, type]:
+    """Extract `{code: cls}` from a declared error type or union (ignoring `Never`)."""
+    out: dict[str, type] = {}
+    for member in _flatten_union(error_type):
+        unwrapped = unwrap_type(member)
+        if is_never_type(unwrapped) or unwrapped is object or unwrapped is Any or unwrapped is EncodedError:
+            continue
+        if isinstance(unwrapped, type):
+            code = getattr(unwrapped, ERROR_CODE_ATTR, None)
+            if isinstance(code, str):
+                out[code] = unwrapped
+    return out
+
+
+def extract_declared_error_payload(err_obj: object) -> tuple[str, str | None, bytes | None]:
+    """Extract `(code, message, data_bytes)` from a declared `@horsies.error` instance."""
+    cls = type(err_obj)
+    code = getattr(cls, ERROR_CODE_ATTR, None)
+    if not isinstance(code, str):
+        raise CodecError(f'Err value of type {cls.__name__} is not decorated with @horsies.error')
+    data_bytes = encode_value(err_obj)
+    raw_message = getattr(err_obj, 'message', None)
+    message = raw_message if isinstance(raw_message, str) else None
+    return code, message, data_bytes
+
+
+def decode_error_outcome(
+    code: str,
+    message: str | None,
+    data_bytes: bytes | None,
+    error_map: Mapping[str, type],
+    *,
+    ended_at: datetime | None = None,
+    return_encoded: bool = False,
+) -> object:
+    """Decode a failed run/step error into a declared error instance, `EncodedError`, or built-in failure.
+
+    `ended_at` is needed only for the outcomes that carry an end instant (everything except a declared error or an
+    `EncodedError`); a missing instant for one of those is a `HorsiesDefect` naming the missing core fact.
+    """
+    subject = 'decode_error_outcome'
+    if code == WorkflowFailureCause.END_JOIN_NOT_MET.value:
+        not_completed: tuple[str, ...] = ()
+        total = 0
+        if data_bytes is not None:
+            try:
+                parsed = parse_json_bytes(data_bytes)
+                if isinstance(parsed, dict):
+                    d = cast('dict[str, object]', parsed)
+                    raw_nc = d.get('not_completed')
+                    if isinstance(raw_nc, list):
+                        not_completed = tuple(str(x) for x in cast('list[object]', raw_nc))
+                    raw_tot = d.get('total')
+                    if isinstance(raw_tot, int) and not isinstance(raw_tot, bool):
+                        total = raw_tot
+            except CodecError:
+                pass
+        return EndJoinNotMet(not_completed=not_completed, total=total, ended_at=require_ended_at(ended_at, subject, code))
+    if code in _CANCEL_CAUSE_VALUES:
+        return Cancelled(cause=CancelCause(code), ended_at=require_ended_at(ended_at, subject, code))
+    if code in _DEADLINE_CAUSE_VALUES:
+        return DeadlinePassed(cause=DeadlineCause(code), ended_at=require_ended_at(ended_at, subject, code))
+    if code in _WORKFLOW_FAILURE_VALUES:
+        return SystemFailure(code=WorkflowFailureCause(code), detail=message or '', ended_at=require_ended_at(ended_at, subject, code))
+    if code in _BUILTIN_CODE_VALUES:
+        return SystemFailure(code=BuiltInCode(code), detail=message or '', ended_at=require_ended_at(ended_at, subject, code))
+    if return_encoded:
+        return EncodedError(
+            code=code,
+            data=make_encoded_value(data_bytes if data_bytes is not None else b'null'),
+        )
+    err_cls = error_map.get(code)
+    if err_cls is not None:
+        if data_bytes is not None:
+            return decode_bytes(data_bytes, err_cls)
+        return _decode_dataclass({}, err_cls, error_map=None)
+    return SystemFailure(
+        code=BuiltInCode.UNHANDLED_EXCEPTION,
+        detail=message or f'undeclared error code {code}',
+        ended_at=require_ended_at(ended_at, subject, code),
+    )
+
+
+def _parse_cancel_cause(raw: object) -> CancelCause:
+    if isinstance(raw, str) and raw in _CANCEL_CAUSE_VALUES:
+        return CancelCause(raw)
+    return CancelCause.CANCELLED_BY_OPERATOR
+
+
+def _parse_deadline_cause(raw: object) -> DeadlineCause:
+    if isinstance(raw, str) and raw in _DEADLINE_CAUSE_VALUES:
+        return DeadlineCause(raw)
+    return DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT
+
+
+def _parse_builtin_code(raw: object, *, fallback: BuiltInCode) -> BuiltInCode:
+    if isinstance(raw, str) and raw in _BUILTIN_CODE_VALUES:
+        return BuiltInCode(raw)
+    return fallback
+
+
+def _flatten_union(tp: object) -> list[object]:
+    unwrapped = unwrap_type(tp)
+    origin = get_origin(unwrapped)
+    if origin is typing.Union or origin is types.UnionType:
+        items: list[object] = []
+        for arg in get_args(unwrapped):
+            items.extend(_flatten_union(arg))
+        return items
+    return [unwrapped]
+
+
+def check_wire_type(tp: object, *, subject: str) -> list[tuple[str, str]]:
+    """Validate statically whether `tp` can cross the wire; returns `(subject, detail)` problem tuples."""
+    problems: list[tuple[str, str]] = []
+    _walk_wire_type(tp, subject=subject, seen=set(), problems=problems)
+    return problems
+
+
+def _walk_wire_type(
+    tp: object,
+    *,
+    subject: str,
+    seen: set[int],
+    problems: list[tuple[str, str]],
+) -> None:
+    if id(tp) in seen:
+        return
+    seen.add(id(tp))
+    u = unwrap_type(tp)
+    if u is Any or u is object or is_none_type(u) or is_never_type(u) or isinstance(u, typing.TypeVar):
+        return
+    known_scalar_types = cast(
+        'tuple[object, ...]',
+        (
+            bool,
+            int,
+            float,
+            str,
+            bytes,
+            uuid.UUID,
+            datetime,
+            date,
+            time,
+            Decimal,
+            timedelta,
+            EncodedValue,
+            EncodedError,
+            TaskRunId,
+            WorkflowRunId,
+            QuarantineId,
+            WorkerId,
+            FeedPosition,
+            ChangeToken,
+            PageCursor,
+            TaskRunRef,
+            WorkflowRunRef,
+            SystemFailure,
+            Cancelled,
+            DeadlinePassed,
+            EndJoinNotMet,
+            NodeSkipped,
+            ChildStepReleased,
+        ),
+    )
+    if u in known_scalar_types:
+        return
+
+    origin = get_origin(u)
+    args = get_args(u)
+    if origin is Literal:
+        return
+    if origin in (typing.Union, types.UnionType, list, Sequence, typing.Sequence, tuple, frozenset, set, Ok, Err):
+        for arg in args:
+            if arg is not Ellipsis:
+                _walk_wire_type(arg, subject=subject, seen=seen, problems=problems)
+        return
+    if origin in (dict, Mapping, typing.Mapping):
+        if len(args) >= 1:
+            k_tp = unwrap_type(args[0])
+            if k_tp is not str and k_tp is not Any and k_tp is not object:
+                problems.append((subject, f'JSON object keys must be str, not {k_tp!r}'))
+        if len(args) >= 2:
+            _walk_wire_type(args[1], subject=subject, seen=seen, problems=problems)
+        return
+    from horsies._context import RunEndHookInput, StepEndHookInput
+
+    hook_input_types = cast('tuple[object, ...]', (RunEndHookInput, StepEndHookInput))
+    if u in hook_input_types or origin in (RunEndHookInput, StepEndHookInput, TaskRunRef, WorkflowRunRef):
+        for arg in args:
+            _walk_wire_type(arg, subject=subject, seen=seen, problems=problems)
+        return
+    if isinstance(origin, type) and dataclasses.is_dataclass(origin):
+        params = cast('tuple[object, ...]', getattr(origin, '__parameters__', ()))
+        type_map = dict(zip(params, args, strict=False))
+        for field_name, field_tp in _safe_type_hints(origin).items():
+            resolved = _substitute_type_params(field_tp, type_map) if type_map else field_tp
+            _walk_wire_type(resolved, subject=f'{subject}.{field_name}', seen=seen, problems=problems)
+        return
+    if isinstance(u, type):
+        u_cls = cast('type[object]', u)
+        if issubclass(u_cls, enum.Enum):
+            return
+        if typing.is_typeddict(u_cls) or dataclasses.is_dataclass(u_cls) or _is_pydantic_model_class(u_cls):
+            for field_name, field_tp in _safe_type_hints(u_cls).items():
+                _walk_wire_type(field_tp, subject=f'{subject}.{field_name}', seen=seen, problems=problems)
+            return
+        if u_cls in (list, tuple, dict, frozenset, set):
+            return
+    problems.append((subject, f'type {u!r} cannot cross the wire'))
+
+
+def extract_callable_types(fn: object) -> tuple[object, object, object, bool]:
+    """Extract `(input_type, ok_type, err_type, is_async)` from a task/workflow callable."""
+    is_async = inspect.iscoroutinefunction(fn)
+    in_tp: object = object
+    ok_tp: object = object
+    err_tp: object = Never
+    try:
+        hints = typing.get_type_hints(fn, include_extras=True)
+    except Exception:
+        hints = dict(getattr(fn, '__annotations__', {}))
+    try:
+        sig = inspect.signature(cast('typing.Callable[..., object]', fn))
+        params = list(sig.parameters.values())
+        if len(params) >= 2 and params[1].name in hints:
+            in_tp = hints[params[1].name]
+    except (TypeError, ValueError):
+        pass
+    ret = hints.get('return')
+    if ret is not None:
+        ok_tp, err_tp = _split_result_return_type(ret)
+    return in_tp, ok_tp, err_tp, is_async
+
+
+def _split_result_return_type(ret: object) -> tuple[object, object]:
+    """Extract `(T, E)` from `TaskResult[T, E]`, `WorkflowResult[T, E]`, `GraphEnd[T]`, or `Ok[T] | Err[E]`."""
+    from horsies._context import EndRunCancelled, GraphEnd, NewSegment
+
+    u = unwrap_type(ret)
+    origin = get_origin(u)
+    args = get_args(u)
+    if origin is GraphEnd:
+        return (args[0] if args else object), Never
+    if origin is Ok:
+        return (args[0] if args else object), Never
+    if origin in (typing.Union, types.UnionType):
+        ok_types: list[object] = []
+        err_types: list[object] = []
+        non_result_members = cast('tuple[object, ...]', (EndRunCancelled, NewSegment))
+        for member in _flatten_union(u):
+            mu = unwrap_type(member)
+            mo = get_origin(mu)
+            ma = get_args(mu)
+            if mu in non_result_members:
+                continue
+            if mo is Ok:
+                ok_types.append(ma[0] if ma else object)
+            elif mo is Err:
+                e_arg = ma[0] if ma else Never
+                if not is_never_type(e_arg):
+                    err_types.append(e_arg)
+        ok_tp = _join_union(ok_types) if ok_types else object
+        err_tp = _join_union(err_types) if err_types else Never
+        return ok_tp, err_tp
+    return object, Never
+
+
+def _join_union(items: Sequence[object]) -> object:
+    if not items:
+        return Never
+    acc = items[0]
+    for item in items[1:]:
+        acc = typing.Union[acc, item]  # pyright: ignore[reportInvalidTypeForm]
+    return acc
+
+
+def extract_signal_reply_type(sig_cls: type[object]) -> object:
+    """Extract `R` from `class MySignal(Signal[R])` (returns `Never` for `Signal` / `Signal[Never]`)."""
+    cached = getattr(sig_cls, SIGNAL_REPLY_TYPE_ATTR, _NOT_HANDLED)
+    if cached is not _NOT_HANDLED:
+        return cached
+    from horsies._definitions import Signal
+
+    for base in getattr(sig_cls, '__orig_bases__', ()):
+        origin = get_origin(base)
+        if origin is Signal:
+            args = get_args(base)
+            return args[0] if args else Never
+    return Never
+
+
+class ValueCodecBridgeAdapter:
+    """Adapts a v9 `ValueCodec` object to `bridge/src/value_codec.rs` (`dict` context protocol)."""
+
+    __slots__ = ('_codec',)
+    _codec: object
+
+    def __init__(self, codec: object) -> None:
+        self._codec = codec
+
+    def _build_context(self, raw_ctx: dict[str, object]) -> object:
+        from horsies._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
+
+        role = CodecRole(str(raw_ctx['role']))
+        raw_root = str(raw_ctx['root'])
+        root: TaskRunId | WorkflowRunId | CodecScheduleRoot | CodecHeldCallRoot
+        if raw_root.startswith('tr_'):
+            parsed_task = TaskRunId.parse(raw_root)
+            if not isinstance(parsed_task, Ok):
+                raise CodecError(f'invalid TaskRunId codec root {raw_root!r}')
+            root = parsed_task.value
+        elif raw_root.startswith('wr_'):
+            parsed_wf = WorkflowRunId.parse(raw_root)
+            if not isinstance(parsed_wf, Ok):
+                raise CodecError(f'invalid WorkflowRunId codec root {raw_root!r}')
+            root = parsed_wf.value
+        elif raw_root.startswith('sc_'):
+            root = CodecScheduleRoot(uuid.UUID(raw_root[3:]))
+        elif raw_root.startswith('hc_'):
+            root = CodecHeldCallRoot(uuid.UUID(raw_root[3:]))
+        else:
+            root_uuid = uuid.UUID(raw_root)
+            if role is CodecRole.STORED_SCHEDULE_INPUT:
+                root = CodecScheduleRoot(root_uuid)
+            else:
+                root = WorkflowRunId._from_uuid(root_uuid)
+        return CodecContext(role=role, root=root)
+
+    def encode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes:
+        ctx = self._build_context(raw_ctx)
+        encode_fn = cast('typing.Callable[[bytes, object], bytes]', getattr(self._codec, 'encode'))
+        return encode_fn(data, ctx)
+
+    def decode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes | None:
+        ctx = self._build_context(raw_ctx)
+        decode_fn = cast('typing.Callable[[bytes, object], bytes | None]', getattr(self._codec, 'decode'))
+        return decode_fn(data, ctx)

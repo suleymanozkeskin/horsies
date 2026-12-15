@@ -12,9 +12,10 @@
 //! a typed failure record (`records.rs`).
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyBaseException, PyException};
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 
+use crate::defect::CoreDefect;
 use crate::process_core::{CallRefusal, PanicRuleFixed as RuleFixed, StartFailure};
 
 create_exception!(
@@ -57,18 +58,6 @@ create_exception!(
     CoreError,
     "The event loop already has the most core calls in flight that it may have. \
      args: (subject, bound)."
-);
-create_exception!(
-    horsies._core,
-    CoreDefect,
-    PyBaseException,
-    "The client sent a value that the core refuses. This is a defect of the client."
-);
-create_exception!(
-    horsies._core,
-    ManifestRefused,
-    CoreDefect,
-    "The core refused a manifest. args: (field_path, cause)."
 );
 create_exception!(
     horsies._core,
@@ -134,8 +123,6 @@ pub fn add_errors(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("RuntimeStartFailed", py.get_type::<RuntimeStartFailed>())?;
     module.add("CoreCallTimedOut", py.get_type::<CoreCallTimedOut>())?;
     module.add("TooManyPendingCalls", py.get_type::<TooManyPendingCalls>())?;
-    module.add("CoreDefect", py.get_type::<CoreDefect>())?;
-    module.add("ManifestRefused", py.get_type::<ManifestRefused>())?;
     module.add("PanicRuleFixed", py.get_type::<PanicRuleFixed>())?;
     module.add("NotMainThread", py.get_type::<NotMainThread>())?;
     module.add(
