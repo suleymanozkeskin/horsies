@@ -46,10 +46,6 @@ import {
   encodeWriteOutput,
 } from "../_catalog/wire_ops.ts";
 import type {
-  ReadTaskStateAns,
-  ReadTaskStateAnsRunOrigin,
-  ReadWorkflowStateAns,
-  ReadWorkflowStateAnsRunOrigin,
   RepeatAnsRepaired,
   SendTaskReqItemDeadline,
   SendTaskReqItemDue,
@@ -74,7 +70,6 @@ import type {
 } from "./definitions.ts";
 import {
   makeEncodedValue,
-  makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeTaskRunIdFromWire,
   makeWorkerId,
@@ -177,7 +172,13 @@ import type {
   WorkflowRunState,
 } from "./types.ts";
 import { durationToMicros } from "./units.ts";
-import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
+import {
+  dateToMicros,
+  decodeTaskRunState,
+  decodeWorkflowRunState,
+  microsToDate,
+  parseOriginJson,
+} from "./wire_convert.ts";
 
 type AnyWorkflowDefInternal =
   | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
@@ -485,46 +486,6 @@ function decodeWireRefusal<S, R>(
 
 // ---- Strongly-typed wire_ops state/origin/signal decoders ----
 
-function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflowStateAnsRunOrigin): Origin {
-  switch (origin.kind) {
-    case "sent_by_caller":
-      return { kind: "SENT_BY_CALLER" };
-    case "scheduled_fire":
-      return {
-        kind: "SCHEDULED_FIRE",
-        schedule: origin.schedule,
-        fireTime: microsToDate(origin.fireTime),
-      };
-    case "sent_by_run": {
-      const run =
-        origin.run.kind === "task"
-          ? makeTaskRunIdFromUuid(origin.run.id)
-          : makeWorkflowRunIdFromUuid(origin.run.id);
-
-      return origin.step !== null
-        ? { kind: "SENT_BY_RUN", run, step: origin.step }
-        : { kind: "SENT_BY_RUN", run };
-    }
-
-    case "rerun_of": {
-      const source =
-        origin.source.kind === "task"
-          ? makeTaskRunIdFromUuid(origin.source.id)
-          : makeWorkflowRunIdFromUuid(origin.source.id);
-
-      return { kind: "RERUN_OF", source };
-    }
-
-    case "end_hook_of": {
-      const run = makeWorkflowRunIdFromUuid(origin.run);
-
-      return origin.step !== null
-        ? { kind: "END_HOOK_OF", run, step: origin.step }
-        : { kind: "END_HOOK_OF", run };
-    }
-  }
-}
-
 function makeValueErased(call: CallName, detail: string): ValueErased {
   return {
     ok: false,
@@ -533,78 +494,6 @@ function makeValueErased(call: CallName, detail: string): ValueErased {
     retry: "NEVER",
     subject: { call },
     detail,
-  };
-}
-
-function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
-  const run = ans.run;
-  const state = ans.state.kind === "live" ? ans.state.facts.stateCode : "ENDED";
-  const end = ans.state.kind === "ended" ? ans.state.end.outcome : undefined;
-  const queue = run.queue.kind === "named" ? run.queue.name : undefined;
-
-  const idempotencyKey =
-    run.idempotencyKey === null
-      ? undefined
-      : run.idempotencyKey.kind === "decoded"
-        ? run.idempotencyKey.text
-        : makeValueErased("STATE", "idempotency key erased by value codec");
-
-  return {
-    state,
-    taskName: run.taskName,
-    ...(queue !== undefined ? { queue } : {}),
-    origin: convertOpsOrigin(run.origin),
-    sentAt: microsToDate(run.sentAt),
-    dueAt: microsToDate(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
-    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    operationKey: run.operationKey,
-    priority: run.priority,
-    limitPlace: ans.limitPlace,
-    ...(run.traceId !== null ? { traceId: run.traceId } : {}),
-    ...(end !== undefined ? { end } : {}),
-  };
-}
-
-function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunState {
-  const run = ans.run;
-
-  const idempotencyKey =
-    run.idempotencyKey === null
-      ? undefined
-      : run.idempotencyKey.kind === "decoded"
-        ? run.idempotencyKey.text
-        : makeValueErased("STATE", "idempotency key erased by value codec");
-
-  const quarantine =
-    run.quarantine !== null
-      ? {
-          id: makeQuarantineIdFromParts(run.quarantine.id, run.workflowRunId),
-          reason: run.quarantine.reason,
-          detail: run.quarantine.detail,
-          since: microsToDate(run.quarantine.since),
-        }
-      : undefined;
-
-  return {
-    state: run.stateCode,
-    allowedCommands: new Set(run.allowedCommands),
-    workflowName: run.workflowName,
-    workflowVersion: run.version,
-    form: run.form,
-    origin: convertOpsOrigin(run.origin),
-    startedAt: microsToDate(run.startedAt),
-    dueAt: microsToDate(run.dueAt),
-    ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
-    limitPlace: run.limitPlace,
-    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    ...(run.pauseReason !== null ? { pauseReason: run.pauseReason } : {}),
-    ...(quarantine !== undefined ? { quarantine } : {}),
-    ...(run.endRequestedAt !== null ? { endRequestedAt: microsToDate(run.endRequestedAt) } : {}),
-    ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToDate(run.endWindowEndsAt) } : {}),
-    ...(run.pendingVersion !== null ? { pendingVersionMove: run.pendingVersion } : {}),
-    ...(run.traceId !== null ? { traceId: run.traceId } : {}),
-    ...(run.endKind !== null ? { end: run.endKind } : {}),
   };
 }
 

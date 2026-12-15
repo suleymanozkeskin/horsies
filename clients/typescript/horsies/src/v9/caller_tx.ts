@@ -1538,6 +1538,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> implements CallerT
     const def = task as TaskDefinitionInternal<I, O, E>;
     const encodedItems: SendTaskInCallerReqCallItem[] = [];
 
+    if (this.#database.kind === "horsies") {
+      const unkeyedAt = items.findIndex((item) => item.key === undefined);
+
+      // The core writes a batch without a keyed item inline and answers no deferred call. Refuse before any write.
+      if (unkeyedAt !== -1) {
+        throw new HorsiesDefect(
+          "tx.sendBatchKeyed",
+          `item ${unkeyedAt} has no key; every item of a keyed batch on the horsies database needs a key (use sendBatch for unkeyed items)`,
+        );
+      }
+    }
+
     for (let i = 0; i < items.length; i += 1) {
       const it = items[i];
 

@@ -148,7 +148,7 @@ describe("v9 public surface parity with frozen horsies.d.ts", () => {
     const expectedTypes = parseFrozenTypeExports(frozenDts);
     const indexExportedNames = new Set(parseIndexTypeExports(indexSource));
 
-    assert.equal(expectedTypes.length, 341);
+    assert.equal(expectedTypes.length, 342);
     const missing = expectedTypes.filter((name) => !indexExportedNames.has(name));
 
     // Every pure `export type { ... }` name in index.ts must also exist in frozen horsies.d.ts.

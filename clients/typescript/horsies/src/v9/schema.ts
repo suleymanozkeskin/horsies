@@ -7,12 +7,14 @@ import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
   BuiltInCode,
+  Cancelled,
   CancelCause,
   CodecContext,
   CodecRole,
   CodecRoot,
   DatabaseStepTaskDefinition,
   DeadlineCause,
+  DeadlinePassed,
   EndJoinNotMet,
   ErrorDefinition,
   ErrorOf,
@@ -21,6 +23,7 @@ import type {
   Schema,
   Signature,
   StepEndHookInput,
+  SystemFailure,
   TaskDefinition,
   ValueCodec,
   WorkflowDefinition,
@@ -426,6 +429,73 @@ export function reviveDeclaredOrSystemError(
   });
 }
 
+/** Ended facts of a failed or cancelled step, as the core gives them (each can be absent). */
+export interface EndedFacts {
+  readonly endedAt: Date | undefined;
+  readonly cancelCause: CancelCause | undefined;
+  readonly deadlineCause: DeadlineCause | undefined;
+}
+
+function requireEndedAt(site: string, what: string, facts: EndedFacts): Date {
+  if (facts.endedAt === undefined) {
+    throw new HorsiesDefect(site, `core gave no ended_at for ${what}`);
+  }
+
+  return facts.endedAt;
+}
+
+/**
+ * Revive a cancelled step from its ended facts: a deadline cause makes it
+ * `DEADLINE_PASSED`, a cancel cause makes it `CANCELLED`. A cancelled step
+ * with neither cause, or without `endedAt`, is a named defect.
+ */
+export function reviveCancelledStep(site: string, facts: EndedFacts): Cancelled | DeadlinePassed {
+  const endedAt = requireEndedAt(site, "a cancelled step", facts);
+
+  if (facts.deadlineCause !== undefined) {
+    return { ok: false, kind: "DEADLINE_PASSED", cause: facts.deadlineCause, endedAt };
+  }
+
+  if (facts.cancelCause !== undefined) {
+    return { ok: false, kind: "CANCELLED", cause: facts.cancelCause, endedAt };
+  }
+
+  throw new HorsiesDefect(site, "core gave neither cancel_cause nor deadline_cause for a cancelled step");
+}
+
+/**
+ * Revive a failed step from its error and ended facts. A declared error is
+ * returned as declared. A cancel or deadline cause makes it `CANCELLED` or
+ * `DEADLINE_PASSED`. Any other code is a `SYSTEM_FAILURE`; it needs `endedAt`.
+ */
+export function reviveFailedStep(
+  site: string,
+  code: string,
+  message: string,
+  rawData: unknown,
+  declaredErrors: readonly AnyErrorDefinition[],
+  facts: EndedFacts,
+): unknown {
+  if (declaredErrors.some((errDef) => errDef.code === code)) {
+    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors);
+  }
+
+  if (facts.cancelCause !== undefined || facts.deadlineCause !== undefined) {
+    return reviveCancelledStep(site, facts);
+  }
+
+  const failure: SystemFailure = {
+    ok: false,
+    kind: "SYSTEM_FAILURE",
+    // SAFETY: the core writes only catalog codes for a failure that is not declared.
+    code: code as BuiltInCode | WorkflowFailureCause,
+    detail: message,
+    endedAt: requireEndedAt(site, `a failed step (${code})`, facts),
+  };
+
+  return failure;
+}
+
 function parseDateOpt(raw: unknown): Date {
   if (raw instanceof Date) {
     return raw;
@@ -444,6 +514,21 @@ function parseDateOpt(raw: unknown): Date {
   }
 
   return new Date(0);
+}
+
+function nodeEndedFacts(obj: Record<string, unknown>): EndedFacts {
+  const rawEndedAt = obj["ended_at"] ?? obj["endedAt"];
+  const parsedMs = typeof rawEndedAt === "string" ? Date.parse(rawEndedAt) : Number.NaN;
+  const rawCancel = obj["cancel_cause"];
+  const rawDeadline = obj["deadline_cause"];
+
+  return {
+    endedAt: Number.isNaN(parsedMs) ? undefined : new Date(parsedMs),
+    // SAFETY: the core writes catalog cause texts or null.
+    cancelCause: typeof rawCancel === "string" ? (rawCancel as CancelCause) : undefined,
+    // SAFETY: the core writes catalog cause texts or null.
+    deadlineCause: typeof rawDeadline === "string" ? (rawDeadline as DeadlineCause) : undefined,
+  };
 }
 
 function reviveNodeOutcome(
@@ -475,22 +560,8 @@ function reviveNodeOutcome(
   }
 
   if (kind === "CANCELLED") {
-    const rawCause = obj["cause"] ?? obj["cancel_cause"];
-    const rawEndedAt = obj["ended_at"] ?? obj["endedAt"];
-
-    if (typeof rawCause !== "string" || (rawEndedAt === undefined || rawEndedAt === null)) {
-      throw new HorsiesDefect(
-        "h.nodeOutcome",
-        "core NodeOutcome JSON omits cancel_cause / ended_at on CANCELLED (queued core follow-up; refusing to invent placeholder values)",
-      );
-    }
-
-    return {
-      ok: false,
-      kind: "CANCELLED",
-      cause: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawCause as CancelCause,
-      endedAt: parseDateOpt(rawEndedAt),
-    };
+    // SAFETY: the cancelled or deadline outcome belongs to the node outcome union.
+    return reviveCancelledStep("h.nodeOutcome", nodeEndedFacts(obj)) as NodeOutcome<unknown, unknown>;
   }
 
   if (kind === "DEADLINE_PASSED") {
@@ -500,7 +571,7 @@ function reviveNodeOutcome(
     if (typeof rawCause !== "string" || (rawEndedAt === undefined || rawEndedAt === null)) {
       throw new HorsiesDefect(
         "h.nodeOutcome",
-        "core NodeOutcome JSON omits deadline_cause / ended_at on DEADLINE_PASSED (queued core follow-up; refusing to invent placeholder values)",
+        "core NodeOutcome JSON omits deadline_cause / ended_at on DEADLINE_PASSED",
       );
     }
 
@@ -518,7 +589,7 @@ function reviveNodeOutcome(
     if (rawEndedAt === undefined || rawEndedAt === null) {
       throw new HorsiesDefect(
         "h.nodeOutcome",
-        "core NodeOutcome JSON omits ended_at on END_JOIN_NOT_MET (queued core follow-up; refusing to invent placeholder values)",
+        "core NodeOutcome JSON omits ended_at on END_JOIN_NOT_MET",
       );
     }
 
@@ -541,11 +612,13 @@ function reviveNodeOutcome(
     const message = String(obj["error_message"] ?? obj["errorMessage"] ?? obj["message"] ?? "");
 
     // SAFETY: declared/system error union matches the validated error payload.
-    return reviveDeclaredOrSystemError(
+    return reviveFailedStep(
+      "h.nodeOutcome",
       code,
       message,
       obj["error_data"] ?? obj["errorData"] ?? obj["data"],
       errors,
+      nodeEndedFacts(obj),
     ) as NodeOutcome<unknown, unknown>;
   }
 

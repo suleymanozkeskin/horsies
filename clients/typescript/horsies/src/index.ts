@@ -271,6 +271,7 @@ export type {
   ScheduleStateCode,
   ScheduleWasRemoved,
   Schema,
+  SchemaVersions,
   Seen,
   SendResult,
   Sent,

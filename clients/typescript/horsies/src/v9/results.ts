@@ -25,6 +25,7 @@ import type {
   Refusal,
   RefusalSubject,
   RunEndKind,
+  SchemaVersions,
   TaskRunId,
   TaskRunStateCode,
   TransientCode,
@@ -260,9 +261,20 @@ function parseRunIdList(raw: WireJson | undefined): readonly (TaskRunId | Workfl
   return raw.map((item) => parseRunId(item));
 }
 
+function parseSchemaVersions(raw: WireJsonObject): SchemaVersions {
+  const oldestServed = raw["oldest_served"];
+
+  return {
+    kind: "SCHEMA_VERSIONS",
+    found: numField(raw, "found"),
+    build: numField(raw, "build"),
+    ...(typeof oldestServed === "number" ? { oldestServed } : {}),
+  };
+}
+
 function parseSubjectTarget(
   raw: WireJsonObject | null,
-): TaskRunId | WorkflowRunId | NamedTarget | undefined {
+): TaskRunId | WorkflowRunId | NamedTarget | SchemaVersions | undefined {
   if (raw === null) {
     return undefined;
   }
@@ -271,6 +283,10 @@ function parseSubjectTarget(
 
   if (kind === "run" && raw["run"] !== undefined) {
     return parseRunId(raw["run"]);
+  }
+
+  if (kind === "schema_versions") {
+    return parseSchemaVersions(raw);
   }
 
   if (kind === "named" && isWireObj(raw["named"])) {

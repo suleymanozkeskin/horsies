@@ -107,6 +107,7 @@ import type {
   CtxStepStatementAns,
   CtxWaitAllAns,
   CtxWaitAllAnsAllEndedMembersItemChangeAnswer,
+  CtxWaitAllAnsAllEndedMembersItemStepOutcome,
   CtxWaitAllReqEarlyItem,
   CtxWaitAllReqMembersItem,
   CtxWaitAllReqMembersItemChangeMember,
@@ -148,14 +149,18 @@ import { HorsiesDefect, makeInvalidCall, ok } from "./results.ts";
 import {
   decodeSchemaBytes,
   encodeSchemaBytes,
+  reviveCancelledStep,
   reviveDeclaredOrSystemError,
+  reviveFailedStep,
   SchemaValidationError,
   unwrapStoredValueBytes,
 } from "./schema.ts";
+import type { EndedFacts } from "./schema.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
   CallName,
+  CancelCause,
   CancelRefusedTaskRunning,
   CancelScope,
   ChangeOfNamespace,
@@ -166,6 +171,7 @@ import type {
   CommandOnOwnRun,
   DatabaseStepTaskDefinition,
   Deadline,
+  DeadlineCause,
   DurableFunctionDefinition,
   Duration,
   EndHook,
@@ -245,7 +251,13 @@ import type {
   WorkflowRunStateCode,
 } from "./types.ts";
 import { durationToMicros } from "./units.ts";
-import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
+import {
+  dateToMicros,
+  decodeTaskRunState,
+  decodeWorkflowRunState,
+  microsToDate,
+  parseOriginJson,
+} from "./wire_convert.ts";
 
 // Keep unused wire type reference clean if needed only for type alignment.
 type _UnusedStepAns = CtxStepStatementAns;
@@ -359,16 +371,7 @@ type CtxStepOutcomeAns =
   | CtxRunDatabaseStepAns
   | CtxRunChildAns;
 
-type CtxWaitStepOutcome =
-  | { readonly kind: "succeeded"; readonly output: Uint8Array }
-  | {
-      readonly kind: "failed";
-      readonly errorCode: string;
-      readonly errorMessage: string | null;
-      readonly errorData: Uint8Array | null;
-    }
-  | { readonly kind: "cancelled" }
-  | { readonly kind: "released" };
+type CtxWaitStepOutcome = CtxWaitAllAnsAllEndedMembersItemStepOutcome;
 
 // ---- Pure encoding helpers ----
 
@@ -854,36 +857,42 @@ function decodeStepOutcome<O, E>(
         }
       }
 
-      // Check declared errors first: Declared<E> requires no `endedAt` field.
-      const matchedDeclared = declaredErrors.some((e) => e.code === ans.errorCode);
-
-      if (matchedDeclared) {
-        // SAFETY: declared/system error union matches the validated error payload.
-        return reviveDeclaredOrSystemError(
-          ans.errorCode,
-          ans.errorMessage ?? "",
-          parsedData,
-          declaredErrors,
-        ) as StepOutcome<O, E>;
-      }
-
-      // Core's DurableStepOutcome::Failed does not yet carry `endedAt` (required on SystemFailure).
-      // Queued core follow-up package will add ended-fact fields to durable step outcomes (lead ruling [20695]).
-      throw new HorsiesDefect(
+      // SAFETY: declared/system error union matches the validated error payload.
+      return reviveFailedStep(
         "ctx.step",
-        `core durable step outcome FAILED (${ans.errorCode}) does not yet carry required endedAt field; awaiting queued core journal fields package`,
-      );
+        ans.errorCode,
+        ans.errorMessage ?? "",
+        parsedData,
+        declaredErrors,
+        endedFactsOf(ans),
+      ) as StepOutcome<O, E>;
     }
 
     case "cancelled":
+      // SAFETY: the cancelled or deadline outcome belongs to the step outcome union.
+      return reviveCancelledStep("ctx.step", endedFactsOf(ans)) as StepOutcome<O, E>;
+
     case "released":
-      // Core's DurableStepOutcome::{Cancelled, Released} does not yet carry `cause` or `endedAt`.
-      // Queued core follow-up package will add cancel_cause and ended_at to durable step outcomes (lead ruling [20695]).
+      // The core gives no released-at time and no child run for a released step, and
+      // `ChildStepReleased` needs both. The step stays a named defect until the core gives them.
       throw new HorsiesDefect(
         "ctx.step",
-        `core durable step outcome ${ans.kind.toUpperCase()} does not yet carry required cause and endedAt fields; awaiting queued core journal fields package`,
+        "core durable step outcome RELEASED carries no releasedAt or child run; ChildStepReleased cannot be built",
       );
   }
+}
+
+/** Read the ended facts that a failed or cancelled durable step outcome carries. */
+function endedFactsOf(ans: {
+  readonly endedAt: number | null;
+  readonly cancelCause?: CancelCause | null;
+  readonly deadlineCause: DeadlineCause | null;
+}): EndedFacts {
+  return {
+    endedAt: ans.endedAt === null ? undefined : microsToDate(ans.endedAt),
+    cancelCause: ans.cancelCause ?? undefined,
+    deadlineCause: ans.deadlineCause ?? undefined,
+  };
 }
 
 function decodeChangeAnswer(
@@ -956,13 +965,16 @@ function decodeChangeAnswer(
       const fact = answer.fact;
 
       switch (fact.kind) {
-        case "workflow_state":
-          // Core's ObservedFact::WorkflowState only records `state` and `stateChangeSeq` without full WorkflowRunState fields.
-          // Queued core follow-up package will record full WorkflowRunState in ObservedFact::WorkflowState (lead ruling [20695]).
-          throw new HorsiesDefect(
-            "ChangeOf.state",
-            `core ObservedFact::WorkflowState (state=${fact.state}, seq=${fact.stateChangeSeq}) does not yet carry full WorkflowRunState fields (allowedCommands, workflowName, workflowVersion, form, origin, startedAt, dueAt, limitPlace); awaiting queued core journal fields package`,
-          );
+        case "workflow_state": {
+          const seen: Seen<WorkflowRunState> = {
+            value: decodeWorkflowRunState(fact.state),
+            token: makeChangeToken(String(fact.stateChangeSeq)),
+            skipped: 0,
+          };
+
+          return ok(seen);
+        }
+
         case "workflow_published": {
           const unwrapped = unwrapStoredValueBytes(
             fact.storedValue,
@@ -1040,12 +1052,27 @@ function decodeChangeAnswer(
             );
           }
 
-          // Core's ObservedFact::WorkflowEnded does not yet carry endedAt, cancel_cause, deadline_cause, or error_code.
-          // Queued core follow-up package will add ended-fact fields to ObservedFact::WorkflowEnded (lead ruling [20695]).
-          throw new HorsiesDefect(
-            "ChangeOf.end",
-            `core ObservedFact::WorkflowEnded (state=${fact.state}) does not yet carry required endedAt / cause / errorCode fields; awaiting queued core journal fields package`,
-          );
+          switch (fact.state) {
+            case "CANCELLED":
+            case "EXPIRED":
+              return reviveCancelledStep("ChangeOf.end", endedFactsOf(fact));
+            case "FAILED":
+              // The core gives the ended time but no failure code or message of a failed workflow run on this fact.
+              throw new HorsiesDefect(
+                "ChangeOf.end",
+                "core ObservedFact::WorkflowEnded (state=FAILED) carries no failure code; SystemFailure cannot be built",
+              );
+            case "ACTIVE":
+            case "PAUSED":
+            case "QUARANTINED":
+            case "ENDING":
+            case "QUARANTINED_WHILE_ENDING":
+            case "QUARANTINED_WHILE_PAUSED":
+              throw new HorsiesDefect(
+                "ChangeOf.end",
+                `core ObservedFact::WorkflowEnded holds the state ${fact.state}, which is not an end`,
+              );
+          }
         }
 
         case "task_ended": {
@@ -1112,12 +1139,26 @@ function decodeChangeAnswer(
             }
           }
 
-          // Core's ObservedFact::TaskEnded does not yet carry endedAt / cancel_cause / deadline_cause.
-          // Queued core follow-up package will add ended-fact fields to ObservedFact::TaskEnded (lead ruling [20695]).
-          throw new HorsiesDefect(
-            "ChangeOf.end",
-            `core ObservedFact::TaskEnded (outcome=${fact.outcome}) does not yet carry required endedAt / cause fields; awaiting queued core journal fields package`,
-          );
+          if (fact.outcome === "FAILED") {
+            if (fact.errorCode === null) {
+              throw new HorsiesDefect(
+                "ChangeOf.end",
+                "core ObservedFact::TaskEnded (outcome=FAILED) carries no error code; SystemFailure cannot be built",
+              );
+            }
+
+            // The core gives no message of a built-in failure on this fact: the detail is empty.
+            return reviveFailedStep(
+              "ChangeOf.end",
+              fact.errorCode,
+              "",
+              undefined,
+              cm._declaredErrors,
+              endedFactsOf(fact),
+            );
+          }
+
+          return reviveCancelledStep("ChangeOf.end", endedFactsOf(fact));
         }
       }
     }
@@ -2627,21 +2668,11 @@ class DurableWorkflowContext implements WorkflowContext {
     }
 
     if (typedAns.kind === "workflow_state") {
-      // Core's RecordedRead::WorkflowState currently records only a bare `state` code without full WorkflowRunState fields.
-      // Queued core follow-up package will add full WorkflowRunState fields to RecordedRead::WorkflowState (lead ruling [20695]).
-      throw new HorsiesDefect(
-        "ctx.state",
-        `core RecordedRead::WorkflowState (state=${typedAns.state}) does not yet carry full WorkflowRunState fields (allowedCommands, workflowName, workflowVersion, form, origin, startedAt, dueAt, limitPlace); awaiting queued core journal fields package`,
-      );
+      return ok(decodeWorkflowRunState(typedAns.state));
     }
 
     if (typedAns.kind === "task_state") {
-      // Core's RecordedRead::TaskState currently records only a bare `state` code without full TaskRunState fields.
-      // Queued core follow-up package will add full TaskRunState fields to RecordedRead::TaskState (lead ruling [20695]).
-      throw new HorsiesDefect(
-        "ctx.state",
-        `core RecordedRead::TaskState (state=${typedAns.state}) does not yet carry full TaskRunState fields (taskName, origin, sentAt, dueAt, operationKey, priority, limitPlace); awaiting queued core journal fields package`,
-      );
+      return ok(decodeTaskRunState(typedAns.state));
     }
 
     throw new HorsiesDefect("ctx.state", `unexpected state read answer kind ${typedAns.kind}`);

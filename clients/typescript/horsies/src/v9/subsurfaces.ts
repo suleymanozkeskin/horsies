@@ -112,7 +112,7 @@ import {
 import { HorsiesDefect, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { durationToMicros } from "./units.ts";
-import { dateToMicros, microsToDate, nanosToDate, translateStateChangeCause } from "./wire_convert.ts";
+import { dateToMicros, microsToDate, nanosToDate } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
   BuiltInCode,
@@ -553,7 +553,7 @@ function convertWorkflowRunNotice(notice: WorkflowRunNotice): WorkflowRunEvent {
         kind: "WORKFLOW_RUN_STATE_CHANGED_EVENT",
         run,
         state: notice.state,
-        cause: translateStateChangeCause(notice.cause),
+        cause: notice.cause,
       };
     case "Quarantined":
       return {
