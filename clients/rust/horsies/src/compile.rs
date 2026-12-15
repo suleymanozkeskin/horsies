@@ -381,6 +381,8 @@ fn wait_target_of(target: WaitTargetData) -> WaitTarget {
 
 fn compile_workflows(
     entries: &[WorkflowEntry],
+    specs: &Arc<crate::registry::CallSpecs>,
+    core_codec: &Arc<dyn horsies_core::values::ValueCodec>,
     run_limits: &mut Vec<RunLimitDeclaration>,
     error_codes: &mut Vec<String>,
     workflow_code: &mut WorkflowCode,
@@ -537,7 +539,11 @@ fn compile_workflows(
                         name: reg_name.clone(),
                         version: ver_num,
                     };
-                    let _ = workflow_code.register_durable(key, segment_limit, Arc::clone(body));
+                    let _ = workflow_code.register_durable(
+                        key,
+                        segment_limit,
+                        (body)(Arc::clone(specs), Arc::clone(core_codec)),
+                    );
                     value_types.insert(
                         StoredValueOwner::WorkflowInput {
                             name: reg_name.clone(),
@@ -835,9 +841,12 @@ pub(crate) fn compile(
     codec: Option<&Arc<dyn ValueCodec>>,
     child_start: Option<&ChildProcessStart>,
 ) -> Compiled {
-    let specs = registry.call_specs();
     let mut problems: Vec<CheckProblem> = Vec::new();
     let mut tasks = Vec::new();
+    let mut task_option_texts: std::collections::HashMap<&'static str, String> =
+        std::collections::HashMap::new();
+    let mut db_step_option_texts: std::collections::HashMap<&'static str, String> =
+        std::collections::HashMap::new();
     let mut registered = TaskRegistry::new();
     let mut database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
     let mut value_types: BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>> =
@@ -851,8 +860,31 @@ pub(crate) fn compile(
             collect_run_limit(limit, &mut run_limits, &mut problems);
         }
         if let Some(declaration) = task_declaration(entry, &mut problems) {
+            if let Ok(text) = String::from_utf8(declaration.options.encoded.clone()) {
+                task_option_texts.insert(entry.name, text);
+            }
             tasks.push(declaration);
         }
+    }
+    for entry in &registry.database_steps {
+        if let Some(declaration) = database_step_declaration(entry, &mut problems) {
+            if let Ok(text) = String::from_utf8(declaration.options.encoded.clone()) {
+                db_step_option_texts.insert(entry.name, text);
+            }
+            tasks.push(declaration);
+        }
+    }
+
+    let stored_value_limit = usize::try_from(cluster.stored_value_limit_bytes)
+        .unwrap_or(horsies_core::values::STORED_VALUE_MAXIMUM);
+    let specs = Arc::new(registry.call_specs_with(
+        &task_option_texts,
+        &db_step_option_texts,
+        stored_value_limit,
+    ));
+    let core_codec = crate::bodies::core_codec_of(codec);
+
+    for entry in &registry.tasks {
         if registered
             .register(entry.name, (entry.body)(Arc::clone(&specs)))
             .is_err()
@@ -887,9 +919,6 @@ pub(crate) fn compile(
     }
 
     for entry in &registry.database_steps {
-        if let Some(declaration) = database_step_declaration(entry, &mut problems) {
-            tasks.push(declaration);
-        }
         if let Ok(reg_name) = RegisteredName::new(entry.name.to_owned()) {
             if database_steps
                 .insert(reg_name.clone(), Arc::clone(&entry.body))
@@ -931,6 +960,8 @@ pub(crate) fn compile(
     let mut workflow_code = WorkflowCode::new();
     let (workflows, workflow_versions) = compile_workflows(
         &registry.workflows,
+        &specs,
+        &core_codec,
         &mut run_limits,
         &mut error_codes,
         &mut workflow_code,

@@ -35,7 +35,68 @@ use crate::runs::{
 };
 
 pub(crate) mod sealed {
+    use horsies_core::host::{DurableHandle, WaitAllMemberAnswer, WaitFirstAnswer};
+    use horsies_core::operations::wire::context::request_members::WaitMemberWire;
+    use horsies_core::values::ValueCodec as CoreValueCodec;
+
+    use crate::results::{CallName, InvalidCall};
+
     pub trait Sealed {}
+
+    pub trait AnyWaitMemberOps {
+        type MemberAnswer;
+
+        fn to_wait_member_wire(
+            &self,
+            call: CallName,
+            specs: &crate::registry::CallSpecs,
+        ) -> Result<WaitMemberWire, InvalidCall>;
+
+        fn decode_first(
+            &self,
+            answer: WaitFirstAnswer,
+            codec: &dyn CoreValueCodec,
+        ) -> Self::MemberAnswer;
+
+        fn decode_all_item(
+            &self,
+            answer: WaitAllMemberAnswer,
+            codec: &dyn CoreValueCodec,
+        ) -> Self::MemberAnswer;
+    }
+
+    pub trait WaitFirstMembersOps {
+        type FirstAnswer;
+        type AllTupleAnswers;
+
+        fn to_wait_wires(
+            &self,
+            call: CallName,
+            specs: &crate::registry::CallSpecs,
+        ) -> Result<Vec<WaitMemberWire>, InvalidCall>;
+
+        fn decode_wait_first(
+            &self,
+            answer: WaitFirstAnswer,
+            codec: &dyn CoreValueCodec,
+        ) -> Self::FirstAnswer;
+
+        fn decode_wait_all_tuple(
+            &self,
+            answers: Vec<WaitAllMemberAnswer>,
+            codec: &dyn CoreValueCodec,
+        ) -> Self::AllTupleAnswers;
+    }
+
+    pub trait WaitAllMembersOps {
+        type TupleAnswers;
+
+        fn handles(&self) -> Vec<DurableHandle>;
+
+        fn to_pending_wires(&self) -> Vec<WaitMemberWire>;
+
+        fn decode_pending_tuple(&self, answers: Vec<WaitAllMemberAnswer>) -> Self::TupleAnswers;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -625,6 +686,15 @@ impl Attempt {
 // Wait members
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// Decoder function pointer for a `ChangeOf` wait member.
+pub(crate) type ChangeDecodeFn<A> = fn(
+    uuid::Uuid,
+    i32,
+    Option<&crate::results::TokenOfAnotherRun>,
+    horsies_core::host::ChangeAnswer,
+    &dyn horsies_core::values::ValueCodec,
+) -> A;
+
 /// What a [`WaitMember`] waits for.
 #[derive(Debug, Clone)]
 pub(crate) enum WaitMemberKind {
@@ -633,58 +703,228 @@ pub(crate) enum WaitMemberKind {
         match_key: Option<String>,
     },
     EndRequest,
+    ChangeTaskEnd {
+        id: uuid::Uuid,
+        task_name: String,
+    },
+    ChangeWorkflowEnd {
+        id: uuid::Uuid,
+        workflow_name: String,
+        workflow_version: u16,
+    },
+    ChangeTaskPublished {
+        id: uuid::Uuid,
+        task_name: String,
+        value_name: &'static str,
+        after_count: Option<i32>,
+    },
+    ChangeWorkflowPublished {
+        id: uuid::Uuid,
+        workflow_name: String,
+        workflow_version: u16,
+        value_name: &'static str,
+        after_count: Option<i32>,
+    },
+    ChangeReply {
+        receiver_id: uuid::Uuid,
+        receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+        dedup_digest: uuid::Uuid,
+    },
+}
+
+/// How a [`WaitMember`] decodes its core wait answer without trait bounds on `A`.
+pub(crate) enum WaitMemberDecoder<A> {
+    Signal(fn(horsies_core::host::ReceivedSignal) -> A),
+    EndRequest(fn(horsies_core::host::EndRequested) -> A),
+    Change {
+        target_id: uuid::Uuid,
+        seen_before: i32,
+        token_error: Option<crate::results::TokenOfAnotherRun>,
+        decode: ChangeDecodeFn<A>,
+    },
+}
+
+impl<A> std::fmt::Debug for WaitMemberDecoder<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WaitMemberDecoder::Signal(_) => f.write_str("Signal"),
+            WaitMemberDecoder::EndRequest(_) => f.write_str("EndRequest"),
+            WaitMemberDecoder::Change { .. } => f.write_str("Change"),
+        }
+    }
 }
 
 /// A member of a wait (`wait_first`, a graph signal wait). `A` is what the wait answers when this member comes first.
 #[derive(Debug)]
 pub struct WaitMember<A> {
     pub(crate) kind: WaitMemberKind,
-    answer: PhantomData<fn() -> A>,
+    pub(crate) decoder: WaitMemberDecoder<A>,
+}
+
+impl<P: Value, R> WaitMember<SignalReceived<P, R>> {
+    pub(crate) fn of_signal(
+        name: &'static str,
+        match_key: Option<String>,
+    ) -> WaitMember<SignalReceived<P, R>> {
+        WaitMember {
+            kind: WaitMemberKind::Signal { name, match_key },
+            decoder: WaitMemberDecoder::Signal(crate::calls_durable::decode_signal::<P, R>),
+        }
+    }
+}
+
+impl WaitMember<EndRequested> {
+    pub(crate) fn of_end_request() -> WaitMember<EndRequested> {
+        WaitMember {
+            kind: WaitMemberKind::EndRequest,
+            decoder: WaitMemberDecoder::EndRequest(crate::calls_durable::decode_end_request),
+        }
+    }
 }
 
 impl<A> WaitMember<A> {
-    pub(crate) fn of_signal(name: &'static str, match_key: Option<String>) -> WaitMember<A> {
+    pub(crate) fn of_change(
+        kind: WaitMemberKind,
+        target_id: uuid::Uuid,
+        seen_before: i32,
+        token_error: Option<crate::results::TokenOfAnotherRun>,
+        decode: ChangeDecodeFn<A>,
+    ) -> WaitMember<A> {
         WaitMember {
-            kind: WaitMemberKind::Signal { name, match_key },
-            answer: PhantomData,
-        }
-    }
-
-    pub(crate) fn of_end_request() -> WaitMember<A> {
-        WaitMember {
-            kind: WaitMemberKind::EndRequest,
-            answer: PhantomData,
+            kind,
+            decoder: WaitMemberDecoder::Change {
+                target_id,
+                seen_before,
+                token_error,
+                decode,
+            },
         }
     }
 }
 
 /// A step or a child run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
-#[derive(Debug)]
 #[must_use]
 pub struct Pending<A> {
-    step: u32,
-    answer: PhantomData<fn() -> A>,
+    handle: horsies_core::host::DurableHandle,
+    decode: fn(horsies_core::host::DurableStepOutcome) -> A,
+}
+
+impl<A> std::fmt::Debug for Pending<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("handle", &self.handle)
+            .finish()
+    }
+}
+
+impl<A> Pending<A> {
+    pub(crate) fn of_core(
+        handle: horsies_core::host::DurableHandle,
+        decode: fn(horsies_core::host::DurableStepOutcome) -> A,
+    ) -> Pending<A> {
+        Pending { handle, decode }
+    }
+
+    pub(crate) fn core_handle(&self) -> horsies_core::host::DurableHandle {
+        self.handle
+    }
+
+    pub(crate) fn decode_outcome(&self, outcome: horsies_core::host::DurableStepOutcome) -> A {
+        (self.decode)(outcome)
+    }
 }
 
 impl<A> Clone for Pending<A> {
     fn clone(&self) -> Self {
         Pending {
-            step: self.step,
-            answer: PhantomData,
+            handle: self.handle,
+            decode: self.decode,
         }
     }
 }
 
 /// A member of `wait_first`: a [`WaitMember`] or a [`Pending`].
-pub trait AnyWaitMember: sealed::Sealed {
+pub trait AnyWaitMember:
+    sealed::Sealed + sealed::AnyWaitMemberOps<MemberAnswer = Self::Answer>
+{
     type Answer;
 }
 
 impl<A> sealed::Sealed for WaitMember<A> {}
+impl<A> sealed::AnyWaitMemberOps for WaitMember<A> {
+    type MemberAnswer = A;
+
+    fn to_wait_member_wire(
+        &self,
+        call: crate::results::CallName,
+        specs: &crate::registry::CallSpecs,
+    ) -> Result<horsies_core::operations::wire::context::request_members::WaitMemberWire, InvalidCall>
+    {
+        crate::calls_durable::wait_member_wire_of(call, specs, &self.kind)
+    }
+
+    fn decode_first(
+        &self,
+        answer: horsies_core::host::WaitFirstAnswer,
+        codec: &dyn horsies_core::values::ValueCodec,
+    ) -> A {
+        crate::calls_durable::decode_wait_first_member(&self.decoder, answer, codec)
+    }
+
+    fn decode_all_item(
+        &self,
+        answer: horsies_core::host::WaitAllMemberAnswer,
+        codec: &dyn horsies_core::values::ValueCodec,
+    ) -> A {
+        crate::calls_durable::decode_wait_all_member(&self.decoder, answer, codec)
+    }
+}
 impl<A> AnyWaitMember for WaitMember<A> {
     type Answer = A;
 }
 impl<A> sealed::Sealed for Pending<A> {}
+impl<A> sealed::AnyWaitMemberOps for Pending<A> {
+    type MemberAnswer = A;
+
+    fn to_wait_member_wire(
+        &self,
+        _call: crate::results::CallName,
+        _specs: &crate::registry::CallSpecs,
+    ) -> Result<horsies_core::operations::wire::context::request_members::WaitMemberWire, InvalidCall>
+    {
+        Ok(crate::calls_durable::pending_handle_wire(self))
+    }
+
+    fn decode_first(
+        &self,
+        answer: horsies_core::host::WaitFirstAnswer,
+        _codec: &dyn horsies_core::values::ValueCodec,
+    ) -> A {
+        match answer {
+            horsies_core::host::WaitFirstAnswer::StepEnded { outcome, .. } => {
+                self.decode_outcome(outcome)
+            }
+            other => crate::link::defect(
+                "wait_first".to_owned(),
+                format!("pending member received non-step answer {other:?}"),
+            ),
+        }
+    }
+
+    fn decode_all_item(
+        &self,
+        answer: horsies_core::host::WaitAllMemberAnswer,
+        _codec: &dyn horsies_core::values::ValueCodec,
+    ) -> A {
+        match answer {
+            horsies_core::host::WaitAllMemberAnswer::Step(outcome) => self.decode_outcome(outcome),
+            other => crate::link::defect(
+                "wait_all".to_owned(),
+                format!("pending member received non-step answer {other:?}"),
+            ),
+        }
+    }
+}
 impl<A> AnyWaitMember for Pending<A> {
     type Answer = A;
 }
@@ -696,7 +936,23 @@ pub struct SignalReceived<P, R> {
     pub payload: P,
     pub match_key: Option<String>,
     pub sent_at: DateTime<Utc>,
+    pub(crate) core: horsies_core::host::ReceivedSignal,
     reply: PhantomData<fn() -> R>,
+}
+
+impl<P, R> SignalReceived<P, R> {
+    pub(crate) fn of_core(
+        payload: P,
+        core: horsies_core::host::ReceivedSignal,
+    ) -> SignalReceived<P, R> {
+        SignalReceived {
+            payload,
+            match_key: core.match_key.clone(),
+            sent_at: core.sent_at,
+            core,
+            reply: PhantomData,
+        }
+    }
 }
 
 /// A wait took the run's end request. If the run has not ended at `window_ends_at`, it ends cancelled.
@@ -706,12 +962,23 @@ pub struct EndRequested {
     pub requested_at: DateTime<Utc>,
     pub window_ends_at: DateTime<Utc>,
     pub reason: String,
+    core_cancelled: horsies_core::host::EndRunCancelled,
 }
 
 impl EndRequested {
+    pub(crate) fn of_core(core: horsies_core::host::EndRequested) -> EndRequested {
+        let core_cancelled = core.end_run_cancelled();
+        EndRequested {
+            requested_at: core.requested_at,
+            window_ends_at: core.window_ends_at,
+            reason: core.reason,
+            core_cancelled,
+        }
+    }
+
     pub fn end_run_cancelled<T, E>(&self) -> WorkflowResult<T, E> {
         WorkflowResult::CancelledByEndRequest(EndRunCancelled {
-            requested_at: self.requested_at,
+            core: self.core_cancelled,
         })
     }
 }
@@ -726,13 +993,23 @@ pub struct TimeReached {
 /// The cancelled end that an end request asked for. `EndRequested::end_run_cancelled` wraps it in `WorkflowResult::CancelledByEndRequest`.
 #[derive(Debug, Clone)]
 pub struct EndRunCancelled {
-    requested_at: DateTime<Utc>,
+    pub(crate) core: horsies_core::host::EndRunCancelled,
 }
 
 /// The roll-over of a long-lived run into a fresh record with the same run id. Only `new_segment` makes it.
 #[derive(Debug, Clone)]
 pub struct NewSegment {
-    segment: u32,
+    pub(crate) carry_bytes: Vec<u8>,
+    pub(crate) target_version: Option<i16>,
+}
+
+impl NewSegment {
+    pub(crate) fn of_parts(carry_bytes: Vec<u8>, target_version: Option<i16>) -> NewSegment {
+        NewSegment {
+            carry_bytes,
+            target_version,
+        }
+    }
 }
 
 /// What a durable function body returns.
@@ -797,28 +1074,28 @@ pub struct ChangeOf;
 impl ChangeOf {
     /// Waits for `run` to end. Task runs return `Result<T, StepError<E>>` (no `EndJoinNotMet`); workflow runs return `RunEnd<T, E>`.
     pub fn end<R: RunRef>(run: &R) -> WaitMember<Result<R::End, ChangeOfEndError>> {
-        todo!()
+        run.change_of_end()
     }
     /// Returns a workflow run's current state immediately with its change token. A task run has no state wait: wait for
     /// its end (`ChangeOf::end`) or a published value (`ChangeOf::published`).
     pub fn state<In, T, E>(
-        run: &WorkflowRunRef<In, T, E>,
+        _run: &WorkflowRunRef<In, T, E>,
     ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfStateError>> {
-        todo!()
+        todo!("awaiting core durable full-state package [20695]")
     }
     /// Waits for a workflow run's next state change after `after`.
     pub fn state_after<In, T, E>(
-        run: &WorkflowRunRef<In, T, E>,
-        after: ChangeToken,
+        _run: &WorkflowRunRef<In, T, E>,
+        _after: ChangeToken,
     ) -> WaitMember<Result<Seen<WorkflowRunState>, ChangeOfAfterError>> {
-        todo!()
+        todo!("awaiting core durable full-state package [20695]")
     }
     /// Returns the latest published value immediately if one exists, or waits for the first publication.
     pub fn published<R: RunRef, V: Value>(
         run: &R,
         value: PublishedValue<V>,
     ) -> WaitMember<Result<Seen<V>, ValueReadError<ChangeOfStateError>>> {
-        todo!()
+        run.change_of_published(value)
     }
     /// Waits for the next published value after `after`.
     pub fn published_after<R: RunRef, V: Value>(
@@ -826,36 +1103,124 @@ impl ChangeOf {
         value: PublishedValue<V>,
         after: ChangeToken,
     ) -> WaitMember<Result<Seen<V>, ValueReadError<ChangeOfAfterError>>> {
-        todo!()
+        run.change_of_published_after(value, after)
     }
     /// Waits for the reply to a sent signal whose reply type crosses the wire.
     pub fn reply<R: Value>(sent: &SignalSent<R>) -> WaitMember<Result<R, ChangeOfReplyError>> {
-        todo!()
+        crate::calls_durable::change_of_reply(sent)
     }
 }
 
 /// The members of a `wait_first` (or `wait_all_until` / `wait_all_or_signal`) call: a tuple of 1 to 8 members.
-pub trait WaitFirstMembers {
+pub trait WaitFirstMembers:
+    sealed::WaitFirstMembersOps<FirstAnswer = Self::Answer, AllTupleAnswers = Self::AllAnswers>
+{
     type Answer;
     type AllAnswers;
 }
 
 /// The members of `wait_all` and `stop_steps`: a tuple of 1 to 8 [`Pending`]s; `wait_all` answers a tuple of their ends.
-pub trait WaitAllMembers {
+pub trait WaitAllMembers: sealed::WaitAllMembersOps<TupleAnswers = Self::Answers> {
     type Answers;
 }
 
 macro_rules! first_of {
-    ($name:ident { $($variant:ident: $param:ident),+ }) => {
+    ($name:ident { $($idx:tt => $variant:ident: $param:ident),+ }) => {
         /// The answer of a `wait_first`: the member that came first, or the `until` bound.
         #[derive(Debug)]
         pub enum $name<$($param),+> {
             $($variant($param),)+
             TimeReached(TimeReached),
         }
+        impl<$($param: AnyWaitMember),+> sealed::WaitFirstMembersOps for ($($param,)+) {
+            type FirstAnswer = $name<$($param::Answer),+>;
+            type AllTupleAnswers = ($($param::Answer,)+);
+
+            fn to_wait_wires(
+                &self,
+                call: crate::results::CallName,
+                specs: &crate::registry::CallSpecs,
+            ) -> Result<Vec<horsies_core::operations::wire::context::request_members::WaitMemberWire>, InvalidCall> {
+                Ok(vec![$(self.$idx.to_wait_member_wire(call, specs)?,)+])
+            }
+
+            fn decode_wait_first(
+                &self,
+                answer: horsies_core::host::WaitFirstAnswer,
+                codec: &dyn horsies_core::values::ValueCodec,
+            ) -> Self::FirstAnswer {
+                match answer {
+                    horsies_core::host::WaitFirstAnswer::TimeReached { reached_at } => {
+                        $name::TimeReached(TimeReached { reached_at })
+                    }
+                    other => {
+                        let member = match &other {
+                            horsies_core::host::WaitFirstAnswer::StepEnded { member, .. }
+                            | horsies_core::host::WaitFirstAnswer::SignalReceived { member, .. }
+                            | horsies_core::host::WaitFirstAnswer::EndRequested { member, .. }
+                            | horsies_core::host::WaitFirstAnswer::Changed { member, .. } => *member,
+                            horsies_core::host::WaitFirstAnswer::TimeReached { .. } => unreachable!(),
+                        };
+                        match member {
+                            $($idx => $name::$variant(self.$idx.decode_first(other, codec)),)+
+                            out_of_range => crate::link::defect(
+                                "wait_first".to_owned(),
+                                format!("wait_first member index {out_of_range} out of range"),
+                            ),
+                        }
+                    }
+                }
+            }
+
+            fn decode_wait_all_tuple(
+                &self,
+                answers: Vec<horsies_core::host::WaitAllMemberAnswer>,
+                codec: &dyn horsies_core::values::ValueCodec,
+            ) -> Self::AllTupleAnswers {
+                let mut iter = answers.into_iter();
+                ($(
+                    self.$idx.decode_all_item(
+                        iter.next().unwrap_or_else(|| crate::link::defect(
+                            "wait_all".to_owned(),
+                            "wait_all returned fewer answers than members".to_owned(),
+                        )),
+                        codec,
+                    ),
+                )+)
+            }
+        }
         impl<$($param: AnyWaitMember),+> WaitFirstMembers for ($($param,)+) {
             type Answer = $name<$($param::Answer),+>;
             type AllAnswers = ($($param::Answer,)+);
+        }
+        impl<$($param),+> sealed::WaitAllMembersOps for ($(Pending<$param>,)+) {
+            type TupleAnswers = ($($param,)+);
+
+            fn handles(&self) -> Vec<horsies_core::host::DurableHandle> {
+                vec![$(self.$idx.core_handle(),)+]
+            }
+
+            fn to_pending_wires(&self) -> Vec<horsies_core::operations::wire::context::request_members::WaitMemberWire> {
+                vec![$(crate::calls_durable::pending_handle_wire(&self.$idx),)+]
+            }
+
+            fn decode_pending_tuple(
+                &self,
+                answers: Vec<horsies_core::host::WaitAllMemberAnswer>,
+            ) -> Self::TupleAnswers {
+                let mut iter = answers.into_iter();
+                ($(
+                    match iter.next() {
+                        Some(horsies_core::host::WaitAllMemberAnswer::Step(outcome)) => {
+                            self.$idx.decode_outcome(outcome)
+                        }
+                        other => crate::link::defect(
+                            "wait_all".to_owned(),
+                            format!("wait_all pending member got {other:?}"),
+                        ),
+                    },
+                )+)
+            }
         }
         impl<$($param),+> WaitAllMembers for ($(Pending<$param>,)+) {
             type Answers = ($($param,)+);
@@ -863,55 +1228,55 @@ macro_rules! first_of {
     };
 }
 
-first_of!(FirstOf1 { First: A });
+first_of!(FirstOf1 { 0 => First: A });
 first_of!(FirstOf2 {
-    First: A,
-    Second: B
+    0 => First: A,
+    1 => Second: B
 });
 first_of!(FirstOf3 {
-    First: A,
-    Second: B,
-    Third: C
+    0 => First: A,
+    1 => Second: B,
+    2 => Third: C
 });
 first_of!(FirstOf4 {
-    First: A,
-    Second: B,
-    Third: C,
-    Fourth: D
+    0 => First: A,
+    1 => Second: B,
+    2 => Third: C,
+    3 => Fourth: D
 });
 first_of!(FirstOf5 {
-    First: A,
-    Second: B,
-    Third: C,
-    Fourth: D,
-    Fifth: E
+    0 => First: A,
+    1 => Second: B,
+    2 => Third: C,
+    3 => Fourth: D,
+    4 => Fifth: E
 });
 first_of!(FirstOf6 {
-    First: A,
-    Second: B,
-    Third: C,
-    Fourth: D,
-    Fifth: E,
-    Sixth: F
+    0 => First: A,
+    1 => Second: B,
+    2 => Third: C,
+    3 => Fourth: D,
+    4 => Fifth: E,
+    5 => Sixth: F
 });
 first_of!(FirstOf7 {
-    First: A,
-    Second: B,
-    Third: C,
-    Fourth: D,
-    Fifth: E,
-    Sixth: F,
-    Seventh: G
+    0 => First: A,
+    1 => Second: B,
+    2 => Third: C,
+    3 => Fourth: D,
+    4 => Fifth: E,
+    5 => Sixth: F,
+    6 => Seventh: G
 });
 first_of!(FirstOf8 {
-    First: A,
-    Second: B,
-    Third: C,
-    Fourth: D,
-    Fifth: E,
-    Sixth: F,
-    Seventh: G,
-    Eighth: H
+    0 => First: A,
+    1 => Second: B,
+    2 => Third: C,
+    3 => Fourth: D,
+    4 => Fifth: E,
+    5 => Sixth: F,
+    6 => Seventh: G,
+    7 => Eighth: H
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1068,16 +1433,34 @@ pub struct SignaledOrStarted<R, S> {
 /// body must not read the clock, randomness, files, the network or the database directly (`horsies check` scans).
 #[derive(Debug)]
 pub struct WorkflowContext {
-    run: u32,
+    pub(crate) inner: crate::calls_durable::DurableInner,
 }
 
 impl WorkflowContext {
+    pub(crate) fn new(
+        handle: horsies_core::host::DurableContextHandle,
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        codec: std::sync::Arc<dyn horsies_core::values::ValueCodec>,
+        workflow_name: &'static str,
+        suspend_mode: crate::calls_durable::SuspendMode,
+    ) -> WorkflowContext {
+        WorkflowContext {
+            inner: crate::calls_durable::DurableInner::new(
+                handle,
+                specs,
+                codec,
+                workflow_name,
+                suspend_mode,
+            ),
+        }
+    }
+
     /// Runs a task as a queued step (its call carries the deadline and priority) and waits for its end.
     pub async fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        crate::calls_durable::run_step(&self.inner, call, std::iter::empty()).await
     }
     /// As `run_step`, with 1 to 8 end hooks that start when the step ends.
     pub async fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -1085,14 +1468,14 @@ impl WorkflowContext {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        crate::calls_durable::run_step(&self.inner, call, hooks).await
     }
     /// Starts a queued step without waiting; wait on the returned [`Pending`] handle.
     pub async fn start_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
     ) -> Pending<Result<T, StepError<E>>> {
-        todo!()
+        crate::calls_durable::start_step(&self.inner, call, std::iter::empty()).await
     }
     /// As `start_step`, with 1 to 8 end hooks.
     pub async fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -1100,7 +1483,7 @@ impl WorkflowContext {
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<Result<T, StepError<E>>> {
-        todo!()
+        crate::calls_durable::start_step(&self.inner, call, hooks).await
     }
     /// Runs a short task in the wake-up's own seat, with no queue round trip (isolated or limited tasks are refused by
     /// `horsies check`). Its call (`Task::inline_call`) has no deadline and no priority.
@@ -1108,7 +1491,7 @@ impl WorkflowContext {
         &self,
         call: InlineStepCall<In, T, E>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        crate::calls_durable::run_inline_step(&self.inner, call, std::iter::empty()).await
     }
     /// As `run_inline_step`, with 1 to 8 end hooks.
     pub async fn run_inline_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -1116,14 +1499,14 @@ impl WorkflowContext {
         call: InlineStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        crate::calls_durable::run_inline_step(&self.inner, call, hooks).await
     }
     /// Reads/writes tables sharing the horsies database and records the step in one transaction, exactly once.
     pub async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        crate::calls_durable::run_database_step(&self.inner, call, std::iter::empty()).await
     }
     /// As `run_database_step`, with 1 to 8 end hooks.
     pub async fn run_database_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -1131,14 +1514,14 @@ impl WorkflowContext {
         call: DatabaseStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        crate::calls_durable::run_database_step(&self.inner, call, hooks).await
     }
     /// Runs a child workflow (cancelled if this parent ends) and waits for its end.
     pub async fn run_child<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
     ) -> RunEnd<T, E> {
-        todo!()
+        crate::calls_durable::run_child(&self.inner, call, std::iter::empty()).await
     }
     /// As `run_child`, with 1 to 8 end hooks (hook error type is `ChildError<E>` to cover `EndJoinNotMet`).
     pub async fn run_child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -1146,7 +1529,7 @@ impl WorkflowContext {
         call: WorkflowCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> RunEnd<T, E> {
-        todo!()
+        crate::calls_durable::run_child(&self.inner, call, hooks).await
     }
     /// Starts a child workflow without waiting; `when_parent_ends` sets whether it cancels or keeps running if this parent ends.
     pub async fn start_child<In: Value, T: Value, E: HorsiesError>(
@@ -1154,7 +1537,8 @@ impl WorkflowContext {
         call: WorkflowCall<In, T, E>,
         when_parent_ends: ChildAtParentEnd,
     ) -> Pending<RunEnd<T, E>> {
-        todo!()
+        crate::calls_durable::start_child(&self.inner, call, when_parent_ends, std::iter::empty())
+            .await
     }
     /// As `start_child`, with 1 to 8 end hooks (hook error type is `ChildError<E>`).
     pub async fn start_child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
@@ -1163,41 +1547,41 @@ impl WorkflowContext {
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> Pending<RunEnd<T, E>> {
-        todo!()
+        crate::calls_durable::start_child(&self.inner, call, when_parent_ends, hooks).await
     }
     /// Sends a task run that lives outside this run; the run does not wait for it. Recorded.
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedCallError> {
-        todo!()
+        crate::calls_durable::send(&self.inner, call).await
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedRecordedCallError> {
-        todo!()
+        crate::calls_durable::send_keyed(&self.inner, call, key).await
     }
     pub async fn start<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, RecordedCallError> {
-        todo!()
+        crate::calls_durable::start(&self.inner, call).await
     }
     pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
         key: Once,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedRecordedCallError> {
-        todo!()
+        crate::calls_durable::start_keyed(&self.inner, call, key).await
     }
     pub async fn signal<In, T, E, P: Value, R: Send + 'static>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         signal: SignalCall<P, R>,
     ) -> Result<SignalSent<R>, RecordedSignalError> {
-        todo!()
+        crate::calls_durable::signal(&self.inner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
     pub async fn signal_or_start<
@@ -1215,17 +1599,17 @@ impl WorkflowContext {
         SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
         RecordedSignalOrStartError,
     > {
-        todo!()
+        crate::calls_durable::signal_or_start(&self.inner, call, key, signal).await
     }
-    pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadRefusal> {
-        todo!()
+    pub async fn state<R: RunRef>(&self, _run: &R) -> Result<R::State, RecordedReadRefusal> {
+        todo!("awaiting core durable full-state package [20695]")
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<Option<V>, ValueReadError<RecordedReadRefusal>> {
-        todo!()
+        run.published_in_durable(&self.inner, value).await
     }
     /// Publishes the latest value of a declared name. Over the protocol hard maximum: `ValueTooLarge`; over
     /// `Cluster::stored_value_limit_bytes`: the run is quarantined.
@@ -1234,7 +1618,7 @@ impl WorkflowContext {
         value: PublishedValue<V>,
         current: V,
     ) -> Result<(), InvalidCall> {
-        todo!()
+        crate::calls_durable::publish(&self.inner, value, current).await
     }
     /// Sends the reply to a received signal; the first reply stays (`SignalAlreadyReplied` on a duplicate).
     pub async fn reply<P, R: Value>(
@@ -1242,7 +1626,7 @@ impl WorkflowContext {
         received: &SignalReceived<P, R>,
         value: R,
     ) -> Result<(), SignalAlreadyReplied> {
-        todo!()
+        crate::calls_durable::reply(&self.inner, received, value).await
     }
     /// Waits for the first member that comes, or for `until` (a `Duration` from now, or a timestamp; no maximum).
     /// A wait never stops work: remaining members stay as they are.
@@ -1251,11 +1635,31 @@ impl WorkflowContext {
         members: M,
         until: impl TimeBound,
     ) -> M::Answer {
-        todo!()
+        let wires = match members.to_wait_wires(crate::results::CallName::Wait, &self.inner.specs) {
+            Ok(wires) => wires,
+            Err(invalid) => crate::link::defect("wait_first".to_owned(), invalid.detail),
+        };
+        let answer = crate::calls_durable::run_wait_first(
+            &self.inner,
+            wires,
+            crate::definitions::bound_of(&until),
+        )
+        .await;
+        members.decode_wait_first(answer, self.inner.codec.as_ref())
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub async fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
-        todo!()
+        let wires = pending.to_pending_wires();
+        let answer = crate::calls_durable::run_wait_all(&self.inner, wires, Vec::new(), None).await;
+        match answer {
+            horsies_core::host::WaitAllAnswer::AllEnded { members } => {
+                pending.decode_pending_tuple(members)
+            }
+            other => crate::link::defect(
+                "wait_all".to_owned(),
+                format!("unbounded wait_all returned {other:?}"),
+            ),
+        }
     }
     /// Waits for every member (1 to 8 `Pending` or `ChangeOf` waits), or stops when `until` passes. Never stops remaining work.
     pub async fn wait_all_until<M: WaitFirstMembers>(
@@ -1263,7 +1667,29 @@ impl WorkflowContext {
         members: M,
         until: impl TimeBound,
     ) -> FirstOf1<M::AllAnswers> {
-        todo!()
+        let wires = match members.to_wait_wires(crate::results::CallName::Wait, &self.inner.specs) {
+            Ok(wires) => wires,
+            Err(invalid) => crate::link::defect("wait_all_until".to_owned(), invalid.detail),
+        };
+        let answer = crate::calls_durable::run_wait_all(
+            &self.inner,
+            wires,
+            Vec::new(),
+            Some(crate::definitions::bound_of(&until)),
+        )
+        .await;
+        match answer {
+            horsies_core::host::WaitAllAnswer::AllEnded { members: answers } => {
+                FirstOf1::First(members.decode_wait_all_tuple(answers, self.inner.codec.as_ref()))
+            }
+            horsies_core::host::WaitAllAnswer::TimeReached { reached_at } => {
+                FirstOf1::TimeReached(TimeReached { reached_at })
+            }
+            other => crate::link::defect(
+                "wait_all_until".to_owned(),
+                format!("wait_all_until returned unexpected answer {other:?}"),
+            ),
+        }
     }
     /// Waits for every member (1 to 8 `Pending` or `ChangeOf` waits), or stops early when `early` (such as `EndRequest::arrival()`) arrives or `until` passes.
     pub async fn wait_all_or_signal<M: WaitFirstMembers, S>(
@@ -1272,11 +1698,60 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<M::AllAnswers, S> {
-        todo!()
+        let wires = match members.to_wait_wires(crate::results::CallName::Wait, &self.inner.specs) {
+            Ok(wires) => wires,
+            Err(invalid) => crate::link::defect("wait_all_or_signal".to_owned(), invalid.detail),
+        };
+        let early_wire = match crate::calls_durable::early_signal_wire_of(
+            crate::results::CallName::Wait,
+            &early.kind,
+        ) {
+            Ok(wire) => wire,
+            Err(invalid) => crate::link::defect("wait_all_or_signal".to_owned(), invalid.detail),
+        };
+        let answer = crate::calls_durable::run_wait_all(
+            &self.inner,
+            wires,
+            vec![early_wire],
+            Some(crate::definitions::bound_of(&until)),
+        )
+        .await;
+        match answer {
+            horsies_core::host::WaitAllAnswer::AllEnded { members: answers } => {
+                FirstOf2::First(members.decode_wait_all_tuple(answers, self.inner.codec.as_ref()))
+            }
+            other => match crate::calls_durable::decode_early_member(&early.decoder, other) {
+                Ok(signal) => FirstOf2::Second(signal),
+                Err(reached) => FirstOf2::TimeReached(reached),
+            },
+        }
     }
     /// Waits for every pending member of one type (1 to 10,000).
     pub async fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
-        todo!()
+        let wires = pending
+            .iter()
+            .map(crate::calls_durable::pending_handle_wire)
+            .collect();
+        let answer = crate::calls_durable::run_wait_all(&self.inner, wires, Vec::new(), None).await;
+        match answer {
+            horsies_core::host::WaitAllAnswer::AllEnded { members } => pending
+                .iter()
+                .zip(members)
+                .map(|(item, ans)| match ans {
+                    horsies_core::host::WaitAllMemberAnswer::Step(outcome) => {
+                        item.decode_outcome(outcome)
+                    }
+                    other => crate::link::defect(
+                        "wait_all_list".to_owned(),
+                        format!("wait_all_list pending item got {other:?}"),
+                    ),
+                })
+                .collect(),
+            other => crate::link::defect(
+                "wait_all_list".to_owned(),
+                format!("unbounded wait_all_list returned {other:?}"),
+            ),
+        }
     }
     /// As `wait_all_list` (1 to 10,000), bounded by `until`. Never stops remaining work.
     pub async fn wait_all_list_until<A>(
@@ -1284,7 +1759,41 @@ impl WorkflowContext {
         pending: Vec<Pending<A>>,
         until: impl TimeBound,
     ) -> FirstOf1<Vec<A>> {
-        todo!()
+        let wires = pending
+            .iter()
+            .map(crate::calls_durable::pending_handle_wire)
+            .collect();
+        let answer = crate::calls_durable::run_wait_all(
+            &self.inner,
+            wires,
+            Vec::new(),
+            Some(crate::definitions::bound_of(&until)),
+        )
+        .await;
+        match answer {
+            horsies_core::host::WaitAllAnswer::AllEnded { members } => FirstOf1::First(
+                pending
+                    .iter()
+                    .zip(members)
+                    .map(|(item, ans)| match ans {
+                        horsies_core::host::WaitAllMemberAnswer::Step(outcome) => {
+                            item.decode_outcome(outcome)
+                        }
+                        other => crate::link::defect(
+                            "wait_all_list_until".to_owned(),
+                            format!("wait_all_list_until pending item got {other:?}"),
+                        ),
+                    })
+                    .collect(),
+            ),
+            horsies_core::host::WaitAllAnswer::TimeReached { reached_at } => {
+                FirstOf1::TimeReached(TimeReached { reached_at })
+            }
+            other => crate::link::defect(
+                "wait_all_list_until".to_owned(),
+                format!("wait_all_list_until returned unexpected answer {other:?}"),
+            ),
+        }
     }
     /// As `wait_all_list` (1 to 10,000), stopping early when `early` arrives or `until` passes. Never stops remaining work.
     pub async fn wait_all_list_or_signal<A, S>(
@@ -1293,20 +1802,61 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<Vec<A>, S> {
-        todo!()
+        let wires = pending
+            .iter()
+            .map(crate::calls_durable::pending_handle_wire)
+            .collect();
+        let early_wire = match crate::calls_durable::early_signal_wire_of(
+            crate::results::CallName::Wait,
+            &early.kind,
+        ) {
+            Ok(wire) => wire,
+            Err(invalid) => {
+                crate::link::defect("wait_all_list_or_signal".to_owned(), invalid.detail)
+            }
+        };
+        let answer = crate::calls_durable::run_wait_all(
+            &self.inner,
+            wires,
+            vec![early_wire],
+            Some(crate::definitions::bound_of(&until)),
+        )
+        .await;
+        match answer {
+            horsies_core::host::WaitAllAnswer::AllEnded { members } => FirstOf2::First(
+                pending
+                    .iter()
+                    .zip(members)
+                    .map(|(item, ans)| match ans {
+                        horsies_core::host::WaitAllMemberAnswer::Step(outcome) => {
+                            item.decode_outcome(outcome)
+                        }
+                        other => crate::link::defect(
+                            "wait_all_list_or_signal".to_owned(),
+                            format!("wait_all_list_or_signal pending item got {other:?}"),
+                        ),
+                    })
+                    .collect(),
+            ),
+            other => match crate::calls_durable::decode_early_member(&early.decoder, other) {
+                Ok(signal) => FirstOf2::Second(signal),
+                Err(reached) => FirstOf2::TimeReached(reached),
+            },
+        }
     }
     /// Requests cancellation of still-open steps (`StoppedByWorkflowCode`) and child workflows (`CancelledByParent`).
     /// Already-ended items keep their outcome; wait on them if you need each final outcome. 1 to 8 members.
     pub async fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
-        todo!()
+        crate::calls_durable::stop_steps(&self.inner, pending.handles()).await
     }
     /// Requests cancellation of a dynamic list of open steps or children (1 to 1,000).
     pub async fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
-        todo!()
+        let handles = items.into_iter().map(|item| item.core_handle()).collect();
+        crate::calls_durable::stop_steps(&self.inner, handles).await
     }
     /// Durable sleep until `until` (a `Duration` from now, or a timestamp; no maximum).
     pub async fn sleep(&self, until: impl TimeBound) {
-        todo!()
+        crate::calls_durable::sleep(&self.inner, crate::definitions::bound_of(&until)).await
     }
     /// Runs `compute` once and records its value; a replay returns the recorded value. Use it for non-deterministic
     /// local computation (such as generating a random value). `compute` must not do I/O or call horsies (use a step for
@@ -1315,23 +1865,23 @@ impl WorkflowContext {
         &self,
         compute: impl FnOnce() -> V + Send,
     ) -> Result<V, InvalidCall> {
-        todo!()
+        crate::calls_durable::record(&self.inner, compute).await
     }
     /// Recorded current UTC time (deterministic across replays).
     pub async fn now(&self) -> DateTime<Utc> {
-        todo!()
+        crate::calls_durable::now(&self.inner).await
     }
     /// Recorded random UUID (deterministic across replays).
     pub async fn new_id(&self) -> uuid::Uuid {
-        todo!()
+        crate::calls_durable::new_id(&self.inner).await
     }
     /// Records and returns whether `patch` applies to this run (old runs keep the old branch; new runs take the new one).
     pub async fn patch_applies(&self, patch: Patch) -> bool {
-        todo!()
+        crate::calls_durable::patch_applies(&self.inner, patch.name()).await
     }
     /// Remaining steps in the current segment before rolling over with `new_segment`.
     pub fn segment_steps_left(&self) -> u32 {
-        todo!()
+        crate::calls_durable::segment_steps_left(&self.inner)
     }
     /// Rolls this run over into a fresh segment of durable function `D` (same workflow name; same or another registered
     /// version) with `input`. Wait for or stop all open steps and children first, or this refuses `NewSegmentWithOpenSteps`.
@@ -1340,15 +1890,15 @@ impl WorkflowContext {
         &self,
         input: D::Input,
     ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
-        todo!()
+        crate::calls_durable::new_segment(&self.inner, D::NAME, D::VERSION, input)
     }
     /// What created this run.
     pub fn origin(&self) -> &Origin {
-        todo!()
+        &self.inner.origin
     }
     /// Top-level origin of this run's lineage (walking through steps, children, reruns, and end hooks).
     pub fn root_origin(&self) -> &Origin {
-        todo!()
+        &self.inner.root_origin
     }
     pub async fn cancel<R: RunRef>(
         &self,
@@ -1356,21 +1906,21 @@ impl WorkflowContext {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<R::CancelRefusal>> {
-        todo!()
+        run.cancel_in_durable(&self.inner, how, reason).await
     }
     pub async fn pause<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
-        todo!()
+        crate::calls_durable::pause(&self.inner, run, reason).await
     }
     pub async fn resume<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
-        todo!()
+        crate::calls_durable::resume(&self.inner, run, reason).await
     }
     pub async fn unblock<In, T, E>(
         &self,
@@ -1378,7 +1928,7 @@ impl WorkflowContext {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<UnblockRefusal>> {
-        todo!()
+        crate::calls_durable::unblock(&self.inner, run, quarantine, reason).await
     }
     /// Ends the workflow run as `Failed` (`FailedByRun`) and cancels open steps; `running_steps` controls running steps.
     pub async fn fail<In, T, E>(
@@ -1387,7 +1937,7 @@ impl WorkflowContext {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
-        todo!()
+        crate::calls_durable::fail(&self.inner, run, running_steps, reason).await
     }
     /// Requests end of a durable function run (`window`: > 0, no maximum). Graph runs refuse with `GraphRunRefusesEndRequest`.
     pub async fn request_end<In, T, E>(
@@ -1396,7 +1946,7 @@ impl WorkflowContext {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestRecorded, RecordedCommandError<RequestEndRefusal>> {
-        todo!()
+        crate::calls_durable::request_end(&self.inner, run, window, reason).await
     }
     /// Moves an open durable function run to `version` (checked by replay); existing refs stay valid for the same run id.
     pub async fn move_to_version<In, T, E>(
@@ -1405,7 +1955,7 @@ impl WorkflowContext {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, RecordedCommandError<VersionMoveRefusal>> {
-        todo!()
+        crate::calls_durable::move_to_version(&self.inner, run, version, reason).await
     }
 }
 

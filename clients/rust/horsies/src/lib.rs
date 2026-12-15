@@ -26,6 +26,7 @@ pub mod blocking;
 mod bodies;
 mod calls;
 mod calls_commands;
+mod calls_durable;
 mod calls_ops;
 mod calls_reads;
 mod calls_schedules;

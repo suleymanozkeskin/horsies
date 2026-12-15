@@ -39,6 +39,12 @@ pub(crate) struct RefCodec<In, T, E> {
     pub(crate) input: fn(&[u8]) -> Result<In, String>,
     pub(crate) value: fn(&[u8]) -> Result<T, String>,
     pub(crate) error: fn(&str) -> Result<E, String>,
+    pub(crate) change_task_end: crate::context::ChangeDecodeFn<
+        Result<Result<T, crate::context::StepError<E>>, crate::context::ChangeOfEndError>,
+    >,
+    pub(crate) change_workflow_end: crate::context::ChangeDecodeFn<
+        Result<crate::context::RunEnd<T, E>, crate::context::ChangeOfEndError>,
+    >,
 }
 
 impl<In, T, E> Clone for RefCodec<In, T, E> {
@@ -75,6 +81,8 @@ impl<
             input: read_json::<In>,
             value: read_json::<T>,
             error: read_json_str::<E>,
+            change_task_end: crate::calls_durable::decode_change_task_end_typed::<T, E>,
+            change_workflow_end: crate::calls_durable::decode_change_workflow_end_typed::<T, E>,
         }
     }
 }
@@ -106,6 +114,8 @@ impl RefCodec<EncodedValue, EncodedValue, EncodedError> {
             input: keep_encoded_value,
             value: keep_encoded_value,
             error: keep_encoded_error,
+            change_task_end: crate::calls_durable::decode_change_task_end_encoded,
+            change_workflow_end: crate::calls_durable::decode_change_workflow_end_encoded,
         }
     }
 }
@@ -959,6 +969,8 @@ pub struct SignalSent<R> {
     pub delivery: SignalDelivery,
     pub buffered: Option<u32>,
     pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
+    pub(crate) receiver_retention:
+        horsies_core::operations::wire::families::sends::values::RetentionWire,
     reply: PhantomData<fn() -> R>,
 }
 
@@ -968,6 +980,20 @@ impl<R> SignalSent<R> {
         delivery: SignalDelivery,
         buffered: Option<u32>,
     ) -> SignalSent<R> {
+        Self::of_core_with_retention(
+            sent,
+            delivery,
+            buffered,
+            horsies_core::operations::wire::families::sends::values::RetentionWire::Forever,
+        )
+    }
+
+    pub(crate) fn of_core_with_retention(
+        sent: horsies_core::operations::reads::SentSignalRef,
+        delivery: SignalDelivery,
+        buffered: Option<u32>,
+        receiver_retention: horsies_core::operations::wire::families::sends::values::RetentionWire,
+    ) -> SignalSent<R> {
         SignalSent {
             run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
                 sent.receiver.workflow_run_id,
@@ -975,12 +1001,19 @@ impl<R> SignalSent<R> {
             delivery,
             buffered,
             sent,
+            receiver_retention,
             reply: PhantomData,
         }
     }
 
     pub(crate) fn sent_ref(&self) -> horsies_core::operations::reads::SentSignalRef {
         self.sent
+    }
+
+    pub(crate) fn receiver_retention(
+        &self,
+    ) -> horsies_core::operations::wire::families::sends::values::RetentionWire {
+        self.receiver_retention
     }
 }
 

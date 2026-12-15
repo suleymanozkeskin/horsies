@@ -1110,81 +1110,98 @@ impl Attempt {
 /// The context of a blocking durable function body: the same recorded calls as the async form.
 #[derive(Debug)]
 pub struct WorkflowContext {
-    run: u32,
+    inner: crate::context::WorkflowContext,
 }
 
 impl WorkflowContext {
+    pub(crate) fn new(
+        handle: horsies_core::host::DurableContextHandle,
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        codec: std::sync::Arc<dyn horsies_core::values::ValueCodec>,
+        workflow_name: &'static str,
+    ) -> WorkflowContext {
+        WorkflowContext {
+            inner: crate::context::WorkflowContext::new(
+                handle,
+                specs,
+                codec,
+                workflow_name,
+                crate::calls_durable::SuspendMode::BlockingUnwind,
+            ),
+        }
+    }
+
     pub fn run_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        block_in_body(self.inner.run_step(call))
     }
     pub fn run_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        block_in_body(self.inner.run_step_with_end_hooks(call, hooks))
     }
     pub fn start_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
     ) -> Pending<Result<T, StepError<E>>> {
-        todo!()
+        block_in_body(self.inner.start_step(call))
     }
     pub fn start_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Pending<Result<T, StepError<E>>> {
-        todo!()
+        block_in_body(self.inner.start_step_with_end_hooks(call, hooks))
     }
     pub fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: InlineStepCall<In, T, E>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        block_in_body(self.inner.run_inline_step(call))
     }
     pub fn run_inline_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: InlineStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        block_in_body(self.inner.run_inline_step_with_end_hooks(call, hooks))
     }
     pub fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        block_in_body(self.inner.run_database_step(call))
     }
     pub fn run_database_step_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, E>>>,
     ) -> Result<T, StepError<E>> {
-        todo!()
+        block_in_body(self.inner.run_database_step_with_end_hooks(call, hooks))
     }
     pub fn run_child<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
     ) -> RunEnd<T, E> {
-        todo!()
+        block_in_body(self.inner.run_child(call))
     }
     pub fn run_child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> RunEnd<T, E> {
-        todo!()
+        block_in_body(self.inner.run_child_with_end_hooks(call, hooks))
     }
     pub fn start_child<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
         when_parent_ends: ChildAtParentEnd,
     ) -> Pending<RunEnd<T, E>> {
-        todo!()
+        block_in_body(self.inner.start_child(call, when_parent_ends))
     }
     pub fn start_child_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &self,
@@ -1192,40 +1209,43 @@ impl WorkflowContext {
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<StepEndHookInput<In, T, ChildError<E>>>>,
     ) -> Pending<RunEnd<T, E>> {
-        todo!()
+        block_in_body(
+            self.inner
+                .start_child_with_end_hooks(call, when_parent_ends, hooks),
+        )
     }
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, RecordedCallError> {
-        todo!()
+        block_in_body(self.inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedRecordedCallError> {
-        todo!()
+        block_in_body(self.inner.send_keyed(call, key))
     }
     pub fn start<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, RecordedCallError> {
-        todo!()
+        block_in_body(self.inner.start(call))
     }
     pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
         key: Once,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedRecordedCallError> {
-        todo!()
+        block_in_body(self.inner.start_keyed(call, key))
     }
     pub fn signal<In, T, E, P: Value, R: Send + 'static>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         signal: SignalCall<P, R>,
     ) -> Result<SignalSent<R>, RecordedSignalError> {
-        todo!()
+        block_in_body(self.inner.signal(run, signal))
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
     pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
@@ -1237,44 +1257,44 @@ impl WorkflowContext {
         SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
         RecordedSignalOrStartError,
     > {
-        todo!()
+        block_in_body(self.inner.signal_or_start(call, key, signal))
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, RecordedReadRefusal> {
-        todo!()
+        block_in_body(self.inner.state(run))
     }
     pub fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<Option<V>, ValueReadError<RecordedReadRefusal>> {
-        todo!()
+        block_in_body(self.inner.published(run, value))
     }
     pub fn publish<V: Value>(
         &self,
         value: PublishedValue<V>,
         current: V,
     ) -> Result<(), InvalidCall> {
-        todo!()
+        block_in_body(self.inner.publish(value, current))
     }
     pub fn reply<P, R: Value>(
         &self,
         received: &SignalReceived<P, R>,
         value: R,
     ) -> Result<(), SignalAlreadyReplied> {
-        todo!()
+        block_in_body(self.inner.reply(received, value))
     }
     pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
-        todo!()
+        block_in_body(self.inner.wait_first(members, until))
     }
     pub fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
-        todo!()
+        block_in_body(self.inner.wait_all(pending))
     }
     pub fn wait_all_until<M: WaitFirstMembers>(
         &self,
         members: M,
         until: impl TimeBound,
     ) -> FirstOf1<M::AllAnswers> {
-        todo!()
+        block_in_body(self.inner.wait_all_until(members, until))
     }
     pub fn wait_all_or_signal<M: WaitFirstMembers, S>(
         &self,
@@ -1282,17 +1302,17 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<M::AllAnswers, S> {
-        todo!()
+        block_in_body(self.inner.wait_all_or_signal(members, early, until))
     }
     pub fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
-        todo!()
+        block_in_body(self.inner.wait_all_list(pending))
     }
     pub fn wait_all_list_until<A>(
         &self,
         pending: Vec<Pending<A>>,
         until: impl TimeBound,
     ) -> FirstOf1<Vec<A>> {
-        todo!()
+        block_in_body(self.inner.wait_all_list_until(pending, until))
     }
     pub fn wait_all_list_or_signal<A, S>(
         &self,
@@ -1300,45 +1320,45 @@ impl WorkflowContext {
         early: WaitMember<S>,
         until: impl TimeBound,
     ) -> FirstOf2<Vec<A>, S> {
-        todo!()
+        block_in_body(self.inner.wait_all_list_or_signal(pending, early, until))
     }
     pub fn stop_steps<M: WaitAllMembers>(&self, pending: M) {
-        todo!()
+        block_in_body(self.inner.stop_steps(pending))
     }
     pub fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
-        todo!()
+        block_in_body(self.inner.stop_steps_list(items))
     }
     pub fn sleep(&self, until: impl TimeBound) {
-        todo!()
+        block_in_body(self.inner.sleep(until))
     }
     /// Runs `compute` once and records its value; a replay returns the recorded value. Must not do I/O or call horsies.
     pub fn record<V: Value>(&self, compute: impl FnOnce() -> V + Send) -> Result<V, InvalidCall> {
-        todo!()
+        block_in_body(self.inner.record(compute))
     }
     pub fn now(&self) -> DateTime<Utc> {
-        todo!()
+        block_in_body(self.inner.now())
     }
     pub fn new_id(&self) -> uuid::Uuid {
-        todo!()
+        block_in_body(self.inner.new_id())
     }
     pub fn patch_applies(&self, patch: Patch) -> bool {
-        todo!()
+        block_in_body(self.inner.patch_applies(patch))
     }
     pub fn segment_steps_left(&self) -> u32 {
-        todo!()
+        self.inner.segment_steps_left()
     }
     /// Rolls this run over into a fresh segment of blocking durable function `D` with `input`.
     pub fn new_segment<D: BlockingDurableFunction>(
         &self,
         input: D::Input,
     ) -> Result<NewSegment, NewSegmentWithOpenSteps> {
-        todo!()
+        crate::calls_durable::new_segment(&self.inner.inner, D::NAME, D::VERSION, input)
     }
     pub fn origin(&self) -> &Origin {
-        todo!()
+        self.inner.origin()
     }
     pub fn root_origin(&self) -> &Origin {
-        todo!()
+        self.inner.root_origin()
     }
     pub fn cancel<R: RunRef>(
         &self,
@@ -1346,21 +1366,21 @@ impl WorkflowContext {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<R::CancelRefusal>> {
-        todo!()
+        block_in_body(self.inner.cancel(run, how, reason))
     }
     pub fn pause<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
-        todo!()
+        block_in_body(self.inner.pause(run, reason))
     }
     pub fn resume<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
-        todo!()
+        block_in_body(self.inner.resume(run, reason))
     }
     pub fn unblock<In, T, E>(
         &self,
@@ -1368,7 +1388,7 @@ impl WorkflowContext {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<UnblockRefusal>> {
-        todo!()
+        block_in_body(self.inner.unblock(run, quarantine, reason))
     }
     pub fn fail<In, T, E>(
         &self,
@@ -1376,7 +1396,7 @@ impl WorkflowContext {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>> {
-        todo!()
+        block_in_body(self.inner.fail(run, running_steps, reason))
     }
     pub fn request_end<In, T, E>(
         &self,
@@ -1384,7 +1404,7 @@ impl WorkflowContext {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestRecorded, RecordedCommandError<RequestEndRefusal>> {
-        todo!()
+        block_in_body(self.inner.request_end(run, window, reason))
     }
     pub fn move_to_version<In, T, E>(
         &self,
@@ -1392,6 +1412,6 @@ impl WorkflowContext {
         version: u16,
         reason: &str,
     ) -> Result<VersionMoveRecorded, RecordedCommandError<VersionMoveRefusal>> {
-        todo!()
+        block_in_body(self.inner.move_to_version(run, version, reason))
     }
 }

@@ -191,33 +191,121 @@ pub(crate) fn blocking_database_step_body<D: BlockingDatabaseStepTask>() -> Arc<
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Durable functions and graphs (bodies wired in Step 2)
+// Durable functions and graphs
 // ---------------------------------------------------------------------------------------------------------------------
 
-struct AsyncDurableBodyOf<D>(PhantomData<fn() -> D>);
+fn workflow_result_to_body_result<T: serde::Serialize, E: HorsiesError>(
+    result: crate::context::WorkflowResult<T, E>,
+) -> Result<horsies_core::host::DurableBodyResult, DurableBodyError> {
+    use crate::context::WorkflowResult;
+    use horsies_core::host::{CodePlace, DurableBodyResult, QuarantineDetail};
+
+    match result {
+        WorkflowResult::Completed(output) => match serde_json::to_vec(&output) {
+            Ok(bytes) => Ok(DurableBodyResult::Completed(bytes)),
+            Err(cause) => Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+                CodePlace::DurableFunctionBody,
+                &format!("workflow output did not encode as JSON: {cause}"),
+            ))),
+        },
+        WorkflowResult::Failed(error) => {
+            let error_code = error.code().to_owned();
+            let error_data = match serde_json::to_vec(&error) {
+                Ok(bytes) => Some(bytes),
+                Err(cause) => {
+                    return Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+                        CodePlace::DurableFunctionBody,
+                        &format!("workflow error `{error_code}` did not encode as JSON: {cause}"),
+                    )))
+                }
+            };
+            Ok(DurableBodyResult::Failed {
+                error_message: Some(format!("workflow failed with declared error {error_code}")),
+                error_code,
+                error_data,
+            })
+        }
+        WorkflowResult::CancelledByEndRequest(cancelled) => {
+            Ok(DurableBodyResult::CancelledByEndRequest(cancelled.core))
+        }
+        WorkflowResult::NewSegment(segment) => Ok(DurableBodyResult::NewSegment {
+            carry_bytes: segment.carry_bytes,
+            target_version: segment.target_version,
+        }),
+    }
+}
+
+struct AsyncDurableBodyOf<D> {
+    specs: Arc<crate::registry::CallSpecs>,
+    codec: Arc<dyn CoreValueCodec>,
+    definition: PhantomData<fn() -> D>,
+}
 
 impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
-    fn run(&self, _context: DurableContextHandle) -> DurableBodyFuture {
+    fn run(&self, context: DurableContextHandle) -> DurableBodyFuture {
+        let specs = Arc::clone(&self.specs);
+        let codec = Arc::clone(&self.codec);
         Box::pin(async move {
-            Err(DurableBodyError::WorkflowFailed {
-                error_code: "UNIMPLEMENTED_STEP_2".to_owned(),
-                error_message: Some("durable body execution wired in step 2".to_owned()),
-                error_data: None,
-            })
+            let input = match serde_json::from_slice::<D::Input>(&context.facts().input) {
+                Ok(input) => input,
+                Err(cause) => {
+                    return Err(DurableBodyError::Quarantine(
+                        horsies_core::host::QuarantineDetail::code_raised(
+                            horsies_core::host::CodePlace::DurableFunctionBody,
+                            &format!("stored workflow input did not decode: {cause}"),
+                        ),
+                    ))
+                }
+            };
+            let ctx = crate::context::WorkflowContext::new(
+                context,
+                specs,
+                codec,
+                D::NAME,
+                crate::calls_durable::SuspendMode::AsyncPending,
+            );
+            let result = D::run(ctx, input).await;
+            workflow_result_to_body_result(result)
         })
     }
 }
 
-struct BlockingDurableBodyOf<D>(PhantomData<fn() -> D>);
+struct BlockingDurableBodyOf<D> {
+    specs: Arc<crate::registry::CallSpecs>,
+    codec: Arc<dyn CoreValueCodec>,
+    definition: PhantomData<fn() -> D>,
+}
 
 impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
-    fn run(&self, _context: DurableContextHandle) -> DurableBodyFuture {
+    fn run(&self, context: DurableContextHandle) -> DurableBodyFuture {
+        let specs = Arc::clone(&self.specs);
+        let codec = Arc::clone(&self.codec);
         Box::pin(async move {
-            Err(DurableBodyError::WorkflowFailed {
-                error_code: "UNIMPLEMENTED_STEP_2".to_owned(),
-                error_message: Some("blocking durable body execution wired in step 2".to_owned()),
-                error_data: None,
-            })
+            let input = match serde_json::from_slice::<D::Input>(&context.facts().input) {
+                Ok(input) => input,
+                Err(cause) => {
+                    return Err(DurableBodyError::Quarantine(
+                        horsies_core::host::QuarantineDetail::code_raised(
+                            horsies_core::host::CodePlace::DurableFunctionBody,
+                            &format!("stored workflow input did not decode: {cause}"),
+                        ),
+                    ))
+                }
+            };
+            let ctx = crate::blocking::WorkflowContext::new(context, specs, codec, D::NAME);
+            let joined = tokio::task::spawn_blocking(move || D::run(ctx, input)).await;
+            match joined {
+                Ok(result) => workflow_result_to_body_result(result),
+                Err(failed) => match failed.try_into_panic() {
+                    Ok(payload) => std::panic::resume_unwind(payload),
+                    Err(cancelled) => Err(DurableBodyError::Quarantine(
+                        horsies_core::host::QuarantineDetail::code_raised(
+                            horsies_core::host::CodePlace::DurableFunctionBody,
+                            &format!("blocking durable body task cancelled: {cancelled}"),
+                        ),
+                    )),
+                },
+            }
         })
     }
 }
@@ -236,12 +324,26 @@ impl<D: Graph> GraphBuilder for GraphBuilderOf<D> {
     }
 }
 
-pub(crate) fn async_durable_body<D: DurableFunction>() -> Arc<dyn DurableBody> {
-    Arc::new(AsyncDurableBodyOf::<D>(PhantomData))
+pub(crate) fn async_durable_body<D: DurableFunction>(
+    specs: Arc<crate::registry::CallSpecs>,
+    codec: Arc<dyn CoreValueCodec>,
+) -> Arc<dyn DurableBody> {
+    Arc::new(AsyncDurableBodyOf::<D> {
+        specs,
+        codec,
+        definition: PhantomData,
+    })
 }
 
-pub(crate) fn blocking_durable_body<D: BlockingDurableFunction>() -> Arc<dyn DurableBody> {
-    Arc::new(BlockingDurableBodyOf::<D>(PhantomData))
+pub(crate) fn blocking_durable_body<D: BlockingDurableFunction>(
+    specs: Arc<crate::registry::CallSpecs>,
+    codec: Arc<dyn CoreValueCodec>,
+) -> Arc<dyn DurableBody> {
+    Arc::new(BlockingDurableBodyOf::<D> {
+        specs,
+        codec,
+        definition: PhantomData,
+    })
 }
 
 pub(crate) fn graph_builder<D: Graph>() -> Arc<dyn GraphBuilder> {
@@ -323,6 +425,13 @@ pub(crate) fn app_codec_of(codec: Option<&Arc<dyn ValueCodec>>) -> AppCodec {
     match codec {
         None => AppCodec::PlainValues,
         Some(codec) => AppCodec::Codec(Arc::new(ValueCodecBridge(Arc::clone(codec)))),
+    }
+}
+
+pub(crate) fn core_codec_of(codec: Option<&Arc<dyn ValueCodec>>) -> Arc<dyn CoreValueCodec> {
+    match codec {
+        None => Arc::new(horsies_core::values::NoValueCodec),
+        Some(codec) => Arc::new(ValueCodecBridge(Arc::clone(codec))),
     }
 }
 

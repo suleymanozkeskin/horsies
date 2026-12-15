@@ -23,14 +23,16 @@ use crate::runs::*;
 
 pub(crate) mod sealed {
     use super::{
-        BoxedCall, CommandApplied, NoWaitCommandError, PublishedValue, ReadRefusal, Value,
-        ValueReadError,
+        BoxedCall, ChangeToken, CommandApplied, NoWaitCommandError, PublishedValue, ReadRefusal,
+        RecordedCommandError, RecordedReadRefusal, Seen, Value, ValueReadError,
     };
+    use crate::context::{ChangeOfAfterError, ChangeOfEndError, ChangeOfStateError, WaitMember};
 
     pub trait Sealed {}
 
     pub trait RunRefAttemptOps {
         type AttemptState;
+        type AttemptEnd;
         type AttemptCancelHow;
         type AttemptCancelRefusal;
 
@@ -54,6 +56,32 @@ pub(crate) mod sealed {
             'a,
             Result<CommandApplied, NoWaitCommandError<CommandApplied, Self::AttemptCancelRefusal>>,
         >;
+
+        fn published_in_durable<'a, V: Value>(
+            &'a self,
+            inner: &'a crate::calls_durable::DurableInner,
+            value: PublishedValue<V>,
+        ) -> BoxedCall<'a, Result<Option<V>, ValueReadError<RecordedReadRefusal>>>;
+
+        fn cancel_in_durable<'a>(
+            &'a self,
+            inner: &'a crate::calls_durable::DurableInner,
+            how: Self::AttemptCancelHow,
+            reason: &'a str,
+        ) -> BoxedCall<'a, Result<CommandApplied, RecordedCommandError<Self::AttemptCancelRefusal>>>;
+
+        fn change_of_end(&self) -> WaitMember<Result<Self::AttemptEnd, ChangeOfEndError>>;
+
+        fn change_of_published<V: Value>(
+            &self,
+            value: PublishedValue<V>,
+        ) -> WaitMember<Result<Seen<V>, ValueReadError<ChangeOfStateError>>>;
+
+        fn change_of_published_after<V: Value>(
+            &self,
+            value: PublishedValue<V>,
+            after: ChangeToken,
+        ) -> WaitMember<Result<Seen<V>, ValueReadError<ChangeOfAfterError>>>;
     }
 }
 
@@ -997,6 +1025,7 @@ pub trait RunRef:
     sealed::Sealed
     + sealed::RunRefAttemptOps<
         AttemptState = Self::State,
+        AttemptEnd = Self::End,
         AttemptCancelHow = Self::CancelHow,
         AttemptCancelRefusal = Self::CancelRefusal,
     >
@@ -1123,6 +1152,7 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
 
 impl<In, T, E> sealed::RunRefAttemptOps for TaskRunRef<In, T, E> {
     type AttemptState = TaskRunState;
+    type AttemptEnd = Result<T, StepError<E>>;
     type AttemptCancelHow = CancelScope;
     type AttemptCancelRefusal = TaskCancelRefusal;
 
@@ -1149,6 +1179,61 @@ impl<In, T, E> sealed::RunRefAttemptOps for TaskRunRef<In, T, E> {
         Box::pin(crate::calls_commands::cancel_task_on(
             runner, self, how, reason,
         ))
+    }
+    fn published_in_durable<'a, V: Value>(
+        &'a self,
+        inner: &'a crate::calls_durable::DurableInner,
+        value: PublishedValue<V>,
+    ) -> BoxedCall<'a, Result<Option<V>, ValueReadError<RecordedReadRefusal>>> {
+        Box::pin(crate::calls_durable::published_task(inner, self, value))
+    }
+    fn cancel_in_durable<'a>(
+        &'a self,
+        inner: &'a crate::calls_durable::DurableInner,
+        how: CancelScope,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<CommandApplied, RecordedCommandError<TaskCancelRefusal>>> {
+        Box::pin(crate::calls_durable::cancel_task(inner, self, how, reason))
+    }
+    fn change_of_end(
+        &self,
+    ) -> crate::context::WaitMember<Result<Result<T, StepError<E>>, crate::context::ChangeOfEndError>>
+    {
+        crate::calls_durable::change_of_task_end(self)
+    }
+    fn change_of_published<V: Value>(
+        &self,
+        value: PublishedValue<V>,
+    ) -> crate::context::WaitMember<
+        Result<Seen<V>, ValueReadError<crate::context::ChangeOfStateError>>,
+    > {
+        let id = self.id().to_core().uuid();
+        crate::calls_durable::change_of_published(
+            crate::context::WaitMemberKind::ChangeTaskPublished {
+                id,
+                task_name: self.task_name().to_owned(),
+                value_name: value.name(),
+                after_count: None,
+            },
+            id,
+            false,
+        )
+    }
+    fn change_of_published_after<V: Value>(
+        &self,
+        value: PublishedValue<V>,
+        after: ChangeToken,
+    ) -> crate::context::WaitMember<
+        Result<Seen<V>, ValueReadError<crate::context::ChangeOfAfterError>>,
+    > {
+        crate::calls_durable::change_of_published_after(
+            self.id().to_core().uuid(),
+            false,
+            self.task_name().to_owned(),
+            0,
+            value.name(),
+            after,
+        )
     }
 }
 
@@ -1210,6 +1295,7 @@ impl<In, T, E> RunRef for WorkflowRunRef<In, T, E> {
 
 impl<In, T, E> sealed::RunRefAttemptOps for WorkflowRunRef<In, T, E> {
     type AttemptState = WorkflowRunState;
+    type AttemptEnd = RunEnd<T, E>;
     type AttemptCancelHow = RunningSteps;
     type AttemptCancelRefusal = CommandNotAllowedInState;
 
@@ -1240,6 +1326,63 @@ impl<In, T, E> sealed::RunRefAttemptOps for WorkflowRunRef<In, T, E> {
         Box::pin(crate::calls_commands::cancel_workflow_on(
             runner, self, how, reason,
         ))
+    }
+    fn published_in_durable<'a, V: Value>(
+        &'a self,
+        inner: &'a crate::calls_durable::DurableInner,
+        value: PublishedValue<V>,
+    ) -> BoxedCall<'a, Result<Option<V>, ValueReadError<RecordedReadRefusal>>> {
+        Box::pin(crate::calls_durable::published_workflow(inner, self, value))
+    }
+    fn cancel_in_durable<'a>(
+        &'a self,
+        inner: &'a crate::calls_durable::DurableInner,
+        how: RunningSteps,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<CommandApplied, RecordedCommandError<CommandNotAllowedInState>>> {
+        Box::pin(crate::calls_durable::cancel_workflow(
+            inner, self, how, reason,
+        ))
+    }
+    fn change_of_end(
+        &self,
+    ) -> crate::context::WaitMember<Result<RunEnd<T, E>, crate::context::ChangeOfEndError>> {
+        crate::calls_durable::change_of_workflow_end(self)
+    }
+    fn change_of_published<V: Value>(
+        &self,
+        value: PublishedValue<V>,
+    ) -> crate::context::WaitMember<
+        Result<Seen<V>, ValueReadError<crate::context::ChangeOfStateError>>,
+    > {
+        let id = self.id().to_core().uuid();
+        crate::calls_durable::change_of_published(
+            crate::context::WaitMemberKind::ChangeWorkflowPublished {
+                id,
+                workflow_name: self.workflow_name().to_owned(),
+                workflow_version: self.workflow_version(),
+                value_name: value.name(),
+                after_count: None,
+            },
+            id,
+            true,
+        )
+    }
+    fn change_of_published_after<V: Value>(
+        &self,
+        value: PublishedValue<V>,
+        after: ChangeToken,
+    ) -> crate::context::WaitMember<
+        Result<Seen<V>, ValueReadError<crate::context::ChangeOfAfterError>>,
+    > {
+        crate::calls_durable::change_of_published_after(
+            self.id().to_core().uuid(),
+            true,
+            self.workflow_name().to_owned(),
+            self.workflow_version(),
+            value.name(),
+            after,
+        )
     }
 }
 

@@ -210,7 +210,14 @@ pub(crate) enum WorkflowKindEntry {
         blocking: bool,
         spec: DurableFunctionSpecData,
         error_codes: &'static [&'static str],
-        body: Arc<dyn DurableBody>,
+        body: Arc<
+            dyn Fn(
+                    Arc<CallSpecs>,
+                    Arc<dyn horsies_core::values::ValueCodec>,
+                ) -> Arc<dyn DurableBody>
+                + Send
+                + Sync,
+        >,
     },
     Graph {
         spec: GraphSpecData,
@@ -313,6 +320,16 @@ pub(crate) struct TaskCallSpec {
     pub(crate) retention: Retention,
     pub(crate) run_limit: Option<RunLimitData>,
     pub(crate) max_attempts: u32,
+    pub(crate) timeout: Duration,
+    pub(crate) stored_options: Option<String>,
+}
+
+/// Lightweight, body-free call metadata for a database step task.
+#[derive(Clone)]
+pub(crate) struct DatabaseStepCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) timeout: Duration,
+    pub(crate) stored_options: Option<String>,
 }
 
 /// Lightweight, body-free call metadata for a workflow version.
@@ -326,14 +343,20 @@ pub(crate) struct WorkflowCallSpec {
 
 /// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
 #[derive(Clone, Default)]
-pub(crate) struct CallSpecs {
+pub struct CallSpecs {
     pub(crate) tasks: Vec<TaskCallSpec>,
+    pub(crate) database_steps: Vec<DatabaseStepCallSpec>,
     pub(crate) workflows: Vec<WorkflowCallSpec>,
+    pub(crate) stored_value_limit: usize,
 }
 
 impl CallSpecs {
     pub(crate) fn task(&self, name: &str) -> Option<&TaskCallSpec> {
         self.tasks.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn database_step(&self, name: &str) -> Option<&DatabaseStepCallSpec> {
+        self.database_steps.iter().find(|entry| entry.name == name)
     }
 
     pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowCallSpec> {
@@ -347,6 +370,19 @@ impl CallSpecs {
             .iter()
             .filter(|entry| entry.name == name)
             .max_by_key(|entry| entry.version)
+    }
+
+    pub(crate) fn task_retention(&self, name: &str) -> Retention {
+        self.task(name)
+            .map(|spec| spec.retention)
+            .unwrap_or_else(Retention::forever)
+    }
+
+    pub(crate) fn workflow_retention(&self, name: &str, version: u16) -> Retention {
+        self.workflow(name, version)
+            .or_else(|| self.latest_workflow(name))
+            .map(|spec| spec.retention)
+            .unwrap_or_else(Retention::forever)
     }
 }
 
@@ -441,6 +477,20 @@ impl Registry {
 
     /// Lightweight, body-free call metadata for building sends, starts, and graph nodes.
     pub(crate) fn call_specs(&self) -> Arc<CallSpecs> {
+        Arc::new(self.call_specs_with(
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            horsies_core::values::STORED_VALUE_MAXIMUM,
+        ))
+    }
+
+    /// Call metadata enriched with compiled stored options and cluster stored-value limit.
+    pub(crate) fn call_specs_with(
+        &self,
+        task_options: &std::collections::HashMap<&'static str, String>,
+        db_step_options: &std::collections::HashMap<&'static str, String>,
+        stored_value_limit: usize,
+    ) -> CallSpecs {
         let tasks = self
             .tasks
             .iter()
@@ -449,6 +499,17 @@ impl Registry {
                 retention: entry.spec.retention,
                 run_limit: entry.spec.run_limit.clone(),
                 max_attempts: entry.spec.retry.max_attempts(),
+                timeout: entry.spec.timeout,
+                stored_options: task_options.get(entry.name).cloned(),
+            })
+            .collect();
+        let database_steps = self
+            .database_steps
+            .iter()
+            .map(|entry| DatabaseStepCallSpec {
+                name: entry.name,
+                timeout: entry.spec.timeout,
+                stored_options: db_step_options.get(entry.name).cloned(),
             })
             .collect();
         let workflows = self
@@ -461,7 +522,12 @@ impl Registry {
                 run_limit: entry.run_limit().cloned(),
             })
             .collect();
-        Arc::new(CallSpecs { tasks, workflows })
+        CallSpecs {
+            tasks,
+            database_steps,
+            workflows,
+            stored_value_limit,
+        }
     }
 }
 

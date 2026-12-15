@@ -496,7 +496,7 @@ impl Deadline {
 }
 
 /// The bound of a sealed time bound: only `Duration` and `DateTime<Utc>` implement it.
-fn bound_of(value: &impl TimeBound) -> crate::registry::Bound {
+pub(crate) fn bound_of(value: &impl TimeBound) -> crate::registry::Bound {
     match sealed::Sealed::bound(value) {
         Some(bound) => bound,
         None => crate::link::defect(
@@ -752,11 +752,17 @@ impl<P, R> Signal<P, R> {
         }
     }
     /// A wait member: the next signal of this name sent without a `match_key`.
-    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>> {
+    pub fn arrival(&self) -> WaitMember<SignalReceived<P, R>>
+    where
+        P: Value,
+    {
         WaitMember::of_signal(self.name, None)
     }
     /// A wait member: the next signal of this name with this match key.
-    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>> {
+    pub fn arrival_matching(&self, match_key: &str) -> WaitMember<SignalReceived<P, R>>
+    where
+        P: Value,
+    {
         WaitMember::of_signal(self.name, Some(match_key.to_owned()))
     }
 }
@@ -1994,7 +2000,7 @@ impl Definitions {
                     blocking: false,
                     spec: D::spec().into_data(),
                     error_codes: <D::Error as HorsiesError>::CODES,
-                    body: crate::bodies::async_durable_body::<D>(),
+                    body: std::sync::Arc::new(crate::bodies::async_durable_body::<D>),
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
@@ -2012,7 +2018,7 @@ impl Definitions {
                     blocking: true,
                     spec: D::spec().into_data(),
                     error_codes: <D::Error as HorsiesError>::CODES,
-                    body: crate::bodies::blocking_durable_body::<D>(),
+                    body: std::sync::Arc::new(crate::bodies::blocking_durable_body::<D>),
                 },
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
