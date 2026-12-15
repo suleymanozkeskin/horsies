@@ -42,9 +42,30 @@ pub trait CallerConnection: Send {
     ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError>;
 }
 
+struct BlockingConn<'c, C>(&'c mut C);
+
+impl<C: CallerConnection> crate::app::CallerConnection for BlockingConn<'_, C> {
+    async fn execute(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<u64, CallerStatementError> {
+        self.0.execute(statement, params)
+    }
+
+    async fn query(
+        &mut self,
+        statement: &str,
+        params: &[&str],
+    ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
+        self.0.query(statement, params)
+    }
+}
+
 /// The caller's own transaction on the horsies database (blocking). The same inline/deferred rules as the async form.
 #[derive(Debug)]
 pub struct CallerTransaction<'c, C: CallerConnection> {
+    shared: std::sync::Arc<Shared>,
     connection: &'c mut C,
 }
 
@@ -57,34 +78,44 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.send_keyed(call, key))
     }
     pub fn start<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: WorkflowCall<In, T, E>,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.start(call))
     }
     pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: WorkflowCall<In, T, E>,
         key: Once,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.start_keyed(call, key))
     }
     pub fn signal<In, T, E, P: Value, R: Send + 'static>(
         &mut self,
         run: &WorkflowRunRef<In, T, E>,
         signal: SignalCall<P, R>,
     ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.signal(run, signal))
     }
     pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
         &mut self,
@@ -95,7 +126,9 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
         TransactionCallError,
     > {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.signal_or_start(call, key, signal))
     }
     /// Unkeyed rerun of a task or workflow run (written inline on the horsies database).
     pub fn rerun<R: RunRef>(
@@ -103,7 +136,9 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         source: &R,
         reason: &str,
     ) -> Result<R::TransactionRerun, R::TransactionRerunError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.rerun(source, reason))
     }
     /// Keyed rerun of a task or workflow run (deferred; check outcome with `call_answer`).
     pub fn rerun_keyed<R: RunRef>(
@@ -112,26 +147,34 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.rerun_keyed(source, key, reason))
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<BatchItem<TaskCall<In, T, E>>>,
     ) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.send_batch(items))
     }
     pub fn start_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
     ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
     {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self.shared.client.transaction(&mut conn);
+        self.shared.block(tx.start_batch(items))
     }
 }
 
 /// The caller's own transaction on a separate `AppDatabase` (`transaction_in`, blocking). Every call returns a [`DeferredCall`].
 #[derive(Debug)]
 pub struct OutboxTransaction<'c, C: CallerConnection> {
+    shared: std::sync::Arc<Shared>,
+    app_database: String,
     connection: &'c mut C,
 }
 
@@ -144,34 +187,59 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<DeferredCall<Sent<TaskRunRef<In, T, E>>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.send_keyed(call, key))
     }
     pub fn start<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: WorkflowCall<In, T, E>,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.start(call))
     }
     pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: WorkflowCall<In, T, E>,
         key: Once,
     ) -> Result<DeferredCall<Started<WorkflowRunRef<In, T, E>>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.start_keyed(call, key))
     }
     pub fn signal<In, T, E, P: Value, R: Send + 'static>(
         &mut self,
         run: &WorkflowRunRef<In, T, E>,
         signal: SignalCall<P, R>,
     ) -> Result<DeferredCall<SignalSent<R>>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.signal(run, signal))
     }
     pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
         &mut self,
@@ -182,14 +250,24 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         DeferredCall<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
         TransactionCallError,
     > {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.signal_or_start(call, key, signal))
     }
     pub fn rerun<R: RunRef>(
         &mut self,
         source: &R,
         reason: &str,
     ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.rerun(source, reason))
     }
     pub fn rerun_keyed<R: RunRef>(
         &mut self,
@@ -197,20 +275,35 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.rerun_keyed(source, key, reason))
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<BatchItem<TaskCall<In, T, E>>>,
     ) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.send_batch(items))
     }
     pub fn start_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
     ) -> Result<DeferredCall<BatchSent<Started<WorkflowRunRef<In, T, E>>>>, TransactionBatchError>
     {
-        todo!()
+        let mut conn = BlockingConn(self.connection);
+        let mut tx = self
+            .shared
+            .client
+            .transaction_in(&mut conn, &self.app_database);
+        self.shared.block(tx.start_batch(items))
     }
 }
 
@@ -456,10 +549,10 @@ impl Ops {
     }
     /// Calls `handler` in this worker process for each event that this worker writes (best-effort local telemetry; requires a configured `Worker`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
-        todo!()
+        self.shared.client.ops().on_notice(handler);
     }
     pub fn web_ui(&self, allow_commands: bool) -> WebUi {
-        todo!()
+        self.shared.client.ops().web_ui(allow_commands)
     }
 }
 
@@ -680,7 +773,10 @@ impl Client {
         &self,
         connection: &'c mut C,
     ) -> CallerTransaction<'c, C> {
-        todo!()
+        CallerTransaction {
+            shared: std::sync::Arc::clone(&self.shared),
+            connection,
+        }
     }
     /// Wraps the caller's blocking connection to the separate app database `app_database` (every call is deferred in its outbox). No I/O.
     pub fn transaction_in<'c, C: CallerConnection>(
@@ -688,7 +784,11 @@ impl Client {
         connection: &'c mut C,
         app_database: &str,
     ) -> OutboxTransaction<'c, C> {
-        todo!()
+        OutboxTransaction {
+            shared: std::sync::Arc::clone(&self.shared),
+            app_database: app_database.to_owned(),
+            connection,
+        }
     }
     pub fn call_answer<S>(&self, call: &DeferredCall<S>) -> Result<CallAnswer<S>, CallAnswerError> {
         self.shared.block(self.shared.client.call_answer(call))

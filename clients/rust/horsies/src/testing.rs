@@ -421,7 +421,7 @@ impl TestRuntime {
             + Sync
             + 'static,
     {
-        todo!()
+        todo!("awaiting owner decision [20688] on DatabaseStepTask::Connection")
     }
     /// Runs `stand_in` in place of the body of blocking database step task `D`.
     pub fn with_blocking_database_step_body<D: BlockingDatabaseStepTask, F>(&self, stand_in: F)
@@ -434,7 +434,7 @@ impl TestRuntime {
             + Sync
             + 'static,
     {
-        todo!()
+        todo!("awaiting owner decision [20688] on DatabaseStepTask::Connection")
     }
     pub async fn close(self) {
         let TestRuntime {
