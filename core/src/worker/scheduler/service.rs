@@ -220,59 +220,19 @@ pub(crate) async fn run_scheduler_tick_with_refusals(
 
         for entry in due_entries {
             report.schedules_scanned += 1;
-            match fire_schedule_slot(
-                pool,
-                log,
-                notice_pump,
+            fire_due_schedule_guarded(
                 entry.schedule_name_id,
-                config.fire_batch_size,
+                fire_schedule_slot(
+                    pool,
+                    log,
+                    notice_pump,
+                    entry.schedule_name_id,
+                    config.fire_batch_size,
+                ),
+                &mut report,
+                &mut refused,
             )
-            .await
-            {
-                Ok(FireScheduleSlotOutcome::NotFoundOrRemoved) => {
-                    report.removed_races += 1;
-                }
-                Ok(FireScheduleSlotOutcome::NotDueYet { .. }) => {
-                    report.not_due_races += 1;
-                }
-                Ok(FireScheduleSlotOutcome::PausedSkipped { .. }) => {
-                    report.paused_schedules_skipped += 1;
-                }
-                Ok(FireScheduleSlotOutcome::Processed {
-                    slots,
-                    has_more_due,
-                    ..
-                }) => {
-                    if has_more_due {
-                        report.has_more_due = true;
-                    }
-                    for slot in slots {
-                        match slot {
-                            FireSlotOutcome::Fired { .. } => report.slots_fired += 1,
-                            FireSlotOutcome::AlreadyFired { .. } => report.slots_already_fired += 1,
-                            FireSlotOutcome::Refused { cause, .. } => {
-                                report.slots_refused += 1;
-                                refused.push(RefusedFire {
-                                    schedule_name_id: entry.schedule_name_id,
-                                    cause,
-                                });
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        schedule_name_id = entry.schedule_name_id,
-                        error = %error,
-                        "scheduler failed to process schedule {}: {error}",
-                        entry.schedule_name_id,
-                    );
-                    report.failures.push(SchedulerTickFailure {
-                        schedule_name_id: entry.schedule_name_id,
-                        error: error.to_string(),
-                    });
-                }
-            }
+            .await;
         }
 
         if !fetched_full_page {
@@ -285,6 +245,75 @@ pub(crate) async fn run_scheduler_tick_with_refusals(
     }
 
     Ok(TickWithRefusals { report, refused })
+}
+
+/// Runs one schedule's fire future behind a panic boundary so a panic in one
+/// schedule never halts the remaining due schedules in the tick or kills the
+/// scheduler loop.
+async fn fire_due_schedule_guarded<Fut>(
+    schedule_name_id: i32,
+    fire: Fut,
+    report: &mut SchedulerTickReport,
+    refused: &mut Vec<RefusedFire>,
+) where
+    Fut: std::future::Future<Output = Result<FireScheduleSlotOutcome, ScheduleError>>,
+{
+    match crate::caught_future::caught(fire).await {
+        Ok(Ok(FireScheduleSlotOutcome::NotFoundOrRemoved)) => {
+            report.removed_races += 1;
+        }
+        Ok(Ok(FireScheduleSlotOutcome::NotDueYet { .. })) => {
+            report.not_due_races += 1;
+        }
+        Ok(Ok(FireScheduleSlotOutcome::PausedSkipped { .. })) => {
+            report.paused_schedules_skipped += 1;
+        }
+        Ok(Ok(FireScheduleSlotOutcome::Processed {
+            slots,
+            has_more_due,
+            ..
+        })) => {
+            if has_more_due {
+                report.has_more_due = true;
+            }
+            for slot in slots {
+                match slot {
+                    FireSlotOutcome::Fired { .. } => report.slots_fired += 1,
+                    FireSlotOutcome::AlreadyFired { .. } => report.slots_already_fired += 1,
+                    FireSlotOutcome::Refused { cause, .. } => {
+                        report.slots_refused += 1;
+                        refused.push(RefusedFire {
+                            schedule_name_id,
+                            cause,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(
+                schedule_name_id,
+                error = %error,
+                "scheduler failed to process schedule {schedule_name_id}: {error}",
+            );
+            report.failures.push(SchedulerTickFailure {
+                schedule_name_id,
+                error: error.to_string(),
+            });
+        }
+        Err(panicked) => {
+            let cause = panicked.0;
+            tracing::error!(
+                schedule_name_id,
+                cause = %cause,
+                "panic in the fire of schedule {schedule_name_id}: {cause}; continuing with remaining schedules",
+            );
+            report.failures.push(SchedulerTickFailure {
+                schedule_name_id,
+                error: format!("panic: {cause}"),
+            });
+        }
+    }
 }
 
 /// Long-running 0.9.0 scheduler loop wrapping [`run_scheduler_tick`] and
@@ -381,5 +410,82 @@ impl SchedulerService {
                 tokio::task::yield_now().await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod panic_boundary_tests {
+    use chrono::Utc;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_panic_in_one_schedule_fire_is_reported_and_does_not_stop_the_remaining_schedules() {
+        let mut report = SchedulerTickReport::default();
+        let mut refused = Vec::new();
+
+        fire_due_schedule_guarded(
+            101,
+            async {
+                if true {
+                    panic!("boom from str");
+                }
+                Ok(FireScheduleSlotOutcome::NotFoundOrRemoved)
+            },
+            &mut report,
+            &mut refused,
+        )
+        .await;
+
+        fire_due_schedule_guarded(
+            102,
+            async {
+                if true {
+                    panic!("boom {}", 42);
+                }
+                Ok(FireScheduleSlotOutcome::NotFoundOrRemoved)
+            },
+            &mut report,
+            &mut refused,
+        )
+        .await;
+
+        fire_due_schedule_guarded(
+            103,
+            async {
+                Ok(FireScheduleSlotOutcome::Processed {
+                    slots: vec![FireSlotOutcome::Fired {
+                        fire_time: Utc::now(),
+                        run: crate::broker::schedules::FiredRun::Task {
+                            task_run_id: uuid::Uuid::nil(),
+                        },
+                        skipped_before: 0,
+                        route_id: 1,
+                    }],
+                    skipped_without_fire: 0,
+                    next_fire_at: Utc::now(),
+                    has_more_due: false,
+                })
+            },
+            &mut report,
+            &mut refused,
+        )
+        .await;
+
+        assert_eq!(report.slots_fired, 1);
+        assert_eq!(report.failures.len(), 2);
+        assert_eq!(report.failures[0].schedule_name_id, 101);
+        assert!(
+            report.failures[0].error.contains("boom from str"),
+            "{:?}",
+            report.failures[0]
+        );
+        assert_eq!(report.failures[1].schedule_name_id, 102);
+        assert!(
+            report.failures[1].error.contains("boom 42"),
+            "{:?}",
+            report.failures[1]
+        );
+        assert!(refused.is_empty());
     }
 }

@@ -161,6 +161,8 @@ pub enum EndBatchWriteError {
     CancelledAtDeadline,
     #[error("end batch validation failed: {0}")]
     Validation(String),
+    #[error("end batch writer broke its answer contract for {subject}: {cause}")]
+    ContractBroken { subject: String, cause: String },
 }
 
 impl EndBatchWriteError {
@@ -172,7 +174,7 @@ impl EndBatchWriteError {
                 matches!(transience, Transience::Transient)
             }
             Self::OutcomeUnknown { .. } | Self::CancelledAtDeadline => true,
-            Self::Validation(_) => false,
+            Self::Validation(_) | Self::ContractBroken { .. } => false,
         }
     }
 }
@@ -540,11 +542,21 @@ async fn flusher_loop<W: EndBatchWriter>(shared: Arc<Shared<W>>, kind: FlusherKi
         }
 
         match batch_result {
-            Ok(outcome) => {
-                for (reply, (_, item_outcome)) in replies.into_iter().zip(outcome.results) {
-                    let _ = reply.send(SubmitOutcome::Written(item_outcome));
+            Ok(outcome) => match check_batch_answers(&items, outcome) {
+                Ok(checked) => {
+                    for (reply, item_outcome) in replies.into_iter().zip(checked) {
+                        let _ = reply.send(SubmitOutcome::Written(item_outcome));
+                    }
                 }
-            }
+                Err(error) => {
+                    tracing::error!(
+                        rows = batch_len,
+                        error = %error,
+                        "result batch writer answer contract broken: {error}",
+                    );
+                    answer_failed_batch(&error, replies, batchings, items);
+                }
+            },
             Err(error) => answer_failed_batch(&error, replies, batchings, items),
         }
     }
@@ -554,6 +566,48 @@ async fn flusher_loop<W: EndBatchWriter>(shared: Arc<Shared<W>>, kind: FlusherKi
         FlusherKind::Steady => guard.steady_running = guard.steady_running.saturating_sub(1),
         FlusherKind::Surge => guard.surge_running = guard.surge_running.saturating_sub(1),
     }
+}
+
+/// Verifies that the writer answered every item in `items` in order, with exact
+/// count and matching `task_run_id` at every slot. A mismatch is a non-retryable
+/// contract defect naming its subject and cause.
+fn check_batch_answers(
+    items: &[EndTaskRunItem],
+    outcome: EndTaskRunBatchOutcome,
+) -> Result<Vec<EndTaskRunItemOutcome>, EndBatchWriteError> {
+    if outcome.results.len() != items.len() {
+        let first_task = items
+            .first()
+            .map(|item| item.task_run_id.to_string())
+            .unwrap_or_else(|| "empty".to_owned());
+        return Err(EndBatchWriteError::ContractBroken {
+            subject: format!(
+                "end batch of {} items (first task {first_task})",
+                items.len()
+            ),
+            cause: format!(
+                "writer returned {} answers, expected {}",
+                outcome.results.len(),
+                items.len()
+            ),
+        });
+    }
+    let mut checked = Vec::with_capacity(items.len());
+    for (index, (item, (answered_id, item_outcome))) in
+        items.iter().zip(outcome.results).enumerate()
+    {
+        if answered_id != item.task_run_id {
+            return Err(EndBatchWriteError::ContractBroken {
+                subject: format!("task {} at batch position {index}", item.task_run_id),
+                cause: format!(
+                    "writer answered task {answered_id} instead of task {}",
+                    item.task_run_id
+                ),
+            });
+        }
+        checked.push(item_outcome);
+    }
+    Ok(checked)
 }
 
 /// Answer each row of a batch whose write failed with `error`, giving each

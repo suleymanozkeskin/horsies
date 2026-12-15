@@ -401,9 +401,9 @@ fn state_after(error: &EndBatchWriteError) -> SpanEndState {
         EndBatchWriteError::NotSent { .. }
         | EndBatchWriteError::Refused { .. }
         | EndBatchWriteError::Validation(_) => SpanEndState::RowUnchanged,
-        EndBatchWriteError::OutcomeUnknown { .. } | EndBatchWriteError::CancelledAtDeadline => {
-            SpanEndState::CommitUnknown
-        }
+        EndBatchWriteError::OutcomeUnknown { .. }
+        | EndBatchWriteError::CancelledAtDeadline
+        | EndBatchWriteError::ContractBroken { .. } => SpanEndState::CommitUnknown,
     }
 }
 

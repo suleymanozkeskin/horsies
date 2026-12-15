@@ -1022,4 +1022,98 @@ fn end_batch_write_error_retryability_follows_its_cause() {
     .is_retryable());
     assert!(EndBatchWriteError::CancelledAtDeadline.is_retryable());
     assert!(!EndBatchWriteError::Validation("duplicate id".to_owned()).is_retryable());
+    assert!(!EndBatchWriteError::ContractBroken {
+        subject: "task".to_owned(),
+        cause: "wrong count".to_owned(),
+    }
+    .is_retryable());
+}
+
+enum BadWriterMode {
+    TooFew,
+    TooMany,
+    WrongTaskId,
+}
+
+struct BadAnswerWriter {
+    mode: BadWriterMode,
+}
+
+impl EndBatchWriter for BadAnswerWriter {
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        _deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        let now = Utc::now();
+        let make_ok = || EndTaskRunItemOutcome::Applied {
+            ended_at: now,
+            next_attempt: None,
+            retry_due_at: None,
+            converted_to_result_too_large: false,
+            dropped_oversized_error_data: false,
+        };
+        let results = match self.mode {
+            BadWriterMode::TooFew => Vec::new(),
+            BadWriterMode::TooMany => {
+                let mut v: Vec<_> = batch
+                    .items()
+                    .iter()
+                    .map(|item| (item.task_run_id, make_ok()))
+                    .collect();
+                v.push((mint_task_id().unwrap(), make_ok()));
+                v
+            }
+            BadWriterMode::WrongTaskId => batch
+                .items()
+                .iter()
+                .map(|_| (mint_task_id().unwrap(), make_ok()))
+                .collect(),
+        };
+        Ok(EndTaskRunBatchOutcome {
+            results,
+            emitted_notices: false,
+            waited_for_replication: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_result_batch_writer_returning_wrong_count_or_mismatched_task_id_is_refused_as_contract_broken(
+) {
+    for (mode, expected_fragment) in [
+        (BadWriterMode::TooFew, "returned 0 answers, expected 1"),
+        (BadWriterMode::TooMany, "returned 2 answers, expected 1"),
+        (BadWriterMode::WrongTaskId, "instead of task"),
+    ] {
+        let batcher = FinalizeBatcher::new(
+            BadAnswerWriter { mode },
+            NonZeroUsize::new(1).expect("non-zero"),
+            16,
+            LockRegains::new(),
+        );
+        let task_id = mint_task_id().unwrap();
+        let fence = AttemptFence::new(task_id, 1, 1, 1).unwrap();
+        let item = EndTaskRunItem::worker_completed(fence, 1, None);
+        let outcome = batcher
+            .submit(
+                item,
+                Instant::now() + Duration::from_secs(5),
+                RowBatching::Batchable,
+            )
+            .await;
+        match outcome {
+            SubmitOutcome::Failed {
+                error: EndBatchWriteError::ContractBroken { subject, cause },
+                item: returned,
+                ..
+            } => {
+                assert_eq!(returned.task_run_id, task_id);
+                assert!(subject.contains(&task_id.to_string()), "{subject}");
+                assert!(cause.contains(expected_fragment), "{cause}");
+            }
+            other => panic!("expected ContractBroken failure, got {other:?}"),
+        }
+        let _ = batcher.close(Duration::from_secs(1)).await;
+    }
 }
