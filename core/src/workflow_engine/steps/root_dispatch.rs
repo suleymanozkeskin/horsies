@@ -35,8 +35,9 @@ use uuid::Uuid;
 
 use super::{
     build_upstream_outcome_map, child_entry_deadline, compute_step_limit_key_digest,
-    record_immediate_step_failure_in, ChildVersionDispatchMeta, DispatchStepResult, RegistryLookup,
-    StepOutcomeRow, StepRow, TaskDispatchMeta, WorkflowRunLeafRow, CALL_RUN_LIMIT_ARRIVE_LOCKED,
+    load_signal_payload_in, record_immediate_step_failure_in, ChildVersionDispatchMeta,
+    DispatchStepResult, RegistryLookup, StepOutcomeRow, StepRow, TaskDispatchMeta,
+    WorkflowRunLeafRow, CALL_RUN_LIMIT_ARRIVE_LOCKED,
 };
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -494,6 +495,7 @@ impl PendingRootStarts {
 pub(super) struct RootStartContext<'a> {
     pub(super) log: StatementLog,
     pub(super) outcomes_leaf: &'a str,
+    pub(super) signals_leaf: &'a str,
     pub(super) begun: &'a BegunWakeUp,
     pub(super) shape: &'a DecodedGraphShape,
     pub(super) reg: &'a RegistryLookup,
@@ -503,31 +505,107 @@ pub(super) struct RootStartContext<'a> {
     pub(super) deadline: WorkDeadline,
 }
 
-/// The input of a root: its static input and its bindings to upstream values
-/// that ended before `rank_bound`. `what` names the step in the quarantine
-/// detail. Pure.
-///
-/// Errors: the input cannot be assembled (a stored record is unreadable); the
-/// slice quarantines the run with the returned detail.
-fn assemble_root_input(
+/// Identifies a root step whose input is being assembled from static input and
+/// upstream bindings.
+struct RootInputSpec<'a> {
+    step_seq: i32,
+    bindings: &'a [NodeInputBinding],
+    what: &'a str,
+}
+
+impl<'a> RootInputSpec<'a> {
+    fn new(step_seq: i32, bindings: &'a [NodeInputBinding], what: &'a str) -> Self {
+        Self {
+            step_seq,
+            bindings,
+            what,
+        }
+    }
+}
+
+/// Loads raw stored payloads for succeeded upstream signal-wait steps that
+/// `bindings` references and that ended before `rank_bound`.
+async fn load_bound_signal_payloads_in(
+    tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     steps: &BTreeMap<i32, StepRow>,
     outcomes: &HashMap<i32, StepOutcomeRow>,
     rank_bound: i32,
-    step_seq: i32,
     bindings: &[NodeInputBinding],
-    what: &str,
-) -> Result<Vec<u8>, QuarantineDetail> {
-    let upstream = build_upstream_outcome_map(ctx.shape, steps, outcomes, rank_bound);
-    let static_input = steps.get(&step_seq).and_then(|s| s.static_input.as_deref());
-    assemble_step_input(static_input, bindings, &upstream, ctx.stored_value_limit).map_err(
-        |cause| {
-            QuarantineDetail::record_unreadable(
-                UnreadableRecord::StepInput,
-                &format!("failed to assemble input for {what} {step_seq}: {cause}"),
-            )
-        },
+) -> Result<HashMap<i32, Vec<u8>>, BrokerError> {
+    let mut needed: Vec<(i32, i64)> = Vec::new();
+    let mut seen: BTreeSet<i32> = BTreeSet::new();
+    for binding in bindings {
+        for step_seq in binding.source_step_seqs() {
+            if !seen.insert(step_seq) {
+                continue;
+            }
+            let Some(step) = steps.get(&step_seq) else {
+                continue;
+            };
+            if step.state != 4 || step.ended_rank.is_none_or(|r| r >= rank_bound) {
+                continue;
+            }
+            if let Some(signal_seq) = outcomes.get(&step_seq).and_then(|o| o.signal_seq) {
+                needed.push((step_seq, signal_seq));
+            }
+        }
+    }
+    let mut payloads = HashMap::with_capacity(needed.len());
+    for (step_seq, signal_seq) in needed {
+        if let Some(payload) = load_signal_payload_in(
+            tx,
+            ctx.log,
+            ctx.signals_leaf,
+            ctx.begun.workflow_run_id,
+            ctx.begun.retention_class_id,
+            signal_seq,
+            ctx.deadline,
+        )
+        .await?
+        {
+            payloads.insert(step_seq, payload);
+        }
+    }
+    Ok(payloads)
+}
+
+/// The input of a root: its static input and its bindings to upstream values
+/// that ended before `rank_bound`, loading signal payloads for bound signal
+/// waits.
+///
+/// Errors: a statement failure returns `Err(BrokerError)`. An unreadable stored
+/// record returns `Ok(Err(QuarantineDetail))` so the slice quarantines the run.
+async fn assemble_root_input_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    steps: &BTreeMap<i32, StepRow>,
+    outcomes: &HashMap<i32, StepOutcomeRow>,
+    rank_bound: i32,
+    spec: RootInputSpec<'_>,
+) -> Result<Result<Vec<u8>, QuarantineDetail>, BrokerError> {
+    let signal_payloads =
+        load_bound_signal_payloads_in(tx, ctx, steps, outcomes, rank_bound, spec.bindings).await?;
+    let upstream =
+        build_upstream_outcome_map(ctx.shape, steps, outcomes, &signal_payloads, rank_bound);
+    let static_input = steps
+        .get(&spec.step_seq)
+        .and_then(|s| s.static_input.as_deref());
+    Ok(assemble_step_input(
+        static_input,
+        spec.bindings,
+        &upstream,
+        ctx.stored_value_limit,
     )
+    .map_err(|cause| {
+        QuarantineDetail::record_unreadable(
+            UnreadableRecord::StepInput,
+            &format!(
+                "failed to assemble input for {} {}: {cause}",
+                spec.what, spec.step_seq
+            ),
+        )
+    }))
 }
 
 /// The arrival of a root at its run limit, or its free placement without one.
@@ -727,18 +805,12 @@ pub(super) async fn prepare_task_root_in(
     };
     let task_run_id = mint_step_task_run_id(run.root_workflow_run_id, run.id, step_seq)?;
     let rank_bound = run.next_ended_rank;
-    let input = match assemble_root_input(
-        ctx,
-        steps,
-        outcomes,
-        rank_bound,
-        step_seq,
-        &spec.input_bindings,
-        "step",
-    ) {
-        Ok(input) => input,
-        Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
-    };
+    let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "step");
+    let input =
+        match assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, input_spec).await? {
+            Ok(input) => input,
+            Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+        };
     let Ok(initial_deadline) = resolve_step_deadline(spec.deadline, ctx.db_now) else {
         let message = "task step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
@@ -897,18 +969,14 @@ pub(super) async fn prepare_child_root_in(
         ));
     };
     let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
-    let input = match assemble_root_input(
-        ctx,
-        steps,
-        outcomes,
-        run.next_ended_rank,
-        step_seq,
-        &spec.input_bindings,
-        "child step",
-    ) {
-        Ok(input) => input,
-        Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
-    };
+    let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "child step");
+    let input =
+        match assemble_root_input_in(tx, ctx, steps, outcomes, run.next_ended_rank, input_spec)
+            .await?
+        {
+            Ok(input) => input,
+            Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+        };
     let Ok(initial_deadline) = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now)
     else {
         let message = "child workflow step deadline passed before dispatch";

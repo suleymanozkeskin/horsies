@@ -2632,6 +2632,7 @@ async fn advance_graph_state_in(
     let start_context = RootStartContext {
         log,
         outcomes_leaf,
+        signals_leaf,
         begun,
         shape,
         reg,
@@ -3482,6 +3483,7 @@ fn build_upstream_outcome_map(
     shape: &DecodedGraphShape,
     steps: &BTreeMap<i32, StepRow>,
     outcomes: &HashMap<i32, StepOutcomeRow>,
+    signal_payloads: &HashMap<i32, Vec<u8>>,
     rank_bound: i32,
 ) -> HashMap<i32, UpstreamStepOutcome> {
     let mut map = HashMap::with_capacity(steps.len());
@@ -3500,7 +3502,13 @@ fn build_upstream_outcome_map(
                 4 => {
                     let stored = outcomes
                         .get(&node.step_seq)
-                        .and_then(|o| o.envelope.clone())
+                        .and_then(|o| {
+                            if o.signal_seq.is_some() {
+                                signal_payloads.get(&node.step_seq).cloned()
+                            } else {
+                                o.envelope.clone()
+                            }
+                        })
                         .unwrap_or_else(encode_plain_null_bytes);
                     UpstreamStepOutcome::Succeeded {
                         stored_value: stored,
