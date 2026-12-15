@@ -835,6 +835,7 @@ pub(crate) fn compile(
     codec: Option<&Arc<dyn ValueCodec>>,
     child_start: Option<&ChildProcessStart>,
 ) -> Compiled {
+    let specs = registry.call_specs();
     let mut problems: Vec<CheckProblem> = Vec::new();
     let mut tasks = Vec::new();
     let mut registered = TaskRegistry::new();
@@ -852,7 +853,10 @@ pub(crate) fn compile(
         if let Some(declaration) = task_declaration(entry, &mut problems) {
             tasks.push(declaration);
         }
-        if registered.register(entry.name, (entry.body)()).is_err() {
+        if registered
+            .register(entry.name, (entry.body)(Arc::clone(&specs)))
+            .is_err()
+        {
             problems.push(problem(
                 CoreCheckCode::TaskNameRepeated,
                 entry.name,

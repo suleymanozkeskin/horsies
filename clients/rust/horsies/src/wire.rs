@@ -9,18 +9,22 @@ use std::any::Any;
 
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    SendTaskRequest, TaskItem, TaskPriority, TaskTarget,
+    SendTaskBatchRequest, SendTaskRequest, SignalOrStartWorkflowRequest, SignalWire,
+    SignalWorkflowRequest, StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem, TaskPriority,
+    TaskTarget, WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
 };
 use horsies_core::operations::wire::families::sends::values::{
-    DeadlineScope, DueWire, OnceWire, RetentionDays, RetentionWire, RunLimitWire, SendOnce,
-    TaskDeadlineWire, TaskSendDeadline, TaskSendDue,
+    DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
+    SendOnce, TaskDeadlineWire, TaskSendDeadline, TaskSendDue, WorkflowDeadlineWire,
+    WorkflowStartDeadline,
 };
 use horsies_core::operations::wire::scalars::{Int, Items, Text, UserJson};
 use horsies_core::refusal::RegisteredName;
 
-use crate::definitions::{Deadline, Once, TaskCall};
-use crate::registry::{Bound, KeyFn, Registry, ScopeData, TaskEntry};
+use crate::definitions::{Deadline, Once, SignalCall, TaskCall, Value, WorkflowCall};
+use crate::registry::{Bound, CallSpecs, KeyFn, RunLimitData, ScopeData};
 use crate::results::{CallName, InvalidCall, InvalidCallCode, RefusalSubject};
+use crate::runs::WorkflowRunRef;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The scalars of the core, in one place
@@ -388,15 +392,16 @@ fn due_wire(delay: Option<Bound>) -> DueWire {
     })
 }
 
-fn run_limit_wire(
+pub(crate) fn run_limit_wire_of(
     call: CallName,
-    entry: &TaskEntry,
+    subject_field: &str,
+    limit: Option<&RunLimitData>,
     input: &dyn Any,
 ) -> Result<Option<RunLimitWire>, InvalidCall> {
-    let Some(limit) = &entry.spec.run_limit else {
+    let Some(limit) = limit else {
         return Ok(None);
     };
-    let name = registered_name(call, "task", limit.name)?;
+    let name = registered_name(call, subject_field, limit.name)?;
     Ok(Some(match &limit.scope {
         ScopeData::WholeLimit => RunLimitWire::Whole { limit: name },
         ScopeData::CreatingRun => RunLimitWire::CreatingRun { limit: name },
@@ -438,12 +443,12 @@ fn run_limit_wire(
 /// Errors: `InvalidCall` for an input that does not encode, a key window outside bounds, or a name that
 /// the core refuses.
 pub(crate) fn task_target_and_item<In: 'static, T, E>(
-    registry: &Registry,
+    specs: &CallSpecs,
     call: &TaskCall<In, T, E>,
     key: Option<&Once>,
     name_of_call: CallName,
 ) -> Result<(TaskTarget, TaskItem), InvalidCall> {
-    let entry = registry.task(call.task_name());
+    let entry = specs.task(call.task_name());
     let options = call.options();
     let input = match call.encoded_input() {
         Ok(bytes) => user_json(name_of_call, "input", bytes.clone())?,
@@ -458,8 +463,13 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
     };
     let (retention, run_limit) = match entry {
         Some(entry) => (
-            options.retention.unwrap_or(entry.spec.retention),
-            run_limit_wire(name_of_call, entry, call.input() as &dyn Any)?,
+            options.retention.unwrap_or(entry.retention),
+            run_limit_wire_of(
+                name_of_call,
+                "task",
+                entry.run_limit.as_ref(),
+                call.input() as &dyn Any,
+            )?,
         ),
         None => (
             options
@@ -497,12 +507,12 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
 
 /// The request of the core for the send of `call`, with the idempotency key `key` when it has one.
 pub(crate) fn send_task_request<In: 'static, T, E>(
-    registry: &Registry,
+    specs: &CallSpecs,
     call: &TaskCall<In, T, E>,
     key: Option<&Once>,
     name_of_call: CallName,
 ) -> Result<SendTaskRequest, InvalidCall> {
-    let (task, item) = task_target_and_item(registry, call, key, name_of_call)?;
+    let (task, item) = task_target_and_item(specs, call, key, name_of_call)?;
     Ok(SendTaskRequest {
         task,
         trace: None,
@@ -512,16 +522,10 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
 
 /// The request of the core for the send of a batch of `calls`, each with its key. Every item names the task of the
 /// first one.
-///
-/// Errors: `InvalidCall` for an item of another task (`BatchItemOfAnotherDefinition`) or an item as `task_target_and_item`
-/// refuses it.
 pub(crate) fn send_task_batch_request<In: 'static, T, E>(
-    registry: &Registry,
+    specs: &CallSpecs,
     calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
-) -> Result<
-    horsies_core::operations::wire::families::sends::requests::SendTaskBatchRequest,
-    InvalidCall,
-> {
+) -> Result<SendTaskBatchRequest, InvalidCall> {
     let call_name = CallName::SendBatch;
     let mut target = None;
     let mut items = Vec::with_capacity(calls.len());
@@ -536,18 +540,16 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
                 ));
             }
         }
-        let (item_target, item) = task_target_and_item(registry, call, *key, call_name)?;
+        let (item_target, item) = task_target_and_item(specs, call, *key, call_name)?;
         target.get_or_insert(item_target);
         items.push(item);
     }
     match target {
-        Some(task) => Ok(
-            horsies_core::operations::wire::families::sends::requests::SendTaskBatchRequest {
-                task,
-                trace: None,
-                items: crate::wire::items(call_name, "items", items)?,
-            },
-        ),
+        Some(task) => Ok(SendTaskBatchRequest {
+            task,
+            trace: None,
+            items: crate::wire::items(call_name, "items", items)?,
+        }),
         None => Err(invalid_call(
             call_name,
             InvalidCallCode::CountOutOfRange,
@@ -555,4 +557,190 @@ pub(crate) fn send_task_batch_request<In: 'static, T, E>(
             "a batch holds 1 to 1,000 items",
         )),
     }
+}
+
+/// The target and item of starting `call`, with optional idempotency key `key`.
+pub(crate) fn workflow_target_and_item<In: 'static, T, E>(
+    specs: &CallSpecs,
+    call: &WorkflowCall<In, T, E>,
+    key: Option<&Once>,
+    name_of_call: CallName,
+) -> Result<(WorkflowTarget, WorkflowItem), InvalidCall> {
+    let entry = specs.workflow(call.workflow_name(), call.workflow_version());
+    let options = call.options();
+    let input = match call.encoded_input() {
+        Ok(bytes) => user_json(name_of_call, "input", bytes.clone())?,
+        Err(cause) => {
+            return Err(invalid_call(
+                name_of_call,
+                InvalidCallCode::InputRefused,
+                "input",
+                cause.clone(),
+            ))
+        }
+    };
+    let (retention, run_limit) = match entry {
+        Some(entry) => (
+            options.retention.unwrap_or(entry.retention),
+            run_limit_wire_of(
+                name_of_call,
+                "workflow",
+                entry.run_limit.as_ref(),
+                call.input() as &dyn Any,
+            )?,
+        ),
+        None => (
+            options
+                .retention
+                .unwrap_or(crate::definitions::Retention::forever()),
+            None,
+        ),
+    };
+    let priority: Option<WakeUpPriority> = options
+        .priority
+        .map(|priority| int(name_of_call, "priority", i64::from(priority)))
+        .transpose()?;
+    let version: WorkflowVersion =
+        int(name_of_call, "version", i64::from(call.workflow_version()))?;
+    let retention = retention_wire(name_of_call, retention)?;
+    let target = WorkflowTarget {
+        name: registered_name(name_of_call, "workflow", call.workflow_name())?,
+        version: Some(version),
+    };
+    let deadline = WorkflowDeadlineWire(match options.deadline {
+        Some(after) => WorkflowStartDeadline::AfterDue(after),
+        None => WorkflowStartDeadline::OfVersion,
+    });
+    let item = WorkflowItem {
+        input,
+        priority,
+        retention,
+        due: due_wire(options.delay),
+        deadline,
+        key: key.map(|key| once_wire(name_of_call, key)).transpose()?,
+        run_limit,
+        started_at: None,
+        run: None,
+    };
+    Ok((target, item))
+}
+
+pub(crate) fn start_workflow_request<In: 'static, T, E>(
+    specs: &CallSpecs,
+    call: &WorkflowCall<In, T, E>,
+    key: Option<&Once>,
+    name_of_call: CallName,
+) -> Result<StartWorkflowRequest, InvalidCall> {
+    let (workflow, item) = workflow_target_and_item(specs, call, key, name_of_call)?;
+    Ok(StartWorkflowRequest {
+        workflow,
+        trace: None,
+        item,
+    })
+}
+
+pub(crate) fn start_workflow_batch_request<In: 'static, T, E>(
+    specs: &CallSpecs,
+    calls: &[(&WorkflowCall<In, T, E>, Option<&Once>)],
+) -> Result<StartWorkflowBatchRequest, InvalidCall> {
+    let call_name = CallName::StartBatch;
+    let mut target = None;
+    let mut items = Vec::with_capacity(calls.len());
+    for (call, key) in calls {
+        if let Some(first) = calls.first() {
+            if first.0.workflow_name() != call.workflow_name()
+                || first.0.workflow_version() != call.workflow_version()
+            {
+                return Err(invalid_call(
+                    call_name,
+                    InvalidCallCode::BatchItemOfAnotherDefinition,
+                    "items",
+                    "every item of a batch is a call of one workflow version",
+                ));
+            }
+        }
+        let (item_target, item) = workflow_target_and_item(specs, call, *key, call_name)?;
+        target.get_or_insert(item_target);
+        items.push(item);
+    }
+    match target {
+        Some(workflow) => Ok(StartWorkflowBatchRequest {
+            workflow,
+            trace: None,
+            items: crate::wire::items(call_name, "items", items)?,
+        }),
+        None => Err(invalid_call(
+            call_name,
+            InvalidCallCode::CountOutOfRange,
+            "items",
+            "a batch holds 1 to 1,000 items",
+        )),
+    }
+}
+
+pub(crate) fn signal_wire<P: Value, R>(
+    call: CallName,
+    signal: SignalCall<P, R>,
+) -> Result<SignalWire, InvalidCall> {
+    let (name, payload, match_key, dedup_key) = signal.parts();
+    let payload_text = serde_json::to_string(&payload).map_err(|cause| {
+        invalid_call(
+            call,
+            InvalidCallCode::PayloadRefused,
+            "signal",
+            cause.to_string(),
+        )
+    })?;
+    let payload = PayloadWire::new(payload_text).map_err(|refused| {
+        invalid_call(
+            call,
+            crate::mirror::invalid_call_code_of_core(refused.invalid_call()),
+            "signal",
+            refused.to_string(),
+        )
+    })?;
+    Ok(SignalWire {
+        name: text(call, "signal", name)?,
+        payload,
+        match_key: match_key
+            .as_deref()
+            .map(|k| text(call, "match_key", k))
+            .transpose()?,
+        dedup_key: dedup_key
+            .as_deref()
+            .map(|k| text(call, "dedup_key", k))
+            .transpose()?,
+    })
+}
+
+pub(crate) fn signal_workflow_request<In, T, E, P: Value, R>(
+    run: &WorkflowRunRef<In, T, E>,
+    signal: SignalCall<P, R>,
+) -> Result<SignalWorkflowRequest, InvalidCall> {
+    let call = CallName::Signal;
+    let workflow = registered_name(call, "run", run.workflow_name())?;
+    let signal = signal_wire(call, signal)?;
+    Ok(SignalWorkflowRequest {
+        run: run.id().to_core(),
+        workflow,
+        signal,
+        request: None,
+    })
+}
+
+pub(crate) fn signal_or_start_request<In: 'static, T, E, P: Value, R>(
+    specs: &CallSpecs,
+    call: &WorkflowCall<In, T, E>,
+    key: &Once,
+    signal: SignalCall<P, R>,
+) -> Result<SignalOrStartWorkflowRequest, InvalidCall> {
+    let call_name = CallName::SignalOrStart;
+    let (workflow, item) = workflow_target_and_item(specs, call, Some(key), call_name)?;
+    let signal = signal_wire(call_name, signal)?;
+    Ok(SignalOrStartWorkflowRequest {
+        workflow,
+        trace: None,
+        item,
+        signal,
+    })
 }

@@ -874,22 +874,39 @@ impl Client {
     }
 }
 
+fn block_in_body<F: std::future::Future>(future: F) -> F::Output {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.block_on(future)
+    } else {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|err| {
+                crate::link::defect(
+                    "blocking context".to_owned(),
+                    format!("failed to create runtime for blocking context call: {err}"),
+                )
+            });
+        runtime.block_on(future)
+    }
+}
+
 /// The live output of one attempt of a blocking body.
 #[derive(Debug)]
 pub struct OutputWriter {
-    handle: crate::link::HeldAttempt,
+    inner: crate::context::OutputWriter,
 }
 
 impl OutputWriter {
     pub fn write(&self, chunk: &[u8]) -> Result<(), OutputWriteError> {
-        todo!()
+        block_in_body(self.inner.write(chunk))
     }
 }
 
 /// The no-wait app of a blocking body.
 #[derive(Debug)]
 pub struct NoWaitApp {
-    handle: crate::link::HeldAttempt,
+    inner: crate::context::NoWaitApp,
 }
 
 impl NoWaitApp {
@@ -897,21 +914,21 @@ impl NoWaitApp {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> {
-        todo!()
+        block_in_body(self.inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> {
-        todo!()
+        block_in_body(self.inner.send_keyed(call, key))
     }
     pub fn start<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>>
     {
-        todo!()
+        block_in_body(self.inner.start(call))
     }
     pub fn start_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
@@ -919,14 +936,14 @@ impl NoWaitApp {
         key: Once,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>>
     {
-        todo!()
+        block_in_body(self.inner.start_keyed(call, key))
     }
     pub fn signal<In, T, E, P: Value, R: Send + 'static>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         signal: SignalCall<P, R>,
     ) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> {
-        todo!()
+        block_in_body(self.inner.signal(run, signal))
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
     pub fn signal_or_start<In: Value, T: Value, E: HorsiesError, P: Value, R: Send + 'static>(
@@ -938,20 +955,20 @@ impl NoWaitApp {
         SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
         SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
     > {
-        todo!()
+        block_in_body(self.inner.signal_or_start(call, key, signal))
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> {
-        todo!()
+        block_in_body(self.inner.state(run))
     }
     pub fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<Option<V>, ValueReadError> {
-        todo!()
+        block_in_body(self.inner.published(run, value))
     }
     pub fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> {
-        todo!()
+        block_in_body(self.inner.repeat(lost))
     }
     pub fn cancel<R: RunRef>(
         &self,
@@ -959,21 +976,21 @@ impl NoWaitApp {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, R::CancelRefusal>> {
-        todo!()
+        block_in_body(self.inner.cancel(run, how, reason))
     }
     pub fn pause<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
-        todo!()
+        block_in_body(self.inner.pause(run, reason))
     }
     pub fn resume<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
-        todo!()
+        block_in_body(self.inner.resume(run, reason))
     }
     pub fn unblock<In, T, E>(
         &self,
@@ -981,7 +998,7 @@ impl NoWaitApp {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, UnblockRefusal>> {
-        todo!()
+        block_in_body(self.inner.unblock(run, quarantine, reason))
     }
     pub fn fail<In, T, E>(
         &self,
@@ -989,7 +1006,7 @@ impl NoWaitApp {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
-        todo!()
+        block_in_body(self.inner.fail(run, running_steps, reason))
     }
     pub fn request_end<In, T, E>(
         &self,
@@ -997,7 +1014,7 @@ impl NoWaitApp {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestRecorded, NoWaitCommandError<EndRequestRecorded, RequestEndRefusal>> {
-        todo!()
+        block_in_body(self.inner.request_end(run, window, reason))
     }
     pub fn move_to_version<In, T, E>(
         &self,
@@ -1006,34 +1023,39 @@ impl NoWaitApp {
         reason: &str,
     ) -> Result<VersionMoveRecorded, NoWaitCommandError<VersionMoveRecorded, VersionMoveRefusal>>
     {
-        todo!()
+        block_in_body(self.inner.move_to_version(run, version, reason))
     }
 }
 
 /// One attempt of a task run, as its blocking body sees it.
 #[derive(Debug)]
 pub struct Attempt {
-    handle: crate::link::HeldAttempt,
+    inner: crate::context::Attempt,
     output: OutputWriter,
     app: NoWaitApp,
 }
 
 impl Attempt {
-    /// The attempt of the body that runs on this task or thread.
-    pub(crate) fn of_current_scope() -> Attempt {
-        let handle = match horsies_core::host::current_attempt() {
-            Ok(handle) => crate::link::HeldAttempt(handle),
-            Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
-        };
+    fn from_async(inner: crate::context::Attempt) -> Attempt {
+        let (output, app) = inner.split_blocking_helpers();
         Attempt {
-            output: OutputWriter {
-                handle: handle.clone(),
-            },
-            app: NoWaitApp {
-                handle: handle.clone(),
-            },
-            handle,
+            inner,
+            output: OutputWriter { inner: output },
+            app: NoWaitApp { inner: app },
         }
+    }
+
+    /// The attempt of the body that runs on this task or thread.
+    pub(crate) fn of_current_scope(specs: std::sync::Arc<crate::registry::CallSpecs>) -> Attempt {
+        Self::from_async(crate::context::Attempt::of_current_scope(specs))
+    }
+
+    pub(crate) fn of_stand_in(
+        handle: horsies_core::client::AttemptHandle,
+        view: &horsies_core::testing::AttemptView,
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+    ) -> Attempt {
+        Self::from_async(crate::context::Attempt::of_stand_in(handle, view, specs))
     }
 }
 
@@ -1042,46 +1064,46 @@ impl Attempt {
         &self.output
     }
     pub fn operation_key(&self) -> &str {
-        todo!()
+        self.inner.operation_key()
     }
     pub fn fencing_token(&self) -> u64 {
-        todo!()
+        self.inner.fencing_token()
     }
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
     pub fn run(&self) -> &TaskRunId {
-        todo!()
+        self.inner.run()
     }
     /// 1-based attempt number.
     pub fn number(&self) -> u32 {
-        todo!()
+        self.inner.number()
     }
     pub fn worker(&self) -> &WorkerId {
-        todo!()
+        self.inner.worker()
     }
     pub fn origin(&self) -> &Origin {
-        todo!()
+        self.inner.origin()
     }
     pub fn root_origin(&self) -> &Origin {
-        todo!()
+        self.inner.root_origin()
     }
     pub fn stop_request(&self) -> Option<StopRequested> {
-        todo!()
+        self.inner.stop_request()
     }
     pub fn publish<V: Value>(
         &self,
         value: PublishedValue<V>,
         current: V,
     ) -> Result<(), AttemptPublishError> {
-        todo!()
+        block_in_body(self.inner.publish(value, current))
     }
     /// The latest value published under this name by this task run (from an earlier attempt or earlier in this attempt).
     pub fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
     ) -> Result<Option<V>, ValueReadError<InfrastructureRefusal>> {
-        todo!()
+        block_in_body(self.inner.read_published(value))
     }
 }
 

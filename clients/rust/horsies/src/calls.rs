@@ -78,13 +78,23 @@ pub(crate) async fn send_task<In: Value, T: Value, E: HorsiesError, R: FromAnyRe
     call: TaskCall<In, T, E>,
     key: Option<Once>,
 ) -> Result<Sent<TaskRunRef<In, T, E>>, R> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    send_task_on(&runner, &client.shared.specs, call, key).await
+}
+
+/// Sends `call` through `runner` (`Client` or `NoWaitApp`).
+pub(crate) async fn send_task_on<In: Value, T: Value, E: HorsiesError, R: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    specs: &crate::registry::CallSpecs,
+    call: TaskCall<In, T, E>,
+    key: Option<Once>,
+) -> Result<Sent<TaskRunRef<In, T, E>>, R> {
     let name = CallName::Send;
-    let request = match wire::send_task_request(&client.shared.registry, &call, key.as_ref(), name)
-    {
+    let request = match wire::send_task_request(specs, &call, key.as_ref(), name) {
         Ok(request) => request,
         Err(invalid) => return Err(any_refusal_of_struct(AnyRefusalKind::InvalidCall(invalid))),
     };
-    match client.shared.link.run::<SendTask>(request).await {
+    match runner.run::<SendTask>(request).await {
         Ok(answer) => Ok(crate::repair::sent_of(call.task_name(), answer.item)),
         Err(refusal) => Err(crate::refusal_map::refusal_of_repairable(
             refusal,
@@ -101,7 +111,7 @@ pub(crate) async fn send_batch<In: Value, T: Value, E: HorsiesError>(
 {
     let calls: Vec<(&TaskCall<In, T, E>, Option<&Once>)> =
         items.iter().map(|item| (item.call(), item.key())).collect();
-    let request = match wire::send_task_batch_request(&client.shared.registry, &calls) {
+    let request = match wire::send_task_batch_request(&client.shared.specs, &calls) {
         Ok(request) => request,
         Err(invalid) => return Err(any_refusal_of_struct(AnyRefusalKind::InvalidCall(invalid))),
     };
@@ -312,6 +322,14 @@ pub(crate) async fn state_task<In, T, E>(
     client: &Client,
     run: &TaskRunRef<In, T, E>,
 ) -> Result<TaskRunState, ReadRefusal> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    state_task_on(&runner, run).await
+}
+
+pub(crate) async fn state_task_on<In, T, E>(
+    runner: &crate::link::CallRunner,
+    run: &TaskRunRef<In, T, E>,
+) -> Result<TaskRunState, ReadRefusal> {
     let expected = match expected_of(run.task_name()) {
         Ok(expected) => expected,
         Err(invalid) => return Err(refusal_from_struct(invalid)),
@@ -320,7 +338,7 @@ pub(crate) async fn state_task<In, T, E>(
         run: run.id().to_core(),
         expected,
     };
-    match client.shared.link.run::<ReadTaskState>(request).await {
+    match runner.run::<ReadTaskState>(request).await {
         Ok(state) => Ok(task_run_state_of(state)),
         Err(refusal) => Err(refusal_of(refusal)),
     }
@@ -389,6 +407,14 @@ pub(crate) async fn repeat<S>(
     client: &Client,
     lost: OutcomeUnknown<S>,
 ) -> Result<Repaired<S>, RepeatError<S>> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    repeat_on(&runner, lost).await
+}
+
+pub(crate) async fn repeat_on<S>(
+    runner: &crate::link::CallRunner,
+    lost: OutcomeUnknown<S>,
+) -> Result<Repaired<S>, RepeatError<S>> {
     let Some(repair) = lost.repair.clone() else {
         crate::link::defect(
             "repeat".to_owned(),
@@ -405,7 +431,7 @@ pub(crate) async fn repeat<S>(
             format!("the text of a lost call does not read: {invalid:?}"),
         ),
     };
-    match client.shared.link.run::<Repeat>(request).await {
+    match runner.run::<Repeat>(request).await {
         Ok(answer) => Ok(repair.repaired(answer)),
         Err(refusal) => Err(repeat_error_of(
             refusal_of::<RepeatError<()>>(refusal),

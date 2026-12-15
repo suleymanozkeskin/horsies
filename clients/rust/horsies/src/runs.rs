@@ -958,7 +958,30 @@ pub struct SignalSent<R> {
     pub run: WorkflowRunId,
     pub delivery: SignalDelivery,
     pub buffered: Option<u32>,
+    pub(crate) sent: horsies_core::operations::reads::SentSignalRef,
     reply: PhantomData<fn() -> R>,
+}
+
+impl<R> SignalSent<R> {
+    pub(crate) fn of_core(
+        sent: horsies_core::operations::reads::SentSignalRef,
+        delivery: SignalDelivery,
+        buffered: Option<u32>,
+    ) -> SignalSent<R> {
+        SignalSent {
+            run: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
+                sent.receiver.workflow_run_id,
+            )),
+            delivery,
+            buffered,
+            sent,
+            reply: PhantomData,
+        }
+    }
+
+    pub(crate) fn sent_ref(&self) -> horsies_core::operations::reads::SentSignalRef {
+        self.sent
+    }
 }
 
 /// `repeat` repaired a lost reply. `first_call_committed`: the first call had committed; else the repeat applied it now.

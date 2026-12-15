@@ -781,6 +781,9 @@ pub struct SignalCall<P, R> {
 }
 
 impl<P, R> SignalCall<P, R> {
+    pub(crate) fn parts(self) -> (&'static str, P, Option<String>, Option<String>) {
+        (self.name, self.payload, self.match_key, self.dedup_key)
+    }
     pub fn match_key(mut self, key: impl Into<String>) -> SignalCall<P, R> {
         self.match_key = Some(key.into());
         self

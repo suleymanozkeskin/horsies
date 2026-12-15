@@ -336,9 +336,11 @@ impl TestRuntime {
         Fut: Future<Output = Result<D::Output, D::Error>> + Send,
     {
         let stand_in = std::sync::Arc::new(stand_in);
+        let specs = std::sync::Arc::clone(&self.app.shared.specs);
         let body: horsies_core::testing::AsyncStandIn =
             std::sync::Arc::new(move |handle, view: horsies_core::testing::AttemptView| {
                 let stand_in = std::sync::Arc::clone(&stand_in);
+                let specs = std::sync::Arc::clone(&specs);
                 Box::pin(async move {
                     let input = match serde_json::from_slice::<D::Input>(&view.input) {
                         Ok(input) => input,
@@ -350,7 +352,7 @@ impl TestRuntime {
                             )
                         }
                     };
-                    let attempt = Attempt::of_stand_in(handle, &view);
+                    let attempt = Attempt::of_stand_in(handle, &view, specs);
                     match stand_in(attempt, input).await {
                         Ok(output) => match serde_json::to_vec(&output) {
                             Ok(bytes) => horsies_core::testing::StandInResult::Completed(bytes),
@@ -376,7 +378,36 @@ impl TestRuntime {
     where
         F: Fn(blocking::Attempt, D::Input) -> Result<D::Output, D::Error> + Send + Sync + 'static,
     {
-        todo!()
+        let stand_in = std::sync::Arc::new(stand_in);
+        let specs = std::sync::Arc::clone(&self.app.shared.specs);
+        let body: horsies_core::testing::BlockingStandIn =
+            std::sync::Arc::new(move |handle, view: horsies_core::testing::AttemptView| {
+                let input = match serde_json::from_slice::<D::Input>(&view.input) {
+                    Ok(input) => input,
+                    Err(cause) => {
+                        return stand_in_failure("STORED_INPUT_UNREADABLE", cause.to_string(), None)
+                    }
+                };
+                let attempt =
+                    blocking::Attempt::of_stand_in(handle, &view, std::sync::Arc::clone(&specs));
+                match stand_in(attempt, input) {
+                    Ok(output) => match serde_json::to_vec(&output) {
+                        Ok(bytes) => horsies_core::testing::StandInResult::Completed(bytes),
+                        Err(cause) => {
+                            stand_in_failure("RETURN_TYPE_MISMATCH", cause.to_string(), None)
+                        }
+                    },
+                    Err(error) => stand_in_failure(
+                        error.code(),
+                        format!("the stand-in failed with {}", error.code()),
+                        serde_json::to_string(&error).ok(),
+                    ),
+                }
+            });
+        match self.runtime.with_blocking_body(D::NAME, body) {
+            Ok(()) => {}
+            Err(refused) => crate::link::defect("test runtime".to_owned(), refused.to_string()),
+        }
     }
     /// Runs `stand_in` in place of the body of async database step task `D`.
     pub fn with_database_step_body<D: DatabaseStepTask, F>(&self, stand_in: F)

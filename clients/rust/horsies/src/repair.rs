@@ -120,6 +120,26 @@ pub(crate) fn started_repair<In: Value, T: Value, E: HorsiesError>(
     })
 }
 
+pub(crate) fn signal_repair<R: 'static>() -> Repair<crate::runs::SignalSent<R>> {
+    Repair::new(move |answer| match answer {
+        RepeatedAnswer::Signal(sent) => crate::convert::signal_sent_of(sent),
+        other => unexpected(CallName::Signal, &other),
+    })
+}
+
+pub(crate) fn signal_or_start_repair<In: Value, T: Value, E: HorsiesError, R: 'static>(
+    workflow_name: &'static str,
+    version: u16,
+) -> Repair<crate::context::SignaledOrStarted<WorkflowRunRef<In, T, E>, crate::runs::SignalSent<R>>>
+{
+    Repair::new(move |answer| match answer {
+        RepeatedAnswer::SignalOrStart(answered) => {
+            crate::convert::signal_or_start_of(workflow_name, version, answered)
+        }
+        other => unexpected(CallName::SignalOrStart, &other),
+    })
+}
+
 /// A command that answers `CommandApplied`.
 pub(crate) fn applied(call: CallName) -> Repair<CommandApplied> {
     Repair::new(move |answer| match answer {

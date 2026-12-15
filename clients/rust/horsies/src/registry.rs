@@ -188,7 +188,7 @@ pub(crate) struct TaskEntry {
     pub(crate) spec: TaskSpecData,
     pub(crate) error_codes: &'static [&'static str],
     /// The registered body, made once for each registry that is built from this entry.
-    pub(crate) body: Arc<dyn Fn() -> RegisteredTask + Send + Sync>,
+    pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
 }
@@ -306,6 +306,50 @@ pub(crate) struct Registry {
     pub(crate) schedules: Vec<CodeScheduleEntry>,
 }
 
+/// Lightweight, body-free call metadata for a task (shared with `Client`, `NoWaitApp`, and `WorkflowContext`).
+#[derive(Clone)]
+pub(crate) struct TaskCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) retention: Retention,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) max_attempts: u32,
+}
+
+/// Lightweight, body-free call metadata for a workflow version.
+#[derive(Clone)]
+pub(crate) struct WorkflowCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) version: u16,
+    pub(crate) retention: Retention,
+    pub(crate) run_limit: Option<RunLimitData>,
+}
+
+/// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
+#[derive(Clone, Default)]
+pub(crate) struct CallSpecs {
+    pub(crate) tasks: Vec<TaskCallSpec>,
+    pub(crate) workflows: Vec<WorkflowCallSpec>,
+}
+
+impl CallSpecs {
+    pub(crate) fn task(&self, name: &str) -> Option<&TaskCallSpec> {
+        self.tasks.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowCallSpec> {
+        self.workflows
+            .iter()
+            .find(|entry| entry.name == name && entry.version == version)
+    }
+
+    pub(crate) fn latest_workflow(&self, name: &str) -> Option<&WorkflowCallSpec> {
+        self.workflows
+            .iter()
+            .filter(|entry| entry.name == name)
+            .max_by_key(|entry| entry.version)
+    }
+}
+
 /// The options that a task call sets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskCallOptions {
@@ -393,6 +437,31 @@ impl Registry {
             .iter()
             .filter(|entry| entry.name == name)
             .max_by_key(|entry| entry.version)
+    }
+
+    /// Lightweight, body-free call metadata for building sends, starts, and graph nodes.
+    pub(crate) fn call_specs(&self) -> Arc<CallSpecs> {
+        let tasks = self
+            .tasks
+            .iter()
+            .map(|entry| TaskCallSpec {
+                name: entry.name,
+                retention: entry.spec.retention,
+                run_limit: entry.spec.run_limit.clone(),
+                max_attempts: entry.spec.retry.max_attempts(),
+            })
+            .collect();
+        let workflows = self
+            .workflows
+            .iter()
+            .map(|entry| WorkflowCallSpec {
+                name: entry.name,
+                version: entry.version,
+                retention: entry.retention(),
+                run_limit: entry.run_limit().cloned(),
+            })
+            .collect();
+        Arc::new(CallSpecs { tasks, workflows })
     }
 }
 

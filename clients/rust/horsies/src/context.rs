@@ -87,20 +87,66 @@ refusal_enum!(AttemptPublishError {
 #[derive(Debug)]
 pub struct OutputWriter {
     handle: crate::link::HeldAttempt,
+    attempt_run: Option<horsies_core::operations::attempts::AttemptRun>,
+    next_seq: std::sync::Arc<std::sync::atomic::AtomicI32>,
 }
 
 impl OutputWriter {
     pub async fn write(&self, chunk: &[u8]) -> Result<(), OutputWriteError> {
-        todo!("the attempt operations need the retention class id of the run (AttemptRun); the attempt scope does not give it")
+        use horsies_core::operations::attempts::{OutputChunk, OutputSeq, WriteOutput};
+        use std::sync::atomic::Ordering;
+
+        let Some(run) = self.attempt_run else {
+            return Err(OutputWriteError::InlineStepHasNoOutput(
+                InlineStepHasNoOutput {
+                    subject: crate::results::RefusalSubject {
+                        call: crate::results::CallName::WriteOutput,
+                        target: None,
+                    },
+                    detail: "an inline step has no live output stream".to_owned(),
+                },
+            ));
+        };
+        let chunk = OutputChunk::new(chunk.to_vec()).map_err(|err| {
+            OutputWriteError::InvalidCall(crate::wire::invalid_call(
+                crate::results::CallName::WriteOutput,
+                crate::results::InvalidCallCode::ByteSizeOutOfRange,
+                "chunk",
+                err.to_string(),
+            ))
+        })?;
+        let seq_num = self.next_seq.load(Ordering::Acquire);
+        let seq = OutputSeq::new(seq_num).map_err(|err| {
+            OutputWriteError::InvalidCall(crate::wire::invalid_call(
+                crate::results::CallName::WriteOutput,
+                crate::results::InvalidCallCode::CountOutOfRange,
+                "chunk",
+                err.to_string(),
+            ))
+        })?;
+        match self.handle.run_own(WriteOutput { run, seq, chunk }).await {
+            Ok(()) => {
+                self.next_seq
+                    .store(seq_num.saturating_add(1), Ordering::Release);
+                Ok(())
+            }
+            Err(refusal) => Err(crate::refusal_map::refusal_of(refusal)),
+        }
     }
 }
 
 /// The calls of a task body that start, read or command other work. It has no wait: a body must not hold its seat
 /// while another run needs one. `state` and `published` are one-shot reads (do not poll them in a tight loop). A lost
 /// reply is repaired with `repeat`.
-#[derive(Debug)]
 pub struct NoWaitApp {
-    handle: crate::link::HeldAttempt,
+    runner: crate::link::CallRunner,
+    specs: std::sync::Arc<crate::registry::CallSpecs>,
+}
+
+impl std::fmt::Debug for NoWaitApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NoWaitApp")
+    }
 }
 
 impl NoWaitApp {
@@ -108,21 +154,21 @@ impl NoWaitApp {
         &self,
         call: TaskCall<In, T, E>,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, SendError<Sent<TaskRunRef<In, T, E>>>> {
-        todo!()
+        crate::calls::send_task_on(&self.runner, &self.specs, call, None).await
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
     ) -> Result<Sent<TaskRunRef<In, T, E>>, KeyedSendError<Sent<TaskRunRef<In, T, E>>>> {
-        todo!()
+        crate::calls::send_task_on(&self.runner, &self.specs, call, Some(key)).await
     }
     pub async fn start<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: WorkflowCall<In, T, E>,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>>
     {
-        todo!()
+        crate::calls_workflow::start_workflow_on(&self.runner, &self.specs, call, None).await
     }
     pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
@@ -130,14 +176,14 @@ impl NoWaitApp {
         key: Once,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>>
     {
-        todo!()
+        crate::calls_workflow::start_workflow_on(&self.runner, &self.specs, call, Some(key)).await
     }
     pub async fn signal<In, T, E, P: Value, R: Send + 'static>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         signal: SignalCall<P, R>,
     ) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> {
-        todo!()
+        crate::calls_workflow::signal_workflow_on(&self.runner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
     pub async fn signal_or_start<
@@ -155,20 +201,21 @@ impl NoWaitApp {
         SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
         SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
     > {
-        todo!()
+        crate::calls_workflow::signal_or_start_on(&self.runner, &self.specs, call, key, signal)
+            .await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadRefusal> {
-        todo!()
+        run.state_in_attempt(&self.runner).await
     }
     pub async fn published<R: RunRef, V: Value>(
         &self,
         run: &R,
         value: PublishedValue<V>,
     ) -> Result<Option<V>, ValueReadError> {
-        todo!()
+        run.published_in_attempt(&self.runner, value).await
     }
     pub async fn repeat<S>(&self, lost: OutcomeUnknown<S>) -> Result<Repaired<S>, RepeatError<S>> {
-        todo!()
+        crate::calls::repeat_on(&self.runner, lost).await
     }
     pub async fn cancel<R: RunRef>(
         &self,
@@ -176,21 +223,21 @@ impl NoWaitApp {
         how: R::CancelHow,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, R::CancelRefusal>> {
-        todo!()
+        run.cancel_in_attempt(&self.runner, how, reason).await
     }
     pub async fn pause<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
-        todo!()
+        crate::calls_commands::pause_workflow_on(&self.runner, run, reason).await
     }
     pub async fn resume<In, T, E>(
         &self,
         run: &WorkflowRunRef<In, T, E>,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
-        todo!()
+        crate::calls_commands::resume_workflow_on(&self.runner, run, reason).await
     }
     pub async fn unblock<In, T, E>(
         &self,
@@ -198,7 +245,7 @@ impl NoWaitApp {
         quarantine: &QuarantineId,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, UnblockRefusal>> {
-        todo!()
+        crate::calls_commands::unblock_workflow_on(&self.runner, run, quarantine, reason).await
     }
     /// Ends the workflow run as `Failed` (`FailedByRun`) and cancels open steps; `running_steps` controls running steps.
     pub async fn fail<In, T, E>(
@@ -207,7 +254,7 @@ impl NoWaitApp {
         running_steps: RunningSteps,
         reason: &str,
     ) -> Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>> {
-        todo!()
+        crate::calls_commands::fail_workflow_on(&self.runner, run, running_steps, reason).await
     }
     /// Requests end of a durable function run (`window`: > 0, no maximum). Graph runs refuse with `GraphRunRefusesEndRequest`.
     pub async fn request_end<In, T, E>(
@@ -216,7 +263,7 @@ impl NoWaitApp {
         window: Duration,
         reason: &str,
     ) -> Result<EndRequestRecorded, NoWaitCommandError<EndRequestRecorded, RequestEndRefusal>> {
-        todo!()
+        crate::calls_commands::request_end_on(&self.runner, run, window, reason).await
     }
     pub async fn move_to_version<In, T, E>(
         &self,
@@ -225,22 +272,21 @@ impl NoWaitApp {
         reason: &str,
     ) -> Result<VersionMoveRecorded, NoWaitCommandError<VersionMoveRecorded, VersionMoveRefusal>>
     {
-        todo!()
+        crate::calls_commands::move_to_version_on(&self.runner, run, version, reason).await
     }
 }
 
-/// What the host scope or the test runtime tells an attempt about its run.
+/// The resolved facts of an attempt (from the child host scope or the test runtime fence).
 #[derive(Debug)]
-pub(crate) enum ScopeFacts {
-    /// The attempt of a body that runs in a worker child: the core gives its fencing token, which names the run and the
-    /// number.
-    InRun {
-        run: TaskRunId,
-        number: u32,
-        fencing_token: u64,
-    },
-    /// The attempt of a stand-in body of the test runtime: the runtime tells the run and the number only.
-    StandIn { run: TaskRunId, number: u32 },
+pub(crate) struct AttemptFacts {
+    run: TaskRunId,
+    number: u32,
+    fencing_token: u64,
+    operation_key: String,
+    worker: WorkerId,
+    origin: Origin,
+    root_origin: Origin,
+    attempt_run: Option<horsies_core::operations::attempts::AttemptRun>,
 }
 
 /// One attempt of a task run, as its `async fn` body sees it.
@@ -249,16 +295,149 @@ pub struct Attempt {
     handle: crate::link::HeldAttempt,
     output: OutputWriter,
     app: NoWaitApp,
-    facts: ScopeFacts,
+    facts: AttemptFacts,
 }
 
 impl Attempt {
+    fn from_parts(
+        handle: crate::link::HeldAttempt,
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
+        facts: AttemptFacts,
+    ) -> Attempt {
+        Attempt {
+            output: OutputWriter {
+                handle: handle.clone(),
+                attempt_run: facts.attempt_run,
+                next_seq: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(1)),
+            },
+            app: NoWaitApp {
+                runner: crate::link::CallRunner::attempt(handle.clone()),
+                specs,
+            },
+            handle,
+            facts,
+        }
+    }
+
+    fn facts_from_fence(
+        handle: &horsies_core::client::AttemptHandle,
+        fallback_run: Option<(uuid::Uuid, u32)>,
+    ) -> AttemptFacts {
+        use horsies_core::client::HeldFence;
+        use horsies_core::operations::attempts::{AttemptRun, RetentionClassId};
+        use horsies_core::operations::CallOrigin;
+
+        match handle.fence() {
+            HeldFence::Here(CallOrigin::Attempt(queued)) => {
+                let core_run = horsies_core::refusal::TaskRunId::new(queued.fence.task_run_id);
+                let attempt_num = u32::try_from(queued.fence.attempt).unwrap_or(1);
+                let retention_class = RetentionClassId::new(1).ok();
+                AttemptFacts {
+                    run: TaskRunId::of_core(core_run),
+                    number: attempt_num,
+                    fencing_token: u64::from(attempt_num),
+                    operation_key: queued.fence.task_run_id.to_string(),
+                    worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(
+                        queued.fence.worker_id,
+                    )),
+                    origin: Origin::SentByCaller,
+                    root_origin: Origin::SentByCaller,
+                    attempt_run: retention_class.map(|retention_class| AttemptRun {
+                        run: core_run,
+                        retention_class,
+                    }),
+                }
+            }
+            HeldFence::Here(CallOrigin::InlineStep(inline)) => {
+                let core_run = inline.step_task_run;
+                AttemptFacts {
+                    run: TaskRunId::of_core(core_run),
+                    number: 1,
+                    fencing_token: 1,
+                    operation_key: core_run.uuid().to_string(),
+                    worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
+                    origin: Origin::SentByRun {
+                        run: crate::results::RunId::Workflow(WorkflowRunId::of_core(
+                            inline.workflow_run,
+                        )),
+                        step: None,
+                    },
+                    root_origin: Origin::SentByCaller,
+                    attempt_run: None,
+                }
+            }
+            HeldFence::Here(CallOrigin::App) | HeldFence::InWorkerParent => {
+                if let Some((run_id, number)) = fallback_run {
+                    let core_run = horsies_core::refusal::TaskRunId::new(run_id);
+                    AttemptFacts {
+                        run: TaskRunId::of_core(core_run),
+                        number,
+                        fencing_token: u64::from(number),
+                        operation_key: run_id.to_string(),
+                        worker: WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
+                        origin: Origin::SentByCaller,
+                        root_origin: Origin::SentByCaller,
+                        attempt_run: RetentionClassId::new(1).ok().map(|retention_class| {
+                            AttemptRun {
+                                run: core_run,
+                                retention_class,
+                            }
+                        }),
+                    }
+                } else {
+                    crate::link::defect(
+                        "attempt".to_owned(),
+                        "attempt facts are unavailable outside a worker child or test runtime"
+                            .to_owned(),
+                    )
+                }
+            }
+        }
+    }
+
+    fn facts_from_task_attempt(attempt: &horsies_core::host::TaskAttempt) -> AttemptFacts {
+        use horsies_core::host::AttemptPlace;
+        use horsies_core::operations::attempts::{AttemptRun, RetentionClassId};
+
+        let core_run = horsies_core::refusal::TaskRunId::new(attempt.task_id());
+        let (worker, attempt_run) = match attempt.place() {
+            AttemptPlace::Claimed(claimed) => (
+                WorkerId::of_core(horsies_core::text_forms::WorkerIdText(claimed.worker_id)),
+                RetentionClassId::new(claimed.retention_class_id)
+                    .ok()
+                    .map(|retention_class| AttemptRun {
+                        run: core_run,
+                        retention_class,
+                    }),
+            ),
+            AttemptPlace::TestRun => (
+                WorkerId::of_core(horsies_core::text_forms::WorkerIdText(0)),
+                RetentionClassId::new(1)
+                    .ok()
+                    .map(|retention_class| AttemptRun {
+                        run: core_run,
+                        retention_class,
+                    }),
+            ),
+        };
+        AttemptFacts {
+            run: TaskRunId::of_core(core_run),
+            number: attempt.attempt().get(),
+            fencing_token: attempt.fencing_token().value(),
+            operation_key: attempt.operation_key(),
+            worker,
+            origin: crate::convert::attempt_origin_of(attempt.origin()),
+            root_origin: crate::convert::root_origin_of(attempt.root_origin(), attempt.origin()),
+            attempt_run,
+        }
+    }
+
     /// The attempt of a stand-in body: the handle and the facts that the test runtime gives it.
     pub(crate) fn of_stand_in(
         handle: horsies_core::client::AttemptHandle,
         view: &horsies_core::testing::AttemptView,
+        specs: std::sync::Arc<crate::registry::CallSpecs>,
     ) -> Attempt {
-        let handle = crate::link::HeldAttempt(handle);
         let number = match u32::try_from(view.attempt) {
             Ok(number) => number,
             Err(_) => crate::link::defect(
@@ -266,46 +445,38 @@ impl Attempt {
                 format!("the test runtime gave the attempt number {}", view.attempt),
             ),
         };
-        let facts = ScopeFacts::StandIn {
-            run: TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(view.task_run_id)),
-            number,
+        let facts = match horsies_core::host::run_task_attempt() {
+            Ok(attempt) => Self::facts_from_task_attempt(&attempt),
+            Err(_) => Self::facts_from_fence(&handle, Some((view.task_run_id, number))),
         };
-        Attempt {
-            output: OutputWriter {
-                handle: handle.clone(),
-            },
-            app: NoWaitApp {
-                handle: handle.clone(),
-            },
-            handle,
-            facts,
-        }
+        Self::from_parts(crate::link::HeldAttempt(handle), specs, facts)
     }
 
     /// The attempt of the body that runs on this task or thread.
-    pub(crate) fn of_current_scope() -> Attempt {
+    pub(crate) fn of_current_scope(specs: std::sync::Arc<crate::registry::CallSpecs>) -> Attempt {
         let handle = match horsies_core::host::current_attempt() {
-            Ok(handle) => crate::link::HeldAttempt(handle),
+            Ok(handle) => handle,
             Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
         };
         let facts = match horsies_core::host::run_task_attempt() {
-            Ok(attempt) => ScopeFacts::InRun {
-                run: TaskRunId::of_core(horsies_core::refusal::TaskRunId::new(attempt.task_id())),
-                number: attempt.attempt().get(),
-                fencing_token: attempt.fencing_token().value(),
-            },
-            Err(missing) => crate::link::defect("attempt".to_owned(), missing.to_string()),
+            Ok(attempt) => Self::facts_from_task_attempt(&attempt),
+            Err(_) => Self::facts_from_fence(&handle, None),
         };
-        Attempt {
-            output: OutputWriter {
-                handle: handle.clone(),
+        Self::from_parts(crate::link::HeldAttempt(handle), specs, facts)
+    }
+
+    pub(crate) fn split_blocking_helpers(&self) -> (OutputWriter, NoWaitApp) {
+        (
+            OutputWriter {
+                handle: self.output.handle.clone(),
+                attempt_run: self.output.attempt_run,
+                next_seq: std::sync::Arc::clone(&self.output.next_seq),
             },
-            app: NoWaitApp {
-                handle: handle.clone(),
+            NoWaitApp {
+                runner: self.app.runner.clone(),
+                specs: std::sync::Arc::clone(&self.app.specs),
             },
-            handle,
-            facts,
-        }
+        )
     }
 }
 
@@ -316,46 +487,46 @@ impl Attempt {
     /// The same text in every attempt of this task run. Give it alone as the idempotency key of an outside system that
     /// compares keys for equality.
     pub fn operation_key(&self) -> &str {
-        todo!("the core does not export the operation key of an attempt (TaskAttempt::operation_key, host::run_task_attempt is crate-private)")
+        &self.facts.operation_key
     }
     /// A number that grows with every attempt. Give it only to a store that compares tokens and refuses an older one.
     pub fn fencing_token(&self) -> u64 {
-        match &self.facts {
-            ScopeFacts::InRun { fencing_token, .. } => *fencing_token,
-            ScopeFacts::StandIn { .. } => crate::link::defect(
-                "attempt".to_owned(),
-                "fencing_token is not given to the stand-in body of a test runtime".to_owned(),
-            ),
-        }
+        self.facts.fencing_token
     }
     pub fn app(&self) -> &NoWaitApp {
         &self.app
     }
     pub fn run(&self) -> &TaskRunId {
-        match &self.facts {
-            ScopeFacts::InRun { run, .. } | ScopeFacts::StandIn { run, .. } => run,
-        }
+        &self.facts.run
     }
     /// 1-based attempt number.
     pub fn number(&self) -> u32 {
-        match &self.facts {
-            ScopeFacts::InRun { number, .. } | ScopeFacts::StandIn { number, .. } => *number,
-        }
+        self.facts.number
     }
     pub fn worker(&self) -> &WorkerId {
-        todo!("the core gives an attempt no worker id: BodyRun holds the worker as text only")
+        &self.facts.worker
     }
     /// What created this run.
     pub fn origin(&self) -> &Origin {
-        todo!("the core gives an attempt no origin: only a read of the run's state holds it")
+        &self.facts.origin
     }
     /// The top-level origin of this run's lineage (walking through steps, children, reruns, and end hooks).
     pub fn root_origin(&self) -> &Origin {
-        todo!("the core gives an attempt no origin lineage")
+        &self.facts.root_origin
     }
     /// A stop request that reached the attempt (`None`: none).
     pub fn stop_request(&self) -> Option<StopRequested> {
-        todo!("the core's cancel state names the cause and no request time (StopRequested.requested_at)")
+        match horsies_core::host::run_stop_request() {
+            horsies_core::host::RunStopRequest::Requested {
+                cause,
+                requested_at,
+            } => Some(StopRequested {
+                cause: crate::convert::stop_cause_of_cancel(cause),
+                requested_at,
+            }),
+            horsies_core::host::RunStopRequest::NotRequested
+            | horsies_core::host::RunStopRequest::NotInARun => None,
+        }
     }
     /// Publishes the latest value of a declared name, fenced by the attempt's claim.
     pub async fn publish<V: Value>(
@@ -363,14 +534,90 @@ impl Attempt {
         value: PublishedValue<V>,
         current: V,
     ) -> Result<(), AttemptPublishError> {
-        todo!("the attempt operations need the retention class id of the run (AttemptRun); the attempt scope does not give it")
+        use horsies_core::operations::attempts::{
+            PublishFromAttempt, PublishedBytes, PublishedValueName,
+        };
+        let call = crate::results::CallName::Publish;
+        let Some(run) = self.facts.attempt_run else {
+            return Err(AttemptPublishError::InvalidCall(crate::wire::invalid_call(
+                call,
+                crate::results::InvalidCallCode::PublishedValueNotDeclared,
+                "value",
+                "an inline step cannot publish values".to_owned(),
+            )));
+        };
+        let name = PublishedValueName::new(value.name().to_owned()).map_err(|err| {
+            AttemptPublishError::InvalidCall(crate::wire::invalid_call(
+                call,
+                crate::results::InvalidCallCode::NameInvalid,
+                "value",
+                err.to_string(),
+            ))
+        })?;
+        let bytes = serde_json::to_vec(&current).map_err(|err| {
+            AttemptPublishError::InvalidCall(crate::wire::invalid_call(
+                call,
+                crate::results::InvalidCallCode::InputRefused,
+                "current",
+                err.to_string(),
+            ))
+        })?;
+        let value = PublishedBytes::new(bytes).map_err(|err| {
+            AttemptPublishError::InvalidCall(crate::wire::invalid_call(
+                call,
+                crate::results::InvalidCallCode::ValueTooLarge,
+                "current",
+                err.to_string(),
+            ))
+        })?;
+        match self
+            .handle
+            .run_own(PublishFromAttempt { run, name, value })
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(refusal) => Err(crate::refusal_map::refusal_of(refusal)),
+        }
     }
     /// The latest value published under this name by this task run (from an earlier attempt or earlier in this attempt).
     pub async fn read_published<V: Value>(
         &self,
         value: PublishedValue<V>,
     ) -> Result<Option<V>, ValueReadError<InfrastructureRefusal>> {
-        todo!("the attempt operations need the retention class id of the run (AttemptRun); the attempt scope does not give it")
+        use horsies_core::operations::attempts::{
+            PublishedRead, PublishedValueName, ReadPublishedFromAttempt,
+        };
+        let call = crate::results::CallName::ReadPublished;
+        let Some(run) = self.facts.attempt_run else {
+            return Ok(None);
+        };
+        let name = PublishedValueName::new(value.name().to_owned()).map_err(|err| {
+            ValueReadError::Refused(InfrastructureRefusal::InvalidCall(
+                crate::wire::invalid_call(
+                    call,
+                    crate::results::InvalidCallCode::NameInvalid,
+                    "value",
+                    err.to_string(),
+                ),
+            ))
+        })?;
+        match self
+            .handle
+            .run_own(ReadPublishedFromAttempt { run, name })
+            .await
+        {
+            Ok(PublishedRead::NotPublishedYet) => Ok(None),
+            Ok(PublishedRead::Value(bytes)) => {
+                match serde_json::from_slice::<V>(bytes.as_bytes()) {
+                    Ok(decoded) => Ok(Some(decoded)),
+                    Err(cause) => crate::link::defect(
+                        "read_published".to_owned(),
+                        format!("a stored published value does not read as its type: {cause}"),
+                    ),
+                }
+            }
+            Err(refusal) => Err(crate::refusal_map::refusal_of(refusal)),
+        }
     }
 }
 

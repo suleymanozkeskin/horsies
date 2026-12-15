@@ -83,17 +83,21 @@ fn unreadable_input(cause: &serde_json::Error) -> RawTaskResult {
     ))
 }
 
-struct AsyncBodyOf<D>(PhantomData<fn() -> D>);
+struct AsyncBodyOf<D> {
+    specs: Arc<crate::registry::CallSpecs>,
+    definition: PhantomData<fn() -> D>,
+}
 
 impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
     fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
         let input = serde_json::from_slice::<D::Input>(args);
+        let specs = Arc::clone(&self.specs);
         Box::pin(async move {
             let input = match input {
                 Ok(input) => input,
                 Err(cause) => return unreadable_input(&cause),
             };
-            let attempt = Attempt::of_current_scope();
+            let attempt = Attempt::of_current_scope(specs);
             match D::run(attempt, input).await {
                 Ok(output) => result_of_output(&output),
                 Err(error) => RawTaskResult::Err(task_error_of(&error)),
@@ -102,7 +106,10 @@ impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
     }
 }
 
-struct BlockingBodyOf<D>(PhantomData<fn() -> D>);
+struct BlockingBodyOf<D> {
+    specs: Arc<crate::registry::CallSpecs>,
+    definition: PhantomData<fn() -> D>,
+}
 
 impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
     fn execute(&self, args: &[u8]) -> RawTaskResult {
@@ -110,7 +117,7 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
             Ok(input) => input,
             Err(cause) => return unreadable_input(&cause),
         };
-        let attempt = crate::blocking::Attempt::of_current_scope();
+        let attempt = crate::blocking::Attempt::of_current_scope(Arc::clone(&self.specs));
         match D::run(attempt, input) {
             Ok(output) => result_of_output(&output),
             Err(error) => RawTaskResult::Err(task_error_of(&error)),
@@ -119,17 +126,25 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
 }
 
 /// The registered body of the async task `D`.
-pub(crate) fn async_task_body<D: Task>() -> RegisteredTask {
+pub(crate) fn async_task_body<D: Task>(specs: Arc<crate::registry::CallSpecs>) -> RegisteredTask {
     RegisteredTask::Async {
-        task: Arc::new(AsyncBodyOf::<D>(PhantomData)),
+        task: Arc::new(AsyncBodyOf::<D> {
+            specs,
+            definition: PhantomData,
+        }),
         metadata: TaskMetadata::in_module(module_path!()),
     }
 }
 
 /// The registered body of the blocking task `D`.
-pub(crate) fn blocking_task_body<D: BlockingTask>() -> RegisteredTask {
+pub(crate) fn blocking_task_body<D: BlockingTask>(
+    specs: Arc<crate::registry::CallSpecs>,
+) -> RegisteredTask {
     RegisteredTask::Blocking {
-        task: Arc::new(BlockingBodyOf::<D>(PhantomData)),
+        task: Arc::new(BlockingBodyOf::<D> {
+            specs,
+            definition: PhantomData,
+        }),
         metadata: TaskMetadata::in_module(module_path!()),
     }
 }

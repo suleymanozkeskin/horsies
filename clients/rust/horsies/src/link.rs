@@ -169,3 +169,51 @@ impl std::fmt::Debug for HeldAttempt {
         f.write_str("HeldAttempt")
     }
 }
+
+impl HeldAttempt {
+    pub(crate) async fn run_own<O: horsies_core::operations::AttemptOwnOperation>(
+        &self,
+        op: O,
+    ) -> Result<O::Answer, CoreRefusal> {
+        with_v9_defects(self.0.run(op)).await
+    }
+
+    pub(crate) async fn run_app<
+        O: horsies_core::operations::wire::operation::AttemptAppOperation,
+    >(
+        &self,
+        request: O::Request,
+    ) -> Result<O::Answer, CoreRefusal> {
+        with_v9_defects(self.0.run_app::<O>(request)).await
+    }
+}
+
+/// Runs an operation reachable from both `Client` and `NoWaitApp`.
+#[derive(Clone)]
+pub struct CallRunner(CallRunnerInner);
+
+#[derive(Clone)]
+enum CallRunnerInner {
+    Client(Link),
+    Attempt(HeldAttempt),
+}
+
+impl CallRunner {
+    pub(crate) fn client(link: Link) -> Self {
+        Self(CallRunnerInner::Client(link))
+    }
+
+    pub(crate) fn attempt(attempt: HeldAttempt) -> Self {
+        Self(CallRunnerInner::Attempt(attempt))
+    }
+
+    pub(crate) async fn run<O: horsies_core::operations::wire::operation::AttemptAppOperation>(
+        &self,
+        request: O::Request,
+    ) -> Result<O::Answer, CoreRefusal> {
+        match &self.0 {
+            CallRunnerInner::Client(link) => link.run::<O>(request).await,
+            CallRunnerInner::Attempt(attempt) => attempt.run_app::<O>(request).await,
+        }
+    }
+}

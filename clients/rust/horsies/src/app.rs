@@ -22,7 +22,39 @@ use crate::results::*;
 use crate::runs::*;
 
 pub(crate) mod sealed {
+    use super::{
+        BoxedCall, CommandApplied, NoWaitCommandError, PublishedValue, ReadRefusal, Value,
+        ValueReadError,
+    };
+
     pub trait Sealed {}
+
+    pub trait RunRefAttemptOps {
+        type AttemptState;
+        type AttemptCancelHow;
+        type AttemptCancelRefusal;
+
+        fn state_in_attempt<'a>(
+            &'a self,
+            runner: &'a crate::link::CallRunner,
+        ) -> BoxedCall<'a, Result<Self::AttemptState, ReadRefusal>>;
+
+        fn published_in_attempt<'a, V: Value>(
+            &'a self,
+            runner: &'a crate::link::CallRunner,
+            value: PublishedValue<V>,
+        ) -> BoxedCall<'a, Result<Option<V>, ValueReadError>>;
+
+        fn cancel_in_attempt<'a>(
+            &'a self,
+            runner: &'a crate::link::CallRunner,
+            how: Self::AttemptCancelHow,
+            reason: &'a str,
+        ) -> BoxedCall<
+            'a,
+            Result<CommandApplied, NoWaitCommandError<CommandApplied, Self::AttemptCancelRefusal>>,
+        >;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -961,7 +993,14 @@ impl std::error::Error for ReplyWaitError {}
 
 /// A run ref as the target of a call: what each call answers for its run kind. Implemented by [`TaskRunRef`] and
 /// [`WorkflowRunRef`] only.
-pub trait RunRef: sealed::Sealed {
+pub trait RunRef:
+    sealed::Sealed
+    + sealed::RunRefAttemptOps<
+        AttemptState = Self::State,
+        AttemptCancelHow = Self::CancelHow,
+        AttemptCancelRefusal = Self::CancelRefusal,
+    >
+{
     type Input;
     type Value;
     type Error;
@@ -1082,6 +1121,37 @@ impl<In, T, E> RunRef for TaskRunRef<In, T, E> {
     }
 }
 
+impl<In, T, E> sealed::RunRefAttemptOps for TaskRunRef<In, T, E> {
+    type AttemptState = TaskRunState;
+    type AttemptCancelHow = CancelScope;
+    type AttemptCancelRefusal = TaskCancelRefusal;
+
+    fn state_in_attempt<'a>(
+        &'a self,
+        runner: &'a crate::link::CallRunner,
+    ) -> BoxedCall<'a, Result<TaskRunState, ReadRefusal>> {
+        Box::pin(crate::calls::state_task_on(runner, self))
+    }
+    fn published_in_attempt<'a, V: Value>(
+        &'a self,
+        runner: &'a crate::link::CallRunner,
+        value: PublishedValue<V>,
+    ) -> BoxedCall<'a, Result<Option<V>, ValueReadError>> {
+        Box::pin(crate::calls_reads::published_task_on(runner, self, value))
+    }
+    fn cancel_in_attempt<'a>(
+        &'a self,
+        runner: &'a crate::link::CallRunner,
+        how: CancelScope,
+        reason: &'a str,
+    ) -> BoxedCall<'a, Result<CommandApplied, NoWaitCommandError<CommandApplied, TaskCancelRefusal>>>
+    {
+        Box::pin(crate::calls_commands::cancel_task_on(
+            runner, self, how, reason,
+        ))
+    }
+}
+
 impl<In, T, E> sealed::Sealed for WorkflowRunRef<In, T, E> {}
 impl<In, T, E> RunRef for WorkflowRunRef<In, T, E> {
     type Input = In;
@@ -1134,6 +1204,41 @@ impl<In, T, E> RunRef for WorkflowRunRef<In, T, E> {
     {
         Box::pin(crate::calls_commands::cancel_workflow(
             client, self, how, reason,
+        ))
+    }
+}
+
+impl<In, T, E> sealed::RunRefAttemptOps for WorkflowRunRef<In, T, E> {
+    type AttemptState = WorkflowRunState;
+    type AttemptCancelHow = RunningSteps;
+    type AttemptCancelRefusal = CommandNotAllowedInState;
+
+    fn state_in_attempt<'a>(
+        &'a self,
+        runner: &'a crate::link::CallRunner,
+    ) -> BoxedCall<'a, Result<WorkflowRunState, ReadRefusal>> {
+        Box::pin(crate::calls_workflow::state_workflow_on(runner, self))
+    }
+    fn published_in_attempt<'a, V: Value>(
+        &'a self,
+        runner: &'a crate::link::CallRunner,
+        value: PublishedValue<V>,
+    ) -> BoxedCall<'a, Result<Option<V>, ValueReadError>> {
+        Box::pin(crate::calls_reads::published_workflow_on(
+            runner, self, value,
+        ))
+    }
+    fn cancel_in_attempt<'a>(
+        &'a self,
+        runner: &'a crate::link::CallRunner,
+        how: RunningSteps,
+        reason: &'a str,
+    ) -> BoxedCall<
+        'a,
+        Result<CommandApplied, NoWaitCommandError<CommandApplied, CommandNotAllowedInState>>,
+    > {
+        Box::pin(crate::calls_commands::cancel_workflow_on(
+            runner, self, how, reason,
         ))
     }
 }
@@ -2814,6 +2919,7 @@ impl Clone for Client {
 pub(crate) struct ClientShared {
     pub(crate) link: crate::link::Link,
     pub(crate) registry: std::sync::Arc<crate::registry::Registry>,
+    pub(crate) specs: std::sync::Arc<crate::registry::CallSpecs>,
 }
 
 impl std::fmt::Debug for ClientShared {
@@ -2850,7 +2956,12 @@ impl Client {
         link: crate::link::Link,
         registry: std::sync::Arc<crate::registry::Registry>,
     ) -> Client {
-        let shared = std::sync::Arc::new(ClientShared { link, registry });
+        let specs = registry.call_specs();
+        let shared = std::sync::Arc::new(ClientShared {
+            link,
+            registry,
+            specs,
+        });
         Client {
             schedules: Schedules {
                 shared: std::sync::Arc::clone(&shared),
@@ -2909,7 +3020,7 @@ impl Client {
         call: WorkflowCall<In, T, E>,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, SendError<Started<WorkflowRunRef<In, T, E>>>>
     {
-        todo!()
+        crate::calls_workflow::start_workflow(self, call, None).await
     }
     /// Starts one workflow run guarded by an idempotency key.
     pub async fn start_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -2918,7 +3029,7 @@ impl Client {
         key: Once,
     ) -> Result<Started<WorkflowRunRef<In, T, E>>, KeyedSendError<Started<WorkflowRunRef<In, T, E>>>>
     {
-        todo!()
+        crate::calls_workflow::start_workflow(self, call, Some(key)).await
     }
     /// Sends a batch of 1 to 1,000 task runs atomically.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
@@ -2938,7 +3049,7 @@ impl Client {
         BatchSent<Started<WorkflowRunRef<In, T, E>>>,
         BatchError<BatchSent<Started<WorkflowRunRef<In, T, E>>>>,
     > {
-        todo!()
+        crate::calls_workflow::start_workflow_batch(self, items).await
     }
     /// Sends a signal to an open workflow run.
     pub async fn signal<In, T, E, P: Value, R: Send + 'static>(
@@ -2946,7 +3057,7 @@ impl Client {
         run: &WorkflowRunRef<In, T, E>,
         signal: SignalCall<P, R>,
     ) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> {
-        todo!()
+        crate::calls_workflow::signal_workflow(self, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
     pub async fn signal_or_start<
@@ -2964,7 +3075,7 @@ impl Client {
         SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
         SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
     > {
-        todo!()
+        crate::calls_workflow::signal_or_start(self, call, key, signal).await
     }
     /// Starts a new run from the input of a failed, cancelled, or deadline-passed run (`Origin::RerunOf`). A task rerun keeps
     /// the run limit of the task: an input-field limit keeps the source run's key; a per-creating-run limit counts the

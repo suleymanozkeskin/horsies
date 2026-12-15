@@ -92,6 +92,15 @@ pub(crate) async fn published_task<In, T, E, V: Value>(
     run: &TaskRunRef<In, T, E>,
     value: PublishedValue<V>,
 ) -> Result<Option<V>, ValueReadError> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    published_task_on(&runner, run, value).await
+}
+
+pub(crate) async fn published_task_on<In, T, E, V: Value>(
+    runner: &crate::link::CallRunner,
+    run: &TaskRunRef<In, T, E>,
+    value: PublishedValue<V>,
+) -> Result<Option<V>, ValueReadError> {
     let call = CallName::Published;
     let expected = match expected_for(call, run.task_name()) {
         Ok(expected) => expected,
@@ -101,9 +110,7 @@ pub(crate) async fn published_task<In, T, E, V: Value>(
         Ok(name) => name,
         Err(invalid) => return Err(ValueReadError::Refused(refusal_from_struct(invalid))),
     };
-    match client
-        .shared
-        .link
+    match runner
         .run::<ReadTaskPublished>(ReadTaskPublished {
             run: run.id().to_core(),
             expected,
@@ -128,6 +135,15 @@ pub(crate) async fn published_workflow<In, T, E, V: Value>(
     run: &WorkflowRunRef<In, T, E>,
     value: PublishedValue<V>,
 ) -> Result<Option<V>, ValueReadError> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    published_workflow_on(&runner, run, value).await
+}
+
+pub(crate) async fn published_workflow_on<In, T, E, V: Value>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    value: PublishedValue<V>,
+) -> Result<Option<V>, ValueReadError> {
     let call = CallName::Published;
     let expected = match expected_for(call, run.workflow_name()) {
         Ok(expected) => expected,
@@ -137,9 +153,7 @@ pub(crate) async fn published_workflow<In, T, E, V: Value>(
         Ok(name) => name,
         Err(invalid) => return Err(ValueReadError::Refused(refusal_from_struct(invalid))),
     };
-    match client
-        .shared
-        .link
+    match runner
         .run::<ReadWorkflowPublished>(ReadWorkflowPublished {
             run: run.id().to_core(),
             expected,

@@ -211,6 +211,16 @@ pub(crate) async fn cancel_task<In, T, E>(
     how: CancelScope,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, TaskCancelRefusal>> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    cancel_task_on(&runner, run, how, reason).await
+}
+
+pub(crate) async fn cancel_task_on<In, T, E, Err: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    run: &TaskRunRef<In, T, E>,
+    how: CancelScope,
+    reason: &str,
+) -> Result<CommandApplied, Err> {
     let call = CallName::CancelRun;
     let scope = match how {
         CancelScope::StopIfRunning => "STOP_IF_RUNNING",
@@ -222,8 +232,8 @@ pub(crate) async fn cancel_task<In, T, E>(
         .plain("scope", json!(scope))
         .plain("reason", json!(reason))
         .read::<CancelTaskRunArgs>(call);
-    let request = request_of::<_, CommandError<CommandApplied, TaskCancelRefusal>>(read)?;
-    match client.shared.link.run::<CancelTaskRun>(request).await {
+    let request = request_of::<_, Err>(read)?;
+    match runner.run::<CancelTaskRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
         Err(refusal) => Err(refusal_of_repairable(refusal, &repair::applied(call))),
     }
@@ -250,11 +260,19 @@ pub(crate) async fn cancel_workflow<In, T, E>(
     how: RunningSteps,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    cancel_workflow_on(&runner, run, how, reason).await
+}
+
+pub(crate) async fn cancel_workflow_on<In, T, E, Err: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    how: RunningSteps,
+    reason: &str,
+) -> Result<CommandApplied, Err> {
     let args = workflow_args(run, reason).plain("running_steps", json!(running_steps_text(how)));
-    let request = request_of::<_, CommandError<CommandApplied, CommandNotAllowedInState>>(
-        args.read::<EndingArgs>(CallName::CancelRun),
-    )?;
-    match client.shared.link.run::<CancelWorkflowRun>(request).await {
+    let request = request_of::<_, Err>(args.read::<EndingArgs>(CallName::CancelRun))?;
+    match runner.run::<CancelWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
         Err(refusal) => Err(refusal_of_repairable(
             refusal,
@@ -270,12 +288,20 @@ pub(crate) async fn fail_workflow<In, T, E>(
     running_steps: RunningSteps,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    fail_workflow_on(&runner, run, running_steps, reason).await
+}
+
+pub(crate) async fn fail_workflow_on<In, T, E, Err: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    running_steps: RunningSteps,
+    reason: &str,
+) -> Result<CommandApplied, Err> {
     let args =
         workflow_args(run, reason).plain("running_steps", json!(running_steps_text(running_steps)));
-    let request = request_of::<_, CommandError<CommandApplied, CommandNotAllowedInState>>(
-        args.read::<EndingArgs>(CallName::FailWorkflowRun),
-    )?;
-    match client.shared.link.run::<FailWorkflowRun>(request).await {
+    let request = request_of::<_, Err>(args.read::<EndingArgs>(CallName::FailWorkflowRun))?;
+    match runner.run::<FailWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
         Err(refusal) => Err(refusal_of_repairable(
             refusal,
@@ -290,10 +316,19 @@ pub(crate) async fn pause_workflow<In, T, E>(
     run: &WorkflowRunRef<In, T, E>,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
-    let request = request_of::<_, CommandError<CommandApplied, CommandNotAllowedInState>>(
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    pause_workflow_on(&runner, run, reason).await
+}
+
+pub(crate) async fn pause_workflow_on<In, T, E, Err: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    reason: &str,
+) -> Result<CommandApplied, Err> {
+    let request = request_of::<_, Err>(
         workflow_args(run, reason).read::<WorkflowRunArgs>(CallName::PauseWorkflowRun),
     )?;
-    match client.shared.link.run::<PauseWorkflowRun>(request).await {
+    match runner.run::<PauseWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
         Err(refusal) => Err(refusal_of_repairable(
             refusal,
@@ -308,10 +343,19 @@ pub(crate) async fn resume_workflow<In, T, E>(
     run: &WorkflowRunRef<In, T, E>,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, CommandNotAllowedInState>> {
-    let request = request_of::<_, CommandError<CommandApplied, CommandNotAllowedInState>>(
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    resume_workflow_on(&runner, run, reason).await
+}
+
+pub(crate) async fn resume_workflow_on<In, T, E, Err: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    reason: &str,
+) -> Result<CommandApplied, Err> {
+    let request = request_of::<_, Err>(
         workflow_args(run, reason).read::<WorkflowRunArgs>(CallName::ResumeWorkflowRun),
     )?;
-    match client.shared.link.run::<ResumeWorkflowRun>(request).await {
+    match runner.run::<ResumeWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
         Err(refusal) => Err(refusal_of_repairable(
             refusal,
@@ -327,11 +371,19 @@ pub(crate) async fn unblock_workflow<In, T, E>(
     quarantine: &QuarantineId,
     reason: &str,
 ) -> Result<CommandApplied, CommandError<CommandApplied, UnblockRefusal>> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    unblock_workflow_on(&runner, run, quarantine, reason).await
+}
+
+pub(crate) async fn unblock_workflow_on<In, T, E, Err: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    quarantine: &QuarantineId,
+    reason: &str,
+) -> Result<CommandApplied, Err> {
     let args = workflow_args(run, reason).typed("quarantine", &quarantine.to_core());
-    let request = request_of::<_, CommandError<CommandApplied, UnblockRefusal>>(
-        args.read::<UnblockArgs>(CallName::UnblockWorkflowRun),
-    )?;
-    match client.shared.link.run::<UnblockWorkflowRun>(request).await {
+    let request = request_of::<_, Err>(args.read::<UnblockArgs>(CallName::UnblockWorkflowRun))?;
+    match runner.run::<UnblockWorkflowRun>(request).await {
         Ok(answer) => Ok(applied_of(answer)),
         Err(refusal) => Err(refusal_of_repairable(
             refusal,
@@ -347,12 +399,20 @@ pub(crate) async fn request_end<In, T, E>(
     window: Duration,
     reason: &str,
 ) -> Result<EndRequestRecorded, CommandError<EndRequestRecorded, RequestEndRefusal>> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    request_end_on(&runner, run, window, reason).await
+}
+
+pub(crate) async fn request_end_on<In, T, E, Err: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    window: Duration,
+    reason: &str,
+) -> Result<EndRequestRecorded, Err> {
     let call = CallName::RequestWorkflowEnd;
     let args = workflow_args(run, reason).plain("window", wire::duration_micros(window));
-    let request = request_of::<_, CommandError<EndRequestRecorded, RequestEndRefusal>>(
-        args.read::<RequestEndArgs>(call),
-    )?;
-    match client.shared.link.run::<RequestWorkflowEnd>(request).await {
+    let request = request_of::<_, Err>(args.read::<RequestEndArgs>(call))?;
+    match runner.run::<RequestWorkflowEnd>(request).await {
         Ok(CoreEndRequestRecorded {
             window_ends_at,
             earlier_request_kept,
@@ -372,16 +432,20 @@ pub(crate) async fn move_to_version<In, T, E>(
     version: u16,
     reason: &str,
 ) -> Result<VersionMoveRecorded, CommandError<VersionMoveRecorded, VersionMoveRefusal>> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    move_to_version_on(&runner, run, version, reason).await
+}
+
+pub(crate) async fn move_to_version_on<In, T, E, Err: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    version: u16,
+    reason: &str,
+) -> Result<VersionMoveRecorded, Err> {
     let args = workflow_args(run, reason).plain("version", json!(version));
-    let request = request_of::<_, CommandError<VersionMoveRecorded, VersionMoveRefusal>>(
-        args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion),
-    )?;
-    match client
-        .shared
-        .link
-        .run::<MoveWorkflowToVersion>(request)
-        .await
-    {
+    let request =
+        request_of::<_, Err>(args.read::<MoveToVersionArgs>(CallName::MoveWorkflowToVersion))?;
+    match runner.run::<MoveWorkflowToVersion>(request).await {
         Ok(CoreVersionMoveRecorded { version, .. }) => Ok(VersionMoveRecorded {
             version: version.get(),
         }),

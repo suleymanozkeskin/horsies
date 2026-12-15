@@ -7,13 +7,184 @@ use horsies_core::operations::reads::public_state::{PublicWorkflowRunEnd, Public
 use horsies_core::operations::reads::{
     DecodedValue, ReadWorkflowState, StepFailureCode, WaitWorkflowRun, WorkflowWaitAnswer,
 };
+use horsies_core::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
+use horsies_core::operations::sends::workflow_start::{StartWorkflow, StartWorkflowBatch};
 
 use crate::app::*;
 use crate::calls::{expected_for, refusal_from_struct};
-use crate::refusal_map::refusal_of;
+use crate::context::SignaledOrStarted;
+use crate::definitions::{HorsiesError, Once, SignalCall, Value, WorkflowCall};
+use crate::refusal_map::{refusal_of, refusal_of_repairable, FromAnyRefusal};
 use crate::results::*;
 use crate::runs::*;
 use crate::wire;
+
+pub(crate) async fn start_workflow<In: Value, T: Value, E: HorsiesError, R: FromAnyRefusal>(
+    client: &Client,
+    call: WorkflowCall<In, T, E>,
+    key: Option<Once>,
+) -> Result<Started<WorkflowRunRef<In, T, E>>, R> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    start_workflow_on(&runner, &client.shared.specs, call, key).await
+}
+
+pub(crate) async fn start_workflow_on<In: Value, T: Value, E: HorsiesError, R: FromAnyRefusal>(
+    runner: &crate::link::CallRunner,
+    specs: &crate::registry::CallSpecs,
+    call: WorkflowCall<In, T, E>,
+    key: Option<Once>,
+) -> Result<Started<WorkflowRunRef<In, T, E>>, R> {
+    let request = match wire::start_workflow_request(specs, &call, key.as_ref(), CallName::Start) {
+        Ok(request) => request,
+        Err(invalid) => return Err(refusal_from_struct(invalid)),
+    };
+    let name = call.workflow_name();
+    let version = call.workflow_version();
+    match runner.run::<StartWorkflow>(request).await {
+        Ok(answered) => Ok(crate::repair::started_of(
+            name,
+            version,
+            answered.answer.item,
+        )),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &crate::repair::started_repair::<In, T, E>(name, version),
+        )),
+    }
+}
+
+pub(crate) async fn start_workflow_batch<In: Value, T: Value, E: HorsiesError>(
+    client: &Client,
+    items: Vec<BatchItem<WorkflowCall<In, T, E>>>,
+) -> Result<
+    BatchSent<Started<WorkflowRunRef<In, T, E>>>,
+    BatchError<BatchSent<Started<WorkflowRunRef<In, T, E>>>>,
+> {
+    let calls: Vec<(&WorkflowCall<In, T, E>, Option<&Once>)> =
+        items.iter().map(|item| (item.call(), item.key())).collect();
+    let request = match wire::start_workflow_batch_request(&client.shared.specs, &calls) {
+        Ok(request) => request,
+        Err(invalid) => return Err(refusal_from_struct(invalid)),
+    };
+    let (workflow_name, version) = match items.first() {
+        Some(first) => (
+            first.call().workflow_name(),
+            first.call().workflow_version(),
+        ),
+        None => crate::link::defect(
+            "start_batch".to_owned(),
+            "a batch request was built from no item".to_owned(),
+        ),
+    };
+    let repair = crate::repair::Repair::new(move |answer| match answer {
+        horsies_core::operations::repeat::RepeatedAnswer::WorkflowStartBatch(answered) => {
+            BatchSent {
+                answers: answered
+                    .answer
+                    .items
+                    .into_iter()
+                    .map(|item| crate::repair::started_of::<In, T, E>(workflow_name, version, item))
+                    .collect(),
+            }
+        }
+        other => crate::link::defect(
+            "start_batch".to_owned(),
+            format!("the repeat of a lost batch answered another call: {other:?}"),
+        ),
+    });
+    match client.shared.link.run::<StartWorkflowBatch>(request).await {
+        Ok(answered) => Ok(BatchSent {
+            answers: answered
+                .answer
+                .items
+                .into_iter()
+                .map(|item| crate::repair::started_of::<In, T, E>(workflow_name, version, item))
+                .collect(),
+        }),
+        Err(refusal) => Err(refusal_of_repairable(refusal, &repair)),
+    }
+}
+
+pub(crate) async fn signal_workflow<In, T, E, P: Value, R: Send + 'static>(
+    client: &Client,
+    run: &WorkflowRunRef<In, T, E>,
+    signal: SignalCall<P, R>,
+) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    signal_workflow_on(&runner, run, signal).await
+}
+
+pub(crate) async fn signal_workflow_on<In, T, E, P: Value, R: Send + 'static>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+    signal: SignalCall<P, R>,
+) -> Result<SignalSent<R>, SignalError<SignalSent<R>>> {
+    let request = match wire::signal_workflow_request(run, signal) {
+        Ok(request) => request,
+        Err(invalid) => return Err(refusal_from_struct(invalid)),
+    };
+    match runner.run::<SignalWorkflow>(request).await {
+        Ok(answer) => Ok(crate::convert::signal_sent_of(answer)),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &crate::repair::signal_repair::<R>(),
+        )),
+    }
+}
+
+pub(crate) async fn signal_or_start<
+    In: Value,
+    T: Value,
+    E: HorsiesError,
+    P: Value,
+    R: Send + 'static,
+>(
+    client: &Client,
+    call: WorkflowCall<In, T, E>,
+    key: Once,
+    signal: SignalCall<P, R>,
+) -> Result<
+    SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
+    SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    signal_or_start_on(&runner, &client.shared.specs, call, key, signal).await
+}
+
+pub(crate) async fn signal_or_start_on<
+    In: Value,
+    T: Value,
+    E: HorsiesError,
+    P: Value,
+    R: Send + 'static,
+>(
+    runner: &crate::link::CallRunner,
+    specs: &crate::registry::CallSpecs,
+    call: WorkflowCall<In, T, E>,
+    key: Once,
+    signal: SignalCall<P, R>,
+) -> Result<
+    SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>,
+    SignalOrStartError<SignaledOrStarted<WorkflowRunRef<In, T, E>, SignalSent<R>>>,
+> {
+    let workflow_name = call.workflow_name();
+    let version = call.workflow_version();
+    let request = match wire::signal_or_start_request(specs, &call, &key, signal) {
+        Ok(request) => request,
+        Err(invalid) => return Err(refusal_from_struct(invalid)),
+    };
+    match runner.run::<SignalOrStartWorkflow>(request).await {
+        Ok(answer) => Ok(crate::convert::signal_or_start_of(
+            workflow_name,
+            version,
+            answer,
+        )),
+        Err(refusal) => Err(refusal_of_repairable(
+            refusal,
+            &crate::repair::signal_or_start_repair::<In, T, E, R>(workflow_name, version),
+        )),
+    }
+}
 
 fn workflow_run_of(id: uuid::Uuid) -> WorkflowRunId {
     WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id))
@@ -71,13 +242,19 @@ pub(crate) async fn state_workflow<In, T, E>(
     client: &Client,
     run: &WorkflowRunRef<In, T, E>,
 ) -> Result<WorkflowRunState, ReadRefusal> {
+    let runner = crate::link::CallRunner::client(client.shared.link.clone());
+    state_workflow_on(&runner, run).await
+}
+
+pub(crate) async fn state_workflow_on<In, T, E>(
+    runner: &crate::link::CallRunner,
+    run: &WorkflowRunRef<In, T, E>,
+) -> Result<WorkflowRunState, ReadRefusal> {
     let expected = match expected_for(CallName::State, run.workflow_name()) {
         Ok(expected) => expected,
         Err(invalid) => return Err(refusal_from_struct(invalid)),
     };
-    match client
-        .shared
-        .link
+    match runner
         .run::<ReadWorkflowState>(ReadWorkflowState {
             run: run.id().to_core(),
             expected,
