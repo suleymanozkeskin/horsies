@@ -17,14 +17,14 @@ use horsies_core::host::{
     DatabaseStepConfig, DurableBodyError, DurableBodyResult, DurableChildRequest,
     DurableContextHandle, DurableHandle, DurablePublishOutcome, DurableSleepRequest,
     DurableStepOutcome, DurableTaskRequest, EndRequestAnswer,
-    EndRequestRefusal as CoreEndRequestRefusal, EndRequested as CoreEndRequested, GraphTimerTarget,
-    InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
-    ObservedFact, ReceivedSignal, RecordBegun, RecordComputed, RecordedEndRequest, RecordedRead,
-    RecordedReadRefusal as CoreRecordedReadRefusal, RecordedReply, RecordedRunRefusal,
-    RecordedSend, RecordedSignal, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
-    RecordedSignalRefusal, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
-    SignalRefusal as CoreSignalRefusal, SignalSendAnswer, TaskEndOutcome, WaitAllAnswer,
-    WaitAllMemberAnswer, WaitFirstAnswer, WorkflowAbsenceReason,
+    EndRequestRefusal as CoreEndRequestRefusal, EndRequested as CoreEndRequested, FailureMessage,
+    GraphTimerTarget, InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall,
+    NewSegmentError, ObservedFact, ReceivedSignal, RecordBegun, RecordComputed, RecordedEndRequest,
+    RecordedRead, RecordedReadRefusal as CoreRecordedReadRefusal, RecordedReply,
+    RecordedRunRefusal, RecordedSend, RecordedSignal, RecordedSignalOrStart,
+    RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart, RecordedTaskRunCancel,
+    RecordedWorkflowCommand, SignalRefusal as CoreSignalRefusal, SignalSendAnswer, TaskEndOutcome,
+    WaitAllAnswer, WaitAllMemberAnswer, WaitFirstAnswer, WorkflowAbsenceReason,
 };
 use horsies_core::operations::reads::{
     ChangeSeen, ChangeToken as CoreChangeToken, ReplyNotComingCause as CoreReplyNotComingCause,
@@ -379,6 +379,14 @@ fn cancelled_end_of(
     }
 }
 
+/// The public `detail` of a system failure is text: a message that the run did not give is the empty text there.
+fn failure_message_text(message: FailureMessage) -> String {
+    match message {
+        FailureMessage::Given(text) => text,
+        FailureMessage::NotGiven => String::new(),
+    }
+}
+
 fn decode_failure_code(code: &str) -> FailureCode {
     if let Some(built_in) = built_in_code_from_str(code) {
         return FailureCode::BuiltIn(built_in);
@@ -445,7 +453,7 @@ pub(crate) fn decode_task_step_outcome<T: Value, E: HorsiesError>(
             CancelledEnd::Cancelled(cancelled) => Err(StepError::Cancelled(cancelled)),
             CancelledEnd::DeadlinePassed(passed) => Err(StepError::DeadlinePassed(passed)),
         },
-        DurableStepOutcome::Released => crate::link::defect(
+        DurableStepOutcome::Released { .. } => crate::link::defect(
             "step outcome".to_owned(),
             "task step ended as Released".to_owned(),
         ),
@@ -533,7 +541,7 @@ pub(crate) fn decode_child_step_outcome<T: Value, E: HorsiesError>(
             CancelledEnd::Cancelled(cancelled) => RunEnd::Cancelled(cancelled),
             CancelledEnd::DeadlinePassed(passed) => RunEnd::DeadlinePassed(passed),
         },
-        DurableStepOutcome::Released => crate::link::defect(
+        DurableStepOutcome::Released { .. } => crate::link::defect(
             "child outcome".to_owned(),
             "child step ended as Released".to_owned(),
         ),
@@ -2318,7 +2326,10 @@ pub(crate) fn new_segment<In: Value>(
             format!("new_segment carry input did not encode: {cause}"),
         ),
     };
-    match inner.handle.new_segment(carry, Some(version_i16)) {
+    match inner
+        .handle
+        .new_segment_of(target_workflow, carry, Some(version_i16))
+    {
         Ok(DurableBodyResult::NewSegment {
             carry_bytes,
             target_version,
@@ -3176,7 +3187,7 @@ fn decode_change_task_end_with<T, E>(
             ended_at,
             cancel_cause,
             deadline_cause,
-            error_code,
+            failure,
             stored_result,
         }) => match outcome {
             TaskEndOutcome::Completed => {
@@ -3196,7 +3207,12 @@ fn decode_change_task_end_with<T, E>(
                 Ok(Ok(value))
             }
             TaskEndOutcome::Failed => {
-                let code = error_code.unwrap_or_else(|| "UNHANDLED_EXCEPTION".to_owned());
+                let Some(failure) = failure else {
+                    crate::link::defect(
+                        "ChangeOf::end".to_owned(),
+                        "core contract broken: a failed task end carries no failure".to_owned(),
+                    )
+                };
                 if let Some(stored) = stored_result {
                     let ctx = CoreCodecContext {
                         root: CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(id)),
@@ -3211,8 +3227,8 @@ fn decode_change_task_end_with<T, E>(
                     }
                 }
                 Ok(Err(StepError::SystemFailure(SystemFailure {
-                    code: decode_failure_code(&code),
-                    detail: code,
+                    code: decode_failure_code(&failure.code),
+                    detail: failure_message_text(failure.message),
                     ended_at,
                 })))
             }
@@ -3319,6 +3335,7 @@ fn decode_change_workflow_end_with<T, E>(
             ended_at,
             cancel_cause,
             deadline_cause,
+            failure,
             stored_result,
             codec_root,
         }) => match state {
@@ -3355,9 +3372,15 @@ fn decode_change_workflow_end_with<T, E>(
                         }
                     }
                 }
+                let Some(failure) = failure else {
+                    crate::link::defect(
+                        "ChangeOf::end".to_owned(),
+                        "core contract broken: a failed workflow end carries no failure".to_owned(),
+                    )
+                };
                 Ok(RunEnd::SystemFailure(SystemFailure {
-                    code: FailureCode::Workflow(WorkflowFailureCause::FailedByRun),
-                    detail: "workflow failed".to_owned(),
+                    code: decode_failure_code(&failure.code),
+                    detail: failure_message_text(failure.message),
                     ended_at,
                 }))
             }
@@ -4197,7 +4220,7 @@ mod ended_fact_tests {
             ended_at: ended_at(),
             cancel_cause,
             deadline_cause,
-            error_code: None,
+            failure: None,
             stored_result: None,
         })
     }
@@ -4206,6 +4229,45 @@ mod ended_fact_tests {
         answer: ChangeAnswer,
     ) -> Result<Result<i64, StepError<NoError>>, ChangeOfEndError> {
         decode_change_task_end_typed::<i64, NoError>(Uuid::nil(), 0, None, answer, &NoValueCodec)
+    }
+
+    fn failed_task_end_answer(failure: horsies_core::host::EndFailure) -> ChangeAnswer {
+        ChangeAnswer::Observed(ObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Failed,
+            ended_at: ended_at(),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(failure),
+            stored_result: None,
+        })
+    }
+
+    #[test]
+    fn a_change_of_a_failed_task_end_gives_its_code_and_its_given_message() {
+        let answer = failed_task_end_answer(horsies_core::host::EndFailure {
+            code: "TASK_TIMEOUT".to_owned(),
+            message: FailureMessage::Given("timed out".to_owned()),
+        });
+        match change_of_task_end(answer) {
+            Ok(Err(StepError::SystemFailure(failure))) => {
+                assert_eq!(failure.code, FailureCode::BuiltIn(BuiltInCode::TaskTimeout));
+                assert_eq!(failure.detail, "timed out");
+                assert_eq!(failure.ended_at, ended_at());
+            }
+            other => panic!("expected SystemFailure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_change_of_a_failed_task_end_without_a_message_gives_the_empty_public_detail() {
+        let answer = failed_task_end_answer(horsies_core::host::EndFailure {
+            code: "TASK_TIMEOUT".to_owned(),
+            message: FailureMessage::NotGiven,
+        });
+        match change_of_task_end(answer) {
+            Ok(Err(StepError::SystemFailure(failure))) => assert_eq!(failure.detail, ""),
+            other => panic!("expected SystemFailure, got {other:?}"),
+        }
     }
 
     #[test]
@@ -4242,7 +4304,11 @@ mod ended_fact_tests {
 
     #[test]
     fn a_change_of_a_failed_task_end_gives_the_ended_at() {
-        match change_of_task_end(task_end_answer(TaskEndOutcome::Failed, None, None)) {
+        let answer = failed_task_end_answer(horsies_core::host::EndFailure {
+            code: "TASK_TIMEOUT".to_owned(),
+            message: FailureMessage::NotGiven,
+        });
+        match change_of_task_end(answer) {
             Ok(Err(StepError::SystemFailure(failure))) => {
                 assert_eq!(failure.ended_at, ended_at());
             }

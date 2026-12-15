@@ -135,7 +135,7 @@ fn echo_flow() -> Arc<dyn DurableBody> {
                 DurableStepOutcome::Succeeded(output) => DurableBodyResult::Completed(output),
                 DurableStepOutcome::Failed { .. }
                 | DurableStepOutcome::Cancelled { .. }
-                | DurableStepOutcome::Released => DurableBodyResult::Failed {
+                | DurableStepOutcome::Released { .. } => DurableBodyResult::Failed {
                     error_code: STEP_FAILED.to_owned(),
                     error_message: Some(format!("the echo step ended as {outcome:?}")),
                     error_data: None,
@@ -251,7 +251,7 @@ fn db_send_flow() -> Arc<dyn DurableBody> {
                         serde_json::to_vec(&body).unwrap_or_default(),
                     ))
                 }
-                DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::Released => {
+                DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::Released { .. } => {
                     Ok(DurableBodyResult::Failed {
                         error_code: STEP_FAILED.to_owned(),
                         error_message: Some(format!("the db send step ended as {outcome:?}")),

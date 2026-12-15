@@ -463,6 +463,42 @@ impl DurableContextHandle {
         self.inner.observe(outcome)
     }
 
+    /// Ends the segment as [`Self::new_segment`] does, for a call that names
+    /// the workflow whose version runs next. A name other than the workflow of
+    /// this run quarantines the run with `WORKFLOW_CODE_RAISED`: a segment
+    /// carries the run into another version of its own workflow only.
+    ///
+    /// Errors: as [`Self::new_segment`]; the quarantine above.
+    pub fn new_segment_of(
+        &self,
+        target_workflow: &str,
+        carry: Vec<u8>,
+        target_version: Option<i16>,
+    ) -> Result<DurableBodyResult, DurableBodyError> {
+        let own = {
+            let _in_flight = self
+                .begin_call()
+                .map_err(CallWhileAnotherRuns::body_error)?;
+            let context = self
+                .inner
+                .context
+                .try_lock()
+                .map_err(|_| CallWhileAnotherRuns.body_error())?;
+            context.own_workflow_name().to_owned()
+        };
+        if own != target_workflow {
+            return self.inner.observe(Err(DurableBodyError::Quarantine(
+                QuarantineDetail::code_raised(
+                    CodePlace::DurableFunctionBody,
+                    &format!(
+                        "new_segment names the workflow `{target_workflow}`; a segment continues the workflow `{own}` only"
+                    ),
+                ),
+            )));
+        }
+        self.new_segment(carry, target_version)
+    }
+
     /// Runs one context call to its end on a task of the wake-up, not on the
     /// caller's future. A caller that drops its awaitable loses the answer
     /// only: the call commits or fails as a whole, and the latch releases at

@@ -199,6 +199,7 @@ mod pure_tests {
             ended_at: DateTime::<Utc>::from_timestamp_micros(2_000_000).expect("ts"),
             cancel_cause: Some(CancelCause::CancelledByOperator),
             deadline_cause: None,
+            failure: None,
             stored_result: None,
             codec_root: Uuid::from_u128(1),
         });

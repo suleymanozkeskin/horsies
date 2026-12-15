@@ -686,6 +686,10 @@ __all__ = [
     'CtxWaitFirstAnsSignalReceived',
     'CtxWaitFirstAnsEndRequestedRequested',
     'CtxWaitFirstAnsEndRequested',
+    'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven',
+    'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven',
+    'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage',
+    'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure',
     'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded',
     'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunOriginSentByCaller',
     'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunOriginScheduledFire',
@@ -745,6 +749,10 @@ __all__ = [
     'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateState',
     'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState',
     'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure',
     'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded',
     'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished',
     'CtxWaitFirstAnsChangedAnswerObservedFact',
@@ -817,6 +825,10 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased',
     'CtxWaitAllAnsAllEndedMembersItemStepOutcome',
     'CtxWaitAllAnsAllEndedMembersItemStep',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunOriginSentByCaller',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunOriginScheduledFire',
@@ -876,6 +888,10 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateState',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFact',
@@ -1015,7 +1031,8 @@ class CtxRunStepAnsCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRunStepAnsReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxRunStepAns = CtxRunStepAnsSucceeded | CtxRunStepAnsFailed | CtxRunStepAnsCancelled | CtxRunStepAnsReleased
@@ -1120,7 +1137,8 @@ class CtxAwaitStepAnsCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxAwaitStepAnsReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxAwaitStepAns = CtxAwaitStepAnsSucceeded | CtxAwaitStepAnsFailed | CtxAwaitStepAnsCancelled | CtxAwaitStepAnsReleased
@@ -1205,7 +1223,8 @@ class CtxRunInlineStepAnsCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRunInlineStepAnsReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxRunInlineStepAns = CtxRunInlineStepAnsSucceeded | CtxRunInlineStepAnsFailed | CtxRunInlineStepAnsCancelled | CtxRunInlineStepAnsReleased
@@ -1290,7 +1309,8 @@ class CtxRunDatabaseStepAnsCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRunDatabaseStepAnsReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxRunDatabaseStepAns = CtxRunDatabaseStepAnsSucceeded | CtxRunDatabaseStepAnsFailed | CtxRunDatabaseStepAnsCancelled | CtxRunDatabaseStepAnsReleased
@@ -1551,7 +1571,8 @@ class CtxRunChildAnsCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRunChildAnsReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxRunChildAns = CtxRunChildAnsSucceeded | CtxRunChildAnsFailed | CtxRunChildAnsCancelled | CtxRunChildAnsReleased
@@ -1692,7 +1713,8 @@ class CtxRecordBeginAnsRecordedOutcomeCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRecordBeginAnsRecordedOutcomeReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxRecordBeginAnsRecordedOutcome = CtxRecordBeginAnsRecordedOutcomeSucceeded | CtxRecordBeginAnsRecordedOutcomeFailed | CtxRecordBeginAnsRecordedOutcomeCancelled | CtxRecordBeginAnsRecordedOutcomeReleased
@@ -1754,7 +1776,8 @@ class CtxRecordFinishAnsCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxRecordFinishAnsReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxRecordFinishAns = CtxRecordFinishAnsSucceeded | CtxRecordFinishAnsFailed | CtxRecordFinishAnsCancelled | CtxRecordFinishAnsReleased
@@ -4083,7 +4106,8 @@ class CtxWaitFirstAnsStepEndedOutcomeCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsStepEndedOutcomeReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxWaitFirstAnsStepEndedOutcome = CtxWaitFirstAnsStepEndedOutcomeSucceeded | CtxWaitFirstAnsStepEndedOutcomeFailed | CtxWaitFirstAnsStepEndedOutcomeCancelled | CtxWaitFirstAnsStepEndedOutcomeReleased
@@ -4125,11 +4149,31 @@ class CtxWaitFirstAnsEndRequested:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven:
+    text: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven:
+    pass
+
+
+type CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage = CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven | CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure:
+    error_code: str
+    message: CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded:
     state: Literal['ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
     ended_at: datetime
     cancel_cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT'] | None = None
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
+    failure: CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure | None = None
     stored_result: bytes | None = None
     codec_root: uuid.UUID
 
@@ -4476,12 +4520,31 @@ class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven:
+    text: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven:
+    pass
+
+
+type CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage = CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven | CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure:
+    error_code: str
+    message: CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded:
     outcome: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
     ended_at: datetime
     cancel_cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT'] | None = None
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
-    error_code: str | None = None
+    failure: CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure | None = None
     stored_result: bytes | None = None
 
 
@@ -4817,7 +4880,8 @@ class CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased:
-    pass
+    child_run: uuid.UUID
+    released_at: datetime
 
 
 type CtxWaitAllAnsAllEndedMembersItemStepOutcome = CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded | CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed | CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled | CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased
@@ -4829,11 +4893,31 @@ class CtxWaitAllAnsAllEndedMembersItemStep:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven:
+    text: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven:
+    pass
+
+
+type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure:
+    error_code: str
+    message: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded:
     state: Literal['ACTIVE', 'PAUSED', 'QUARANTINED', 'ENDING', 'QUARANTINED_WHILE_ENDING', 'QUARANTINED_WHILE_PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
     ended_at: datetime
     cancel_cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT'] | None = None
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
+    failure: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure | None = None
     stored_result: bytes | None = None
     codec_root: uuid.UUID
 
@@ -5180,12 +5264,31 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven:
+    text: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven:
+    pass
+
+
+type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure:
+    error_code: str
+    message: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded:
     outcome: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
     ended_at: datetime
     cancel_cause: Literal['TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT'] | None = None
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
-    error_code: str | None = None
+    failure: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure | None = None
     stored_result: bytes | None = None
 
 
@@ -5286,6 +5389,7 @@ class CtxSegmentStepsLeftReq:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxNewSegmentReq:
     carry: bytes
+    target_workflow: str
     target_version: int | None = None
 
 
@@ -5636,8 +5740,19 @@ def _dec_CtxRunStepAnsCancelled(raw: object, dec: WireDecoder) -> CtxRunStepAnsC
 
 
 def _dec_CtxRunStepAnsReleased(raw: object, dec: WireDecoder) -> CtxRunStepAnsReleased:
-    _ = dec.expect_dict(raw, 'CtxRunStepAnsReleased')
-    return CtxRunStepAnsReleased()
+    obj = dec.expect_dict(raw, 'CtxRunStepAnsReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxRunStepAnsReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRunStepAnsReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxRunStepAnsReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunStepAnsReleased.released_at')
+    return CtxRunStepAnsReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxRunStepAns(raw: object, dec: WireDecoder) -> CtxRunStepAns:
@@ -5841,8 +5956,19 @@ def _dec_CtxAwaitStepAnsCancelled(raw: object, dec: WireDecoder) -> CtxAwaitStep
 
 
 def _dec_CtxAwaitStepAnsReleased(raw: object, dec: WireDecoder) -> CtxAwaitStepAnsReleased:
-    _ = dec.expect_dict(raw, 'CtxAwaitStepAnsReleased')
-    return CtxAwaitStepAnsReleased()
+    obj = dec.expect_dict(raw, 'CtxAwaitStepAnsReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxAwaitStepAnsReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxAwaitStepAnsReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxAwaitStepAnsReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxAwaitStepAnsReleased.released_at')
+    return CtxAwaitStepAnsReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxAwaitStepAns(raw: object, dec: WireDecoder) -> CtxAwaitStepAns:
@@ -6005,8 +6131,19 @@ def _dec_CtxRunInlineStepAnsCancelled(raw: object, dec: WireDecoder) -> CtxRunIn
 
 
 def _dec_CtxRunInlineStepAnsReleased(raw: object, dec: WireDecoder) -> CtxRunInlineStepAnsReleased:
-    _ = dec.expect_dict(raw, 'CtxRunInlineStepAnsReleased')
-    return CtxRunInlineStepAnsReleased()
+    obj = dec.expect_dict(raw, 'CtxRunInlineStepAnsReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxRunInlineStepAnsReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRunInlineStepAnsReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxRunInlineStepAnsReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunInlineStepAnsReleased.released_at')
+    return CtxRunInlineStepAnsReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxRunInlineStepAns(raw: object, dec: WireDecoder) -> CtxRunInlineStepAns:
@@ -6169,8 +6306,19 @@ def _dec_CtxRunDatabaseStepAnsCancelled(raw: object, dec: WireDecoder) -> CtxRun
 
 
 def _dec_CtxRunDatabaseStepAnsReleased(raw: object, dec: WireDecoder) -> CtxRunDatabaseStepAnsReleased:
-    _ = dec.expect_dict(raw, 'CtxRunDatabaseStepAnsReleased')
-    return CtxRunDatabaseStepAnsReleased()
+    obj = dec.expect_dict(raw, 'CtxRunDatabaseStepAnsReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxRunDatabaseStepAnsReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRunDatabaseStepAnsReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxRunDatabaseStepAnsReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunDatabaseStepAnsReleased.released_at')
+    return CtxRunDatabaseStepAnsReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxRunDatabaseStepAns(raw: object, dec: WireDecoder) -> CtxRunDatabaseStepAns:
@@ -6731,8 +6879,19 @@ def _dec_CtxRunChildAnsCancelled(raw: object, dec: WireDecoder) -> CtxRunChildAn
 
 
 def _dec_CtxRunChildAnsReleased(raw: object, dec: WireDecoder) -> CtxRunChildAnsReleased:
-    _ = dec.expect_dict(raw, 'CtxRunChildAnsReleased')
-    return CtxRunChildAnsReleased()
+    obj = dec.expect_dict(raw, 'CtxRunChildAnsReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxRunChildAnsReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRunChildAnsReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxRunChildAnsReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRunChildAnsReleased.released_at')
+    return CtxRunChildAnsReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxRunChildAns(raw: object, dec: WireDecoder) -> CtxRunChildAns:
@@ -6990,8 +7149,19 @@ def _dec_CtxRecordBeginAnsRecordedOutcomeCancelled(raw: object, dec: WireDecoder
 
 
 def _dec_CtxRecordBeginAnsRecordedOutcomeReleased(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcomeReleased:
-    _ = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeReleased')
-    return CtxRecordBeginAnsRecordedOutcomeReleased()
+    obj = dec.expect_dict(raw, 'CtxRecordBeginAnsRecordedOutcomeReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxRecordBeginAnsRecordedOutcomeReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRecordBeginAnsRecordedOutcomeReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxRecordBeginAnsRecordedOutcomeReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRecordBeginAnsRecordedOutcomeReleased.released_at')
+    return CtxRecordBeginAnsRecordedOutcomeReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxRecordBeginAnsRecordedOutcome(raw: object, dec: WireDecoder) -> CtxRecordBeginAnsRecordedOutcome:
@@ -7124,8 +7294,19 @@ def _dec_CtxRecordFinishAnsCancelled(raw: object, dec: WireDecoder) -> CtxRecord
 
 
 def _dec_CtxRecordFinishAnsReleased(raw: object, dec: WireDecoder) -> CtxRecordFinishAnsReleased:
-    _ = dec.expect_dict(raw, 'CtxRecordFinishAnsReleased')
-    return CtxRecordFinishAnsReleased()
+    obj = dec.expect_dict(raw, 'CtxRecordFinishAnsReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxRecordFinishAnsReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxRecordFinishAnsReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxRecordFinishAnsReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxRecordFinishAnsReleased.released_at')
+    return CtxRecordFinishAnsReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxRecordFinishAns(raw: object, dec: WireDecoder) -> CtxRecordFinishAns:
@@ -12355,8 +12536,19 @@ def _dec_CtxWaitFirstAnsStepEndedOutcomeCancelled(raw: object, dec: WireDecoder)
 
 
 def _dec_CtxWaitFirstAnsStepEndedOutcomeReleased(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsStepEndedOutcomeReleased:
-    _ = dec.expect_dict(raw, 'CtxWaitFirstAnsStepEndedOutcomeReleased')
-    return CtxWaitFirstAnsStepEndedOutcomeReleased()
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsStepEndedOutcomeReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsStepEndedOutcomeReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsStepEndedOutcomeReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsStepEndedOutcomeReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxWaitFirstAnsStepEndedOutcomeReleased.released_at')
+    return CtxWaitFirstAnsStepEndedOutcomeReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxWaitFirstAnsStepEndedOutcome(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsStepEndedOutcome:
@@ -12476,6 +12668,48 @@ def _dec_CtxWaitFirstAnsEndRequested(raw: object, dec: WireDecoder) -> CtxWaitFi
     )
 
 
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven')
+    if 'text' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven.text')
+    raw_v = obj['text']
+    f_text = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven.text')
+    return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(
+        text=f_text,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven:
+    _ = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven')
+    return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven()
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage.kind')
+    if tag_val == 'given':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(obj, dec)
+    elif tag_val == 'not_given':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage')
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure')
+    if 'error_code' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.error_code')
+    raw_v = obj['error_code']
+    f_error_code = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.error_code')
+    if 'message' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure.message')
+    raw_v = obj['message']
+    f_message = _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessage(raw_v, dec)
+    return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(
+        error_code=f_error_code,
+        message=f_message,
+    )
+
+
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded')
     if 'state' not in obj:
@@ -12490,6 +12724,8 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: object, dec:
     f_cancel_cause = None if raw_v is None else cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.cancel_cause'))
     raw_v = obj.get('deadline_cause')
     f_deadline_cause = None if raw_v is None else cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.deadline_cause'))
+    raw_v = obj.get('failure')
+    f_failure = None if raw_v is None else _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(raw_v, dec)
     raw_v = obj.get('stored_result')
     f_stored_result = None if raw_v is None else dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded.stored_result')
     if 'codec_root' not in obj:
@@ -12501,6 +12737,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded(raw: object, dec:
         ended_at=f_ended_at,
         cancel_cause=f_cancel_cause,
         deadline_cause=f_deadline_cause,
+        failure=f_failure,
         stored_result=f_stored_result,
         codec_root=f_codec_root,
     )
@@ -13451,6 +13688,48 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, 
     )
 
 
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven')
+    if 'text' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven.text')
+    raw_v = obj['text']
+    f_text = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven.text')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven(
+        text=f_text,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven:
+    _ = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven()
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage.kind')
+    if tag_val == 'given':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven(obj, dec)
+    elif tag_val == 'not_given':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage')
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure')
+    if 'error_code' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.error_code')
+    raw_v = obj['error_code']
+    f_error_code = dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.error_code')
+    if 'message' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure.message')
+    raw_v = obj['message']
+    f_message = _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage(raw_v, dec)
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(
+        error_code=f_error_code,
+        message=f_message,
+    )
+
+
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded')
     if 'outcome' not in obj:
@@ -13465,8 +13744,8 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: Wir
     f_cancel_cause = None if raw_v is None else cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.cancel_cause'))
     raw_v = obj.get('deadline_cause')
     f_deadline_cause = None if raw_v is None else cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.deadline_cause'))
-    raw_v = obj.get('error_code')
-    f_error_code = None if raw_v is None else dec.expect_str(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.error_code')
+    raw_v = obj.get('failure')
+    f_failure = None if raw_v is None else _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(raw_v, dec)
     raw_v = obj.get('stored_result')
     f_stored_result = None if raw_v is None else dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.stored_result')
     return CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(
@@ -13474,7 +13753,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: Wir
         ended_at=f_ended_at,
         cancel_cause=f_cancel_cause,
         deadline_cause=f_deadline_cause,
-        error_code=f_error_code,
+        failure=f_failure,
         stored_result=f_stored_result,
     )
 
@@ -14141,8 +14420,19 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled(raw: object, dec: 
 
 
 def _dec_CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased:
-    _ = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased')
-    return CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased()
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased')
+    if 'child_run' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased.child_run')
+    raw_v = obj['child_run']
+    f_child_run = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased.child_run')
+    if 'released_at' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased.released_at')
+    raw_v = obj['released_at']
+    f_released_at = dec.expect_epoch_micros(raw_v, 'CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased.released_at')
+    return CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased(
+        child_run=f_child_run,
+        released_at=f_released_at,
+    )
 
 
 def _dec_CtxWaitAllAnsAllEndedMembersItemStepOutcome(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemStepOutcome:
@@ -14170,6 +14460,48 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemStep(raw: object, dec: WireDecoder) -> 
     )
 
 
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven')
+    if 'text' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven.text')
+    raw_v = obj['text']
+    f_text = dec.expect_str(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven.text')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven(
+        text=f_text,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven:
+    _ = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven()
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage.kind')
+    if tag_val == 'given':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven(obj, dec)
+    elif tag_val == 'not_given':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage')
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure')
+    if 'error_code' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure.error_code')
+    raw_v = obj['error_code']
+    f_error_code = dec.expect_str(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure.error_code')
+    if 'message' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure.message')
+    raw_v = obj['message']
+    f_message = _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessage(raw_v, dec)
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure(
+        error_code=f_error_code,
+        message=f_message,
+    )
+
+
 def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded')
     if 'state' not in obj:
@@ -14184,6 +14516,8 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded(r
     f_cancel_cause = None if raw_v is None else cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded.cancel_cause'))
     raw_v = obj.get('deadline_cause')
     f_deadline_cause = None if raw_v is None else cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded.deadline_cause'))
+    raw_v = obj.get('failure')
+    f_failure = None if raw_v is None else _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure(raw_v, dec)
     raw_v = obj.get('stored_result')
     f_stored_result = None if raw_v is None else dec.expect_slot(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded.stored_result')
     if 'codec_root' not in obj:
@@ -14195,6 +14529,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded(r
         ended_at=f_ended_at,
         cancel_cause=f_cancel_cause,
         deadline_cause=f_deadline_cause,
+        failure=f_failure,
         stored_result=f_stored_result,
         codec_root=f_codec_root,
     )
@@ -15145,6 +15480,48 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublish
     )
 
 
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven')
+    if 'text' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven.text')
+    raw_v = obj['text']
+    f_text = dec.expect_str(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven.text')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven(
+        text=f_text,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven:
+    _ = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven()
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage.kind')
+    if tag_val == 'given':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven(obj, dec)
+    elif tag_val == 'not_given':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage')
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure')
+    if 'error_code' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure.error_code')
+    raw_v = obj['error_code']
+    f_error_code = dec.expect_str(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure.error_code')
+    if 'message' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure.message')
+    raw_v = obj['message']
+    f_message = _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage(raw_v, dec)
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure(
+        error_code=f_error_code,
+        message=f_message,
+    )
+
+
 def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded')
     if 'outcome' not in obj:
@@ -15159,8 +15536,8 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(raw: 
     f_cancel_cause = None if raw_v is None else cast('Literal[\'TASK_RUN_CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_WORKFLOW_ENDING\', \'STOPPED_BY_WORKFLOW_CODE\', \'CANCELLED_BY_OPERATOR\', \'CANCELLED_BY_RUN\', \'CANCELLED_BY_PARENT\', \'END_REQUEST_ACCEPTED_BY_CODE\', \'END_WINDOW_PASSED\', \'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE\', \'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED\', \'REFUSED_BY_RUN_LIMIT\']', dec.expect_choice(raw_v, ('TASK_RUN_CANCELLED_BY_OPERATOR', 'CANCELLED_BY_WORKFLOW_ENDING', 'STOPPED_BY_WORKFLOW_CODE', 'CANCELLED_BY_OPERATOR', 'CANCELLED_BY_RUN', 'CANCELLED_BY_PARENT', 'END_REQUEST_ACCEPTED_BY_CODE', 'END_WINDOW_PASSED', 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE', 'END_WINDOW_PASSED_WHILE_QUEUE_PAUSED', 'REFUSED_BY_RUN_LIMIT',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.cancel_cause'))
     raw_v = obj.get('deadline_cause')
     f_deadline_cause = None if raw_v is None else cast('Literal[\'DEADLINE_PASSED_BEFORE_ATTEMPT\', \'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'DEADLINE_PASSED_WHILE_QUEUE_PAUSED\', \'WORKFLOW_RUN_DEADLINE_PASSED\', \'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE\', \'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED\']', dec.expect_choice(raw_v, ('DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.deadline_cause'))
-    raw_v = obj.get('error_code')
-    f_error_code = None if raw_v is None else dec.expect_str(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.error_code')
+    raw_v = obj.get('failure')
+    f_failure = None if raw_v is None else _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure(raw_v, dec)
     raw_v = obj.get('stored_result')
     f_stored_result = None if raw_v is None else dec.expect_slot(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.stored_result')
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(
@@ -15168,7 +15545,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(raw: 
         ended_at=f_ended_at,
         cancel_cause=f_cancel_cause,
         deadline_cause=f_deadline_cause,
-        error_code=f_error_code,
+        failure=f_failure,
         stored_result=f_stored_result,
     )
 
@@ -15432,6 +15809,7 @@ def _enc_CtxSegmentStepsLeftReq(val: CtxSegmentStepsLeftReq, enc: WireEncoder) -
 def _enc_CtxNewSegmentReq(val: CtxNewSegmentReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['carry'] = enc.slot(val.carry)
+    obj['target_workflow'] = val.target_workflow
     if (v := val.target_version) is not None:
         obj['target_version'] = v
     return obj

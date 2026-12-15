@@ -238,6 +238,7 @@ async fn a_change_member_answered_and_then_changed_back_still_counts_its_row_goe
                 ended_at: _,
                 cancel_cause: None,
                 deadline_cause: None,
+                failure: None,
                 ..
             })),
         ] if state.run.state == WorkflowRunState::Paused
@@ -1639,12 +1640,14 @@ fn assert_full_reads_and_wait_causes(
                     state: WorkflowRunState::Cancelled,
                     cancel_cause: Some(CancelCause::CancelledByRun),
                     deadline_cause: None,
+                    failure: None,
                     ..
                 })),
                 WaitAllMemberAnswer::Change(ChangeAnswer::Observed(ObservedFact::TaskEnded {
                     outcome: TaskEndOutcome::Cancelled,
                     cancel_cause: Some(CancelCause::CancelledByRun),
                     deadline_cause: None,
+                    failure: None,
                     ..
                 })),
             ]

@@ -856,9 +856,11 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
                 note(during);
                 let mut bytes = CallBytes::new();
                 let carry = bytes.slot(b"{\"n\":2}");
-                let reply = ctx.new_segment_wire(
-                    &bytes.call(&json!({"carry": carry, "target_version": null})),
-                );
+                let reply = ctx.new_segment_wire(&bytes.call(&json!({
+                    "carry": carry,
+                    "target_workflow": "dur.parent",
+                    "target_version": null,
+                })));
                 let result = answer(reply.clone());
                 note(reply);
                 Ok(DurableBodyResult::NewSegment {
@@ -895,6 +897,48 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
     assert_eq!(result["kind"], "new_segment");
     assert_eq!(carry_of(result), b"{\"n\":2}".to_vec());
     assert_eq!(result["target_version"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_new_segment_that_names_another_workflow_quarantines_the_run() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let heard_reply: Arc<Mutex<Option<WireReply>>> = Arc::new(Mutex::new(None));
+    let body = {
+        let heard_reply = Arc::clone(&heard_reply);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let heard_reply = Arc::clone(&heard_reply);
+            Box::pin(async move {
+                let mut bytes = CallBytes::new();
+                let carry = bytes.slot(b"{\"n\":2}");
+                let reply = ctx.new_segment_wire(&bytes.call(&json!({
+                    "carry": carry,
+                    "target_workflow": "dur.child",
+                    "target_version": null,
+                })));
+                *heard_reply.lock().expect("lock") = Some(reply);
+                Ok(DurableBodyResult::NewSegment {
+                    carry_bytes: b"{}".to_vec(),
+                    target_version: None,
+                })
+            })
+        }
+    };
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let _report = run_with(&fx, &code, &body).await;
+    let reply = heard_reply
+        .lock()
+        .expect("lock")
+        .take()
+        .expect("the body ran");
+    let heard_reply = heard(reply);
+    let refused = unanswered(&heard_reply);
+    assert_eq!(refused["error"]["class"], "quarantine", "{refused}");
+    assert_eq!(
+        refused["error"]["reason"],
+        QuarantineReason::WorkflowCodeRaised.as_str(),
+        "{refused}"
+    );
 }
 
 fn send_echo_wire_call(days: u16) -> WireCall {

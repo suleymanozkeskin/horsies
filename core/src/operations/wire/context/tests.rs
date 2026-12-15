@@ -560,6 +560,7 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
         ended_at: ts,
         cancel_cause: Some(CancelCause::CancelledByRun),
         deadline_cause: None,
+        failure: None,
         stored_result: None,
         codec_root: Uuid::from_u128(11),
     })
@@ -573,7 +574,7 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
         ended_at: ts,
         cancel_cause: None,
         deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
-        error_code: Some("DEADLINE_PASSED_BEFORE_ATTEMPT".to_owned()),
+        failure: None,
         stored_result: None,
     })
     .write(&mut out);
@@ -605,4 +606,50 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
         step_failed["deadline_cause"],
         "DEADLINE_PASSED_BEFORE_ATTEMPT"
     );
+}
+
+#[test]
+fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
+    use crate::catalog::WorkflowRunState;
+    use crate::operations::wire::context::wait_answers::ObservedFactWire;
+    use crate::operations::wire::write::WriteWire;
+    use crate::workflow_engine::change_waiters::{
+        EndFailure, FailureMessage, ObservedFact, TaskEndOutcome,
+    };
+    use chrono::DateTime;
+    use uuid::Uuid;
+    let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");
+    let mut out = WireOut::new();
+
+    let workflow = ObservedFactWire::from(ObservedFact::WorkflowEnded {
+        state: WorkflowRunState::Failed,
+        ended_at: ts,
+        cancel_cause: None,
+        deadline_cause: None,
+        failure: Some(EndFailure {
+            code: "MY_ERROR".to_owned(),
+            message: FailureMessage::Given("it broke".to_owned()),
+        }),
+        stored_result: None,
+        codec_root: Uuid::from_u128(11),
+    })
+    .write(&mut out);
+    assert_eq!(workflow["failure"]["error_code"], "MY_ERROR");
+    assert_eq!(workflow["failure"]["message"]["kind"], "given");
+    assert_eq!(workflow["failure"]["message"]["text"], "it broke");
+
+    let task = ObservedFactWire::from(ObservedFact::TaskEnded {
+        outcome: TaskEndOutcome::Failed,
+        ended_at: ts,
+        cancel_cause: None,
+        deadline_cause: None,
+        failure: Some(EndFailure {
+            code: "TASK_TIMEOUT".to_owned(),
+            message: FailureMessage::NotGiven,
+        }),
+        stored_result: None,
+    })
+    .write(&mut out);
+    assert_eq!(task["failure"]["error_code"], "TASK_TIMEOUT");
+    assert_eq!(task["failure"]["message"]["kind"], "not_given");
 }

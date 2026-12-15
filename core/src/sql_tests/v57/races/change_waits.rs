@@ -18,21 +18,23 @@ use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
-use super::support::{at, checkout_statement, pid_in, signals_fixture, DURABLE};
+use super::support::{at, checkout_statement, pid_in, signals_fixture, DURABLE, GRAPH};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::catalog::WorkflowRunState;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, register_change_waiter_in_tx, run_change_waiter_pass,
-    ChangeWaiterRegistration, MemberFactRead, ObservedFact, SeenToken, WatchedFact,
-    WorkflowRunFact,
+    ChangeWaiterRegistration, EndFailure, FailureMessage, MemberFactRead, ObservedFact, SeenToken,
+    TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
+use crate::workflow_engine::durable::journal_state::StoredObservedFact;
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandIssuer,
     CommandOutcome, WorkflowRunCommand, WorkflowRunCommandAction,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 
 /// The body of a wait's registration in the waiter's frontier: lock S of a
@@ -330,6 +332,7 @@ async fn an_end_wait_registration_that_waits_for_the_run_end_answers_the_end_and
                     ended_at: _,
                     cancel_cause: None,
                     deadline_cause: None,
+                    failure: None,
                     ..
                 }
             )
@@ -337,5 +340,130 @@ async fn an_end_wait_registration_that_waits_for_the_run_end_answers_the_end_and
         "got {read:?}"
     );
     assert_eq!(waiters_and_notices(&h, target, 1).await, (0, 0));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_workflow_run_that_an_operator_failed_answers_its_end_with_its_failure_code_and_message()
+{
+    let h = signals_fixture().await;
+    let target = h.start_graph(GRAPH, 1, b"{}").await;
+    let fail = command(
+        &h,
+        target,
+        WorkflowRunCommandAction::Fail {
+            running_steps: crate::catalog::EndingTaskPolicy::IncludeRunning,
+        },
+    );
+    let failed = run_workflow_run_command(&h.pool, StatementLog::Off, None, &fail).await;
+    assert!(
+        matches!(failed, Ok(CommandAnswer::Applied { .. })),
+        "got {failed:?}"
+    );
+    let _ = h.pump_one_wake_up(None).await;
+    let _ = h.drive_until_quiescent(None, 30).await;
+    let read = register(
+        &h,
+        watched(&h, target, WorkflowRunFact::End),
+        SeenToken::NotSeenYet,
+        target,
+    )
+    .await;
+    let MemberFactRead::Changed(StoredObservedFact::WorkflowEnded { state, failure, .. }) = read
+    else {
+        panic!("the end fact, got {read:?}");
+    };
+    assert_eq!(state, WorkflowRunState::Failed);
+    assert_eq!(
+        failure,
+        Some(EndFailure {
+            code: "FAILED_BY_OPERATOR".to_owned(),
+            message: FailureMessage::Given("a race test".to_owned()),
+        })
+    );
+    h.teardown().await;
+}
+
+async fn failed_task_end(h: &GraphTestHarness, outcome: TaskHandlerOutcome) -> MemberFactRead {
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    let registered =
+        h.db.connect()
+            .await
+            .execute(
+                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+             VALUES (900902, 'MY_ERROR') ON CONFLICT (code) DO NOTHING",
+                &[],
+            )
+            .await;
+    assert!(registered.is_ok(), "{registered:?}");
+    let item = TaskSendItem::new("t.echo", h.task_class_id, b"\"x\"".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared");
+    let _sent = send_task(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("sent");
+    let running = h.claim_and_begin_one_task().await.expect("a task is due");
+    h.finish_running_attempt(&running, outcome, None).await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let end = WatchedFact::TaskRun {
+        run: TaskRunLocation {
+            task_run_id: running.claimed.task_run_id,
+            retention_class_id: running.claimed.retention_class_id,
+        },
+        fact: TaskRunFact::End,
+    };
+    register(h, end, SeenToken::NotSeenYet, waiter).await
+}
+
+#[tokio::test]
+async fn a_failed_task_run_answers_its_end_with_its_code_and_a_given_message() {
+    let h = signals_fixture().await;
+    let read = failed_task_end(&h, TaskHandlerOutcome::fail("MY_ERROR", "it broke")).await;
+    let MemberFactRead::Changed(StoredObservedFact::TaskEnded {
+        outcome, failure, ..
+    }) = read
+    else {
+        panic!("the end fact, got {read:?}");
+    };
+    assert_eq!(outcome, TaskEndOutcome::Failed);
+    assert_eq!(
+        failure,
+        Some(EndFailure {
+            code: "MY_ERROR".to_owned(),
+            message: FailureMessage::Given("it broke".to_owned()),
+        })
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_failed_task_run_without_a_message_answers_its_end_with_not_given() {
+    let h = signals_fixture().await;
+    let read = failed_task_end(
+        &h,
+        TaskHandlerOutcome::Failed {
+            code: "MY_ERROR".to_owned(),
+            message: None,
+            data: None,
+            retry_delay: None,
+        },
+    )
+    .await;
+    let MemberFactRead::Changed(StoredObservedFact::TaskEnded { failure, .. }) = read else {
+        panic!("the end fact, got {read:?}");
+    };
+    assert_eq!(
+        failure,
+        Some(EndFailure {
+            code: "MY_ERROR".to_owned(),
+            message: FailureMessage::NotGiven,
+        })
+    );
     h.teardown().await;
 }

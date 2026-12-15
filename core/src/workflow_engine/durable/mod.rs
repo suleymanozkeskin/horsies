@@ -492,7 +492,11 @@ pub enum DurableStepOutcome {
         cancel_cause: Option<crate::catalog::CancelCause>,
         deadline_cause: Option<crate::catalog::DeadlineCause>,
     },
-    Released,
+    /// The parent run ended and left the child run running.
+    Released {
+        child: Uuid,
+        released_at: DateTime<Utc>,
+    },
 }
 
 /// Error returned by durable context operations or durable function bodies.

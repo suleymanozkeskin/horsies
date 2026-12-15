@@ -600,7 +600,19 @@ impl ReplayCursor {
                 }));
             }
             DurableStepState::Released => {
-                return Ok(Some(DurableStepOutcome::Released));
+                let (Some(child), Some(released_at)) = (step.child_workflow_run_id, step.ended_at)
+                else {
+                    return Err(ReplayMismatch::of(
+                        step_seq,
+                        QuarantineDetail::record_unreadable(
+                            UnreadableRecord::StepOutcome,
+                            &format!(
+                                "released step {step_seq} names no child run or no release time"
+                            ),
+                        ),
+                    ));
+                };
+                return Ok(Some(DurableStepOutcome::Released { child, released_at }));
             }
             DurableStepState::Succeeded | DurableStepState::Failed => {}
         }
@@ -939,4 +951,68 @@ fn check_input_digest(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod released_step_tests {
+    use super::*;
+    use crate::core::value_codec::NoValueCodec;
+
+    fn released_step(
+        child_workflow_run_id: Option<Uuid>,
+        ended_at: Option<DateTime<Utc>>,
+    ) -> RecordedStepRow {
+        RecordedStepRow {
+            step_seq: 1,
+            kind: DurableStepKind::ChildWorkflow,
+            state: DurableStepState::Released,
+            segment: 1,
+            task_run_id: None,
+            child_workflow_run_id,
+            input_digest: None,
+            due_at: None,
+            started_at: None,
+            ended_at,
+            ended_rank: None,
+            wait_member_step_seqs: None,
+            remaining_members: None,
+            inline_attempt_claimed_at: None,
+            inline_attempt_began_at: None,
+            inline_attempt_claim_generation: None,
+            metadata: None,
+        }
+    }
+
+    fn decode(step: RecordedStepRow) -> Result<Option<DurableStepOutcome>, ReplayMismatch> {
+        let cursor = ReplayCursor::new(1, 0, None, vec![step], Vec::new());
+        cursor.decode_outcome(1, &NoValueCodec, Uuid::nil(), CodecRole::Output)
+    }
+
+    #[test]
+    fn a_released_step_decodes_with_its_child_run_and_its_release_time() {
+        let child = Uuid::from_u128(7);
+        let at = DateTime::<Utc>::from_timestamp_micros(1_700_000_000_000_001).expect("a time");
+        assert_eq!(
+            decode(released_step(Some(child), Some(at))).expect("decodes"),
+            Some(DurableStepOutcome::Released {
+                child,
+                released_at: at
+            })
+        );
+    }
+
+    #[test]
+    fn a_released_step_without_its_child_run_or_release_time_is_an_unreadable_record() {
+        let at = DateTime::<Utc>::from_timestamp_micros(1_700_000_000_000_001).expect("a time");
+        for step in [
+            released_step(None, Some(at)),
+            released_step(Some(Uuid::from_u128(7)), None),
+        ] {
+            let mismatch = decode(step).expect_err("a refusal");
+            assert!(matches!(
+                mismatch.detail,
+                QuarantineDetail::RecordUnreadable { .. }
+            ));
+        }
+    }
 }
