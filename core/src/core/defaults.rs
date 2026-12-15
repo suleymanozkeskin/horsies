@@ -201,6 +201,12 @@ pub const WORKFLOW_TREE_DEPTH_MAXIMUM: u16 = 32;
 /// Maximum number of nodes in a single graph workflow shape.
 pub const GRAPH_NODE_COUNT_MAXIMUM: usize = 10_000;
 
+/// Maximum combinator nesting depth of a single graph join tree (root combinator = 1).
+pub const GRAPH_JOIN_TREE_MAX_DEPTH: usize = 16;
+
+/// Maximum total items (combinators plus leaf step edges) in a single graph join tree.
+pub const GRAPH_JOIN_TREE_MAX_NODES: usize = 16_384;
+
 /// Default maximum steps executed per durable workflow segment.
 pub const DEFAULT_MAX_STEPS_PER_SEGMENT: u32 = 1_000;
 

@@ -103,7 +103,7 @@ def test_refusal_unions_and_defaults_pinned_to_catalog() -> None:
     sched = horsies.Scheduler()
     assert sched._check_interval == cat_defaults.SCHEDULER_CHECK_INTERVAL  # pyright: ignore[reportPrivateUsage]
     assert cat_defaults.WORKFLOW_MAX_STEPS_PER_SEGMENT == 1000
-    assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 1
+    assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 2
 
 
 def test_core_stub_and_catalog_pins() -> None:

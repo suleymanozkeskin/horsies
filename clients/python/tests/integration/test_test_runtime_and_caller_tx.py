@@ -321,6 +321,31 @@ async def _observer_flow(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies
     return horsies.Ok(f'obs={ended.value}:pub={pub.value}')
 
 
+@horsies.graph(
+    'nested_join_graph',
+    version=1,
+    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    deadline=timedelta(hours=1),
+    retention=horsies.Retention.days(7),
+    check_inputs=(_SumIn(values=(1, 2, 3)),),
+)
+def _nested_join_graph(b: horsies.GraphBuilder, data: _SumIn) -> horsies.GraphEnd[int]:
+    n0 = b.task('n0', _double_task, data.values[0])
+    n1 = b.task('n1', _double_task, data.values[1])
+    n2 = b.task('n2', _double_task, data.values[2])
+    agg = b.task(
+        'agg',
+        _double_task,
+        8,
+        waits_for=horsies.AllOf(horsies.AnyOf(n0, n1), n2),
+    )
+    gate = b.join(
+        'gate',
+        horsies.QuorumOf(2, horsies.AnyOf(n0, n1), horsies.AllOf(n1, n2), agg),
+    )
+    return b.end(output=agg, completes_when=horsies.AllOf(agg, gate))
+
+
 _ALL_DEFS = horsies.Definitions(
     tasks=(
         _echo_task,
@@ -333,7 +358,7 @@ _ALL_DEFS = horsies.Definitions(
         _db_step_add,
         _db_step_caller_ops,
     ),
-    workflows=(_child_flow, _parent_flow, _fanout_graph, _db_step_tx_flow, _observer_flow),
+    workflows=(_child_flow, _parent_flow, _fanout_graph, _nested_join_graph, _db_step_tx_flow, _observer_flow),
 )
 
 
@@ -535,6 +560,21 @@ async def test_graph_workflow_features(db_url: str) -> None:
         assert isinstance(wf_end, horsies.Ok)
         # 3*2 + (err ignored) + 5*2 = 16
         assert wf_end.value == 16
+
+        # Nested join tree: AllOf(AnyOf(n0, n1), n2) + QuorumOf JoinNode: n0 fails (-1), n1 & n2 succeed -> Ok(16).
+        nested_ok = await rt.app.start(_nested_join_graph, _SumIn(values=(-1, 3, 5)))
+        assert isinstance(nested_ok, horsies.Ok)
+        await _idle(rt)
+        nested_ok_end = await rt.app.wait(nested_ok.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(nested_ok_end, horsies.Ok)
+        assert nested_ok_end.value == 16
+
+        # Nested join tree failure propagation: n0 and n1 both fail -> AnyOf fails -> agg skipped -> EndJoinNotMet.
+        nested_fail = await rt.app.start(_nested_join_graph, _SumIn(values=(-1, -2, 5)))
+        assert isinstance(nested_fail, horsies.Ok)
+        await _idle(rt)
+        nested_fail_end = await rt.app.wait(nested_fail.value.run, max_wait=timedelta(seconds=5))
+        assert isinstance(nested_fail_end, horsies.EndJoinNotMet)
 
 
 @pytest.mark.integration

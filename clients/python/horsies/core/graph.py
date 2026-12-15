@@ -129,7 +129,6 @@ class GraphBuildState:
         'nodes',
         'step_by_node_id',
         'node_targets',
-        'synthetic_count',
         'final_end',
     )
     builder_id: int
@@ -138,7 +137,6 @@ class GraphBuildState:
     nodes: list[dict[str, object]]
     step_by_node_id: dict[str, int]
     node_targets: list[tuple[str, str, int | None, bool, bool, object]]
-    synthetic_count: int
     final_end: dict[str, object] | None
 
     def __init__(self, *, origin: Origin | None = None, root_origin: Origin | None = None) -> None:
@@ -148,7 +146,6 @@ class GraphBuildState:
         self.nodes = []
         self.step_by_node_id = {}
         self.node_targets = []
-        self.synthetic_count = 0
         self.final_end = None
 
     def _next_step_seq(self) -> int:
@@ -162,44 +159,25 @@ class GraphBuildState:
             )
         return node._step_seq
 
-    def _compile_join(self, join: Join | None) -> tuple[list[dict[str, object]], object]:
+    def _compile_join_tree(self, join: Join) -> dict[str, object]:
         from horsies._context import Ended, Node
 
-        if join is None:
-            return [], 'ALL_OF'
-        members: tuple[object, ...] = join._members
-        edges: list[dict[str, object]] = []
-        for member in members:
+        encoded_members: list[dict[str, object]] = []
+        for member in join._members:
             if isinstance(member, Node):
                 seq = self._check_node_owner(member)
-                edges.append({'from_step_seq': seq, 'allow_failure': False})
+                encoded_members.append({'STEP': {'from_step_seq': seq, 'allow_failure': False}})
             elif isinstance(member, Ended):
                 seq = self._check_node_owner(member._node)
-                edges.append({'from_step_seq': seq, 'allow_failure': True})
+                encoded_members.append({'STEP': {'from_step_seq': seq, 'allow_failure': True}})
             else:
-                syn_seq = self._emit_synthetic_join(member)
-                edges.append({'from_step_seq': syn_seq, 'allow_failure': False})
-        return edges, _encode_join_rule(join)
+                encoded_members.append({'JOIN': self._compile_join_tree(member)})
+        return {'rule': _encode_join_rule(join), 'members': encoded_members}
 
-    def _emit_synthetic_join(self, join: Join) -> int:
-        edges, rule = self._compile_join(join)
-        self.synthetic_count += 1
-        syn_id = f'__horsies_join_{self.synthetic_count}'
-        while syn_id in self.step_by_node_id:
-            self.synthetic_count += 1
-            syn_id = f'__horsies_join_{self.synthetic_count}'
-        seq = self._next_step_seq()
-        self.step_by_node_id[syn_id] = seq
-        self.nodes.append(
-            {
-                'step_seq': seq,
-                'node_id': syn_id,
-                'dependencies': edges,
-                'join': rule,
-                'body': 'JOIN',
-            }
-        )
-        return seq
+    def _compile_waits_for(self, join: Join | None) -> dict[str, object] | None:
+        if join is None:
+            return None
+        return self._compile_join_tree(join)
 
     def _compile_input_and_bindings(
         self,
@@ -279,7 +257,7 @@ class GraphBuildState:
         publish_as: AnyPublishedValue | None,
         end_hooks: Sequence[EndHook],
     ) -> int:
-        edges, rule = self._compile_join(waits_for)
+        join_tree = self._compile_waits_for(waits_for)
         static_json, bindings, key_field, static_limit_key = self._compile_input_and_bindings(
             input_val, task._run_limit
         )
@@ -291,8 +269,7 @@ class GraphBuildState:
             {
                 'step_seq': seq,
                 'node_id': node_id,
-                'dependencies': edges,
-                'join': rule,
+                'waits_for': join_tree,
                 'body': {
                     'TASK': {
                         'task_name': task.name,
@@ -310,7 +287,7 @@ class GraphBuildState:
                 },
             }
         )
-        self.node_targets.append(('TASK', task.name, None, bool(edges), bool(bindings), input_val))
+        self.node_targets.append(('TASK', task.name, None, join_tree is not None, bool(bindings), input_val))
         return seq
 
     def add_child(
@@ -323,7 +300,7 @@ class GraphBuildState:
         deadline: timedelta | datetime | None = None,
         end_hooks: Sequence[EndHook],
     ) -> int:
-        edges, rule = self._compile_join(waits_for)
+        join_tree = self._compile_waits_for(waits_for)
         static_json, bindings, key_field, static_limit_key = self._compile_input_and_bindings(
             input_val, workflow._run_limit
         )
@@ -334,8 +311,7 @@ class GraphBuildState:
             {
                 'step_seq': seq,
                 'node_id': node_id,
-                'dependencies': edges,
-                'join': rule,
+                'waits_for': join_tree,
                 'body': {
                     'CHILD_WORKFLOW': {
                         'workflow_name': workflow.name,
@@ -353,7 +329,9 @@ class GraphBuildState:
                 },
             }
         )
-        self.node_targets.append(('WORKFLOW', workflow.name, workflow.version, bool(edges), bool(bindings), input_val))
+        self.node_targets.append(
+            ('WORKFLOW', workflow.name, workflow.version, join_tree is not None, bool(bindings), input_val)
+        )
         return seq
 
     def add_signal_wait(
@@ -368,7 +346,7 @@ class GraphBuildState:
         sig_name = getattr(signal_cls, SIGNAL_NAME_ATTR, None)
         if not isinstance(sig_name, str):
             raise CodecError(f'signal class {signal_cls.__name__} is not decorated with @horsies.signal')
-        edges, rule = self._compile_join(waits_for)
+        join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
@@ -376,8 +354,7 @@ class GraphBuildState:
             {
                 'step_seq': seq,
                 'node_id': node_id,
-                'dependencies': edges,
-                'join': rule,
+                'waits_for': join_tree,
                 'body': {
                     'SIGNAL_WAIT': {
                         'signal_name': sig_name,
@@ -397,7 +374,7 @@ class GraphBuildState:
         *,
         waits_for: Join | None,
     ) -> int:
-        edges, rule = self._compile_join(waits_for)
+        join_tree = self._compile_waits_for(waits_for)
         seq = self._next_step_seq()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
@@ -405,15 +382,14 @@ class GraphBuildState:
             {
                 'step_seq': seq,
                 'node_id': node_id,
-                'dependencies': edges,
-                'join': rule,
+                'waits_for': join_tree,
                 'body': {'SLEEP': {'target': _encode_timer(until)}},
             }
         )
         return seq
 
     def add_join(self, node_id: str, join: Join) -> int:
-        edges, rule = self._compile_join(join)
+        join_tree = self._compile_join_tree(join)
         seq = self._next_step_seq()
         if node_id not in self.step_by_node_id:
             self.step_by_node_id[node_id] = seq
@@ -421,8 +397,7 @@ class GraphBuildState:
             {
                 'step_seq': seq,
                 'node_id': node_id,
-                'dependencies': edges,
-                'join': rule,
+                'waits_for': join_tree,
                 'body': 'JOIN',
             }
         )
@@ -430,11 +405,9 @@ class GraphBuildState:
 
     def set_end(self, *, output: WorkNode[Any, Any], completes_when: Join) -> None:
         out_seq = self._check_node_owner(output)
-        edges, rule = self._compile_join(completes_when)
         self.final_end = {
             'output_step_seq': out_seq,
-            'completes_when_members': edges,
-            'completes_when_rule': rule,
+            'completes_when': self._compile_join_tree(completes_when),
         }
 
     def to_blueprint_json(self, end_obj: GraphEnd[Any]) -> str:

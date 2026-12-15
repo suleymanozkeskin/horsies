@@ -9,6 +9,7 @@ pub mod graph_blueprint_data;
 pub mod graph_runtime;
 pub(crate) mod graph_step_definitions;
 pub mod hooks;
+pub(crate) mod join_tree;
 pub mod lifecycle;
 #[cfg(test)]
 pub(crate) mod port_tests;
