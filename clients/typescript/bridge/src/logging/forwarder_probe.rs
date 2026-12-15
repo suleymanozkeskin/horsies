@@ -132,8 +132,8 @@ pub enum TaskChildCoreRead {
 pub fn probe_read_task_child_core() -> Envelope<TaskChildCoreRead> {
     sync_call("probe_read_task_child_core", || {
         Envelope::Value(match task_child_core_state() {
-            horsies_core::HostCoreState::Running => TaskChildCoreRead::Running,
-            horsies_core::HostCoreState::Stopped(_) => TaskChildCoreRead::Stopped,
+            horsies_core::host::HostCoreState::Running => TaskChildCoreRead::Running,
+            horsies_core::host::HostCoreState::Stopped(_) => TaskChildCoreRead::Stopped,
         })
     })
 }

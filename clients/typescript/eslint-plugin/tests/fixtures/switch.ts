@@ -1,41 +1,37 @@
-// A user's switch statements over the kinds of a read error. Each line that ends with an `expect` comment gets the
+// A user's switch statements over the kinds of a read refusal. Each line that ends with an `expect` comment gets the
 // report of that rule and message id; no other line gets a report (tests/typescript-7-project.test.ts).
 
-import type { ReadError } from "horsies";
+import type { ReadRefusal } from "horsies";
 
-/** A switch that misses the kinds of `ReadError` other than `databaseError` and `waitTimeout`. */
-export function retryableOf(error: ReadError): boolean {
+/** A switch that misses the kinds of `ReadRefusal` other than `TRANSIENT_ERROR` and `RUN_NOT_FOUND`. */
+export function retryableOf(error: ReadRefusal): boolean {
   switch (error.kind) { // expect: @typescript-eslint/switch-exhaustiveness-check switchIsNotExhaustive
-    case "databaseError":
-      return error.retryable;
-    case "waitTimeout":
+    case "TRANSIENT_ERROR":
       return true;
+    case "RUN_NOT_FOUND":
+      return false;
     default:
       return false;
   }
 }
 
-/** A switch with a case for each kind of `ReadError`, and a `never` check. */
-export function readErrorText(error: ReadError): string {
+/** A switch with a case for each kind of `ReadRefusal`, and a `never` check. */
+export function readRefusalText(error: ReadRefusal): string {
   switch (error.kind) {
-    case "waitTimeout":
-      return `the task is ${error.status}`;
-    case "taskNotFound":
-      return `no task: ${error.reason}`;
-    case "resultNotAvailable":
-      return `no result: ${error.status}`;
-    case "resultDeserializationError":
-      return `the stored result does not read: ${error.cause}`;
-    case "unknownCustomCode":
-      return `an unknown custom code: ${error.storedCode}`;
-    case "waitInsideTask":
-      return "a wait inside a task";
-    case "databaseError":
-      return `the database failed: ${error.message}`;
-    case "invalidInput":
-      return `a wait over ${error.maxMs} ms`;
-    case "seatRelayFull":
-      return `the seat relay sent nothing: ${error.message}`;
+    case "RUN_NOT_FOUND":
+      return `no run: ${error.detail}`;
+    case "RUN_DROPPED_BY_RETENTION":
+      return `dropped by retention: ${error.detail}`;
+    case "RUN_NOT_FOUND_MAY_STILL_COMMIT":
+      return `may still commit: ${error.detail}`;
+    case "RUN_OF_ANOTHER_DEFINITION":
+      return `wrong definition: ${error.found.name}`;
+    case "INVALID_CALL":
+      return `invalid call on ${error.field}: ${error.detail}`;
+    case "DEPLOY_ERROR":
+      return `deploy error ${error.code}: ${error.detail}`;
+    case "TRANSIENT_ERROR":
+      return `transient error ${error.code}: ${error.detail}`;
     default: {
       const unreachable: never = error;
 

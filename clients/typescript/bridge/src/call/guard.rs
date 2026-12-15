@@ -16,6 +16,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 
 use futures_util::FutureExt;
+use horsies_core::refusal::HorsiesDefect;
 use tracing::instrument::WithSubscriber;
 
 use crate::call::thrown::{Envelope, NativeThrown, StateAfter};
@@ -23,15 +24,27 @@ use crate::logging::levels::RecordLevel;
 use crate::process_core::panic_rule::{take_panic_cause, PanicReport};
 use crate::process_core::runtime::Core;
 
+/// Extract `(subject, cause)` from a panic payload, preserving a core
+/// [`HorsiesDefect`]'s own subject and cause when present.
+pub fn panic_subject_and_cause(
+    default_subject: &'static str,
+    payload: &(dyn std::any::Any + Send),
+) -> (String, String) {
+    if let Some(defect) = payload.downcast_ref::<HorsiesDefect>() {
+        return (defect.subject.text(), defect.cause.text());
+    }
+    (default_subject.to_owned(), take_panic_cause(payload))
+}
+
 /// Run the body of a sync bridge function. A panic of the body becomes
 /// `CORE_PANIC { subject, cause }`.
 pub fn sync_call<T>(subject: &'static str, body: impl FnOnce() -> Envelope<T>) -> Envelope<T> {
     match std::panic::catch_unwind(AssertUnwindSafe(body)) {
         Ok(envelope) => envelope,
-        Err(payload) => Envelope::Thrown(NativeThrown::CorePanic {
-            subject: subject.to_owned(),
-            cause: take_panic_cause(payload.as_ref()),
-        }),
+        Err(payload) => {
+            let (subject, cause) = panic_subject_and_cause(subject, payload.as_ref());
+            Envelope::Thrown(NativeThrown::CorePanic { subject, cause })
+        }
     }
 }
 
@@ -61,6 +74,7 @@ pub enum Guarded<T> {
     Done(T),
     /// The operation panicked; the core runs on.
     Panicked {
+        subject: Option<String>,
         cause: String,
     },
     /// A core background task panicked while the operation ran.
@@ -72,8 +86,11 @@ impl<T> Guarded<T> {
     pub fn envelope(self, subject: &'static str, kind: CallKind) -> Envelope<T> {
         match self {
             Self::Done(value) => Envelope::Value(value),
-            Self::Panicked { cause } => Envelope::Thrown(NativeThrown::CorePanic {
-                subject: subject.to_owned(),
+            Self::Panicked {
+                subject: panic_subject,
+                cause,
+            } => Envelope::Thrown(NativeThrown::CorePanic {
+                subject: panic_subject.unwrap_or_else(|| subject.to_owned()),
                 cause,
             }),
             Self::CoreStopped(report) => Envelope::Thrown(NativeThrown::CoreStopped {
@@ -101,12 +118,15 @@ where
         outcome = operation => match outcome {
             Ok(value) => Guarded::Done(value),
             Err(payload) => {
-                let cause = take_panic_cause(payload.as_ref());
+                let (panic_subject, cause) = panic_subject_and_cause(subject, payload.as_ref());
                 core.log().push_bridge_record(
                     RecordLevel::Error,
-                    format!("panic in core operation {subject}: {cause}"),
+                    format!("panic in core operation {panic_subject}: {cause}"),
                 );
-                Guarded::Panicked { cause }
+                Guarded::Panicked {
+                    subject: Some(panic_subject),
+                    cause,
+                }
             }
         },
         report = stopped(core, &mut stop) => Guarded::CoreStopped(report),

@@ -1,0 +1,660 @@
+// Graph workflow builder (`AllOf`, `AnyOf`, `QuorumOf`, `outcomesOf`, `valuesOf`,
+// and `GraphBuilder`) emitting `GRAPH_BLUEPRINT_DATA_VERSION = 2` JSON.
+
+import { GRAPH_BLUEPRINT_DATA_VERSION } from "../_catalog/defaults.ts";
+import { durationToMicros } from "./units.ts";
+import { brand } from "./types.ts";
+import type {
+  Deadline,
+  Duration,
+  EndHook,
+  EndJoinNotMet,
+  GraphBody,
+  GraphBuilder,
+  GraphEnd,
+  Join,
+  JoinMember,
+  JoinNode,
+  Node,
+  NodeOutcome,
+  Origin,
+  PublishedValue,
+  SignalDefinition,
+  SignalWaitNode,
+  SleepNode,
+  StepEndHookInput,
+  TaskDefinition,
+  WorkNode,
+  WorkflowDefinition,
+} from "./types.ts";
+
+interface EdgeDataJson {
+  readonly from_step_seq: number;
+  readonly allow_failure: boolean;
+}
+
+type JoinRuleJson = "ALL_OF" | "ANY_OF" | { readonly QUORUM_OF: { readonly min_met: number } };
+
+type JoinMemberJson =
+  | { readonly STEP: EdgeDataJson }
+  | { readonly JOIN: JoinTreeJson };
+
+interface JoinTreeJson {
+  readonly rule: JoinRuleJson;
+  readonly members: readonly JoinMemberJson[];
+}
+
+interface NodeInternal extends Node {
+  readonly _stepSeq: number;
+  readonly _isJoinNode?: boolean | undefined;
+  readonly _joinMembers?: readonly number[] | undefined;
+}
+
+interface EndedInternal {
+  readonly [brand]: "Ended";
+  readonly _stepSeq: number;
+}
+
+interface JoinInternal extends Join {
+  readonly _rule: JoinRuleJson;
+  readonly _members: readonly JoinMember[];
+}
+
+interface GraphEndInternal<O> extends GraphEnd<O> {
+  readonly _outputStepSeq: number;
+  readonly _completesWhen: Join;
+}
+
+/** Placeholder symbol carried inside Proxy stand-ins for dataflow binding extraction. */
+const BINDING_SYM = Symbol("horsies.graph.binding");
+
+type BindingPlaceholder =
+  | { readonly kind: "NODE_VALUE"; readonly sourceStepSeq: number }
+  | { readonly kind: "VALUES_OF"; readonly sourceStepSeqs: readonly number[] }
+  | { readonly kind: "NODE_OUTCOME"; readonly sourceStepSeq: number }
+  | { readonly kind: "OUTCOMES_OF"; readonly sourceStepSeqs: readonly number[] }
+  | { readonly kind: "JOIN_OUTCOMES_OF"; readonly sourceStepSeqs: readonly number[] };
+
+interface BindingHolder {
+  readonly [BINDING_SYM]: BindingPlaceholder;
+}
+
+function makeBindingProxy<T>(placeholder: BindingPlaceholder): T {
+  const target: Record<string | symbol, unknown> = {
+    [BINDING_SYM]: placeholder,
+  };
+
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  return new Proxy(target, {
+    get(obj, prop): unknown {
+      if (prop === BINDING_SYM) {
+        return obj[BINDING_SYM];
+      }
+
+      if (prop === "toJSON") {
+        return () => null;
+      }
+
+      return undefined;
+    },
+  }) as unknown as T;
+}
+
+function extractBinding(value: unknown): BindingPlaceholder | null {
+  if (value !== null && typeof value === "object" && BINDING_SYM in value) {
+    return (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ value as BindingHolder)[BINDING_SYM];
+  }
+
+  return null;
+}
+
+function makeJoin(rule: JoinRuleJson, members: readonly JoinMember[]): Join {
+  const join: JoinInternal = {
+    [brand]: "Join",
+    _rule: rule,
+    _members: [...members],
+  };
+
+  return Object.freeze(join);
+}
+
+export function AllOf(members: readonly JoinMember[]): Join {
+  return makeJoin("ALL_OF", members);
+}
+
+export function AnyOf(members: readonly JoinMember[]): Join {
+  return makeJoin("ANY_OF", members);
+}
+
+export function QuorumOf(minCompleted: number, members: readonly JoinMember[]): Join {
+  return makeJoin({ QUORUM_OF: { min_met: minCompleted } }, members);
+}
+
+export function outcomesOf<O, E>(nodes: readonly WorkNode<O, E>[]): readonly NodeOutcome<O, E>[] {
+  if (nodes.length === 0) {
+    return Object.freeze([]);
+  }
+
+  const seqs = nodes.map((n) => (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal)._stepSeq);
+
+  return makeBindingProxy<readonly NodeOutcome<O, E>[]>({
+    kind: "OUTCOMES_OF",
+    sourceStepSeqs: seqs,
+  });
+}
+
+export function valuesOf<O>(nodes: readonly WorkNode<O, unknown>[]): readonly O[] {
+  if (nodes.length === 0) {
+    return Object.freeze([]);
+  }
+
+  const seqs = nodes.map((n) => (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal)._stepSeq);
+
+  return makeBindingProxy<readonly O[]>({
+    kind: "VALUES_OF",
+    sourceStepSeqs: seqs,
+  });
+}
+
+interface TaggedGraphMember {
+  readonly [brand]?: string | undefined;
+  readonly _rule?: JoinRuleJson | undefined;
+  readonly _members?: readonly JoinMember[] | undefined;
+  readonly _stepSeq?: number | undefined;
+}
+
+function encodeJoinTree(join: Join): JoinTreeJson {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const internal = join as unknown as JoinInternal;
+
+  const members: JoinMemberJson[] = internal._members.map((member) => {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
+    const tagged = member as unknown as TaggedGraphMember;
+
+    if (tagged[brand] === "Join" && tagged._rule !== undefined && tagged._members !== undefined) {
+      return { JOIN: encodeJoinTree(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ member as Join) };
+    }
+
+    if (tagged[brand] === "Ended" && typeof tagged._stepSeq === "number") {
+      return { STEP: { from_step_seq: tagged._stepSeq, allow_failure: true } };
+    }
+
+    if (typeof tagged._stepSeq === "number") {
+      return { STEP: { from_step_seq: tagged._stepSeq, allow_failure: false } };
+    }
+
+    throw new TypeError("invalid JoinMember passed to AllOf / AnyOf / QuorumOf");
+  });
+
+  return { rule: internal._rule, members };
+}
+
+function encodeWaitsFor(waitsFor: Node | Join | undefined): JoinTreeJson | null {
+  if (waitsFor === undefined) {
+    return null;
+  }
+
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const tagged = waitsFor as unknown as TaggedGraphMember;
+
+  if (tagged[brand] === "Join") {
+    return encodeJoinTree(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ waitsFor as Join);
+  }
+
+  if (typeof tagged._stepSeq === "number") {
+    return {
+      rule: "ALL_OF",
+      members: [{ STEP: { from_step_seq: tagged._stepSeq, allow_failure: false } }],
+    };
+  }
+
+  throw new TypeError("waitsFor must be a Node or a Join");
+}
+
+interface BindingDataJson {
+  readonly NODE_VALUE?: { readonly field: string; readonly source_step_seq: number };
+  readonly VALUES_OF?: { readonly field: string; readonly source_step_seqs: readonly number[] };
+  readonly NODE_OUTCOME?: { readonly field: string; readonly source_step_seq: number };
+  readonly OUTCOMES_OF?: { readonly field: string; readonly source_step_seqs: readonly number[] };
+  readonly JOIN_OUTCOMES_OF?: { readonly field: string; readonly source_step_seqs: readonly number[] };
+}
+
+function splitInputAndBindings(input: unknown): {
+  readonly staticInputJson: string | null;
+  readonly bindings: readonly BindingDataJson[];
+} {
+  const direct = extractBinding(input);
+
+  if (direct !== null) {
+    return {
+      staticInputJson: null,
+      bindings: [toBindingJson("", direct)],
+    };
+  }
+
+  if (input !== null && typeof input === "object" && !Array.isArray(input) && !(input instanceof Date)) {
+    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
+    const record = input as Record<string, unknown>;
+    const staticObj: Record<string, unknown> = {};
+    const bindings: BindingDataJson[] = [];
+
+    for (const [key, val] of Object.entries(record)) {
+      const placeholder = extractBinding(val);
+
+      if (placeholder !== null) {
+        bindings.push(toBindingJson(key, placeholder));
+      } else if (val !== undefined) {
+        staticObj[key] = normalizeJsonVal(val);
+      }
+    }
+
+    return {
+      staticInputJson: Object.keys(staticObj).length > 0 || bindings.length === 0
+        ? JSON.stringify(staticObj)
+        : null,
+      bindings,
+    };
+  }
+
+  return {
+    staticInputJson: JSON.stringify(normalizeJsonVal(input)),
+    bindings: [],
+  };
+}
+
+function normalizeJsonVal(val: unknown): unknown {
+  if (val instanceof Date) {
+    return val.toISOString();
+  }
+
+  if (Array.isArray(val)) {
+    return val.map(normalizeJsonVal);
+  }
+
+  if (val !== null && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+
+    for (const [k, v] of Object.entries(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = normalizeJsonVal(v);
+      }
+    }
+
+    return out;
+  }
+
+  return val;
+}
+
+function toBindingJson(field: string, placeholder: BindingPlaceholder): BindingDataJson {
+  switch (placeholder.kind) {
+    case "NODE_VALUE":
+      return { NODE_VALUE: { field, source_step_seq: placeholder.sourceStepSeq } };
+    case "VALUES_OF":
+      return { VALUES_OF: { field, source_step_seqs: placeholder.sourceStepSeqs } };
+    case "NODE_OUTCOME":
+      return { NODE_OUTCOME: { field, source_step_seq: placeholder.sourceStepSeq } };
+    case "OUTCOMES_OF":
+      return { OUTCOMES_OF: { field, source_step_seqs: placeholder.sourceStepSeqs } };
+    case "JOIN_OUTCOMES_OF":
+      return { JOIN_OUTCOMES_OF: { field, source_step_seqs: placeholder.sourceStepSeqs } };
+  }
+}
+
+function encodeTimerTarget(until: Duration | Date): unknown {
+  if (until instanceof Date) {
+    return { UNTIL: { instant: until.toISOString() } };
+  }
+
+  return { AFTER_DURATION: { duration_micros: durationToMicros(until) } };
+}
+
+function encodeTaskDeadline(deadline: Deadline | undefined): unknown {
+  if (deadline === undefined) {
+    return null;
+  }
+
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const d = deadline as unknown as {
+    readonly _kind: "AT" | "AFTER";
+    readonly _instant?: Date;
+    readonly _duration?: Duration;
+    readonly _scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
+  };
+
+  if (d._kind === "AT" && d._instant !== undefined) {
+    return { AT: { instant: d._instant.toISOString(), scope: d._scope } };
+  }
+
+  if (d._kind === "AFTER" && d._duration !== undefined) {
+    return { AFTER_DUE: { micros: durationToMicros(d._duration), scope: d._scope } };
+  }
+
+  return null;
+}
+
+function encodeChildDeadline(deadline: Duration | undefined): unknown {
+  if (deadline === undefined) {
+    return "OF_VERSION";
+  }
+
+  return { AFTER_DUE: { micros: durationToMicros(deadline) } };
+}
+
+function encodeEndHooks(hooks: readonly unknown[] | undefined): readonly unknown[] {
+  if (hooks === undefined || hooks.length === 0) {
+    return [];
+  }
+
+  return hooks.map((hook) => {
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
+    const h = hook as unknown as {
+      readonly _kind: "TASK" | "WORKFLOW";
+      readonly _taskName?: string;
+      readonly _deadline?: Duration;
+      readonly _workflowName?: string;
+      readonly _workflowVersion?: number;
+    };
+
+    if (h._kind === "TASK") {
+      return {
+        TASK: {
+          task_name: h._taskName ?? "",
+          deadline:
+            h._deadline !== undefined
+              ? { AFTER_END: { micros: durationToMicros(h._deadline) } }
+              : "NO_DEADLINE",
+        },
+      };
+    }
+
+    return {
+      WORKFLOW_VERSION: {
+        workflow_name: h._workflowName ?? "",
+        version: h._workflowVersion ?? 1,
+      },
+    };
+  });
+}
+
+function extractTaskMaxAttempts(task: TaskDefinition<unknown, unknown, unknown>): number {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const internal = task as unknown as { readonly _maxAttempts?: number | undefined };
+
+  return internal._maxAttempts ?? 1;
+}
+
+function extractRunLimitKeyField(def: unknown): string | null {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const internal = def as { readonly _runLimitKeyField?: string | undefined };
+
+  return internal._runLimitKeyField ?? null;
+}
+
+function computeStaticLimitKey(def: unknown, input: unknown): string | null {
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const internal = def as {
+    readonly _runLimitKeyFn?: ((input: unknown) => string | number) | undefined;
+  };
+
+  if (internal._runLimitKeyFn === undefined) {
+    return null;
+  }
+
+  try {
+    const key = internal._runLimitKeyFn(input);
+
+    if (typeof key === "string" || typeof key === "number") {
+      return String(key);
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+/** Execute a user `GraphBody` and serialize the built graph to `GRAPH_BLUEPRINT_DATA_VERSION = 2` JSON. */
+export function buildGraphBlueprintJson<I, O>(
+  body: GraphBody<I, O>,
+  input: I,
+  origin: Origin,
+  rootOrigin: Origin,
+): string {
+  const nodes: unknown[] = [];
+  let nextStepSeq = 1;
+
+  function makeNodeBase(id: string, stepSeq: number): NodeInternal {
+    return {
+      [brand]: "Node",
+      id,
+      _stepSeq: stepSeq,
+      ended() {
+        const ended: EndedInternal = { [brand]: "Ended", _stepSeq: stepSeq };
+
+        return Object.freeze(ended);
+      },
+    };
+  }
+
+  const builder: GraphBuilder = {
+    task<TI, TO, TE>(
+      nodeId: string,
+      task: TaskDefinition<TI, TO, TE>,
+      taskInput: NoInfer<TI>,
+      options?: {
+        readonly waitsFor?: Node | Join | undefined;
+        readonly deadline?: Deadline | undefined;
+        readonly publishAs?: PublishedValue<NoInfer<TO>> | undefined;
+        readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<TI>, NoInfer<TO>, NoInfer<TE>>>[] | undefined;
+      },
+    ): WorkNode<TO, TE> {
+      const stepSeq = nextStepSeq++;
+      const { staticInputJson, bindings } = splitInputAndBindings(taskInput);
+      const runLimitKeyField = extractRunLimitKeyField(task);
+      const staticLimitKeyText = bindings.length === 0 ? computeStaticLimitKey(task, taskInput) : null;
+
+      nodes.push({
+        step_seq: stepSeq,
+        node_id: nodeId,
+        waits_for: encodeWaitsFor(options?.waitsFor),
+        body: {
+          TASK: {
+            task_name: task.name,
+            queue_override: null,
+            priority_override: null,
+            max_attempts: extractTaskMaxAttempts(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ task as TaskDefinition<unknown, unknown, unknown>),
+            static_input_json: staticInputJson,
+            input_bindings: bindings,
+            publish_as: options?.publishAs?.name ?? null,
+            end_hooks: encodeEndHooks(options?.endHooks),
+            run_limit_key_field: runLimitKeyField,
+            static_limit_key_text: staticLimitKeyText,
+            deadline: encodeTaskDeadline(options?.deadline),
+          },
+        },
+      });
+
+      const base = makeNodeBase(nodeId, stepSeq);
+
+      return Object.freeze({
+        ...base,
+        value(): TO {
+          return makeBindingProxy<TO>({ kind: "NODE_VALUE", sourceStepSeq: stepSeq });
+        },
+        outcome(): NodeOutcome<TO, TE> {
+          return makeBindingProxy<NodeOutcome<TO, TE>>({ kind: "NODE_OUTCOME", sourceStepSeq: stepSeq });
+        },
+      });
+    },
+
+    child<CI, CO, CE>(
+      nodeId: string,
+      workflow: WorkflowDefinition<CI, CO, CE>,
+      childInput: NoInfer<CI>,
+      options?: {
+        readonly waitsFor?: Node | Join | undefined;
+        readonly deadline?: Duration | undefined;
+        readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<CI>, NoInfer<CO>, NoInfer<CE> | EndJoinNotMet>>[] | undefined;
+      },
+    ): WorkNode<CO, CE | EndJoinNotMet> {
+      const stepSeq = nextStepSeq++;
+      const { staticInputJson, bindings } = splitInputAndBindings(childInput);
+      const runLimitKeyField = extractRunLimitKeyField(workflow);
+      const staticLimitKeyText = bindings.length === 0 ? computeStaticLimitKey(workflow, childInput) : null;
+
+      nodes.push({
+        step_seq: stepSeq,
+        node_id: nodeId,
+        waits_for: encodeWaitsFor(options?.waitsFor),
+        body: {
+          CHILD_WORKFLOW: {
+            workflow_name: workflow.name,
+            version: workflow.version,
+            priority_override: null,
+            static_input_json: staticInputJson,
+            input_bindings: bindings,
+            publish_as: null,
+            end_hooks: encodeEndHooks(options?.endHooks),
+            when_parent_ends: "CANCEL",
+            run_limit_key_field: runLimitKeyField,
+            static_limit_key_text: staticLimitKeyText,
+            deadline: encodeChildDeadline(options?.deadline),
+          },
+        },
+      });
+
+      const base = makeNodeBase(nodeId, stepSeq);
+
+      return Object.freeze({
+        ...base,
+        value(): CO {
+          return makeBindingProxy<CO>({ kind: "NODE_VALUE", sourceStepSeq: stepSeq });
+        },
+        outcome(): NodeOutcome<CO, CE | EndJoinNotMet> {
+          return makeBindingProxy<NodeOutcome<CO, CE | EndJoinNotMet>>({
+            kind: "NODE_OUTCOME",
+            sourceStepSeq: stepSeq,
+          });
+        },
+      });
+    },
+
+    signalWait<N extends string, P>(
+      nodeId: string,
+      signal: SignalDefinition<N, P, never>,
+      options: {
+        readonly waitsFor?: Node | Join | undefined;
+        readonly until: Duration | Date;
+        readonly matchKey?: string | undefined;
+      },
+    ): SignalWaitNode<P> {
+      const stepSeq = nextStepSeq++;
+
+      nodes.push({
+        step_seq: stepSeq,
+        node_id: nodeId,
+        waits_for: encodeWaitsFor(options.waitsFor),
+        body: {
+          SIGNAL_WAIT: {
+            signal_name: signal.name,
+            match_key: options.matchKey ?? null,
+            until: encodeTimerTarget(options.until),
+            publish_as: null,
+          },
+        },
+      });
+
+      const base = makeNodeBase(nodeId, stepSeq);
+
+      return Object.freeze({
+        ...base,
+        value(): P {
+          return makeBindingProxy<P>({ kind: "NODE_VALUE", sourceStepSeq: stepSeq });
+        },
+      });
+    },
+
+    sleep(
+      nodeId: string,
+      until: Duration | Date,
+      options?: { readonly waitsFor?: Node | Join | undefined },
+    ): SleepNode {
+      const stepSeq = nextStepSeq++;
+
+      nodes.push({
+        step_seq: stepSeq,
+        node_id: nodeId,
+        waits_for: encodeWaitsFor(options?.waitsFor),
+        body: {
+          SLEEP: {
+            target: encodeTimerTarget(until),
+          },
+        },
+      });
+
+      const base = makeNodeBase(nodeId, stepSeq);
+
+      return Object.freeze({
+        ...base,
+        sleep: true as const,
+      });
+    },
+
+    join(nodeId: string, join: Join): JoinNode {
+      const stepSeq = nextStepSeq++;
+
+      nodes.push({
+        step_seq: stepSeq,
+        node_id: nodeId,
+        waits_for: encodeJoinTree(join),
+        body: "JOIN",
+      });
+
+      const base = makeNodeBase(nodeId, stepSeq);
+
+      return Object.freeze({
+        ...base,
+        join,
+      });
+    },
+
+    end<EO>(rule: {
+      readonly output: WorkNode<EO, unknown>;
+      readonly completesWhen: Join;
+    }): GraphEnd<EO> {
+      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      const outInternal = rule.output as unknown as NodeInternal;
+
+      const endObj: GraphEndInternal<EO> = {
+        [brand]: "GraphEnd",
+        _outputStepSeq: outInternal._stepSeq,
+        _completesWhen: rule.completesWhen,
+      };
+
+      return Object.freeze(endObj);
+    },
+
+    origin(): Origin {
+      return origin;
+    },
+
+    rootOrigin(): Origin {
+      return rootOrigin;
+    },
+  };
+
+  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+  const end = body.build(builder, input) as unknown as GraphEndInternal<O>;
+
+  const blueprint = {
+    data_version: GRAPH_BLUEPRINT_DATA_VERSION,
+    nodes,
+    end: {
+      output_step_seq: end._outputStepSeq,
+      completes_when: encodeJoinTree(end._completesWhen),
+    },
+  };
+
+  return JSON.stringify(blueprint);
+}

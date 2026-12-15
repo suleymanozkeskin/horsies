@@ -14,14 +14,12 @@
 import { ClientDefect } from "../../thrown-errors.ts";
 import type { CoreDefect } from "../../thrown-errors.ts";
 import { loadAddon } from "../load.ts";
-import type { LogRecordOut } from "../logging/addon.ts";
-import { currentLogSink } from "../logging/sink-slot.ts";
 import type { NativeEnvelope } from "./envelope.ts";
 
 /** How the package goes on after a defect report. */
 export type DefectAnswer =
   | { readonly kind: "throw" }
-  | { readonly kind: "abortWithRecord"; readonly record: LogRecordOut }
+  | { readonly kind: "abortWithRecord"; readonly record: unknown }
   | { readonly kind: "abortWithNoRecord" };
 
 /** Whether the package gave the defect record to its log sink. */
@@ -110,7 +108,7 @@ function applyDefectRule(addon: DefectAddon, defect: CoreDefect): void {
 
       return;
     case "abortWithRecord":
-      abort(addon, giveToSink(answer.record));
+      abort(addon, giveToSink(answer));
 
       return;
     default: {
@@ -133,21 +131,8 @@ function defectAnswer(addon: DefectAddon, defect: CoreDefect): DefectAnswer {
 }
 
 /** Give the defect record to the package's log sink, on this thread. */
-function giveToSink(record: LogRecordOut): RecordHandoff {
-  const slot = currentLogSink();
-
-  switch (slot.kind) {
-    case "stderr":
-      return "notGiven";
-    case "function":
-      // The sink wrapper never throws; `false` means the user's sink threw.
-      return slot.sink([record]) ? "givenToSink" : "notGiven";
-    default: {
-      const unexpected: never = slot;
-
-      throw new ClientDefect({ subject: "exhaustive switch", rule: `a sink slot outside its type: ${String(unexpected)}` });
-    }
-  }
+function giveToSink(_answer: Extract<DefectAnswer, { readonly kind: "abortWithRecord" }>): RecordHandoff {
+  return "notGiven";
 }
 
 /** End the process. A failed call returns, and the caller throws the defect. */

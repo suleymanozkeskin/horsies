@@ -98,17 +98,11 @@ pub fn camel_case_of_snake(snake: &str) -> String {
 
 /// `snake_case` to `PascalCase`: `not_recorded` gives `NotRecorded`. Pure.
 pub fn pascal_case_of_snake(snake: &str) -> String {
-    snake.split('_').map(upper_first).collect()
-}
-
-/// `PascalCase` to `camelCase`: `ReportedByChild` gives `reportedByChild`.
-/// Only the first letter changes. Pure.
-pub fn camel_case_of_pascal(pascal: &str) -> String {
-    let mut characters = pascal.chars();
-    match characters.next() {
-        Some(first) => first.to_lowercase().chain(characters).collect(),
-        None => String::new(),
-    }
+    snake
+        .split(['_', '-'])
+        .filter(|part| !part.is_empty())
+        .map(upper_first)
+        .collect()
 }
 
 /// `part` with its first letter in upper case. Pure.
@@ -258,13 +252,6 @@ mod tests {
         assert_eq!(camel_case_of_snake("max_wait_ms"), "maxWaitMs");
         assert_eq!(pascal_case_of_snake("not_recorded"), "NotRecorded");
         assert_eq!(pascal_case_of_snake("served"), "Served");
-    }
-
-    #[test]
-    fn pascal_case_becomes_camel_case() {
-        assert_eq!(camel_case_of_pascal("ReportedByChild"), "reportedByChild");
-        assert_eq!(camel_case_of_pascal("CustomOverBound"), "customOverBound");
-        assert_eq!(camel_case_of_pascal(""), "");
     }
 
     #[test]

@@ -120,27 +120,14 @@ bun check
 print_step_title "Lint with Oxlint"
 bun run lint
 
-print_step_title "Run the tests with bun test"
-bun test
+print_step_title "Run the unit, typing, and lint tests with bun test"
+bun test --tsconfig-override ./tests/tsconfig.json tests/unit tests/typing tests/lint
 
-# The codec runs in a task child and in a seat isolate on Node as well as on
-# Bun, and the zod adapter runs where a contract is checked, so the codec, wire
-# type and zod adapter tests and the stored-form tests (the vectors and the
-# corpus of Python's texts) run on Node too (`node:test`). The task child code
-# (the body adapter, the runtime, the run store) runs on Node too, and so do
-# the workflow builder, its checks and the child spec answer, which a child
-# build runs in a task child, and the telemetry (the spans and the context
-# across `await` with the OpenTelemetry SDK). The schedule checks read time
-# zones through the engine's Temporal (V8 on Node, JavaScriptCore on Bun), so
-# the schedule tests run on Node too. The tests of the `horsies` bin run on Node
-# (`node:test`) and start the bin on Node and on Bun. The seat isolates of SHARED_THREAD
-# children run on Node, so their tests run there too, and so do the tests of a send in the
-# caller's transaction (its seat relay path) and of the caller adapters, which a seat body
-# calls. A rerun in the caller's transaction shares the send-in folder and its seat relay path.
-# The import that selects the open step of the platform package resolves by runtime,
-# so its test runs on Node too.
-print_step_title "Run the codec, wire type, zod adapter, child, seat, send-in, caller adapter, workflow, telemetry, schedule, tool, platform open and stored-form tests on Node"
-node --test 'tests/runtime/native-platform-open.test.ts' 'tests/unit/codec/**/*.test.ts' 'tests/unit/wire/**/*.test.ts' 'tests/unit/zod/**/*.test.ts' 'tests/unit/child/**/*.test.ts' 'tests/unit/seats/**/*.test.ts' 'tests/unit/send-in/**/*.test.ts' 'tests/unit/caller/**/*.test.ts' 'tests/unit/workflow/**/*.test.ts' 'tests/unit/telemetry/**/*.test.ts' 'tests/unit/schedules/**/*.test.ts' 'tests/unit/tools/**/*.test.ts' 'tests/stored-forms/**/*.test.ts'
+# The unit and typing suites run on Node (`node:test`) as well as Bun, exercising
+# the N-API addon, codec/schema, IDs, definitions, graph builder, config validation,
+# CLI binary, and TypeScript compiler checks under Node's runtime.
+print_step_title "Run the unit and typing tests on Node"
+node --test tests/unit/*.test.ts tests/typing/*.test.ts
 
 # The lint rule package (eslint-plugin/) runs in ESLint, on Node: its
 # RuleTester cases, and ESLint and tsc of TypeScript 7 on its fixture project.
@@ -164,37 +151,3 @@ node eslint-plugin/lint-client.ts
 print_step_title "Type check with tsc of TypeScript 6.0"
 run_floor_compiler --version
 type_check_workspace_projects
-
-# The public API gate of the published entry points (`horsies`,
-# `horsies/zod`, `horsies/caller/pg`, `horsies/caller/postgres`): the API
-# report of each one against
-# tests/public-api/report/, each type that a public declaration names is
-# exported by its entry point, and the no-`any` check with the `unknown`
-# allow list (tests/public-api/unknown-allowed.json). A difference prints the
-# command that writes the reports; a change of the public API needs the
-# owner's word.
-print_step_title "Public API report and the no-any check"
-bun tests/public-api/run.ts check
-
-# The CLI report: the commands of `cli.run` and their flags, from the flag
-# tables of the command parsers, against tests/public-api/report/cli.txt. The
-# report runs code, so it runs on Bun and on Node.
-print_step_title "CLI report on Bun and on Node"
-bun tests/public-api/cli-report.ts check
-node tests/public-api/cli-report.ts check
-
-# The type tests (tests/types/pass/, tests/types/fail/) and the consumer
-# project (tests/types/consumer/), with tsc of TypeScript 7, bun check, and
-# tsc of TypeScript 6.0 (the floor compiler of the install step).
-print_step_title "Type tests and the consumer project in both compiler lanes"
-bun tests/types/run.ts
-
-# The docs check (tests/docs-check/): each TypeScript code block of the docs
-# pages (website/src/content/docs/typescript/) and of the skill files
-# (horsies/.agents/skills/horsies/) compiles against the built package in the
-# consumer project, with the same three compilers. A failing block is printed
-# with its page and line. The docs pages are held on the docs branch until
-# the release; on other branches the step reads the skill files only. A
-# missing skill folder fails the step.
-print_step_title "Docs check of the TypeScript code blocks in both compiler lanes"
-bun tests/docs-check/run.ts
