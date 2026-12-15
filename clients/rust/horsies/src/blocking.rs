@@ -17,7 +17,7 @@ use crate::app::{
     ReplyWaitError, RequestEndRefusal, RunFilter, RunRef, ScheduleChangeError, ScheduleCreateError,
     ScheduleCreated, ScheduleFireError, SchedulePauseError, ScheduleReadError, SendError,
     ServiceRefusal, SignalError, SignalOrStartError, StateWaitError, StepReadError, StepsReadError,
-    TransactionBatch, TransactionBatchError, TransactionCallError, UnblockRefusal, ValueReadError,
+    TransactionBatchError, TransactionCallError, UnblockRefusal, ValueReadError,
     VersionMoveRefusal, WebUi, WorkerStopped,
 };
 use crate::context::{
@@ -241,11 +241,19 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     ) -> Result<DeferredCall<R::Rerun>, TransactionCallError> {
         with_async_transaction!(self, |tx| tx.rerun_keyed(source, key, reason))
     }
+    /// Batch of 1 to 1,000 task sends, written inline on the horsies database. A keyed item goes to `send_batch_keyed`.
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
-        items: Vec<BatchItem<TaskCall<In, T, E>>>,
-    ) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
+        items: Vec<TaskCall<In, T, E>>,
+    ) -> Result<BatchSent<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
         with_async_transaction!(self, |tx| tx.send_batch(items))
+    }
+    /// Batch of 1 to 1,000 task sends, each with its key (deferred; applied after commit; check with `call_answer`).
+    pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<(TaskCall<In, T, E>, Once)>,
+    ) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> {
+        with_async_transaction!(self, |tx| tx.send_batch_keyed(items))
     }
     pub fn start_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,

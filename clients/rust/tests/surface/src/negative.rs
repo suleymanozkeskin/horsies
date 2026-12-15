@@ -1130,3 +1130,16 @@ pub mod neg_90 {
         }
     }
 }
+
+#[cfg(feature = "neg_91_keyed_item_in_unkeyed_transaction_batch")]
+pub mod neg_91 {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, Once, Task};
+    use std::time::Duration;
+    /// A keyed item cannot go into `send_batch`: its items are calls, and `send_batch_keyed` takes call and key (E0308).
+    pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) {
+        let _ = tx
+            .send_batch(vec![(Charge::call(order), Once::new("k", Duration::ZERO))])
+            .await;
+    }
+}

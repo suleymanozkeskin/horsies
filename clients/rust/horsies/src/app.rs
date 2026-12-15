@@ -2684,13 +2684,13 @@ impl<C> BatchItem<C> {
 
 /// A task batch in a horsies-database caller transaction: written inline (no keyed item), or deferred (any keyed item).
 #[derive(Debug, Clone)]
-pub enum TransactionBatch<S> {
+pub(crate) enum TransactionBatch<S> {
     Written(BatchSent<S>),
     Deferred(DeferredCall<BatchSent<S>>),
 }
 
 /// The caller's own transaction on the horsies database. Unkeyed `send`, unkeyed `rerun` (task or workflow), and
-/// unkeyed `send_batch` are written inline; every `start`, every keyed call, `signal`, `signal_or_start`, and
+/// unkeyed `send_batch` are written inline; every `start`, every keyed call (`send_batch_keyed` too), `signal`, `signal_or_start`, and
 /// `start_batch` are deferred (`DeferredCall`, applied after commit). A deferred `signal` finds its target run when the
 /// relay applies it, so a signal to a run that the same transaction starts is delivered after the commit. Nothing is
 /// written when the caller rolls back.
@@ -2848,12 +2848,36 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
             .caller_rerun_keyed(&mut self.route(), key, reason)
             .await
     }
-    /// Batch of 1 to 1,000 task sends (inline if no item has a key; deferred if any item is keyed).
+    /// Batch of 1 to 1,000 task sends, written inline on the horsies database. A keyed item goes to `send_batch_keyed`.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
-        items: Vec<BatchItem<TaskCall<In, T, E>>>,
-    ) -> Result<TransactionBatch<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
-        crate::calls_caller::send_batch_horsies(&mut self.route(), items).await
+        items: Vec<TaskCall<In, T, E>>,
+    ) -> Result<BatchSent<Sent<TaskRunRef<In, T, E>>>, TransactionBatchError> {
+        let items = items.into_iter().map(BatchItem::new).collect();
+        match crate::calls_caller::send_batch_horsies(&mut self.route(), items).await? {
+            TransactionBatch::Written(sent) => Ok(sent),
+            TransactionBatch::Deferred(_) => crate::link::defect(
+                "transaction.send_batch".to_owned(),
+                "an unkeyed batch answered a deferred call".to_owned(),
+            ),
+        }
+    }
+    /// Batch of 1 to 1,000 task sends, each with its key (deferred; applied after commit; check with `call_answer`).
+    pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        items: Vec<(TaskCall<In, T, E>, Once)>,
+    ) -> Result<DeferredCall<BatchSent<Sent<TaskRunRef<In, T, E>>>>, TransactionBatchError> {
+        let items = items
+            .into_iter()
+            .map(|(call, key)| BatchItem::keyed(call, key))
+            .collect();
+        match crate::calls_caller::send_batch_horsies(&mut self.route(), items).await? {
+            TransactionBatch::Deferred(deferred) => Ok(deferred),
+            TransactionBatch::Written(_) => crate::link::defect(
+                "transaction.send_batch_keyed".to_owned(),
+                "a keyed batch answered inline".to_owned(),
+            ),
+        }
     }
     /// Batch of 1 to 1,000 workflow starts (always deferred).
     pub async fn start_batch<In: Value, T: Value, E: HorsiesError>(

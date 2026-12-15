@@ -13,7 +13,7 @@ use horsies::{
     WorkflowExecution, WorkflowResult,
 };
 #[cfg(any(feature = "tokio-postgres", feature = "sqlx"))]
-use horsies::{BatchItem, CallAnswer, DeferredCall, Once, TransactionBatch};
+use horsies::{CallAnswer, DeferredCall, Once};
 use serde::{Deserialize, Serialize};
 
 const Q: Queue = Queue::new("e2e_q", 1);
@@ -300,8 +300,8 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
             .expect("start workflow in tokio-postgres tx");
         let batch = htx
             .send_batch(vec![
-                BatchItem::new(EchoTask::call("tp-b1".to_owned())),
-                BatchItem::new(EchoTask::call("tp-b2".to_owned())),
+                EchoTask::call("tp-b1".to_owned()),
+                EchoTask::call("tp-b2".to_owned()),
             ])
             .await
             .expect("unkeyed send_batch in tokio-postgres tx");
@@ -315,10 +315,7 @@ async fn caller_transaction_works_with_tokio_postgres_adapter() {
     assert_eq!(parsed_untyped.to_text(), deferred_keyed.to_text());
 
     // Inline batch must be written immediately.
-    let batch_runs = match batch_inline {
-        TransactionBatch::Written(sent) => sent.answers,
-        TransactionBatch::Deferred(_) => panic!("unkeyed horsies-db batch should be Written"),
-    };
+    let batch_runs = batch_inline.answers;
     assert_eq!(batch_runs.len(), 2);
 
     // Run engine so both inline and deferred calls apply and execute.

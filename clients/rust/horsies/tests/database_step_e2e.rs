@@ -76,6 +76,21 @@ impl DatabaseStepTask for Ledger {
         assert!(refused.is_err(), "transaction control is refused");
         let sent = tx.send(Echo::call(format!("from-step:{input}"))).await;
         assert!(sent.is_ok(), "send in the step transaction: {sent:?}");
+        let batch = tx
+            .send_batch(vec![
+                Echo::call("b1".to_owned()),
+                Echo::call("b2".to_owned()),
+            ])
+            .await
+            .expect("unkeyed batch is written at once");
+        assert_eq!(batch.answers.len(), 2);
+        let keyed = tx
+            .send_batch_keyed(vec![(
+                Echo::call("k1".to_owned()),
+                horsies::Once::new("step-batch-key", Duration::from_secs(60)),
+            )])
+            .await;
+        assert!(keyed.is_ok(), "keyed batch is deferred: {keyed:?}");
         Ok(format!("{inserted}|{rows:?}"))
     }
 }

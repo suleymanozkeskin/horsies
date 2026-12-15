@@ -22,7 +22,7 @@ use horsies::{
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, SignalError,
     SignalOrStartError, StateChangeCause, StateWaitError, StepOutcome, StepReadError,
     StepsReadError, Task, TaskRerunError, TaskRunEndCause, TaskRunRef, TaskRunStateCode,
-    TaskTransactionRerunError, TaskWaitError, Telemetry, TransactionBatch, TransactionBatchError,
+    TaskTransactionRerunError, TaskWaitError, Telemetry, TransactionBatchError,
     TransactionCallError, ValueCodec, ValueReadError, Worker, WorkerId, WorkflowPolicy,
     WorkflowRerunError, WorkflowRunEndCause, WorkflowRunId, WorkflowRunRef, WorkflowRunStateCode,
     WorkflowTransactionRerunError, WorkflowWaitError,
@@ -389,12 +389,22 @@ pub async fn caller_transaction(
         tx.rerun_keyed(&workflow_run, Once::new("rk2", Duration::ZERO), "keyed")
             .await,
     );
+    match tx.send_batch(vec![Charge::call(order.clone())]).await {
+        Ok(sent) => {
+            let _ = sent.answers;
+        }
+        Err(refusal) => {
+            refusals!(refusal, TransactionBatchError::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError, TransientError})
+        }
+    }
     match tx
-        .send_batch(vec![BatchItem::new(Charge::call(order.clone()))])
+        .send_batch_keyed(vec![(
+            Charge::call(order.clone()),
+            Once::new("bk", Duration::ZERO),
+        )])
         .await
     {
-        Ok(TransactionBatch::Written(sent)) => {}
-        Ok(TransactionBatch::Deferred(call)) => {}
+        Ok(call) => {}
         Err(refusal) => {
             refusals!(refusal, TransactionBatchError::{BatchItemRefused, CallerTransactionFailed, InvalidCall, DeployError, TransientError})
         }

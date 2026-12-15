@@ -95,7 +95,11 @@ pub fn blocking_client(
         let _ = (
             tx.rerun(&task_run, "again"),
             tx.rerun_keyed(&workflow_run, Once::new("rk", Duration::ZERO), "keyed"),
-            tx.send_batch(vec![BatchItem::new(Charge::call(order.clone()))]),
+            tx.send_batch(vec![Charge::call(order.clone())]),
+            tx.send_batch_keyed(vec![(
+                Charge::call(order.clone()),
+                Once::new("bk", Duration::ZERO),
+            )]),
             tx.start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))]),
         );
         if let Ok(call) =
