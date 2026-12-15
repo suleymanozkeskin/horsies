@@ -2318,7 +2318,9 @@ pub(crate) fn new_segment<In: Value>(
             format!("new_segment carry input did not encode: {cause}"),
         ),
     };
-    match inner.handle.new_segment(carry, Some(version_i16)) {
+    match inner
+        .handle
+        .new_segment_of(target_workflow, carry, Some(version_i16)) {
         Ok(DurableBodyResult::NewSegment {
             carry_bytes,
             target_version,

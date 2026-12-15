@@ -4093,6 +4093,11 @@ impl DurableContext {
         }
     }
 
+    /// The workflow name of the run that this context serves. Pure.
+    pub fn own_workflow_name(&self) -> &str {
+        &self.version_meta.workflow_name
+    }
+
     /// Validates pre-conditions for transitioning to a new segment:
     /// - Refuses with [`NewSegmentError::NewSegmentWithOpenSteps`] if any step,
     ///   child, or open wait remains open in the active segment.

@@ -33,6 +33,7 @@ use crate::operations::wire::context::failures::{BodyResultWire, UnansweredReply
 use crate::operations::wire::context::resolve::{
     prepare_answer, resolve_wire_call, PreparedAnswer,
 };
+use crate::operations::wire::context::members::NameText;
 use crate::operations::wire::context::scalars::{SlotNumber, Small, Unsigned32};
 use crate::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
 use crate::operations::wire::operation::WireAnswer;
@@ -51,10 +52,12 @@ use crate::workflow_engine::durable::{DurableBodyError, InvalidDurableCall, Reco
 const META_PATH: &str = "meta";
 
 context_record! {
-    /// The members of `new_segment`: the plain carry of the next segment and
-    /// the version that it runs on (`null`: the run's own version).
+    /// The members of `new_segment`: the plain carry of the next segment, the
+    /// workflow that it continues (the workflow of the run) and the version
+    /// that it runs on (`null`: the run's own version).
     pub struct NewSegmentCall {
         carry: UserJson,
+        target_workflow: NameText,
         target_version: Option<Small>,
     }
 }
@@ -157,7 +160,7 @@ impl DurableContextHandle {
         };
         let carry = request.carry.0;
         let target_version = request.target_version.map(|version| version.0);
-        match self.new_segment(carry, target_version) {
+        match self.new_segment_of(&request.target_workflow.0, carry, target_version) {
             Ok(result) => answered(encode_answer(&BodyResultWire::from(result))),
             Err(error) => unanswered_reply(ContextReply::of_body_error(error)),
         }
