@@ -818,6 +818,14 @@ rule_case!(
     }
 );
 
+rule_case!(
+    a_catalog_code_name_outside_the_four_families_as_an_error_code_is_error_code_reserved,
+    ErrorCodeReserved,
+    |f| {
+        f.defs.error_codes.push("ATTEMPT_LOST_WITH_WORKER".to_owned());
+    }
+);
+
 fn retry_check(
     task: &str,
     declared: &[&str],

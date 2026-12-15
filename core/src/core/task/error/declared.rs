@@ -261,12 +261,7 @@ pub fn error_code_label<'a>(
 
 /// The value of a built-in code, from the catalog of its family.
 fn built_in_value(code: &BuiltInTaskCode) -> &'static str {
-    match code {
-        BuiltInTaskCode::Operational(code) => code.wire_value(),
-        BuiltInTaskCode::Contract(code) => code.wire_value(),
-        BuiltInTaskCode::Retrieval(code) => code.wire_value(),
-        BuiltInTaskCode::Outcome(code) => code.wire_value(),
-    }
+    code.as_str()
 }
 
 #[cfg(test)]

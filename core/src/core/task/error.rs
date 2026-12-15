@@ -238,15 +238,56 @@ impl std::fmt::Display for OutcomeCode {
 // BuiltInTaskCode — union of all 4 families
 // =============================================================================
 
-/// Union of all built-in error code families.
+/// A [`crate::catalog::BuiltInCode`] whose name is in none of the four families
+/// ([`OperationalCode`], [`ContractCode`], [`RetrievalCode`], [`OutcomeCode`]).
 ///
-/// Matches Python's `BuiltInTaskCode = OperationalCode | ContractCode | RetrievalCode | OutcomeCode`.
+/// Only [`CatalogOnlyCode::of`] builds one, so a code text has one built-in
+/// form: its family member when it has one, this type otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CatalogOnlyCode(crate::catalog::BuiltInCode);
+
+impl CatalogOnlyCode {
+    /// The code `code` as a catalog-only code; `None` when a family names it.
+    pub fn of(code: crate::catalog::BuiltInCode) -> Option<Self> {
+        match family_code(code.as_str()) {
+            Some(_) => None,
+            None => Some(Self(code)),
+        }
+    }
+
+    /// The catalog code.
+    pub const fn code(self) -> crate::catalog::BuiltInCode {
+        self.0
+    }
+}
+
+/// The code of the four families that has the text `text`.
+fn family_code(text: &str) -> Option<BuiltInTaskCode> {
+    if let Ok(c) = serde_plain::from_str::<OperationalCode>(text) {
+        return Some(BuiltInTaskCode::Operational(c));
+    }
+    if let Ok(c) = serde_plain::from_str::<ContractCode>(text) {
+        return Some(BuiltInTaskCode::Contract(c));
+    }
+    if let Ok(c) = serde_plain::from_str::<RetrievalCode>(text) {
+        return Some(BuiltInTaskCode::Retrieval(c));
+    }
+    if let Ok(c) = serde_plain::from_str::<OutcomeCode>(text) {
+        return Some(BuiltInTaskCode::Outcome(c));
+    }
+    None
+}
+
+/// Union of all built-in error codes: the four families and the catalog codes
+/// that no family names. Every [`crate::catalog::BuiltInCode`] name is one
+/// member, so a code text has one built-in meaning.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BuiltInTaskCode {
     Operational(OperationalCode),
     Contract(ContractCode),
     Retrieval(RetrievalCode),
     Outcome(OutcomeCode),
+    Catalog(CatalogOnlyCode),
 }
 
 impl BuiltInTaskCode {
@@ -257,25 +298,28 @@ impl BuiltInTaskCode {
             Self::Contract(code) => code.wire_value(),
             Self::Retrieval(code) => code.wire_value(),
             Self::Outcome(code) => code.wire_value(),
+            Self::Catalog(code) => code.code().as_str(),
         }
     }
 
     /// Try to parse a string into a BuiltInTaskCode.
     /// Returns None if the string does not match any known code.
     pub fn parse(text: &str) -> Option<Self> {
-        if let Ok(c) = serde_plain::from_str::<OperationalCode>(text) {
-            return Some(Self::Operational(c));
+        match family_code(text) {
+            Some(code) => Some(code),
+            None => crate::catalog::BuiltInCode::from_str_code(text)
+                .and_then(CatalogOnlyCode::of)
+                .map(Self::Catalog),
         }
-        if let Ok(c) = serde_plain::from_str::<ContractCode>(text) {
-            return Some(Self::Contract(c));
+    }
+
+    /// The built-in code of the catalog code `code`: its family member when a
+    /// family names it, the catalog-only form otherwise.
+    pub fn of_catalog_code(code: crate::catalog::BuiltInCode) -> Self {
+        match family_code(code.as_str()) {
+            Some(family) => family,
+            None => Self::Catalog(CatalogOnlyCode(code)),
         }
-        if let Ok(c) = serde_plain::from_str::<RetrievalCode>(text) {
-            return Some(Self::Retrieval(c));
-        }
-        if let Ok(c) = serde_plain::from_str::<OutcomeCode>(text) {
-            return Some(Self::Outcome(c));
-        }
-        None
     }
 }
 
@@ -474,36 +518,26 @@ impl<'de> Deserialize<'de> for TaskErrorCode {
 }
 
 impl TaskErrorCode {
-    /// Convert a closed 0.9.0 [`crate::catalog::BuiltInCode`] into a [`TaskErrorCode`].
-    ///
-    /// Codes present in the legacy 4-family [`BuiltInTaskCode`] map to
-    /// [`TaskErrorCode::BuiltIn`]; newer 0.9.0 codes retain their canonical
-    /// wire text cleanly.
+    /// Convert a closed 0.9.0 [`crate::catalog::BuiltInCode`] into a [`TaskErrorCode`]:
+    /// always [`TaskErrorCode::BuiltIn`].
     pub fn from_built_in_code(code: crate::catalog::BuiltInCode) -> Self {
-        match BuiltInTaskCode::parse(code.as_str()) {
-            Some(legacy) => Self::BuiltIn(legacy),
-            None => Self::Custom(CustomCode(code.as_str().to_owned())),
-        }
+        Self::BuiltIn(BuiltInTaskCode::of_catalog_code(code))
     }
 
     /// Resolve this code into a closed 0.9.0 [`crate::catalog::BuiltInCode`]
     /// when its wire text matches one of the 25 built-in codes.
     pub fn as_built_in_code(&self) -> Option<crate::catalog::BuiltInCode> {
-        let text = match self {
-            Self::BuiltIn(b) => b.as_str(),
-            Self::Custom(c) => c.as_str(),
-        };
-        crate::catalog::BuiltInCode::from_str_code(text)
+        match self {
+            Self::BuiltIn(code) => crate::catalog::BuiltInCode::from_str_code(code.as_str()),
+            Self::Custom(_) => None,
+        }
     }
 
     /// Return the underlying [`CustomCode`] when this code is not a built-in code.
     pub fn as_custom_code(&self) -> Option<&CustomCode> {
         match self {
             Self::BuiltIn(_) => None,
-            Self::Custom(c) => match crate::catalog::BuiltInCode::from_str_code(c.as_str()) {
-                Some(_) => None,
-                None => Some(c),
-            },
+            Self::Custom(c) => Some(c),
         }
     }
 }
@@ -1522,6 +1556,34 @@ mod tests {
         ] {
             assert!(BuiltInTaskCode::parse(text).is_none(), "{text}");
             assert!(CustomCode::parse(text).is_ok(), "{text}");
+        }
+    }
+
+    /// Every name of the catalog is one built-in code: reserved from user
+    /// codes, parsed from a stored tag, and written as a built-in code.
+    #[test]
+    fn every_catalog_code_name_is_one_built_in_code() {
+        use crate::catalog::BuiltInCode;
+        for code in BuiltInCode::ALL {
+            let text = code.as_str();
+            let built_in = BuiltInTaskCode::parse(text).expect(text);
+            assert_eq!(built_in.as_str(), text);
+            assert_eq!(built_in, BuiltInTaskCode::of_catalog_code(code), "{text}");
+            assert_eq!(
+                CustomCode::parse(text),
+                Err(CustomCodeRefused::BuiltInName(built_in.clone())),
+                "{text}"
+            );
+            let written = TaskErrorCode::from_built_in_code(code);
+            assert_eq!(written, TaskErrorCode::BuiltIn(built_in), "{text}");
+            assert_eq!(written.as_built_in_code(), Some(code), "{text}");
+            assert_eq!(written.as_custom_code(), None, "{text}");
+            let stored = serde_json::to_string(&written).unwrap();
+            assert_eq!(serde_json::from_str::<TaskErrorCode>(&stored).unwrap(), written);
+            assert!(
+                serde_json::from_str::<TaskErrorCode>(&format!("\"{text}\"")).is_err(),
+                "a plain text that names {text} is refused"
+            );
         }
     }
 
