@@ -287,6 +287,7 @@ use run_fencing_token
 use run_stop_request
 use run_task_attempt
 use settle_by_seal
+use signal_match_key_digest
 use spawn_in_run
 use transaction_control_word
 use with_async_attempt

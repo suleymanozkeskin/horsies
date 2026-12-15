@@ -165,8 +165,8 @@ pub use crate::workflow_engine::quarantine::{
     QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss, UnreadableRecord,
 };
 pub use crate::workflow_engine::signals::{
-    EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled, SignalDedup,
-    SignalDelivery, SignalMatchKey, SignalOrStartAnswer, SignalOrStartRefusal, SignalRefusal,
-    SignalSendAnswer, SignalSendRequest, SignalTargetKnowledge,
+    signal_match_key_digest, EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled,
+    SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartAnswer, SignalOrStartRefusal,
+    SignalRefusal, SignalSendAnswer, SignalSendRequest, SignalTargetKnowledge,
 };
 pub use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};
