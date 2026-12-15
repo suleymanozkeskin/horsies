@@ -52,8 +52,8 @@ from horsies._results import (
     WaitTargetRunsInsideWakeUp,
 )
 from horsies._runs import (
-    BuiltInCode,
     ChangeToken,
+    ChildStepReleased,
     CommandAlreadyInTargetState,
     CommandCommitted,
     DeadlineCause,
@@ -298,11 +298,7 @@ def decode_step_outcome_fields(
             cancel_cause=ans.cancel_cause,
             deadline_cause=ans.deadline_cause,
         )
-    raise HorsiesDefect(
-        'ctx.step_outcome',
-        'core fact missing: the answer of a released step carries neither the child run id nor the released_at instant '
-        'that `ChildStepReleased` needs',
-    )
+    return ChildStepReleased(child=WorkflowRunId._from_uuid(ans.child_run), released_at=ans.released_at)
 
 
 def _decode_failed_step_outcome(
@@ -344,11 +340,32 @@ def _decode_wait_step_outcome(
             cancel_cause=outcome.cancel_cause,
             deadline_cause=outcome.deadline_cause,
         )
-    raise HorsiesDefect(
-        'ctx.wait_step_outcome',
-        'core fact missing: the outcome of a released step carries neither the child run id nor the released_at '
-        'instant that `ChildStepReleased` needs',
-    )
+    return ChildStepReleased(child=WorkflowRunId._from_uuid(outcome.child_run), released_at=outcome.released_at)
+
+
+_FAILURE_MESSAGE_GIVEN = (
+    wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven,
+    wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven,
+    wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven,
+    wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven,
+)
+
+
+def _ended_failure_of(
+    failure: (
+        wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure
+        | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure
+        | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailure
+        | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure
+        | None
+    ),
+) -> tuple[str, str | None]:
+    """The code and the message of a failed run's ended fact; `None` for a message that the run did not give."""
+    if failure is None:
+        raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a failed run carries no failure')
+    if isinstance(failure.message, _FAILURE_MESSAGE_GIVEN):
+        return failure.error_code, failure.message.text
+    return failure.error_code, None
 
 
 def _workflow_state_enum(text: str) -> WorkflowRunStateCode:
@@ -499,9 +516,10 @@ def _decode_change_answer(
             if isinstance(unwrapped, ValueErased):
                 return unwrapped
             err_plain = unwrapped
+        failure_code, failure_message = _ended_failure_of(fact.failure)
         return decode_error_outcome(
-            BuiltInCode.UNHANDLED_EXCEPTION.value,
-            None,
+            failure_code,
+            failure_message,
             err_plain,
             cm._error_map,
             ended_at=fact.ended_at,
@@ -542,9 +560,10 @@ def _decode_change_answer(
         if isinstance(unwrapped, ValueErased):
             return unwrapped
         t_err_plain = unwrapped
+    task_failure_code, task_failure_message = _ended_failure_of(fact.failure)
     return decode_error_outcome(
-        fact.error_code or BuiltInCode.UNHANDLED_EXCEPTION.value,
-        None,
+        task_failure_code,
+        task_failure_message,
         t_err_plain,
         cm._error_map,
         ended_at=fact.ended_at,
@@ -1505,8 +1524,15 @@ class DurableContextEngine:
     def new_segment(self, workflow: DurableFunction[Any, Any, Any], input_val: object) -> Ok[NewSegment] | NewSegmentWithOpenSteps:
         from horsies._context import NewSegment
 
+        if workflow.name != self._wf_name:
+            raise HorsiesDefect(
+                'ctx.new_segment',
+                f'new_segment names the workflow `{workflow.name}`; a segment continues the workflow `{self._wf_name}` only',
+            )
         carry = encode_value(input_val)
-        meta, values = wc.encode_ctx_new_segment(wc.CtxNewSegmentReq(carry=carry, target_version=workflow.version))
+        meta, values = wc.encode_ctx_new_segment(
+            wc.CtxNewSegmentReq(carry=carry, target_workflow=workflow.name, target_version=workflow.version)
+        )
         answered, ans_meta, ans_values = self._core.new_segment(meta, values)
         if not answered:
             res = _handle_unanswered(

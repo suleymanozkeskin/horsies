@@ -1,0 +1,57 @@
+"""Unit tests for the facts that the core gives a durable body: a released step, a failed run's ended fact,
+and the workflow that `new_segment` continues."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+
+from horsies import ChildStepReleased, HorsiesDefect
+from horsies._catalog import wire_context as wc
+from horsies.core.durable import DurableContextEngine, _ended_failure_of, decode_step_outcome_fields
+
+RELEASED_AT = datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc)
+
+
+def test_a_released_step_answer_decodes_to_its_child_run_and_its_release_time() -> None:
+    child = uuid.uuid4()
+    answer = wc.CtxRunChildAnsReleased(child_run=child, released_at=RELEASED_AT)
+    decoded = decode_step_outcome_fields(answer, ok_type=object, error_map={})
+    assert isinstance(decoded, ChildStepReleased)
+    assert decoded.child._uuid == child
+    assert decoded.released_at == RELEASED_AT
+
+
+def test_a_failed_run_with_a_given_message_gives_its_code_and_its_text() -> None:
+    failure = wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(
+        error_code='MY_ERROR',
+        message=wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven(text='it broke'),
+    )
+    assert _ended_failure_of(failure) == ('MY_ERROR', 'it broke')
+
+
+def test_a_failed_run_with_a_message_not_given_gives_no_text() -> None:
+    failure = wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure(
+        error_code='FAILED_BY_OPERATOR',
+        message=wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven(),
+    )
+    assert _ended_failure_of(failure) == ('FAILED_BY_OPERATOR', None)
+
+
+def test_a_failed_run_whose_fact_holds_no_failure_is_a_defect() -> None:
+    with pytest.raises(HorsiesDefect):
+        _ended_failure_of(None)
+
+
+def test_new_segment_naming_another_workflow_is_a_defect_before_any_core_call() -> None:
+    engine = object.__new__(DurableContextEngine)
+    engine._wf_name = 'orders.process'  # pyright: ignore[reportPrivateUsage]
+    other = cast('Any', SimpleNamespace(name='orders.refund', version=1))
+    with pytest.raises(HorsiesDefect) as raised:
+        engine.new_segment(other, {})
+    assert 'orders.refund' in str(raised.value)
+    assert 'orders.process' in str(raised.value)
