@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::enqueue_task::RerunLineage;
+use crate::broker::enqueue_task::{ReplayedRunEnd, RerunLineage};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::TaskReadError;
 use crate::broker::registries::RunLimitScope;
@@ -155,7 +155,7 @@ pub enum TaskRerunRefusal {
     KeyConflict {
         key_digest: Uuid,
         existing_task_run_id: Uuid,
-        existing_end_kind: Option<i16>,
+        existing_end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     RunLimitFull {

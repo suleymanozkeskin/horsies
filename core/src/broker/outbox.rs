@@ -568,7 +568,7 @@ pub enum CallRefusedAtApply {
         item_index: u32,
         key_digest: Uuid,
         existing_task_run_id: Uuid,
-        existing_end_kind: Option<i16>,
+        existing_end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     RunLimitFull {
@@ -626,7 +626,7 @@ pub enum CallRefusedAtApply {
         item_index: u32,
         key_digest: Uuid,
         existing_workflow_run_id: Uuid,
-        existing_end_kind: Option<i16>,
+        existing_end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     /// A held workflow start's run id exists already.
@@ -1474,7 +1474,7 @@ pub(crate) fn encode_refused_answer(
             buf.extend_from_slice(&item_index.to_be_bytes());
             buf.extend_from_slice(key_digest.as_bytes());
             buf.extend_from_slice(existing_task_run_id.as_bytes());
-            write_opt_i16(&mut buf, *existing_end_kind);
+            write_opt_i16(&mut buf, existing_end_kind.stored_code());
             write_opt_timestamp(&mut buf, *kept_until);
         }
         CallRefusedAtApply::RunLimitFull {
@@ -1564,7 +1564,7 @@ pub(crate) fn encode_refused_answer(
             buf.extend_from_slice(&item_index.to_be_bytes());
             buf.extend_from_slice(key_digest.as_bytes());
             buf.extend_from_slice(existing_workflow_run_id.as_bytes());
-            write_opt_i16(&mut buf, *existing_end_kind);
+            write_opt_i16(&mut buf, existing_end_kind.stored_code());
             write_opt_timestamp(&mut buf, *kept_until);
         }
         CallRefusedAtApply::WorkflowRunIdConflict { workflow_run_id } => {
@@ -1707,7 +1707,7 @@ pub(crate) fn decode_command_answer(
                     item_index: read_u32_detail(&mut reader)?,
                     key_digest: read_uuid_detail(&mut reader)?,
                     existing_task_run_id: read_uuid_detail(&mut reader)?,
-                    existing_end_kind: read_opt_i16_detail(&mut reader)?,
+                    existing_end_kind: read_replayed_end_detail(&mut reader)?,
                     kept_until: read_opt_timestamp_detail(&mut reader)?,
                 },
                 REFUSAL_TAG_RUN_LIMIT_FULL => CallRefusedAtApply::RunLimitFull {
@@ -1795,7 +1795,7 @@ pub(crate) fn decode_command_answer(
                     item_index: read_u32_detail(&mut reader)?,
                     key_digest: read_uuid_detail(&mut reader)?,
                     existing_workflow_run_id: read_uuid_detail(&mut reader)?,
-                    existing_end_kind: read_opt_i16_detail(&mut reader)?,
+                    existing_end_kind: read_replayed_end_detail(&mut reader)?,
                     kept_until: read_opt_timestamp_detail(&mut reader)?,
                 },
                 REFUSAL_TAG_WORKFLOW_RUN_ID_CONFLICT => CallRefusedAtApply::WorkflowRunIdConflict {
@@ -2949,7 +2949,14 @@ mod tests {
                 item_index: 2,
                 key_digest: Uuid::new_v4(),
                 existing_task_run_id: run_id,
-                existing_end_kind: Some(1),
+                existing_end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
+                kept_until: None,
+            },
+            CallRefusedAtApply::WorkflowKeyConflict {
+                item_index: 3,
+                key_digest: Uuid::new_v4(),
+                existing_workflow_run_id: run_id,
+                existing_end_kind: ReplayedRunEnd::NotEnded,
                 kept_until: None,
             },
             CallRefusedAtApply::RunLimitFull {
@@ -2974,6 +2981,30 @@ mod tests {
                 decode_command_answer(CallerCommandKind::TaskSend, rc.to_db_code(), Some(&rd))
                     .expect("decode refusal"),
                 CallAnswerOutcome::RefusedAtApply(refusal)
+            );
+        }
+    }
+
+    #[test]
+    fn key_conflict_refusals_reject_unknown_end_kind_codes_on_decode() {
+        for tag in [REFUSAL_TAG_KEY_CONFLICT, REFUSAL_TAG_WORKFLOW_KEY_CONFLICT] {
+            let mut buf = Vec::new();
+            buf.push(ANSWER_TAG_REFUSED);
+            buf.push(tag);
+            buf.extend_from_slice(&0_u32.to_be_bytes());
+            buf.extend_from_slice(Uuid::nil().as_bytes());
+            buf.extend_from_slice(Uuid::nil().as_bytes());
+            write_opt_i16(&mut buf, Some(99));
+            write_opt_timestamp(&mut buf, None);
+            let err = decode_command_answer(
+                CallerCommandKind::TaskSend,
+                CallerCommandAnswerCode::Refused.to_db_code(),
+                Some(&buf),
+            )
+            .expect_err("unknown existing_end_kind code must be refused");
+            assert!(
+                matches!(err, OutboxError::CorruptCommandRecord { .. }),
+                "expected CorruptCommandRecord, got {err:?}"
             );
         }
     }

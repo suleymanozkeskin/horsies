@@ -236,22 +236,91 @@ impl WireShape for LimitKeyArgs {
     };
 }
 
-/// The key value of the user value `json`: a JSON text or an integer.
+/// A JSON limit key decoded directly from its bytes without `serde_json::Value`.
+enum DecodedLimitKey {
+    Text(String),
+    Int(i64),
+    NumberOutOfRange,
+    Other,
+}
+
+struct LimitKeyVisitor;
+
+impl<'de> serde::de::Visitor<'de> for LimitKeyVisitor {
+    type Value = DecodedLimitKey;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON text or 64-bit integer limit key")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(DecodedLimitKey::Text(value.to_owned()))
+    }
+
+    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(DecodedLimitKey::Text(value))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(DecodedLimitKey::Int(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(match i64::try_from(value) {
+            Ok(int) => DecodedLimitKey::Int(int),
+            Err(_) => DecodedLimitKey::NumberOutOfRange,
+        })
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _value: f64) -> Result<Self::Value, E> {
+        Ok(DecodedLimitKey::NumberOutOfRange)
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _value: bool) -> Result<Self::Value, E> {
+        Ok(DecodedLimitKey::Other)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(DecodedLimitKey::Other)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(DecodedLimitKey::Other)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(DecodedLimitKey::Other)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DecodedLimitKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(LimitKeyVisitor)
+    }
+}
+
+/// The key value of the user value `bytes`: a JSON text or an integer of 64 bits.
 ///
-/// Errors: `INPUT_REFUSED` for another JSON value; `COUNT_OUT_OF_RANGE` for
-/// an integer outside 64 bits.
-fn key_value_of(from: &Reader<'_>, json: &Value) -> Result<LimitKeyValue, ReadFailure> {
+/// Errors: `INPUT_REFUSED` for invalid JSON or another JSON value;
+/// `COUNT_OUT_OF_RANGE` for a number outside 64-bit signed integers.
+fn key_value_of(from: &Reader<'_>, bytes: &[u8]) -> Result<LimitKeyValue, ReadFailure> {
     let refused = |code, detail: &str| refused_as(from, (code, CallField::Key), detail);
-    match json {
-        Value::String(text) => Ok(LimitKeyValue::Text(text.clone())),
-        Value::Number(number) => match number.as_i64() {
-            Some(int) => Ok(LimitKeyValue::Int(int)),
-            None => Err(refused(
-                InvalidCallCode::CountOutOfRange,
-                "a key is a text or an integer of 64 bits",
-            )),
-        },
-        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => Err(refused(
+    let decoded: DecodedLimitKey = serde_json::from_slice(bytes).map_err(|error| {
+        refused_as(from, (InvalidCallCode::InputRefused, CallField::Key), error)
+    })?;
+    match decoded {
+        DecodedLimitKey::Text(text) => Ok(LimitKeyValue::Text(text)),
+        DecodedLimitKey::Int(int) => Ok(LimitKeyValue::Int(int)),
+        DecodedLimitKey::NumberOutOfRange => Err(refused(
+            InvalidCallCode::CountOutOfRange,
+            "a key is a text or an integer of 64 bits",
+        )),
+        DecodedLimitKey::Other => Err(refused(
             InvalidCallCode::InputRefused,
             "a key is a text or an integer",
         )),
@@ -269,10 +338,7 @@ impl ReadWire for LimitKeyArgs {
             "input_value" => {
                 from.only_members(&[TAG, "value"])?;
                 let value: UserJson = read_member(from, "value", CallField::Key)?;
-                let json = serde_json::from_slice::<Value>(&value.0).map_err(|error| {
-                    refused_as(from, (InvalidCallCode::InputRefused, CallField::Key), error)
-                })?;
-                LimitKeyArgs::InputValue(key_value_of(from, &json)?)
+                LimitKeyArgs::InputValue(key_value_of(from, &value.0)?)
             }
             "creating_run" => {
                 from.only_members(&[TAG, "run"])?;
@@ -419,3 +485,39 @@ wire_answer_rw!(PublicLimitRunsPage {
     next: next.map(|cursor| cursor.0),
     position,
 });
+
+#[cfg(test)]
+mod tests {
+    use super::DecodedLimitKey;
+
+    #[test]
+    fn limit_key_decodes_text_and_i64_without_value_and_classifies_out_of_range_and_other() {
+        assert!(matches!(
+            serde_json::from_slice::<DecodedLimitKey>(br#""tenant-a""#),
+            Ok(DecodedLimitKey::Text(ref t)) if t == "tenant-a"
+        ));
+        assert!(matches!(
+            serde_json::from_slice::<DecodedLimitKey>(b"9223372036854775807"),
+            Ok(DecodedLimitKey::Int(i64::MAX))
+        ));
+        assert!(matches!(
+            serde_json::from_slice::<DecodedLimitKey>(b"-9223372036854775808"),
+            Ok(DecodedLimitKey::Int(i64::MIN))
+        ));
+        assert!(matches!(
+            serde_json::from_slice::<DecodedLimitKey>(b"9223372036854775808"),
+            Ok(DecodedLimitKey::NumberOutOfRange)
+        ));
+        assert!(matches!(
+            serde_json::from_slice::<DecodedLimitKey>(b"1.5"),
+            Ok(DecodedLimitKey::NumberOutOfRange)
+        ));
+        for bytes in [b"true".as_slice(), b"null", b"[1,2]", b"{\"a\":1}"] {
+            assert!(matches!(
+                serde_json::from_slice::<DecodedLimitKey>(bytes),
+                Ok(DecodedLimitKey::Other)
+            ));
+        }
+        assert!(serde_json::from_slice::<DecodedLimitKey>(b"{bad").is_err());
+    }
+}

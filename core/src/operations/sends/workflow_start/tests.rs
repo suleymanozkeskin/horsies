@@ -136,7 +136,7 @@ fn key_conflict(item_index: usize) -> StartWorkflowError {
         item_index,
         key_digest: Uuid::nil(),
         existing_workflow_run_id: Uuid::from_u128(5),
-        existing_end_kind: None,
+        existing_end_kind: crate::broker::enqueue_task::ReplayedRunEnd::NotEnded,
         kept_until: None,
     }
 }
@@ -453,7 +453,7 @@ fn each_rerun_refusal_answers_the_refusal_code_of_its_v9_class() {
             WorkflowRerunRefusal::KeyConflict {
                 key_digest: Uuid::nil(),
                 existing_workflow_run_id: Uuid::from_u128(4),
-                existing_end_kind: None,
+                existing_end_kind: crate::broker::enqueue_task::ReplayedRunEnd::NotEnded,
                 kept_until: None,
             },
             RefusalCode::KeyConflict,

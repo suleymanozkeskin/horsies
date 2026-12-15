@@ -675,7 +675,7 @@ pub enum SendTaskError {
         item_index: usize,
         key_digest: Uuid,
         existing_task_run_id: Uuid,
-        existing_end_kind: Option<i16>,
+        existing_end_kind: ReplayedRunEnd,
         kept_until: Option<DateTime<Utc>>,
     },
     #[error(
@@ -1633,11 +1633,15 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                             },
                         );
                     } else {
+                        let existing_end_kind = ReplayedRunEnd::decode_row(
+                            LOCK_CONFLICTING_KEYS.name(),
+                            if key_state == 2 { end_kind } else { None },
+                        )?;
                         return Err(SendTaskError::KeyConflict {
                             item_index: idx,
                             key_digest: digest,
                             existing_task_run_id: existing_subject,
-                            existing_end_kind: if key_state == 2 { end_kind } else { None },
+                            existing_end_kind,
                             kept_until: if key_state == 2 { expires_at } else { None },
                         });
                     }
@@ -2493,7 +2497,7 @@ mod tests {
             err0,
             SendTaskError::KeyConflict {
                 existing_task_run_id,
-                existing_end_kind: None,
+                existing_end_kind: ReplayedRunEnd::NotEnded,
                 ..
             } if existing_task_run_id == first_id
         ));
@@ -2578,7 +2582,7 @@ mod tests {
             conflict,
             SendTaskError::KeyConflict {
                 existing_task_run_id,
-                existing_end_kind: Some(1),
+                existing_end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
                 ..
             } if existing_task_run_id == kept_id
         ));
@@ -3278,7 +3282,7 @@ mod tests {
             conflict_err,
             SendTaskError::KeyConflict {
                 existing_task_run_id,
-                existing_end_kind: Some(1),
+                existing_end_kind: ReplayedRunEnd::Ended(RunEndKind::Completed),
                 kept_until: None,
                 ..
             } if existing_task_run_id == forever_id

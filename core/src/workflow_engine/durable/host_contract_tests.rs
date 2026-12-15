@@ -842,3 +842,164 @@ async fn a_call_between_a_record_begin_and_its_finish_quarantines_the_run() {
         report.outcome
     );
 }
+
+/// Installs a one-shot `BEFORE INSERT` trigger on `horsies_workflow_run_steps`
+/// that raises `SQLSTATE 40001` (serialization failure) on the first insert
+/// only, using a non-transactional sequence so the rollback still consumes the
+/// first shot.
+async fn arm_one_shot_step_serialization_failure(fx: &DurableFixture) {
+    fx.db
+        .client()
+        .batch_execute(
+            "CREATE SEQUENCE horsies.test_seal_40001_once;
+             CREATE OR REPLACE FUNCTION horsies.test_fail_first_step_40001()
+             RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF nextval('horsies.test_seal_40001_once') = 1 THEN
+                     RAISE EXCEPTION 'simulated serialization failure' USING ERRCODE = '40001';
+                 END IF;
+                 RETURN NEW;
+             END;
+             $$;
+             CREATE TRIGGER test_fail_first_step_40001
+             BEFORE INSERT ON horsies.horsies_workflow_run_steps
+             FOR EACH ROW EXECUTE FUNCTION horsies.test_fail_first_step_40001();",
+        )
+        .await
+        .expect("install one-shot 40001 trigger");
+}
+
+/// A retryable server error (`40001`, not a lost connection) on a context call
+/// seals the wake-up with that exact retryable `BrokerError` even if the body
+/// ignores the call error, and rearming + re-running the wake-up completes cleanly.
+#[tokio::test]
+async fn a_retryable_server_error_on_a_context_call_seals_for_retry_and_the_next_wake_up_completes()
+{
+    use crate::db::{RefusalCause, StatementFailure};
+    use crate::workflow_engine::wake_up::{
+        rearm_wake_up, RearmWakeUpRequest, WakeUpReleaseOutcome,
+    };
+
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    arm_one_shot_step_serialization_failure(&fx).await;
+
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            // Even if a faulty body swallows the call error and returns Completed,
+            // the seal wins and ends the wake-up with the original retryable BrokerError.
+            let _ignored = ctx.record(|| b"\"seed\"".to_vec()).await;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    };
+
+    let first_begun = begin(&fx).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let first_err = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first_begun,
+        &options,
+        hosted_without_steps(),
+        &body,
+    )
+    .await
+    .expect_err("first wake-up must fail with the sealed 40001 server error");
+    assert!(
+        matches!(
+            &first_err,
+            BrokerError::Statement(StatementFailure::StatementRefused {
+                cause: RefusalCause::Server(db_err),
+                ..
+            }) if db_err.code().code() == "40001"
+        ),
+        "expected SQLSTATE 40001 server failure, got {first_err:?}"
+    );
+    assert!(
+        is_transient_wake_up_db_error(&first_err),
+        "SQLSTATE 40001 must classify as retryable: {first_err:?}"
+    );
+
+    let rearmed = rearm_wake_up(
+        &fx.pool,
+        StatementLog::Off,
+        &RearmWakeUpRequest {
+            workflow_run_id: first_begun.workflow_run_id,
+            retention_class_id: first_begun.retention_class_id,
+            worker_id: fx.ids.worker_id,
+            claim_generation: first_begun.claim_generation,
+            steps_recorded: 0,
+            next_due_at: chrono::Utc::now() - chrono::Duration::seconds(1),
+            next_route_id: None,
+        },
+    )
+    .await
+    .expect("rearm after transient db error");
+    assert_eq!(rearmed, WakeUpReleaseOutcome::Released);
+
+    let second = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "second wake-up must complete cleanly: {:?}",
+        second.outcome
+    );
+    assert_eq!(journal(&fx, run).await.len(), 1);
+}
+
+/// Settling a body end a second time on a context whose ending failure was
+/// already moved out panics instead of silently answering `Open`.
+#[tokio::test]
+async fn a_second_settle_body_end_after_an_ending_failure_panics() {
+    use crate::host::HostBodyEnd;
+
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let pool = Arc::clone(&fx.pool);
+    let captured: Arc<Mutex<Option<DurableContextHandle>>> = Arc::new(Mutex::new(None));
+    let body = {
+        let captured = Arc::clone(&captured);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let pool = Arc::clone(&pool);
+            let captured = Arc::clone(&captured);
+            Box::pin(async move {
+                *captured.lock().expect("capture lock") = Some(ctx.clone());
+                pool.close();
+                let _failed = ctx.record(|| b"1".to_vec()).await;
+                std::future::pending::<()>().await;
+                Ok(DurableBodyResult::Completed(b"unreachable".to_vec()))
+            })
+        }
+    };
+    let begun = begin(&fx).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let first_err = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &begun,
+        &options,
+        hosted_without_steps(),
+        &body,
+    )
+    .await
+    .expect_err("first settle moves the ending failure out");
+    assert!(matches!(first_err, BrokerError::Statement(_)));
+
+    let handle = captured
+        .lock()
+        .expect("capture lock")
+        .take()
+        .expect("body captured handle");
+    let panic_payload = AssertUnwindSafe(handle.settle_body_end(HostBodyEnd::Suspended))
+        .catch_unwind()
+        .await
+        .expect_err("second settle_body_end after EndingFailure must panic");
+    let message = panic_payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(
+        message.contains("settled its body end twice"),
+        "unexpected panic message: {message:?}"
+    );
+}
