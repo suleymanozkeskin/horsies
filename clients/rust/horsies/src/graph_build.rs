@@ -14,8 +14,9 @@ use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
     signal_match_key_digest, ChildAtParentEnd, GraphBlueprint, GraphBuildContext,
     GraphBuildFailure, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
-    GraphJoinRule, GraphNodeKind, GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec,
-    GraphTaskNodeSpec, GraphTimerTarget, NodeInputBinding,
+    GraphJoinMember, GraphJoinRule, GraphJoinTree, GraphNodeKind, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
+    NodeInputBinding, GRAPH_JOIN_TREE_MAX_DEPTH,
 };
 use horsies_core::operations::wire::families::sends::values::{
     TaskSendDeadline, WorkflowStartDeadline,
@@ -132,7 +133,13 @@ impl GraphBuilderInner {
         }
     }
 
-    fn lower_join(&mut self, join: JoinData) -> (GraphJoinRule, Vec<GraphEdge>) {
+    /// The core join tree of `join`. A tree deeper than one level past the core's bound is refused here (the core
+    /// refuses a tree one level past its bound by its own check, so the user sees the core's check code).
+    fn lower_join(&mut self, join: JoinData) -> GraphJoinTree {
+        self.lower_join_at(join, 1)
+    }
+
+    fn lower_join_at(&mut self, join: JoinData, depth: usize) -> GraphJoinTree {
         let rule = match join.rule {
             JoinRuleData::AllOf => GraphJoinRule::AllOf,
             JoinRuleData::AnyOf => GraphJoinRule::AnyOf,
@@ -147,7 +154,7 @@ impl GraphBuilderInner {
                 }
             },
         };
-        let mut edges = Vec::with_capacity(join.members.len());
+        let mut members = Vec::with_capacity(join.members.len());
         for member in join.members {
             match member {
                 JoinMemberData::Node {
@@ -161,17 +168,24 @@ impl GraphBuilderInner {
                         );
                         continue;
                     }
-                    edges.push(GraphEdge {
+                    members.push(GraphJoinMember::Step(GraphEdge {
                         from_step_seq: step_seq,
                         allow_failure,
-                    });
+                    }));
                 }
-                JoinMemberData::Nested(_) => {
-                    self.record_error("nested joins await core join-tree support");
+                JoinMemberData::Nested(nested) => {
+                    if depth > GRAPH_JOIN_TREE_MAX_DEPTH {
+                        self.record_error(format!(
+                            "a join is nested deeper than {GRAPH_JOIN_TREE_MAX_DEPTH} levels"
+                        ));
+                        continue;
+                    }
+                    let tree = self.lower_join_at(nested, depth + 1);
+                    members.push(GraphJoinMember::Join(Box::new(tree)));
                 }
             }
         }
-        (rule, edges)
+        GraphJoinTree { rule, members }
     }
 
     fn extract_inputs(
@@ -341,10 +355,7 @@ impl GraphBuilderInner {
     ) -> WorkNode<T, E> {
         crate::error_codec::register_error::<E>();
         let step_seq = self.next_step_seq();
-        let (join_rule, dependencies) = match waits_for {
-            Some(join) => self.lower_join(join.into_data()),
-            None => (GraphJoinRule::AllOf, Vec::new()),
-        };
+        let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
         let (static_input, input_bindings) = self.extract_inputs(call.encoded_input());
         let end_hooks = self.hook_targets_of(hooks);
 
@@ -385,8 +396,7 @@ impl GraphBuilderInner {
             step_seq,
             node_id: node_id.clone(),
             kind: GraphNodeKind::Task(spec),
-            dependencies,
-            join_rule,
+            waits_for,
         });
         WorkNode::new(self.builder_id, step_seq, node_id)
     }
@@ -400,10 +410,7 @@ impl GraphBuilderInner {
     ) -> WorkNode<T, ChildError<E>> {
         crate::error_codec::register_error::<E>();
         let step_seq = self.next_step_seq();
-        let (join_rule, dependencies) = match waits_for {
-            Some(join) => self.lower_join(join.into_data()),
-            None => (GraphJoinRule::AllOf, Vec::new()),
-        };
+        let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
         let (static_input, input_bindings) = self.extract_inputs(call.encoded_input());
         let end_hooks = self.hook_targets_of(hooks);
 
@@ -453,8 +460,7 @@ impl GraphBuilderInner {
             step_seq,
             node_id: node_id.clone(),
             kind: GraphNodeKind::ChildWorkflow(spec),
-            dependencies,
-            join_rule,
+            waits_for,
         });
         WorkNode::new(self.builder_id, step_seq, node_id)
     }
@@ -467,10 +473,7 @@ impl GraphBuilderInner {
         waits_for: Option<Join>,
     ) -> SignalWaitNode<P> {
         let step_seq = self.next_step_seq();
-        let (join_rule, dependencies) = match waits_for {
-            Some(join) => self.lower_join(join.into_data()),
-            None => (GraphJoinRule::AllOf, Vec::new()),
-        };
+        let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
         let (signal_name, match_key_digest) = match arrival.kind {
             WaitMemberKind::Signal { name, match_key } => (
                 name.to_owned(),
@@ -493,8 +496,7 @@ impl GraphBuilderInner {
             step_seq,
             node_id: node_id.clone(),
             kind: GraphNodeKind::SignalWait(spec),
-            dependencies,
-            join_rule,
+            waits_for,
         });
         SignalWaitNode::new(self.builder_id, step_seq, node_id)
     }
@@ -506,30 +508,25 @@ impl GraphBuilderInner {
         waits_for: Option<Join>,
     ) -> SleepNode {
         let step_seq = self.next_step_seq();
-        let (join_rule, dependencies) = match waits_for {
-            Some(join) => self.lower_join(join.into_data()),
-            None => (GraphJoinRule::AllOf, Vec::new()),
-        };
+        let waits_for = waits_for.map(|join| self.lower_join(join.into_data()));
         let target = timer_target_of(crate::definitions::bound_of(until));
         self.nodes.push(GraphNodeSpec {
             step_seq,
             node_id: node_id.clone(),
             kind: GraphNodeKind::Sleep(GraphSleepNodeSpec { target }),
-            dependencies,
-            join_rule,
+            waits_for,
         });
         SleepNode::new(self.builder_id, step_seq, node_id)
     }
 
     pub(crate) fn add_join(&mut self, node_id: String, join: Join) -> JoinNode {
         let step_seq = self.next_step_seq();
-        let (join_rule, dependencies) = self.lower_join(join.into_data());
+        let waits_for = Some(self.lower_join(join.into_data()));
         self.nodes.push(GraphNodeSpec {
             step_seq,
             node_id: node_id.clone(),
             kind: GraphNodeKind::Join,
-            dependencies,
-            join_rule,
+            waits_for,
         });
         JoinNode::new(self.builder_id, step_seq, node_id)
     }
@@ -569,13 +566,8 @@ impl GraphBuilderInner {
         if output.builder_id() != self.builder_id {
             self.record_error("end references an output node from another GraphBuilder");
         }
-        let (completes_when_rule, completes_when_members) =
-            self.lower_join(completes_when.into_data());
-        self.end_rule = Some(GraphEndRule {
-            output_step_seq: Some(output.step_seq()),
-            completes_when_members,
-            completes_when_rule,
-        });
+        let completes_when = self.lower_join(completes_when.into_data());
+        self.end_rule = Some(GraphEndRule::new(Some(output.step_seq()), completes_when));
         GraphEnd::new(self.builder_id, output.step_seq())
     }
 

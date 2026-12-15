@@ -1110,7 +1110,9 @@ pub mod neg_89 {
 #[cfg(feature = "neg_90_database_step_has_no_connection_type")]
 pub mod neg_90 {
     use crate::fixtures::*;
-    use horsies::{CallerTransaction, DatabaseStepTask, DatabaseStepTaskDefinitionSpec, NoError, Retry};
+    use horsies::{
+        CallerTransaction, DatabaseStepTask, DatabaseStepTaskDefinitionSpec, NoError, Retry,
+    };
     use std::time::Duration;
     pub struct Chosen;
     /// A database step task has no associated `Connection` type: its body gets `StepConnection` (E0437).
