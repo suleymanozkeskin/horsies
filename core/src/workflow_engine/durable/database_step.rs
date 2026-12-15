@@ -395,6 +395,26 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         .await
     }
 
+    /// Executes an arbitrary SQL statement inside the database step
+    /// transaction and answers the count of rows it affected.
+    pub async fn execute_count_sql(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        param_types: &[ParameterType],
+        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> Result<u64, StatementFailure> {
+        match self.log {
+            StatementLog::Off => {}
+            StatementLog::Info => {
+                tracing::info!(target: "horsies.sql", statement = name, "{sql}");
+            }
+        }
+        self.tx
+            .execute_unnamed(name, sql, param_types, params, self.deadline)
+            .await
+    }
+
     /// Executes an arbitrary SQL query returning rows inside the database step transaction.
     pub async fn query_sql(
         &mut self,

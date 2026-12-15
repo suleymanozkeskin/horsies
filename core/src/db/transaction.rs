@@ -231,6 +231,26 @@ impl Transaction<'_> {
         result
     }
 
+    /// Runs a leaf-targeted statement in the transaction using the unnamed
+    /// statement protocol and reads the count of affected rows. Failures as
+    /// in [`Transaction::query`].
+    pub(crate) async fn execute_unnamed(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameter_types: &[ParameterType],
+        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        deadline: WorkDeadline,
+    ) -> Result<u64, StatementFailure> {
+        self.ensure_open(name)?;
+        let result = self
+            .connection
+            .execute_unnamed(name, sql, parameter_types, values, deadline)
+            .await;
+        self.observe(name, &result);
+        result
+    }
+
     /// Runs a transactional [`PartitionDdl`] statement inside this
     /// transaction.
     ///
