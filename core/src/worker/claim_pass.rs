@@ -50,6 +50,7 @@ use crate::core::value_codec::{
 };
 use crate::db::CorePool;
 use crate::test_runtime::{crash_site, CrashPoint};
+use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker::probation::needs_fresh_isolated_process;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
@@ -209,15 +210,18 @@ pub struct ClaimedAheadAttempt {
     pub input: Vec<u8>,
 }
 
-/// The attempts that the seats of each execution mode take now: the free
-/// seats of the pools when a claim pass runs. Each claimed attempt that
-/// reaches a child takes one place of its mode; one with no place left is
-/// returned claimed, not begun ([`ClaimedAheadAttempt`]).
+/// The attempts that the seats of each serving budget take now: the free
+/// seats of the pools when a claim pass runs, paired with the worker's
+/// [`ClaimPlan`]. Each claimed attempt that reaches a child routes through
+/// [`ClaimPlan::route`] and takes one place of its serving budget; one with
+/// no place left is returned claimed, not begun ([`ClaimedAheadAttempt`]),
+/// and one whose mode has no serving budget is released unstarted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BeginRoom {
     pub isolated: usize,
     pub shared_async: usize,
     pub shared_thread: usize,
+    pub plan: ClaimPlan,
 }
 
 /// Whether a place of a [`BeginRoom`] was taken.
@@ -225,22 +229,48 @@ pub struct BeginRoom {
 enum PlaceTaken {
     Taken,
     NoPlaceLeft,
+    NotServed,
 }
 
 impl BeginRoom {
-    /// A room that every claimed attempt fits: the pass begins them all.
-    #[cfg(test)]
-    pub const fn unbounded() -> Self {
+    /// The free places of each budget under `plan`.
+    pub const fn for_plan(
+        isolated: usize,
+        shared_async: usize,
+        shared_thread: usize,
+        plan: ClaimPlan,
+    ) -> Self {
         Self {
-            isolated: usize::MAX,
-            shared_async: usize::MAX,
-            shared_thread: usize::MAX,
+            isolated,
+            shared_async,
+            shared_thread,
+            plan,
         }
     }
 
-    /// Takes one place of `mode`, when one is left.
+    /// Free places where every mode runs directly in its own budget.
+    pub fn for_direct_modes(isolated: usize, shared_async: usize, shared_thread: usize) -> Self {
+        Self::for_plan(
+            isolated,
+            shared_async,
+            shared_thread,
+            ClaimPlan::for_children(1, 1, 1),
+        )
+    }
+
+    /// A room that every claimed attempt fits: the pass begins them all.
+    #[cfg(test)]
+    pub fn unbounded() -> Self {
+        Self::for_direct_modes(usize::MAX, usize::MAX, usize::MAX)
+    }
+
+    /// Takes one place of the budget serving `mode` under `self.plan`.
     fn take(&mut self, mode: ExecutionMode) -> PlaceTaken {
-        let places = match mode {
+        let budget = match self.plan.route(mode) {
+            ClaimRoute::ServedBy(budget) => budget,
+            ClaimRoute::NotServed => return PlaceTaken::NotServed,
+        };
+        let places = match budget {
             ExecutionMode::Isolated => &mut self.isolated,
             ExecutionMode::SharedAsync => &mut self.shared_async,
             ExecutionMode::SharedThread => &mut self.shared_thread,
@@ -447,12 +477,31 @@ pub(crate) async fn run_claim_and_begin_pass(
                 read,
                 decoded_input,
             } => match (decoded_input, begin_room.take(read.claimed.execution_mode)) {
+                (_, PlaceTaken::NotServed) => {
+                    tracing::warn!(
+                        task_run_id = %read.claimed.task_run_id,
+                        execution_mode = %read.claimed.execution_mode,
+                        "claimed attempt mode has no serving budget on this worker; releasing claim unstarted"
+                    );
+                    let _ = release_attempt(
+                        pool,
+                        log,
+                        read.claimed.task_run_id,
+                        request.worker_id,
+                        read.claimed.claim_generation,
+                        Some(UNHOSTED_OR_CODEC_RELEASE_DELAY),
+                        drain,
+                    )
+                    .await?;
+                    outcome.reconciled_without_dispatch += 1;
+                }
                 (Some(input), PlaceTaken::NoPlaceLeft) => {
                     outcome
                         .claimed_ahead
                         .push(ClaimedAheadAttempt { read, input });
                 }
-                (decoded_input @ Some(_), PlaceTaken::Taken) | (decoded_input @ None, _) => {
+                (decoded_input @ Some(_), PlaceTaken::Taken)
+                | (decoded_input @ None, PlaceTaken::Taken | PlaceTaken::NoPlaceLeft) => {
                     ready_for_begin.push(ReadyForBegin {
                         read,
                         decoded_input,

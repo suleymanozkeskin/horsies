@@ -337,11 +337,7 @@ impl Stepper<'_> {
 
     async fn attempt_turn(&self) -> Result<StepWork, StepError> {
         let coordinator = &self.worker.coordinator;
-        let room = BeginRoom {
-            isolated: 1,
-            shared_async: 1,
-            shared_thread: 1,
-        };
+        let room = BeginRoom::for_direct_modes(1, 1, 1);
         let turn = coordinator
             .run_claim_turn(&self.worker.stop, NonZeroUsize::MIN, room)
             .await
