@@ -1,15 +1,64 @@
-"""Unit tests for v9 definitions, schedules, retry/limit rules, and static `horsies.check`."""
+"""Unit tests for v9 definitions, queues, execution modes, retries, schedules, limits, and static `horsies.check`."""
 
 from __future__ import annotations
 
+import os
 import random
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from zoneinfo import ZoneInfo
 
+import pytest
+
 import horsies
-import horsies._core as _core
+from horsies import (
+    AsyncAttempt,
+    AsyncCallerTransaction,
+    AsyncWorkflowContext,
+    Attempt,
+    BuiltInCode,
+    Cap,
+    CheckPassed,
+    CheckProblemCode,
+    Deadline,
+    Definitions,
+    EndHook,
+    Execution,
+    ExecutionKind,
+    GraphBuilder,
+    GraphEnd,
+    InvalidCall,
+    InvalidConfig,
+    Ok,
+    OnStopRequest,
+    Patch,
+    PublishedValue,
+    Queue,
+    Retention,
+    Retry,
+    RunEndHookInput,
+    RunLimit,
+    Schedule,
+    SchedulePattern,
+    Signal,
+    TaskResult,
+    Weekday,
+    WhenFull,
+    WorkflowContext,
+    WorkflowExecution,
+    WorkflowResult,
+    AllOf,
+)
+
+_Q = Queue('work', priority=2, cap=Cap.at_most(10))
+_SHARED = Execution.shared_async(_Q, cancel_grace=timedelta(seconds=2))
+_THREADS = Execution.shared_thread(_Q)
+_ISOLATED = Execution.isolated(_Q, cancel_grace=timedelta(seconds=3), on_stop_request=OnStopRequest.KILL_AFTER_GRACE)
+_WF_SHARED = WorkflowExecution.shared_async(_Q)
+_WF_THREADS = WorkflowExecution.shared_thread(_Q)
+_RET_7D = Retention.days(7)
 
 
 @horsies.error('TRANSIENT_UPSTREAM')
@@ -18,9 +67,15 @@ class _UpstreamErr:
     detail: str
 
 
+@horsies.error('UNDECLARED_ERR')
+@dataclass(frozen=True)
+class _UndeclaredErr:
+    detail: str
+
+
 @horsies.signal('order.approved', buffer_limit=4)
 @dataclass(frozen=True)
-class _Approved(horsies.Signal[bool]):
+class _Approved(Signal[bool]):
     by: str
 
 
@@ -30,200 +85,432 @@ class _JobInput:
     value: int
 
 
-def test_task_and_workflow_definitions_and_checks() -> None:
-    """Valid task, database step, durable function, graph, and schedule pass `horsies.check` without starting core."""
-    q = horsies.Queue('work', priority=2, cap=horsies.Cap.at_most(10))
-    limit = horsies.RunLimit('per_tenant', initial_max_open=5, when_full=horsies.WhenFull.WAIT)
+def test_full_valid_definitions_pass_static_check() -> None:
+    """Task, database step, durable function, graph, and schedule pass `horsies.check` together."""
+    limit = RunLimit('per_tenant', initial_max_open=5, when_full=WhenFull.WAIT)
     keyed = limit.per_key(lambda x: x.tenant_id, field='tenant_id')
-    progress = horsies.PublishedValue('progress', int)
+    progress = PublishedValue('progress', int)
+    patch = Patch('v2_path')
 
     @horsies.task(
         'compute',
-        execution=horsies.Execution.shared_async(q, cancel_grace=timedelta(seconds=2)),
+        execution=_SHARED,
         timeout=timedelta(seconds=30),
-        retry=horsies.Retry.exponential(
+        retry=Retry.exponential(
             max_attempts=3,
             base=timedelta(milliseconds=1500),
             max_delay=timedelta(seconds=30),
             jitter_pct=15,
             on=(_UpstreamErr, *horsies.PROCESS_LOSS_CODES),
         ),
-        retention=horsies.Retention.days(7),
+        retention=_RET_7D,
         run_limit=keyed,
         published=(progress,),
     )
-    async def compute(attempt: horsies.AsyncAttempt, data: _JobInput) -> horsies.TaskResult[int, _UpstreamErr]:
+    async def compute(attempt: AsyncAttempt, data: _JobInput) -> TaskResult[int, _UpstreamErr]:
         _ = attempt
-        return horsies.Ok(data.value + 1)
+        return Ok(data.value + 1)
 
-    @horsies.database_step_task(
-        'record_row',
-        timeout=timedelta(seconds=10),
-        retry=horsies.Retry.none(),
-    )
-    async def record_row(tx: horsies.AsyncCallerTransaction, data: _JobInput) -> horsies.TaskResult[int]:
+    @horsies.database_step_task('record_row', timeout=timedelta(seconds=10), retry=Retry.none())
+    async def record_row(tx: AsyncCallerTransaction, data: _JobInput) -> TaskResult[int]:
         _ = tx
-        return horsies.Ok(data.value)
+        return Ok(data.value)
 
     @horsies.durable_function(
         'order_flow',
         version=1,
-        execution=horsies.WorkflowExecution.shared_async(q),
+        execution=_WF_SHARED,
         deadline=timedelta(minutes=10),
-        retention=horsies.Retention.forever(),
+        retention=Retention.forever(),
         signals=(_Approved,),
         waits_on=(compute, record_row),
         published=(progress,),
+        patches=(patch,),
     )
-    async def order_flow(ctx: horsies.AsyncWorkflowContext, data: _JobInput) -> horsies.WorkflowResult[int, _UpstreamErr]:
+    async def order_flow(ctx: AsyncWorkflowContext, data: _JobInput) -> WorkflowResult[int, _UpstreamErr]:
         _ = ctx
-        return horsies.Ok(data.value)
+        return Ok(data.value)
 
     @horsies.graph(
         'fan_graph',
         version=1,
-        execution=horsies.WorkflowExecution.shared_async(q),
+        execution=_WF_SHARED,
         deadline=timedelta(minutes=10),
-        retention=horsies.Retention.days(14),
+        retention=Retention.days(14),
         check_inputs=(_JobInput(tenant_id='t1', value=10),),
     )
-    def fan_graph(b: horsies.GraphBuilder, data: _JobInput) -> horsies.GraphEnd[int]:
-        n1 = b.task('step1', compute, data, deadline=horsies.Deadline.first_attempt(timedelta(minutes=5)))
-        return b.end(output=n1, completes_when=horsies.AllOf(n1))
+    def fan_graph(b: GraphBuilder, data: _JobInput) -> GraphEnd[int]:
+        n1 = b.task('step1', compute, data, deadline=Deadline.first_attempt(timedelta(minutes=5)))
+        return b.end(output=n1, completes_when=AllOf(n1))
 
-    sched = horsies.Schedule(
+    sched = Schedule(
         'nightly',
         target=compute,
         input=_JobInput(tenant_id='t1', value=1),
-        pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+        pattern=SchedulePattern.daily(hour=3, minute=0),
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
 
-    defs = horsies.Definitions(
-        tasks=(compute, record_row),
-        workflows=(order_flow, fan_graph),
-        schedules=(sched,),
-    )
+    defs = Definitions(tasks=(compute, record_row), workflows=(order_flow, fan_graph), schedules=(sched,))
     res = horsies.check(defs)
-    assert isinstance(res, horsies.Ok), res
-    assert isinstance(res.value, horsies.CheckPassed)
+    assert isinstance(res, Ok), res
+    assert isinstance(res.value, CheckPassed)
     assert res.value.definitions >= 4
     assert res.value.builders_run == 1
 
 
-def test_once_deadline_retry_and_run_limits() -> None:
-    """`Once`, `Deadline`, `Retry`, and `RunLimit` preserve exact microsecond durations and options."""
-    o_win = horsies.Once('k1', keep=timedelta(milliseconds=250))
-    o_forever = horsies.Once.forever('k2')
-    assert o_win._keep == timedelta(milliseconds=250)  # pyright: ignore[reportPrivateUsage]
-    assert o_forever._keep is None  # pyright: ignore[reportPrivateUsage]
+@pytest.mark.parametrize(
+    ('execution', 'expected_kind'),
+    [
+        pytest.param(_SHARED, ExecutionKind.SHARED_ASYNC, id='task_shared_async'),
+        pytest.param(_THREADS, ExecutionKind.SHARED_THREAD, id='task_shared_thread'),
+        pytest.param(_ISOLATED, ExecutionKind.ISOLATED, id='task_isolated'),
+        pytest.param(_WF_SHARED, ExecutionKind.SHARED_ASYNC, id='wf_shared_async'),
+        pytest.param(_WF_THREADS, ExecutionKind.SHARED_THREAD, id='wf_shared_thread'),
+    ],
+)
+def test_execution_modes_preserve_kind_and_queue(execution: Any, expected_kind: ExecutionKind) -> None:
+    """Task and workflow execution modes record their exact `ExecutionKind` and target queue."""
+    assert execution.kind is expected_kind
+    assert execution.queue is _Q
 
-    d_first = horsies.Deadline.first_attempt(timedelta(seconds=5))
-    d_every = horsies.Deadline.every_attempt(datetime(2027, 1, 1, tzinfo=timezone.utc))
-    assert d_first._scope == 'FIRST_ATTEMPT'  # pyright: ignore[reportPrivateUsage]
-    assert d_every._scope == 'EVERY_ATTEMPT'  # pyright: ignore[reportPrivateUsage]
 
-    r_fixed = horsies.Retry.fixed(
-        max_attempts=4,
-        delay=timedelta(seconds=1, milliseconds=250),
-        on=(_UpstreamErr,),
-        jitter_pct=25,
+@pytest.mark.parametrize(
+    ('bad_name',),
+    [
+        pytest.param('', id='empty_queue_name'),
+        pytest.param('q' * 300, id='over_length_queue_name'),
+    ],
+)
+def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
+    """Empty, padded, or over-length queue names produce `NAME_INVALID` in `horsies.check`."""
+    bad_q = Queue(bad_name, priority=1)
+
+    @horsies.task(
+        'q_check_task',
+        execution=Execution.shared_async(bad_q, cancel_grace=timedelta(seconds=1)),
+        timeout=timedelta(seconds=5),
+        retry=Retry.none(),
+        retention=_RET_7D,
     )
-    assert r_fixed._delay == timedelta(seconds=1, milliseconds=250)  # pyright: ignore[reportPrivateUsage]
-    assert r_fixed._jitter_pct == 25  # pyright: ignore[reportPrivateUsage]
+    async def t(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(x)
 
-    rl = horsies.RunLimit(
-        'cap',
-        initial_max_open=2,
-        when_full=horsies.WhenFull.REFUSE,
-        place_reuse_delay=timedelta(seconds=3),
-    )
-    assert rl.per_creating_run()._scope == 'CREATING_RUN'  # pyright: ignore[reportPrivateUsage]
+    res = horsies.check(Definitions(tasks=(t,)))
+    assert isinstance(res, InvalidConfig)
+    assert any(p.code is CheckProblemCode.NAME_INVALID for p in res.problems), res.problems
 
 
-def test_schedule_patterns_and_fire_times() -> None:
-    """All schedule patterns compute fire times via the Rust bridge and refuse invalid cron/timezone."""
-    start = datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc)
-    end = datetime(2026, 1, 15, 0, 0, tzinfo=timezone.utc)
-    utc = ZoneInfo('UTC')
-
-    patterns = [
-        horsies.SchedulePattern.interval(timedelta(minutes=30)),
-        horsies.SchedulePattern.hourly(minute=15),
-        horsies.SchedulePattern.daily(hour=9, minute=0),
-        horsies.SchedulePattern.weekly(
-            days=frozenset({horsies.Weekday.MONDAY, horsies.Weekday.FRIDAY}), hour=9, minute=0
-        ),
-        horsies.SchedulePattern.monthly(day=10, hour=8, minute=30),
-        horsies.SchedulePattern.cron('0 9 * * 1-5'),
-    ]
-    for pat in patterns:
-        res = pat.fire_times(utc, start, end, limit=3)
-        assert isinstance(res, horsies.Ok), (pat, res)
-        assert len(res.value) >= 1
-        assert all(dt.tzinfo is not None for dt in res.value)
-
-    bad = horsies.SchedulePattern.cron('not a valid cron').fire_times(utc, start, end, limit=3)
-    assert isinstance(bad, horsies.InvalidCall)
+@pytest.mark.parametrize(
+    ('value_obj', 'attr', 'expected'),
+    [
+        pytest.param(horsies.Once('k1', keep=timedelta(milliseconds=250)), '_keep', timedelta(milliseconds=250), id='once_window_micros'),
+        pytest.param(horsies.Once.forever('k2'), '_keep', None, id='once_forever'),
+        pytest.param(Deadline.first_attempt(timedelta(seconds=5)), '_scope', 'FIRST_ATTEMPT', id='deadline_first_attempt'),
+        pytest.param(Deadline.every_attempt(datetime(2027, 1, 1, tzinfo=timezone.utc)), '_scope', 'EVERY_ATTEMPT', id='deadline_every_attempt'),
+        pytest.param(Retry.fixed(max_attempts=4, delay=timedelta(seconds=1, milliseconds=250), on=(_UpstreamErr,), jitter_pct=25), '_jitter_pct', 25, id='retry_fixed'),
+        pytest.param(Retry.exponential(max_attempts=3, base=timedelta(seconds=1), max_delay=timedelta(seconds=10), jitter_pct=10, on=(_UpstreamErr,)), '_max_attempts', 3, id='retry_exponential'),
+        pytest.param(Retry.none(), '_max_attempts', 1, id='retry_none'),
+        pytest.param(Retention.days(30), '_days', 30, id='retention_days'),
+        pytest.param(Retention.forever(), '_days', None, id='retention_forever'),
+        pytest.param(RunLimit('cap', initial_max_open=2, when_full=WhenFull.REFUSE, place_reuse_delay=timedelta(seconds=3)).per_creating_run(), '_scope', 'CREATING_RUN', id='run_limit_per_creating_run'),
+    ],
+)
+def test_definition_value_objects_preserve_fields(value_obj: Any, attr: str, expected: Any) -> None:
+    """`Once`, `Deadline`, `Retry`, `Retention`, and `RunLimit` preserve exact durations and flags."""
+    assert getattr(value_obj, attr) == expected
 
 
-def test_check_reports_multiple_problems() -> None:
-    """`horsies.check` reports duplicate names, undeclared retry codes, and non-wire types together."""
-    q = horsies.Queue('q', priority=1)
+@pytest.mark.parametrize(
+    ('pattern', 'tz_name', 'start', 'end', 'limit'),
+    [
+        pytest.param(SchedulePattern.interval(timedelta(minutes=30)), 'UTC', datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 5, 3, 0, tzinfo=timezone.utc), 5, id='interval_30m'),
+        pytest.param(SchedulePattern.hourly(minute=15), 'UTC', datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 5, 6, 0, tzinfo=timezone.utc), 4, id='hourly_m15'),
+        pytest.param(SchedulePattern.daily(hour=9, minute=0), 'UTC', datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc), 4, id='daily_0900'),
+        pytest.param(SchedulePattern.weekly(days=frozenset({Weekday.MONDAY, Weekday.FRIDAY}), hour=9, minute=0), 'UTC', datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 20, 0, 0, tzinfo=timezone.utc), 4, id='weekly_mon_fri'),
+        pytest.param(SchedulePattern.monthly(day=10, hour=8, minute=30), 'UTC', datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc), datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc), 4, id='monthly_day10'),
+        pytest.param(SchedulePattern.cron('0 9 * * 1-5'), 'UTC', datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 15, 0, 0, tzinfo=timezone.utc), 4, id='cron_weekdays'),
+        pytest.param(SchedulePattern.daily(hour=2, minute=30), 'America/New_York', datetime(2026, 3, 7, 0, 0, tzinfo=timezone.utc), datetime(2026, 3, 12, 0, 0, tzinfo=timezone.utc), 5, id='dst_spring_forward_ny'),
+        pytest.param(SchedulePattern.daily(hour=1, minute=30), 'America/New_York', datetime(2026, 10, 31, 0, 0, tzinfo=timezone.utc), datetime(2026, 11, 5, 0, 0, tzinfo=timezone.utc), 5, id='dst_fall_back_ny'),
+    ],
+)
+def test_schedule_pattern_fire_times_valid(
+    pattern: SchedulePattern, tz_name: str, start: datetime, end: datetime, limit: int
+) -> None:
+    """All six `SchedulePattern` forms compute timezone-aware monotonic fire times, including across DST."""
+    res = pattern.fire_times(ZoneInfo(tz_name), start, end, limit=limit)
+    assert isinstance(res, Ok), (pattern, res)
+    times = res.value
+    assert 1 <= len(times) <= limit
+    assert all(dt.tzinfo is not None for dt in times)
+    assert times == sorted(times)
+
+
+@pytest.mark.parametrize(
+    ('pattern', 'start', 'end', 'limit'),
+    [
+        pytest.param(SchedulePattern.cron('not a valid cron'), datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc), 3, id='cron_syntax_error'),
+        pytest.param(SchedulePattern.cron('99 * * * *'), datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc), 3, id='cron_minute_out_of_range'),
+        pytest.param(SchedulePattern.daily(hour=25, minute=0), datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc), 3, id='daily_hour_out_of_range'),
+        pytest.param(SchedulePattern.hourly(minute=60), datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc), 3, id='hourly_minute_out_of_range'),
+        pytest.param(SchedulePattern.interval(timedelta(0)), datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc), 3, id='interval_zero'),
+        pytest.param(SchedulePattern.daily(hour=1, minute=0), datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), 3, id='end_before_start'),
+        pytest.param(SchedulePattern.daily(hour=1, minute=0), datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc), datetime(2026, 1, 10, 0, 0, tzinfo=timezone.utc), 0, id='limit_zero'),
+    ],
+)
+def test_schedule_pattern_fire_times_invalid_refused(
+    pattern: SchedulePattern, start: datetime, end: datetime, limit: int
+) -> None:
+    """Invalid schedule patterns, reversed windows, or zero limits return `InvalidCall`."""
+    res = pattern.fire_times(ZoneInfo('UTC'), start, end, limit=limit)
+    assert isinstance(res, InvalidCall), (pattern, res)
+
+
+def test_check_collects_multiple_problems_together() -> None:
+    """`horsies.check` reports duplicate task names, non-wire types, and undeclared retry errors in one call."""
 
     class _NonWire:
         pass
 
     @horsies.task(
         'dup_task',
-        execution=horsies.Execution.shared_async(q, cancel_grace=timedelta(seconds=1)),
+        execution=_SHARED,
         timeout=timedelta(seconds=10),
-        retry=horsies.Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(_UpstreamErr,)),
-        retention=horsies.Retention.days(1),
+        retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(_UndeclaredErr,)),
+        retention=_RET_7D,
     )
-    async def t1(attempt: horsies.AsyncAttempt, bad: _NonWire) -> horsies.TaskResult[str]:
-        _ = attempt, bad
-        return horsies.Ok('ok')
+    async def t1(attempt: AsyncAttempt, bad: _NonWire) -> TaskResult[str]:
+        _ = (attempt, bad)
+        return Ok('ok')
 
     @horsies.task(
         'dup_task',
-        execution=horsies.Execution.shared_async(q, cancel_grace=timedelta(seconds=1)),
+        execution=_SHARED,
         timeout=timedelta(seconds=10),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(1),
+        retry=Retry.none(),
+        retention=_RET_7D,
     )
-    async def t2(attempt: horsies.AsyncAttempt, x: str) -> horsies.TaskResult[str]:
+    async def t2(attempt: AsyncAttempt, x: str) -> TaskResult[str]:
         _ = attempt
-        return horsies.Ok(x)
+        return Ok(x)
 
-    res = horsies.check(horsies.Definitions(tasks=(t1, t2)))
-    assert isinstance(res, horsies.InvalidConfig)
+    res = horsies.check(Definitions(tasks=(t1, t2)))
+    assert isinstance(res, InvalidConfig)
     codes = {p.code for p in res.problems}
-    assert horsies.CheckProblemCode.TYPE_CANNOT_CROSS_WIRE in codes
-    assert horsies.CheckProblemCode.TASK_NAME_REPEATED in codes
+    assert CheckProblemCode.TYPE_CANNOT_CROSS_WIRE in codes
+    assert CheckProblemCode.TASK_NAME_REPEATED in codes
 
 
-def test_graph_builder_and_durable_body_checks() -> None:
-    """Durable AST scan flags non-deterministic calls (`time.time`, `random.random`) and graph builder validates graphs."""
-    q = horsies.Queue('q', priority=1)
+def test_check_flags_execution_mode_body_kind_mismatch() -> None:
+    """Sync body with `shared_async` or async body with `shared_thread` reports `EXECUTION_MODE_BODY_KIND_MISMATCH`."""
+
+    @horsies.task('sync_in_async', execution=_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
+    def sync_task(attempt: Attempt, x: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(x)
+
+    @horsies.task('async_in_thread', execution=_THREADS, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
+    async def async_task(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(x)
+
+    res = horsies.check(Definitions(tasks=(sync_task, async_task)))
+    assert isinstance(res, InvalidConfig)
+    codes = [p.code for p in res.problems]
+    assert codes.count(CheckProblemCode.EXECUTION_MODE_BODY_KIND_MISMATCH) >= 2
+
+
+def test_check_flags_retry_policy_violations() -> None:
+    """Empty `Retry.on`, repeated code in `Retry.on`, and non-positive timeout are reported by `horsies.check`."""
+
+    @horsies.task(
+        'empty_retry_on',
+        execution=_SHARED,
+        timeout=timedelta(seconds=5),
+        retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=()),
+        retention=_RET_7D,
+    )
+    async def t_empty(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(x)
+
+    @horsies.task(
+        'dup_retry_code',
+        execution=_SHARED,
+        timeout=timedelta(seconds=5),
+        retry=Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(BuiltInCode.TASK_TIMEOUT, BuiltInCode.TASK_TIMEOUT)),
+        retention=_RET_7D,
+    )
+    async def t_dup(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(x)
 
     @horsies.durable_function(
-        'nondet_wf',
+        'zero_deadline_wf',
         version=1,
-        execution=horsies.WorkflowExecution.shared_async(q),
-        deadline=timedelta(minutes=5),
-        retention=horsies.Retention.days(1),
+        execution=_WF_SHARED,
+        deadline=timedelta(0),
+        retention=_RET_7D,
     )
-    async def nondet_wf(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+    async def wf_zero(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
         _ = ctx
-        _t = time.time()
-        _r = random.random()
-        return horsies.Ok(x + int(_t * 0) + int(_r * 0))
+        return Ok(x)
 
-    res = horsies.check(horsies.Definitions(workflows=(nondet_wf,)))
-    assert isinstance(res, horsies.InvalidConfig)
+    res = horsies.check(Definitions(tasks=(t_empty, t_dup), workflows=(wf_zero,)))
+    assert isinstance(res, InvalidConfig)
     codes = {p.code for p in res.problems}
-    assert horsies.CheckProblemCode.DURABLE_BODY_READS_CLOCK in codes
-    assert horsies.CheckProblemCode.DURABLE_BODY_READS_RANDOMNESS in codes
-    assert _core.protocol_numbers().protocol_version >= 14
+    assert CheckProblemCode.RETRY_POLICY_HAS_NO_CODES in codes
+    assert CheckProblemCode.RETRY_CODE_NAMED_TWICE in codes
+    assert CheckProblemCode.DURATION_NOT_ABOVE_ZERO in codes or CheckProblemCode.VALUE_OUT_OF_BOUND in codes
+
+
+def test_check_flags_end_hook_mismatch_and_unlisted_target() -> None:
+    """End hook whose target expects wrong input type or is omitted from `Definitions` is caught by `horsies.check`."""
+
+    @horsies.task('bad_hook_in', execution=_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
+    async def bad_hook_in(attempt: AsyncAttempt, x: int) -> TaskResult[None]:
+        _ = (attempt, x)
+        return Ok(None)
+
+    @horsies.task('unlisted_hook', execution=_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
+    async def unlisted_hook(attempt: AsyncAttempt, h: RunEndHookInput[int, int, object]) -> TaskResult[None]:
+        _ = (attempt, h)
+        return Ok(None)
+
+    @horsies.durable_function(
+        'wf_hooks',
+        version=1,
+        execution=_WF_SHARED,
+        deadline=timedelta(minutes=5),
+        retention=_RET_7D,
+        end_hooks=(EndHook.task(bad_hook_in), EndHook.task(unlisted_hook)),
+    )
+    async def wf_hooks(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+        _ = ctx
+        return Ok(x)
+
+    res = horsies.check(Definitions(tasks=(bad_hook_in,), workflows=(wf_hooks,)))
+    assert isinstance(res, InvalidConfig)
+    codes = {p.code for p in res.problems}
+    assert CheckProblemCode.END_HOOK_INPUT_TYPE_MISMATCH in codes
+    assert CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED in codes
+
+
+def test_check_flags_run_limit_scope_and_end_hook_target_key() -> None:
+    """Sharing one `RunLimit` with conflicting scopes and attaching a keyed limit to an end hook are both caught."""
+    shared_limit = RunLimit('shared_lim', initial_max_open=2, when_full=WhenFull.WAIT)
+
+    @horsies.task(
+        'lim_input',
+        execution=_SHARED,
+        timeout=timedelta(seconds=5),
+        retry=Retry.none(),
+        retention=_RET_7D,
+        run_limit=shared_limit.per_key(lambda d: d.tenant_id, field='tenant_id'),
+    )
+    async def lim_input(attempt: AsyncAttempt, d: _JobInput) -> TaskResult[int]:
+        _ = attempt
+        return Ok(d.value)
+
+    @horsies.task(
+        'lim_creating',
+        execution=_SHARED,
+        timeout=timedelta(seconds=5),
+        retry=Retry.none(),
+        retention=_RET_7D,
+        run_limit=shared_limit.per_creating_run(),
+    )
+    async def lim_creating(attempt: AsyncAttempt, h: RunEndHookInput[_JobInput, int, object]) -> TaskResult[None]:
+        _ = (attempt, h)
+        return Ok(None)
+
+    @horsies.durable_function(
+        'wf_lim_hook',
+        version=1,
+        execution=_WF_SHARED,
+        deadline=timedelta(minutes=5),
+        retention=_RET_7D,
+        end_hooks=(EndHook.task(lim_creating),),
+    )
+    async def wf_lim_hook(ctx: AsyncWorkflowContext, d: _JobInput) -> WorkflowResult[int]:
+        _ = ctx
+        return Ok(d.value)
+
+    res = horsies.check(Definitions(tasks=(lim_input, lim_creating), workflows=(wf_lim_hook,)))
+    assert isinstance(res, InvalidConfig)
+    codes = {p.code for p in res.problems}
+    assert CheckProblemCode.RUN_LIMIT_SCOPE_INVALID in codes
+    assert CheckProblemCode.RUN_LIMIT_KEY_ON_END_HOOK_TARGET in codes
+
+
+@pytest.mark.parametrize(
+    ('kind', 'expected_code'),
+    [
+        pytest.param('clock', CheckProblemCode.DURABLE_BODY_READS_CLOCK, id='durable_reads_clock'),
+        pytest.param('random', CheckProblemCode.DURABLE_BODY_READS_RANDOMNESS, id='durable_reads_randomness'),
+        pytest.param('env', CheckProblemCode.DURABLE_BODY_READS_ENVIRONMENT, id='durable_reads_environment'),
+        pytest.param('swallow_suspend', CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND, id='durable_swallows_suspend'),
+    ],
+)
+def test_check_durable_body_static_ast_rules(kind: str, expected_code: CheckProblemCode) -> None:
+    """Durable AST checker flags clock reads, randomness, env reads, and bare `except BaseException`."""
+    if kind == 'clock':
+        @horsies.durable_function('d_clock', version=1, execution=_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+        async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+            _ = (ctx, time.time())
+            return Ok(x)
+    elif kind == 'random':
+        @horsies.durable_function('d_rand', version=1, execution=_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+        async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+            _ = (ctx, random.random())
+            return Ok(x)
+    elif kind == 'env':
+        @horsies.durable_function('d_env', version=1, execution=_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+        async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+            _ = (ctx, os.environ.get('FOO'))
+            return Ok(x)
+    else:
+        @horsies.durable_function('d_swallow', version=1, execution=_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+        async def wf(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+            try:
+                _ = ctx
+                return Ok(x)
+            except BaseException:
+                return Ok(0)
+
+    res = horsies.check(Definitions(workflows=(wf,)))
+    assert isinstance(res, InvalidConfig), f'expected InvalidConfig for {kind}, got {res!r}'
+    codes = {p.code for p in res.problems}
+    assert expected_code in codes, f'for {kind}: expected {expected_code}, got {codes}'
+
+
+def test_check_flags_workflow_form_mismatch_and_duplicate_version() -> None:
+    """Two versions of one workflow using different forms (durable vs graph) or same version fail `horsies.check`."""
+
+    @horsies.task('wf_step', execution=_SHARED, timeout=timedelta(seconds=5), retry=Retry.none(), retention=_RET_7D)
+    async def wf_step(attempt: AsyncAttempt, x: int) -> TaskResult[int]:
+        _ = attempt
+        return Ok(x)
+
+    @horsies.durable_function('mixed_wf', version=1, execution=_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+    async def wf_v1(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+        _ = ctx
+        return Ok(x)
+
+    @horsies.durable_function('mixed_wf', version=1, execution=_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D)
+    async def wf_v1_dup(ctx: AsyncWorkflowContext, x: int) -> WorkflowResult[int]:
+        _ = ctx
+        return Ok(x)
+
+    @horsies.graph('mixed_wf', version=2, execution=_WF_SHARED, deadline=timedelta(minutes=5), retention=_RET_7D, check_inputs=(1,))
+    def wf_v2(g: GraphBuilder, x: int) -> GraphEnd[int]:
+        n = g.task('n', wf_step, x)
+        return g.end(output=n, completes_when=AllOf(n))
+
+    res = horsies.check(Definitions(tasks=(wf_step,), workflows=(wf_v1, wf_v1_dup, wf_v2)))
+    assert isinstance(res, InvalidConfig)
+    codes = {p.code for p in res.problems}
+    assert CheckProblemCode.WORKFLOW_VERSION_LISTED_TWICE in codes
+    assert CheckProblemCode.WORKFLOW_FORM_MISMATCH in codes

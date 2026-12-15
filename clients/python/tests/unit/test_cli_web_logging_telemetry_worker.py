@@ -1,0 +1,637 @@
+"""Unit tests for CLI, ASGI web shell, logging, telemetry, worker/preload glue, and caller_tx driver adapters."""
+
+from __future__ import annotations
+
+import array
+import logging
+import signal
+import socket
+import sys
+import types
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+import horsies
+from horsies import (
+    AsyncAttempt,
+    AsyncHorsies,
+    CallName,
+    CheckPassed,
+    CheckProblemCode,
+    ConfigProblem,
+    Database,
+    Definitions,
+    DeployError,
+    Execution,
+    Horsies,
+    InvalidCall,
+    KeyConflict,
+    LiveCheckProblems,
+    Ok,
+    Queue,
+    RefusalCode,
+    RefusalSubject,
+    Retention,
+    Retry,
+    RunLimitFull,
+    TaskResult,
+    TaskRunId,
+    TransientError,
+    WorkerStopCause,
+    WorkerStopped,
+)
+from horsies._catalog import producer_metrics as cat_pm
+from horsies.core import caller_tx as tx_mod
+from horsies.core import cli as cli_mod
+from horsies.core import logging as log_mod
+from horsies.core import telemetry as tel_mod
+from horsies.core import web as web_mod
+from horsies.core.worker import child_main, load_app_object, preload_main
+
+
+def _sample_defs() -> Definitions:
+    q = Queue('cli_q', priority=1)
+
+    @horsies.task(
+        'cli_ping',
+        execution=Execution.shared_async(q, cancel_grace=timedelta(seconds=1)),
+        timeout=timedelta(seconds=5),
+        retry=Retry.none(),
+        retention=Retention.days(1),
+    )
+    async def cli_ping(attempt: AsyncAttempt, x: str) -> TaskResult[str]:
+        _ = attempt
+        return Ok(x)
+
+    return Definitions(tasks=(cli_ping,))
+
+
+def _sample_invalid_defs() -> Definitions:
+    q = Queue('', priority=1)
+
+    @horsies.task(
+        'bad_t',
+        execution=Execution.shared_async(q, cancel_grace=timedelta(seconds=1)),
+        timeout=timedelta(seconds=5),
+        retry=Retry.none(),
+        retention=Retention.days(1),
+    )
+    async def bad_t(attempt: AsyncAttempt, x: str) -> TaskResult[str]:
+        _ = attempt
+        return Ok(x)
+
+    return Definitions(tasks=(bad_t,))
+
+
+def _install_fake_mod(monkeypatch: pytest.MonkeyPatch, name: str, **attrs: object) -> None:
+    mod = types.ModuleType(name)
+    for k, v in attrs.items():
+        setattr(mod, k, v)
+    monkeypatch.setitem(sys.modules, name, mod)
+
+
+# --- CLI tests
+
+
+@pytest.mark.parametrize(
+    ('argv', 'expected_code'),
+    [
+        pytest.param(['--help'], cli_mod.EXIT_OK, id='help_exits_0'),
+        pytest.param([], cli_mod.EXIT_BAD_ARGS, id='no_subcommand_bad_args'),
+        pytest.param(['unknown-cmd'], cli_mod.EXIT_BAD_ARGS, id='unknown_subcommand_bad_args'),
+        pytest.param(['check'], cli_mod.EXIT_BAD_ARGS, id='check_missing_app'),
+        pytest.param(['worker'], cli_mod.EXIT_BAD_ARGS, id='worker_missing_app'),
+        pytest.param(['installation', 'reset', 'm:a'], cli_mod.EXIT_BAD_ARGS, id='reset_missing_current'),
+    ],
+)
+def test_cli_argument_parsing_exit_codes(argv: list[str], expected_code: int) -> None:
+    """CLI argument parser maps help and malformed arguments to exact exit codes."""
+    assert cli_mod.main(argv) == expected_code
+
+
+def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`horsies check` returns EXIT_OK on valid `Definitions`, EXIT_REFUSED on invalid, EXIT_BAD_ARGS for `--live`."""
+    _install_fake_mod(
+        monkeypatch,
+        '_horsies_cli_defs_mod',
+        VALID=_sample_defs(),
+        INVALID=_sample_invalid_defs(),
+        WRONG=123,
+    )
+    assert cli_mod.main(['check', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_OK
+    assert cli_mod.main(['check', '_horsies_cli_defs_mod:INVALID']) == cli_mod.EXIT_REFUSED
+    assert cli_mod.main(['check', '--live', '_horsies_cli_defs_mod:VALID']) == cli_mod.EXIT_BAD_ARGS
+    assert cli_mod.main(['check', '_horsies_cli_defs_mod:WRONG']) == cli_mod.EXIT_BAD_ARGS
+    assert cli_mod.main(['check', '_no_such_module_xyz:APP']) == cli_mod.EXIT_IMPORT_ERROR
+
+
+@pytest.mark.parametrize(
+    ('live_outcome', 'expected_rc'),
+    [
+        pytest.param(Ok(CheckPassed(definitions=1, builders_run=0)), cli_mod.EXIT_OK, id='live_ok'),
+        pytest.param(
+            LiveCheckProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='WARNING', subject='db', detail='warn'),)),
+            cli_mod.EXIT_FINDINGS,
+            id='live_warning_only_findings',
+        ),
+        pytest.param(
+            LiveCheckProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject='db', detail='missing'),)),
+            cli_mod.EXIT_REFUSED,
+            id='live_problem_refused',
+        ),
+        pytest.param(
+            TransientError(code=RefusalCode.DATABASE_UNREACHABLE, subject=RefusalSubject(call=CallName.CHECK_LIVE, target=None), detail='down'),
+            cli_mod.EXIT_TRANSIENT,
+            id='live_transient',
+        ),
+        pytest.param(
+            DeployError(code=RefusalCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=RefusalSubject(call=CallName.CHECK_LIVE, target=None), detail='missing'),
+            cli_mod.EXIT_REFUSED,
+            id='live_deploy_error',
+        ),
+    ],
+)
+def test_cli_check_live_exit_codes(
+    monkeypatch: pytest.MonkeyPatch, live_outcome: Any, expected_rc: int
+) -> None:
+    """`horsies check --live` maps every live-check outcome to its documented exit code."""
+    created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
+    assert isinstance(created, Ok)
+    app = created.value
+    monkeypatch.setattr(type(app.ops), 'check_live', lambda _self: live_outcome)
+    _install_fake_mod(monkeypatch, '_horsies_cli_live_mod', APP=app)
+    assert cli_mod.main(['check', '--live', '_horsies_cli_live_mod:APP']) == expected_rc
+
+
+@pytest.mark.parametrize(
+    ('serve_outcome', 'expected_rc'),
+    [
+        pytest.param(Ok(WorkerStopped(cause=WorkerStopCause.STOP_SIGNAL, stopped_at=datetime(2026, 6, 1, tzinfo=timezone.utc))), cli_mod.EXIT_OK, id='worker_stopped_ok'),
+        pytest.param(
+            TransientError(code=RefusalCode.DATABASE_UNREACHABLE, subject=RefusalSubject(call=CallName.SERVE, target=None), detail='down'),
+            cli_mod.EXIT_TRANSIENT,
+            id='worker_transient',
+        ),
+        pytest.param(
+            InvalidCall(code=RefusalCode.WORKER_CONFIG_MISSING, field='worker', subject=RefusalSubject(call=CallName.SERVE, target=None), detail='missing'),
+            cli_mod.EXIT_REFUSED,
+            id='worker_refused',
+        ),
+    ],
+)
+def test_cli_worker_exit_codes(
+    monkeypatch: pytest.MonkeyPatch, serve_outcome: Any, expected_rc: int
+) -> None:
+    """`horsies worker` maps `WorkerStopped`, `TransientError`, `InvalidCall`, import error, and wrong type."""
+    created = Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
+    assert isinstance(created, Ok)
+    app = created.value
+    monkeypatch.setattr(Horsies, 'serve', lambda _self: serve_outcome)
+    _install_fake_mod(monkeypatch, '_horsies_cli_wk_mod', APP=app, BAD='not_app')
+    assert cli_mod.main(['worker', '_horsies_cli_wk_mod:APP']) == expected_rc
+    assert cli_mod.main(['worker', '_horsies_cli_wk_mod:BAD']) == cli_mod.EXIT_BAD_ARGS
+    assert cli_mod.main(['worker', '_no_such_worker_mod:APP']) == cli_mod.EXIT_IMPORT_ERROR
+
+
+@pytest.mark.parametrize(
+    ('core_reply', 'expected_rc'),
+    [
+        pytest.param({'kind': 'RESET', 'previous': 'old', 'current': 'new'}, cli_mod.EXIT_OK, id='reset_ok'),
+        pytest.param({'kind': 'CURRENT_DIFFERS', 'stored': 'other'}, cli_mod.EXIT_REFUSED, id='reset_current_differs'),
+        pytest.param({'kind': 'NOT_RECORDED'}, cli_mod.EXIT_REFUSED, id='reset_not_recorded'),
+        pytest.param({'kind': 'NO_INSTALLATION_TABLE'}, cli_mod.EXIT_REFUSED, id='reset_no_table'),
+        pytest.param({'kind': 'OUTCOME_UNKNOWN', 'message': 'lost'}, cli_mod.EXIT_TRANSIENT, id='reset_outcome_unknown'),
+        pytest.param({'kind': 'FAILED', 'message': 'db err'}, cli_mod.EXIT_TRANSIENT, id='reset_failed'),
+    ],
+)
+def test_cli_installation_reset_outcomes(
+    monkeypatch: pytest.MonkeyPatch, core_reply: dict[str, object], expected_rc: int
+) -> None:
+    """`horsies installation reset` maps every core reply kind and invalid UUID to its exact exit code."""
+    created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
+    assert isinstance(created, Ok)
+    _install_fake_mod(monkeypatch, '_horsies_cli_reset_mod', APP=created.value, BAD=42)
+    monkeypatch.setattr(cli_mod._core, 'reset_installation_blocking', lambda _cfg, _u, _loop: core_reply)  # pyright: ignore[reportPrivateUsage]
+    uid = str(uuid.uuid4())
+    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', uid]) == expected_rc
+    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:APP', '--current', 'not-a-uuid']) == cli_mod.EXIT_BAD_ARGS
+    assert cli_mod.main(['installation', 'reset', '_horsies_cli_reset_mod:BAD', '--current', uid]) == cli_mod.EXIT_BAD_ARGS
+    assert cli_mod.main(['installation', 'reset', '_missing_reset_mod:APP', '--current', uid]) == cli_mod.EXIT_IMPORT_ERROR
+
+
+# --- Web ASGI tests
+
+
+@pytest.mark.parametrize(
+    ('path', 'root_path', 'expected'),
+    [
+        pytest.param('/ops/horsies/api/health', '/ops/horsies', '/api/health', id='strip_mount_prefix'),
+        pytest.param('/ops/horsies', '/ops/horsies', '/', id='strip_exact_mount_gives_root'),
+        pytest.param('/api/health', '', '/api/health', id='no_root_path'),
+        pytest.param('', '', '/', id='empty_path_gives_root'),
+        pytest.param('/other/path', '/ops', '/other/path', id='non_matching_root_path'),
+    ],
+)
+def test_web_asgi_strip_root_path(path: str, root_path: str, expected: str) -> None:
+    """`_strip_root_path` normalizes mounted and unmounted ASGI paths."""
+    assert web_mod._strip_root_path(path, root_path) == expected  # pyright: ignore[reportPrivateUsage]
+
+
+def test_web_asgi_extract_header_case_insensitive_and_missing() -> None:
+    """`_extract_header` matches header keys case-insensitively and returns `None` when absent."""
+    headers = [(b'Host', b'example.test'), (b'X-Horsies-Intent', b'pause-queue'), (b'Content-Type', b'application/json')]
+    assert web_mod._extract_header(headers, web_mod._INTENT_HEADER_LOWER) == 'pause-queue'  # pyright: ignore[reportPrivateUsage]
+    assert web_mod._extract_header(headers, web_mod._CONTENT_TYPE_LOWER) == 'application/json'  # pyright: ignore[reportPrivateUsage]
+    assert web_mod._extract_header(headers, b'x-missing') is None  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    ('allow_commands', 'need', 'exp_view', 'exp_act'),
+    [
+        pytest.param(False, 'PUBLIC', 'NOT_ASKED', 'NOT_ASKED', id='public_readonly'),
+        pytest.param(True, 'PUBLIC', 'NOT_ASKED', 'NOT_ASKED', id='public_writable'),
+        pytest.param(False, 'VIEW', 'ALLOWED', 'NOT_ASKED', id='view_readonly'),
+        pytest.param(False, 'VIEW_AND_ACT', 'ALLOWED', 'REFUSED', id='act_refused_when_readonly'),
+        pytest.param(True, 'VIEW_AND_ACT', 'ALLOWED', 'ALLOWED', id='act_allowed_when_enabled'),
+        pytest.param(False, 'VIEW_REPORT_ACT', 'ALLOWED', 'REFUSED', id='report_act_refused_when_readonly'),
+        pytest.param(True, 'VIEW_REPORT_ACT', 'ALLOWED', 'ALLOWED', id='report_act_allowed_when_enabled'),
+    ],
+)
+def test_web_asgi_build_grant_matrix(
+    allow_commands: bool, need: str, exp_view: str, exp_act: str
+) -> None:
+    """`AsgiWebUi._build_grant` maps route access need and `allow_commands` to exact `AccessGrant` values."""
+    ui = object.__new__(web_mod.AsgiWebUi)
+    ui._allow_commands = allow_commands  # pyright: ignore[reportPrivateUsage]
+    grant = ui._build_grant(need)  # pyright: ignore[reportPrivateUsage]
+    assert grant.view == exp_view
+    assert grant.act == exp_act
+
+
+@pytest.mark.asyncio
+async def test_web_asgi_lifespan_unsupported_scope_and_413_body_limit() -> None:
+    """`AsgiWebUi` handles lifespan startup/shutdown, rejects websocket scopes, and returns 413 past body limit."""
+
+    class _FakeHandler:
+        max_request_body_bytes = 8
+
+        def route_access(self, method: str, path: str) -> Any:
+            _ = (method, path)
+            return types.SimpleNamespace(need='VIEW')
+
+        async def handle_async(self, req: Any) -> Any:
+            assert req is not None
+            return types.SimpleNamespace(status=200, headers=[('content-type', 'text/plain')], body=b'ok-handled')
+
+    ui = object.__new__(web_mod.AsgiWebUi)
+    ui._handler = _FakeHandler()  # type: ignore[assignment]
+    ui._allow_commands = False  # pyright: ignore[reportPrivateUsage]
+
+    # 1. Lifespan handshake.
+    life_in = iter([{'type': 'lifespan.startup'}, {'type': 'lifespan.shutdown'}])
+    life_out: list[dict[str, object]] = []
+
+    async def _recv_life() -> dict[str, object]:
+        return next(life_in)
+
+    async def _send_life(msg: Any) -> None:
+        life_out.append(dict(msg))
+
+    await ui({'type': 'lifespan'}, _recv_life, _send_life)
+    assert [m['type'] for m in life_out] == ['lifespan.startup.complete', 'lifespan.shutdown.complete']
+
+    # 2. Unsupported scope type raises ValueError.
+    with pytest.raises(ValueError, match='unsupported ASGI scope type'):
+        await ui({'type': 'websocket'}, _recv_life, _send_life)
+
+    # 3. Oversized body returns 413 before reaching core handler.
+    body_msgs = iter([{'type': 'http.request', 'body': b'0123456789', 'more_body': False}])
+    http_out: list[dict[str, object]] = []
+
+    async def _recv_big() -> dict[str, object]:
+        return next(body_msgs)
+
+    async def _send_http(msg: Any) -> None:
+        http_out.append(dict(msg))
+
+    await ui({'type': 'http', 'method': 'POST', 'path': '/api/x', 'headers': ()}, _recv_big, _send_http)
+    assert http_out[0]['status'] == 413
+
+    # 4. Normal chunked body passes through and returns 200.
+    chunk_msgs = iter([
+        {'type': 'http.request', 'body': b'ab', 'more_body': True},
+        {'type': 'http.request', 'body': b'cd', 'more_body': False},
+    ])
+    ok_out: list[dict[str, object]] = []
+
+    async def _recv_ok() -> dict[str, object]:
+        return next(chunk_msgs)
+
+    async def _send_ok(msg: Any) -> None:
+        ok_out.append(dict(msg))
+
+    await ui({'type': 'http', 'method': 'POST', 'path': '/api/x', 'query_string': b'a=1', 'headers': ()}, _recv_ok, _send_ok)
+    assert ok_out[0]['status'] == 200
+    assert ok_out[1]['body'] == b'ok-handled'
+
+
+# --- Logging and telemetry tests
+
+
+@pytest.mark.parametrize(
+    ('level_arg', 'expected_level'),
+    [
+        pytest.param(logging.DEBUG, logging.DEBUG, id='int_debug'),
+        pytest.param(logging.WARNING, logging.WARNING, id='int_warning'),
+        pytest.param('error', logging.ERROR, id='str_lowercase'),
+        pytest.param('INFO', logging.INFO, id='str_uppercase'),
+        pytest.param('UNKNOWN_LEVEL', logging.INFO, id='str_unknown_fallback'),
+    ],
+)
+def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_level: int) -> None:
+    """`configure_logging` parses int/str levels, configures `horsies` logger, and refreshes core levels."""
+    logger = log_mod.configure_logging(level_arg)
+    assert logger.name == log_mod.HORSIES_LOGGER_NAME
+    assert logger.level == expected_level
+    log_mod.refresh_core_log_levels()
+    log_mod.configure_logging(logging.INFO)
+
+
+@pytest.mark.parametrize(
+    ('outcome', 'expected_label'),
+    [
+        pytest.param(Ok('x'), cat_pm.SEND_OK_RESULT, id='label_ok'),
+        pytest.param(KeyConflict(existing=TaskRunId(uuid.uuid4()), subject=RefusalSubject(call=CallName.SEND, target=None), detail='k'), 'KEY_CONFLICT', id='label_key_conflict'),
+        pytest.param(RunLimitFull(limit='l', max_open=1, subject=RefusalSubject(call=CallName.SEND, target=None), detail='f'), 'RUN_LIMIT_FULL', id='label_run_limit_full'),
+        pytest.param(InvalidCall(code=RefusalCode.INPUT_REFUSED, field='input', subject=RefusalSubject(call=CallName.SEND, target=None), detail='i'), 'INVALID_CALL', id='label_invalid_call'),
+        pytest.param(DeployError(code=RefusalCode.DATABASE_SCHEMA_OBJECT_MISSING, subject=RefusalSubject(call=CallName.SEND, target=None), detail='d'), 'DEPLOY_ERROR', id='label_deploy_error'),
+        pytest.param(TransientError(code=RefusalCode.DATABASE_UNREACHABLE, subject=RefusalSubject(call=CallName.SEND, target=None), detail='t'), 'TRANSIENT_ERROR', id='label_transient_error'),
+        pytest.param(object(), 'INVALID_CALL', id='label_unknown_fallback'),
+    ],
+)
+def test_telemetry_result_label_mapping(outcome: object, expected_label: str) -> None:
+    """`_result_label` maps every outcome class to the exact metric catalog label."""
+    assert tel_mod._result_label(outcome) == expected_label  # pyright: ignore[reportPrivateUsage]
+
+
+def test_telemetry_producer_metrics_records_counters_and_histograms(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ProducerMetrics` creates catalog instruments and records task sends and workflow starts via OTel meter."""
+    recorded_counters: list[tuple[str, int, dict[str, str]]] = []
+    recorded_hists: list[tuple[str, float, dict[str, str]]] = []
+
+    class _FakeCounter:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def add(self, n: int, attrs: dict[str, str]) -> None:
+            recorded_counters.append((self.name, n, attrs))
+
+    class _FakeHist:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def record(self, val: float, attrs: dict[str, str]) -> None:
+            recorded_hists.append((self.name, val, attrs))
+
+    class _FakeMeter:
+        def create_counter(self, name: str, **_kw: object) -> _FakeCounter:
+            return _FakeCounter(name)
+
+        def create_histogram(self, name: str, **_kw: object) -> _FakeHist:
+            return _FakeHist(name)
+
+    fake_otel_metrics = types.ModuleType('opentelemetry.metrics')
+    fake_otel_metrics.get_meter = lambda _name: _FakeMeter()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, 'opentelemetry.metrics', fake_otel_metrics)
+
+    pm = tel_mod.ProducerMetrics()
+    assert pm._enabled is True  # pyright: ignore[reportPrivateUsage]
+    t0 = pm.start_timer()
+    pm.record_task_send('charge', 'payments', Ok('s'), t0)
+    pm.record_workflow_start('order', Ok('w'), t0)
+
+    assert len(recorded_counters) == 2
+    assert recorded_counters[0] == (
+        cat_pm.TASK_SENT_NAME,
+        1,
+        {cat_pm.TASK_ATTRIBUTE: 'charge', cat_pm.QUEUE_ATTRIBUTE: 'payments', cat_pm.RESULT_ATTRIBUTE: cat_pm.SEND_OK_RESULT},
+    )
+    assert recorded_counters[1] == (
+        cat_pm.WORKFLOW_STARTED_NAME,
+        1,
+        {cat_pm.WORKFLOW_ATTRIBUTE: 'order', cat_pm.RESULT_ATTRIBUTE: cat_pm.SEND_OK_RESULT},
+    )
+    assert len(recorded_hists) == 2
+    assert recorded_hists[0][0] == cat_pm.TASK_SEND_DURATION_NAME
+    assert recorded_hists[1][0] == cat_pm.WORKFLOW_START_DURATION_NAME
+
+
+# --- Worker loader, child_main, and preload_main tests
+
+
+@pytest.mark.parametrize(
+    ('locator', 'expected_attr'),
+    [
+        pytest.param('_horsies_wloader_mod:APP', 'root_app', id='module_colon_attr'),
+        pytest.param('_horsies_wloader_mod:holder.inner', 'nested_app', id='module_colon_nested_attr'),
+        pytest.param('_horsies_wloader_mod', 'default_app', id='module_without_colon_uses_app'),
+    ],
+)
+def test_worker_load_app_object_locators(
+    monkeypatch: pytest.MonkeyPatch, locator: str, expected_attr: str
+) -> None:
+    """`load_app_object` resolves `module:attr`, nested dotted attrs, and default `:app`."""
+    _install_fake_mod(
+        monkeypatch,
+        '_horsies_wloader_mod',
+        APP='root_app',
+        app='default_app',
+        holder=types.SimpleNamespace(inner='nested_app'),
+    )
+    assert load_app_object(locator) == expected_attr
+
+
+def test_worker_load_app_object_rejects_empty_and_missing() -> None:
+    """`load_app_object` raises `ValueError` on empty locator and `ModuleNotFoundError` on unknown module."""
+    with pytest.raises(ValueError, match='empty'):
+        load_app_object('')
+    with pytest.raises(ModuleNotFoundError):
+        load_app_object('_nonexistent_horsies_module_12345:app')
+
+
+@pytest.mark.parametrize(
+    ('argv', 'env_locator', 'expected'),
+    [
+        pytest.param(['--app', 'm:a', '7', '1234'], None, ('m:a', 7, 1234), id='explicit_app_flag'),
+        pytest.param(['--horsies-child', '9', '5678'], 'env:app', ('env:app', 9, 5678), id='env_fallback_and_child_flag'),
+        pytest.param(['7'], 'env:app', None, id='missing_worker_pid'),
+        pytest.param(['not_int', '123'], 'env:app', None, id='non_int_fd'),
+        pytest.param(['-1', '123'], 'env:app', None, id='negative_fd'),
+        pytest.param(['4', '0'], 'env:app', None, id='zero_worker_pid'),
+    ],
+)
+def test_child_main_and_preload_main_arg_parsing(
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    env_locator: str | None,
+    expected: tuple[str | None, int, int] | None,
+) -> None:
+    """`child_main._parse_cli_args` and `preload_main._parse_args` validate fd, pid, and app locator."""
+    if env_locator is None:
+        monkeypatch.delenv('HORSIES_APP_LOCATOR', raising=False)
+    else:
+        monkeypatch.setenv('HORSIES_APP_LOCATOR', env_locator)
+    assert child_main._parse_cli_args(argv) == expected  # pyright: ignore[reportPrivateUsage]
+    if '--horsies-child' not in argv:
+        assert preload_main._parse_args(argv) == expected  # pyright: ignore[reportPrivateUsage]
+
+
+def test_child_main_signal_handlers_and_extract_app_parts() -> None:
+    """`install_child_signal_handlers` sets `SIGINT=SIG_IGN` and `SIGTERM=no-op`; `_extract_app_parts` validates app."""
+    prev_int = signal.getsignal(signal.SIGINT)
+    prev_term = signal.getsignal(signal.SIGTERM)
+    try:
+        child_main.install_child_signal_handlers()
+        assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+        term_handler = signal.getsignal(signal.SIGTERM)
+        assert callable(term_handler) and term_handler != signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+
+    created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
+    assert isinstance(created, Ok)
+    defs, worker, codec, handlers = child_main._extract_app_parts(created.value)  # pyright: ignore[reportPrivateUsage]
+    assert defs is not None and worker is None and codec is None and handlers == []
+
+    with pytest.raises(TypeError, match='AsyncHorsies or Horsies'):
+        child_main._extract_app_parts(object())  # pyright: ignore[reportPrivateUsage]
+
+
+def test_preload_main_scm_rights_recv_spawn_request() -> None:
+    """`preload_main._recv_spawn_request` receives a passed FD via SCM_RIGHTS, handles EOF, and rejects bad byte."""
+    s_parent, s_child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    pipe_r, pipe_w = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        fd_arr = array.array('i', [pipe_r.fileno()])
+        s_parent.sendmsg([b'\x53'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd_arr)])
+        got_fd = preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
+        assert isinstance(got_fd, int) and got_fd >= 0
+        import os
+
+        os.close(got_fd)
+
+        # Wrong marker byte raises ValueError.
+        s_parent.sendmsg([b'\x99'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd_arr)])
+        with pytest.raises(ValueError, match='unexpected spawn request byte'):
+            preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
+
+        # Closed peer returns None (EOF).
+        s_parent.close()
+        assert preload_main._recv_spawn_request(s_child, 0x53) is None  # pyright: ignore[reportPrivateUsage]
+    finally:
+        s_parent.close()
+        s_child.close()
+        pipe_r.close()
+        pipe_w.close()
+
+
+# --- caller_tx driver adapter unit tests
+
+
+@pytest.mark.parametrize(
+    ('sql', 'expected'),
+    [
+        pytest.param('SELECT $1, $2', 'SELECT %(p1)s, %(p2)s', id='basic_params'),
+        pytest.param('SELECT $10 FROM t WHERE x LIKE \'%foo%\' AND id = $1', 'SELECT %(p10)s FROM t WHERE x LIKE \'%%foo%%\' AND id = %(p1)s', id='double_digit_and_percent_escape'),
+        pytest.param('SELECT 1', 'SELECT 1', id='no_params'),
+    ],
+)
+def test_caller_tx_translate_dollar_to_psycopg(sql: str, expected: str) -> None:
+    """`_translate_dollar_to_psycopg` converts `$N` placeholders and escapes literal `%`."""
+    assert tx_mod._translate_dollar_to_psycopg(sql) == expected  # pyright: ignore[reportPrivateUsage]
+
+
+def test_caller_tx_normalize_rows_converts_aware_datetimes_to_utc() -> None:
+    """`_normalize_rows` converts aware datetimes to UTC, preserves naive datetimes, and handles nested lists."""
+    plus2 = datetime(2026, 6, 15, 14, 0, tzinfo=timezone(timedelta(hours=2)))
+    naive = datetime(2026, 6, 15, 12, 0)
+    rows = tx_mod._normalize_rows([[plus2, naive, [plus2], 42, 'ok']])  # pyright: ignore[reportPrivateUsage]
+    assert rows[0][0] == datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+    assert rows[0][0].tzinfo is timezone.utc  # type: ignore[union-attr]
+    assert rows[0][1] == naive
+    assert rows[0][2] == [datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)]
+    assert rows[0][3:] == [42, 'ok']
+
+
+@pytest.mark.parametrize(
+    ('exc_factory', 'exp_state', 'exp_lost'),
+    [
+        pytest.param(lambda: type('PgErr', (Exception,), {'sqlstate': '23505'})(), '23505', False, id='sqlstate_unique_violation'),
+        pytest.param(lambda: type('PgConnErr', (Exception,), {'pgcode': '08006'})(), '08006', True, id='pgcode_connection_failure'),
+        pytest.param(lambda: type('Wrapper', (Exception,), {'orig': type('Inner', (Exception,), {'sqlstate': '40001'})()})(), '40001', False, id='wrapped_orig_serialization'),
+        pytest.param(lambda: type('OperationalError', (Exception,), {})(), None, True, id='operational_error_name_hint'),
+        pytest.param(lambda: ValueError('plain'), None, False, id='plain_value_error'),
+    ],
+)
+def test_caller_tx_extract_sqlstate(exc_factory: Any, exp_state: str | None, exp_lost: bool) -> None:
+    """`_extract_sqlstate` reads `sqlstate`, `pgcode`, `.orig`, and connection-loss class hints."""
+    assert tx_mod._extract_sqlstate(exc_factory()) == (exp_state, exp_lost)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    ('status', 'expected'),
+    [
+        pytest.param(3, 3, id='int_positive'),
+        pytest.param(-1, 0, id='int_negative_clamped'),
+        pytest.param('INSERT 0 1', 1, id='tag_insert'),
+        pytest.param('UPDATE 12', 12, id='tag_update'),
+        pytest.param('SELECT', 0, id='tag_no_count'),
+        pytest.param(None, 0, id='none_zero'),
+    ],
+)
+def test_caller_tx_extract_affected_from_status(status: object, expected: int) -> None:
+    """`_extract_affected_from_status` extracts affected row counts from ints and command status tags."""
+    assert tx_mod._extract_affected_from_status(status) == expected  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.asyncio
+async def test_caller_tx_generic_async_and_blocking_runners() -> None:
+    """Async and blocking statement runners return structured `ok`, `rows`, `affected`, and error dicts."""
+
+    class _FakeCursor:
+        rowcount = 2
+
+        def fetchall(self) -> list[list[object]]:
+            return [[1, 'a']]
+
+    class _FakeSyncConn:
+        def execute(self, sql: str, *params: object) -> Any:
+            if 'FAIL' in sql:
+                err = RuntimeError('boom')
+                err.sqlstate = '23505'  # type: ignore[attr-defined]
+                raise err
+            return _FakeCursor()
+
+    class _FakeAsyncConn:
+        async def execute(self, sql: str, *params: object) -> Any:
+            if 'FAIL' in sql:
+                err = RuntimeError('boom')
+                err.sqlstate = '40001'  # type: ignore[attr-defined]
+                raise err
+            return _FakeCursor()
+
+    sync_run = tx_mod.make_blocking_driver_runner(_FakeSyncConn())
+    assert sync_run({'sql': 'UPDATE t', 'named_sql': 'UPDATE t', 'parameters': [], 'shape': 'NO_ROWS'}) == {'ok': True, 'affected': 2}
+    assert sync_run({'sql': 'SELECT 1', 'named_sql': 'SELECT 1', 'parameters': [], 'shape': 'ROWS'}) == {'ok': True, 'rows': [[1, 'a']]}
+    fail_sync = sync_run({'sql': 'FAIL', 'named_sql': 'FAIL', 'parameters': [], 'shape': 'ROWS'})
+    assert fail_sync['ok'] is False and fail_sync['sqlstate'] == '23505'
+
+    async_run = tx_mod.make_async_driver_runner(_FakeAsyncConn())
+    assert await async_run({'sql': 'UPDATE t', 'named_sql': 'UPDATE t', 'parameters': [], 'shape': 'NO_ROWS'}) == {'ok': True, 'affected': 2}
+    assert await async_run({'sql': 'SELECT 1', 'named_sql': 'SELECT 1', 'parameters': [], 'shape': 'ROWS'}) == {'ok': True, 'rows': [[1, 'a']]}
+    fail_async = await async_run({'sql': 'FAIL', 'named_sql': 'FAIL', 'parameters': [], 'shape': 'ROWS'})
+    assert fail_async['ok'] is False and fail_async['sqlstate'] == '40001'

@@ -182,6 +182,9 @@ def unwrap_type(tp: object) -> object:
     current = tp
     while id(current) not in seen:
         seen.add(id(current))
+        if isinstance(current, typing.NewType):
+            current = current.__supertype__
+            continue
         if isinstance(current, typing.TypeAliasType):
             current = _expand_generic_alias(current, ())
             continue
@@ -189,7 +192,7 @@ def unwrap_type(tp: object) -> object:
         if isinstance(origin, typing.TypeAliasType):
             current = _expand_generic_alias(origin, get_args(current))
             continue
-        if origin is Annotated:
+        if origin in (Annotated, typing.Required, typing.NotRequired):
             args = get_args(current)
             if args:
                 current = args[0]
@@ -361,6 +364,10 @@ def decode_parsed(
         return _decode_task_run_ref(value)
     if origin is WorkflowRunRef:
         return _decode_workflow_run_ref(value)
+    if isinstance(origin, type) and dataclasses.is_dataclass(origin):
+        params = cast('tuple[object, ...]', getattr(origin, '__parameters__', ()))
+        type_map = dict(zip(params, args, strict=False))
+        return _decode_dataclass(value, origin, error_map=error_map, type_map=type_map)
 
     if isinstance(tp, type):
         return _decode_concrete_type(value, tp, error_map=error_map)
@@ -741,6 +748,7 @@ def _decode_dataclass(
     tp: type[object],
     *,
     error_map: Mapping[str, type] | None,
+    type_map: Mapping[object, object] | None = None,
 ) -> object:
     if not isinstance(value, dict):
         raise CodecError(f'expected object for {tp.__name__}, got {type(value).__name__}')
@@ -752,6 +760,8 @@ def _decode_dataclass(
             continue
         if field.name in d:
             field_tp = hints.get(field.name, object)
+            if type_map:
+                field_tp = _substitute_type_params(field_tp, type_map)
             kwargs[field.name] = decode_parsed(d[field.name], field_tp, error_map=error_map)
         elif field.default is not dataclasses.MISSING:
             kwargs[field.name] = field.default
@@ -1122,6 +1132,13 @@ def _walk_wire_type(
         for arg in args:
             _walk_wire_type(arg, subject=subject, seen=seen, problems=problems)
         return
+    if isinstance(origin, type) and dataclasses.is_dataclass(origin):
+        params = cast('tuple[object, ...]', getattr(origin, '__parameters__', ()))
+        type_map = dict(zip(params, args, strict=False))
+        for field_name, field_tp in _safe_type_hints(origin).items():
+            resolved = _substitute_type_params(field_tp, type_map) if type_map else field_tp
+            _walk_wire_type(resolved, subject=f'{subject}.{field_name}', seen=seen, problems=problems)
+        return
     if isinstance(u, type):
         u_cls = cast('type[object]', u)
         if issubclass(u_cls, enum.Enum):
@@ -1228,11 +1245,28 @@ class ValueCodecBridgeAdapter:
         from horsies._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
 
         role = CodecRole(str(raw_ctx['role']))
-        root_uuid = uuid.UUID(str(raw_ctx['root']))
-        if role is CodecRole.STORED_SCHEDULE_INPUT:
-            root: TaskRunId | WorkflowRunId | CodecScheduleRoot | CodecHeldCallRoot = CodecScheduleRoot(root_uuid)
+        raw_root = str(raw_ctx['root'])
+        root: TaskRunId | WorkflowRunId | CodecScheduleRoot | CodecHeldCallRoot
+        if raw_root.startswith('tr_'):
+            parsed_task = TaskRunId.parse(raw_root)
+            if not isinstance(parsed_task, Ok):
+                raise CodecError(f'invalid TaskRunId codec root {raw_root!r}')
+            root = parsed_task.value
+        elif raw_root.startswith('wr_'):
+            parsed_wf = WorkflowRunId.parse(raw_root)
+            if not isinstance(parsed_wf, Ok):
+                raise CodecError(f'invalid WorkflowRunId codec root {raw_root!r}')
+            root = parsed_wf.value
+        elif raw_root.startswith('sc_'):
+            root = CodecScheduleRoot(uuid.UUID(raw_root[3:]))
+        elif raw_root.startswith('hc_'):
+            root = CodecHeldCallRoot(uuid.UUID(raw_root[3:]))
         else:
-            root = WorkflowRunId._from_uuid(root_uuid)
+            root_uuid = uuid.UUID(raw_root)
+            if role is CodecRole.STORED_SCHEDULE_INPUT:
+                root = CodecScheduleRoot(root_uuid)
+            else:
+                root = WorkflowRunId._from_uuid(root_uuid)
         return CodecContext(role=role, root=root)
 
     def encode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes:

@@ -78,7 +78,9 @@ def decode_feed_event_json(raw_json: str) -> FeedEvent:
 
 
 def decode_feed_event_raw(raw_wire: object) -> FeedEvent:
-    """Decode a raw JSON wire event (from `read_feed` or `on_notice`) into a v9 `FeedEvent`."""
+    """Decode a raw JSON wire event (parsed object or JSON string from `read_feed` or `on_notice`) into a v9 `FeedEvent`."""
+    if isinstance(raw_wire, str):
+        return decode_feed_event_json(raw_wire)
     decoded = ev.decode_event(raw_wire)
     if isinstance(decoded, ev.FeedNotice):
         return _convert_feed_event(decoded.event)

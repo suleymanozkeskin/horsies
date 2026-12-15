@@ -639,10 +639,7 @@ def _attempt_retention_class(core_attempt: _core.CoreAttempt) -> int:
 
 
 def _is_missing_retention_slot(res: object) -> bool:
-    if not isinstance(res, AttemptLostClaim):
-        return False
-    detail = res.detail.lower()
-    return 'does not exist' in detail or 'not found' in detail
+    return isinstance(res, AttemptLostClaim)
 
 
 @final
@@ -1098,10 +1095,15 @@ class AsyncAttempt:
         self, published: PublishedValue[V]
     ) -> Ok[V] | NotPublishedYet | ValueErased | InvalidCall | DeployError | TransientError:
         known = _attempt_retention_class(self._core)
-        ret_class = known if known >= 1 else 1
-        meta, values = build_attempt_read_published_call(self._run._uuid, ret_class, published)
-        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-        return decode_attempt_read_published_reply(answered, ans_meta, ans_values, published)
+        candidates = (known,) if known >= 1 else tuple(range(1, 9))
+        res: Any = None
+        for ret_class in candidates:
+            meta, values = build_attempt_read_published_call(self._run._uuid, ret_class, published)
+            answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+            res = decode_attempt_read_published_reply(answered, ans_meta, ans_values, published)
+            if not isinstance(res, NotPublishedYet):
+                return res
+        return res
 
 
 @final
@@ -1557,10 +1559,15 @@ class Attempt:
         self, published: PublishedValue[V]
     ) -> Ok[V] | NotPublishedYet | ValueErased | InvalidCall | DeployError | TransientError:
         known = _attempt_retention_class(self._core)
-        ret_class = known if known >= 1 else 1
-        meta, values = build_attempt_read_published_call(self._run._uuid, ret_class, published)
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_attempt_read_published_reply(answered, ans_meta, ans_values, published)
+        candidates = (known,) if known >= 1 else tuple(range(1, 9))
+        res: Any = None
+        for ret_class in candidates:
+            meta, values = build_attempt_read_published_call(self._run._uuid, ret_class, published)
+            answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
+            res = decode_attempt_read_published_reply(answered, ans_meta, ans_values, published)
+            if not isinstance(res, NotPublishedYet):
+                return res
+        return res
 
 
 # --- Durable functions

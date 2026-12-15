@@ -532,7 +532,12 @@ def compile_app_code(
             value_types.append({'kind': 'TASK_INPUT', 'name': db_impl.name, 'check': _make_value_checker(db_impl._input_type)})
             value_types.append({'kind': 'TASK_OUTCOME', 'name': db_impl.name, 'check': _make_value_checker(db_impl._ok_type)})
 
+    seen_wf_keys: set[tuple[str, int]] = set()
     for wf in definitions._workflows:
+        wf_key = (wf.name, wf.version)
+        if wf_key in seen_wf_keys:
+            continue
+        seen_wf_keys.add(wf_key)
         wf_impl = cast('Workflow[Any, Any, Any]', wf)
         value_types.append(
             {'kind': 'WORKFLOW_INPUT', 'name': wf.name, 'version': wf.version, 'check': _make_value_checker(wf_impl._input_type)}
