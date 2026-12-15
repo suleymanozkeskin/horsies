@@ -27,9 +27,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi::{Env, JsDeferred};
 
-use crate::call::guard::{guard, CallKind};
+use crate::call::guard::{guard, panic_subject_and_cause, CallKind};
 use crate::call::thrown::{Envelope, NativeThrown};
-use crate::process_core::panic_rule::take_panic_cause;
 use crate::process_core::runtime::{core_for_call, Core};
 
 /// Most core operations in flight per process. Only the main thread of a
@@ -137,10 +136,10 @@ pub fn guarded_start<Value>(
 ) -> Result<Value, NativeThrown> {
     match std::panic::catch_unwind(AssertUnwindSafe(start)) {
         Ok(started) => started,
-        Err(payload) => Err(NativeThrown::CorePanic {
-            subject: subject.to_owned(),
-            cause: take_panic_cause(payload.as_ref()),
-        }),
+        Err(payload) => {
+            let (subject, cause) = panic_subject_and_cause(subject, payload.as_ref());
+            Err(NativeThrown::CorePanic { subject, cause })
+        }
     }
 }
 

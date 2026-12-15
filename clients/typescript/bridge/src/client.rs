@@ -1,0 +1,409 @@
+//! `CoreClient` and `CoreStopSignal`: N-API wrappers around
+//! `horsies_core::client::ClientCore` (or `TestRuntime.app()`).
+
+use std::sync::Arc;
+
+use horsies_core::check::{check_client, ClientInputs};
+use horsies_core::client::{
+    CallForm, CancellationToken, ClientCore, ClientFamily, CloseOutcome, ServeStopped,
+    WorkerStopCause,
+};
+use horsies_core::host::AppCode;
+use horsies_core::operations::wire::{WireCall, WireReply};
+use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal};
+use horsies_core::testing::TestRuntime;
+use napi::bindgen_prelude::{
+    check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
+};
+use napi::Env;
+use napi_derive::napi;
+use tokio::sync::RwLock;
+
+use crate::app_code::{
+    add_js_notice_handler, build_app_code_parts, NativeHostCallbacks, NativeNoticeAnswer,
+    NativeNoticeInvocation, RegisteredHostCallbacks,
+};
+use crate::call::callback::JsCallback;
+use crate::call::guard::{sync_call, CallKind};
+use crate::call::operation::{resolve, spawn_operation};
+use crate::call::service_run::spawn_service_run;
+use crate::call::thrown::{Envelope, NativeThrown};
+use crate::caller_tx::{JsCallerTransaction, NativeCallerStatement};
+use crate::parse_config::parse_client_config_json;
+use crate::parse_definitions::parse_definitions_bundle_json;
+use crate::wire::{
+    native_check_problems, refusal_meta_bytes, wire_call_of, NativeCheckProblem, NativeWireReply,
+};
+
+#[derive(Clone)]
+enum ClientTarget {
+    Standalone(Arc<ClientCore>),
+    TestRuntime(Arc<RwLock<Option<TestRuntime>>>),
+}
+
+fn test_runtime_closed_defect() -> ! {
+    HorsiesDefect {
+        subject: DefectSubject::Component(CoreComponent::TestRuntime),
+        cause: DefectCause::ClientUsedAfterClose,
+    }
+    .raise()
+}
+
+/// Outcome of `createCoreClient` (Rust -> JS only).
+pub struct NativeClientCreateOutcome {
+    pub ok: bool,
+    pub client: Option<CoreClient>,
+    pub problems: Option<Vec<NativeCheckProblem>>,
+}
+
+impl ToNapiValue for NativeClientCreateOutcome {
+    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `env` is the live JS thread environment from napi-rs.
+        check_status!(unsafe { sys::napi_create_object(env, &mut raw) })?;
+        let mut obj = Object::from_raw(env, raw);
+        obj.set("ok", val.ok)?;
+        obj.set("client", val.client)?;
+        obj.set("problems", val.problems)?;
+        Ok(raw)
+    }
+}
+
+/// Outcome of `CoreClient.serve`.
+#[napi(object)]
+pub struct NativeServeOutcome {
+    pub ok: bool,
+    pub cause: Option<String>,
+    pub stopped_at_us: Option<BigInt>,
+    pub refusal_meta: Option<Uint8Array>,
+}
+
+/// Cancellation handle for `CoreClient.serve`.
+#[napi]
+pub struct CoreStopSignal {
+    token: CancellationToken,
+}
+
+#[napi]
+impl CoreStopSignal {
+    #[napi(constructor)]
+    pub fn new() -> Self {
+        Self {
+            token: CancellationToken::new(),
+        }
+    }
+
+    #[napi(ts_return_type = "NativeEnvelope<undefined>")]
+    pub fn cancel(&self) -> Envelope<()> {
+        sync_call("CoreStopSignal.cancel", || {
+            self.token.cancel();
+            Envelope::Value(())
+        })
+    }
+
+    #[napi(ts_return_type = "NativeEnvelope<boolean>")]
+    pub fn is_cancelled(&self) -> Envelope<bool> {
+        sync_call("CoreStopSignal.is_cancelled", || {
+            Envelope::Value(self.token.is_cancelled())
+        })
+    }
+}
+
+/// Main v9 client handle backed by `ClientCore` or `TestRuntime`.
+#[napi]
+pub struct CoreClient {
+    target: ClientTarget,
+}
+
+impl CoreClient {
+    pub fn from_test_runtime(slot: Arc<RwLock<Option<TestRuntime>>>) -> Self {
+        Self {
+            target: ClientTarget::TestRuntime(slot),
+        }
+    }
+
+    pub fn standalone_arc(&self) -> Option<Arc<ClientCore>> {
+        match &self.target {
+            ClientTarget::Standalone(arc) => Some(Arc::clone(arc)),
+            ClientTarget::TestRuntime(_) => None,
+        }
+    }
+}
+
+/// Pure synchronous client creation (`Horsies.create`): validates config and
+/// definitions via `check_client`, then constructs `ClientCore` with no I/O.
+#[napi(ts_return_type = "NativeEnvelope<NativeClientCreateOutcome>")]
+pub fn create_core_client(
+    config_json: String,
+    definitions_bundle_json: String,
+    code_manifest_json: String,
+    callbacks: Option<NativeHostCallbacks<'_>>,
+) -> Envelope<NativeClientCreateOutcome> {
+    sync_call("create_core_client", || {
+        let registered = match RegisteredHostCallbacks::from_napi(callbacks) {
+            Ok(r) => r,
+            Err(err) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "create_core_client".to_owned(),
+                    rule: format!("failed to register host callbacks: {err}"),
+                });
+            }
+        };
+        let code_parts = match build_app_code_parts(&code_manifest_json, &registered) {
+            Ok(p) => p,
+            Err(rule) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "create_core_client".to_owned(),
+                    rule,
+                });
+            }
+        };
+        let config = match parse_client_config_json(&config_json, code_parts.codec.clone()) {
+            Ok(c) => c,
+            Err(rule) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "create_core_client".to_owned(),
+                    rule,
+                });
+            }
+        };
+        let bundle = match parse_definitions_bundle_json(&definitions_bundle_json) {
+            Ok(b) => b,
+            Err(rule) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "create_core_client".to_owned(),
+                    rule,
+                });
+            }
+        };
+        let inputs = ClientInputs {
+            family: ClientFamily::TypeScript,
+            config,
+            definitions: bundle.definitions,
+            code: AppCode::new(code_parts),
+            host_problems: bundle.host_problems,
+            blueprints: bundle.blueprints,
+            task_checks: bundle.task_checks,
+            body_scans: bundle.body_scans,
+        };
+        match check_client(inputs) {
+            Ok(checked) => {
+                let core_client = ClientCore::create(checked);
+                Envelope::Value(NativeClientCreateOutcome {
+                    ok: true,
+                    client: Some(CoreClient {
+                        target: ClientTarget::Standalone(Arc::new(core_client)),
+                    }),
+                    problems: None,
+                })
+            }
+            Err(invalid) => Envelope::Value(NativeClientCreateOutcome {
+                ok: false,
+                client: None,
+                problems: Some(native_check_problems(invalid.problems.problems())),
+            }),
+        }
+    })
+}
+
+#[napi]
+impl CoreClient {
+    #[napi(ts_return_type = "Promise<NativeEnvelope<NativeWireReply>>")]
+    pub fn run_wire<'env>(
+        &self,
+        env: &'env Env,
+        meta: Uint8Array,
+        values: Uint8Array,
+    ) -> napi::Result<Object<'env>> {
+        let target = self.target.clone();
+        let call = wire_call_of(&meta, &values);
+        spawn_operation(env, "CoreClient.run_wire", CallKind::Write, move |_core| {
+            async move {
+                let reply = dispatch_wire_on_target(target, call, CallForm::Async).await;
+                NativeWireReply::from(reply)
+            }
+        })
+    }
+
+    #[napi(ts_return_type = "Promise<NativeEnvelope<NativeWireReply>>")]
+    pub fn run_caller_wire<'env>(
+        &self,
+        env: &'env Env,
+        meta: Uint8Array,
+        values: Uint8Array,
+        execute_statement: Function<'env, FnArgs<(BigInt, NativeCallerStatement)>, ()>,
+    ) -> napi::Result<Object<'env>> {
+        let mut tx = match JsCallerTransaction::register(&execute_statement) {
+            Ok(tx) => tx,
+            Err(err) => {
+                let (deferred, promise) = env.create_deferred()?;
+                resolve(
+                    deferred,
+                    Envelope::<NativeWireReply>::Thrown(NativeThrown::ClientDefect {
+                        subject: "CoreClient.run_caller_wire".to_owned(),
+                        rule: format!("failed to register caller statement callback: {err}"),
+                    }),
+                );
+                return Ok(promise);
+            }
+        };
+        let target = self.target.clone();
+        let call = wire_call_of(&meta, &values);
+        spawn_operation(
+            env,
+            "CoreClient.run_caller_wire",
+            CallKind::Write,
+            move |_core| async move {
+                let reply = match target {
+                    ClientTarget::Standalone(client) => {
+                        Box::pin(client.run_caller_wire(call, &mut tx, CallForm::Async)).await
+                    }
+                    ClientTarget::TestRuntime(slot) => {
+                        let guard_rt = slot.read().await;
+                        let Some(rt) = guard_rt.as_ref() else {
+                            test_runtime_closed_defect()
+                        };
+                        Box::pin(rt.app().run_caller_wire(call, &mut tx, CallForm::Async)).await
+                    }
+                };
+                NativeWireReply::from(reply)
+            },
+        )
+    }
+
+    #[napi(ts_return_type = "NativeEnvelope<undefined>")]
+    pub fn register_notice_handler(
+        &self,
+        name: String,
+        handler: Function<'_, FnArgs<(BigInt, NativeNoticeInvocation)>, ()>,
+    ) -> Envelope<()> {
+        sync_call("CoreClient.register_notice_handler", || {
+            let ClientTarget::Standalone(client) = &self.target else {
+                HorsiesDefect {
+                    subject: DefectSubject::Component(CoreComponent::ClientHandle),
+                    cause: DefectCause::NoticeHandlerWithoutWorker,
+                }
+                .raise()
+            };
+            let cb =
+                match JsCallback::<NativeNoticeInvocation, NativeNoticeAnswer, 256>::register(
+                    &handler,
+                ) {
+                    Ok(cb) => Arc::new(cb),
+                    Err(err) => {
+                        return Envelope::Thrown(NativeThrown::ClientDefect {
+                            subject: "CoreClient.register_notice_handler".to_owned(),
+                            rule: format!("failed to register notice handler callback: {err}"),
+                        });
+                    }
+                };
+            match client.register_notice_handler(|set| add_js_notice_handler(set, name, cb)) {
+                Ok(()) => Envelope::Value(()),
+                Err(err) => Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "CoreClient.register_notice_handler".to_owned(),
+                    rule: err.to_string(),
+                }),
+            }
+        })
+    }
+
+    #[napi(ts_return_type = "Promise<NativeEnvelope<NativeServeOutcome>>")]
+    pub fn serve<'env>(
+        &self,
+        env: &'env Env,
+        stop_signal: &CoreStopSignal,
+    ) -> napi::Result<Object<'env>> {
+        let token = stop_signal.token.clone();
+        let target = self.target.clone();
+        spawn_service_run(env, "CoreClient.serve", move |_core| async move {
+            convert_serve_outcome(serve_on_target(target, token).await)
+        })
+    }
+
+    #[napi(ts_return_type = "Promise<NativeEnvelope<string>>")]
+    pub fn close<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        let target = self.target.clone();
+        spawn_operation(env, "CoreClient.close", CallKind::Write, move |_core| {
+            async move { close_on_target(target).await.to_owned() }
+        })
+    }
+}
+
+async fn dispatch_wire_on_target(
+    target: ClientTarget,
+    call: WireCall,
+    form: CallForm,
+) -> WireReply {
+    match target {
+        ClientTarget::Standalone(client) => Box::pin(client.run_wire(call, form)).await,
+        ClientTarget::TestRuntime(slot) => {
+            let guard_rt = slot.read().await;
+            let Some(rt) = guard_rt.as_ref() else {
+                test_runtime_closed_defect()
+            };
+            Box::pin(rt.app().run_wire(call, form)).await
+        }
+    }
+}
+
+async fn serve_on_target(
+    target: ClientTarget,
+    token: CancellationToken,
+) -> Result<ServeStopped, Refusal> {
+    match target {
+        ClientTarget::Standalone(client) => Box::pin(client.serve(token)).await,
+        ClientTarget::TestRuntime(slot) => {
+            let guard_rt = slot.read().await;
+            let Some(rt) = guard_rt.as_ref() else {
+                test_runtime_closed_defect()
+            };
+            Box::pin(rt.app().serve(token)).await
+        }
+    }
+}
+
+async fn close_on_target(target: ClientTarget) -> &'static str {
+    match target {
+        ClientTarget::Standalone(client) => close_outcome_str(client.close().await),
+        ClientTarget::TestRuntime(slot) => {
+            let guard_rt = slot.read().await;
+            match guard_rt.as_ref() {
+                Some(rt) => close_outcome_str(rt.app().close().await),
+                None => "ALREADY_CLOSED",
+            }
+        }
+    }
+}
+
+fn close_outcome_str(outcome: CloseOutcome) -> &'static str {
+    match outcome {
+        CloseOutcome::NeverConnected => "NEVER_CONNECTED",
+        CloseOutcome::Closed { .. } => "CLOSED",
+        CloseOutcome::AlreadyClosed => "ALREADY_CLOSED",
+    }
+}
+
+fn convert_serve_outcome(result: Result<ServeStopped, Refusal>) -> NativeServeOutcome {
+    match result {
+        Ok(stopped) => {
+            let cause = match stopped.cause {
+                WorkerStopCause::StopSignal => "STOP_SIGNAL",
+                WorkerStopCause::DrainRequest => "DRAIN_REQUEST",
+            };
+            NativeServeOutcome {
+                ok: true,
+                cause: Some(cause.to_owned()),
+                stopped_at_us: Some(crate::values::boundary::bigint_of_i64(
+                    stopped.stopped_at.timestamp_micros(),
+                )),
+                refusal_meta: None,
+            }
+        }
+        Err(refusal) => NativeServeOutcome {
+            ok: false,
+            cause: None,
+            stopped_at_us: None,
+            refusal_meta: Some(Uint8Array::new(refusal_meta_bytes(&refusal))),
+        },
+    }
+}

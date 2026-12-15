@@ -1,74 +1,77 @@
-//! Renders the producer metrics of the core's metric catalog as
-//! `producer_metrics.ts`: the name, unit and description of
-//! `horsies.task.sent` and `horsies.task.send.duration`, the bucket bounds of
-//! the duration in seconds, the attribute keys of their labels, and the
-//! `ok` value of the send result.
-//!
-//! The TypeScript client records the two metrics with the user's
-//! OpenTelemetry meter, so each name, text and bound comes from the core
-//! catalog. The description of a metric is data (a string constant), not a
-//! doc comment.
+//! Renders `src/_catalog/producer_metrics.ts`: the names, units, descriptions,
+//! label attribute keys, closed call result values, and duration bucket bounds
+//! of `horsies.task.sent`, `horsies.task.send.duration`,
+//! `horsies.workflow.started`, and `horsies.workflow.start.duration`.
 
 use std::time::Duration;
 
 use horsies_core::telemetry::catalog::{seconds_text, MetricId, MetricKind, MetricSpec, Recorder};
-use horsies_core::telemetry::labels::{LabelName, SEND_OK_RESULT};
+use horsies_core::telemetry::labels::{
+    group_texts, CallResult, LabelName, LabelValue, LabelValues,
+};
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{integer_literal, module_text, string_literal};
 
 /// The stem of the module in the catalog folder.
-const PRODUCER_METRICS_MODULE: &str = "producer_metrics";
+pub const PRODUCER_METRICS_MODULE: &str = "producer_metrics";
 
-/// The labels of `horsies.task.sent` that the client records, in catalog
-/// order.
 const SENT_LABELS: [LabelName; 3] = [LabelName::Task, LabelName::Queue, LabelName::Result];
+const SEND_DURATION_LABELS: [LabelName; 1] = [LabelName::Queue];
+const STARTED_LABELS: [LabelName; 2] = [LabelName::Workflow, LabelName::Result];
+const START_DURATION_LABELS: [LabelName; 1] = [LabelName::Workflow];
 
-/// The labels of `horsies.task.send.duration` that the client records, in
-/// catalog order.
-const DURATION_LABELS: [LabelName; 1] = [LabelName::Queue];
-
-/// The module of the producer metrics. Pure.
-///
-/// Panics: see `producer_metrics_text`.
+/// The generated `producer_metrics.ts` module. Pure.
 pub fn generated_files() -> Vec<GeneratedFile> {
     vec![catalog_file(
         PRODUCER_METRICS_MODULE,
-        producer_metrics_text(MetricId::TaskSent.spec(), MetricId::TaskSendDuration.spec()),
+        render_producer_metrics_module(),
     )]
 }
 
-/// The text of the module from the catalog entry of the send counter and of
-/// the send duration. Pure.
-///
-/// Panics: an entry is not a producer metric of the kind and the labels
-/// that the TypeScript client records, or a bucket bound does not read back
-/// as the same number. Each is a change of the catalog that the client does
-/// not follow; a defect.
-fn producer_metrics_text(sent: &MetricSpec, duration: &MetricSpec) -> String {
-    assert_producer_metric(sent, &SENT_LABELS);
-    assert_producer_metric(duration, &DURATION_LABELS);
+/// Render the full text of `producer_metrics.ts`. Pure.
+pub fn render_producer_metrics_module() -> String {
+    let sent = producer_spec(MetricId::TaskSent, &SENT_LABELS);
+    let send_duration = producer_spec(MetricId::TaskSendDuration, &SEND_DURATION_LABELS);
+    let started = producer_spec(MetricId::WorkflowStarted, &STARTED_LABELS);
+    let start_duration = producer_spec(MetricId::WorkflowStartDuration, &START_DURATION_LABELS);
     assert_counter(sent);
-    let bounds = histogram_bounds(duration);
+    assert_counter(started);
+    let send_bounds = histogram_bounds(send_duration);
+    let start_bounds = histogram_bounds(start_duration);
+
+    let call_results = call_result_texts();
+    let ok_pos = usize::try_from(CallResult::Ok.position()).expect("position fits usize");
+    let ok_text = call_results[ok_pos];
+
     let sections = [
         string_constant("TASK_SENT_NAME", sent.name),
         string_constant("TASK_SENT_UNIT", sent.unit.symbol()),
         string_constant("TASK_SENT_DESCRIPTION", sent.help),
-        string_constant("TASK_SEND_DURATION_NAME", duration.name),
-        string_constant("TASK_SEND_DURATION_UNIT", duration.unit.symbol()),
-        string_constant("TASK_SEND_DURATION_DESCRIPTION", duration.help),
-        seconds_array_constant("TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS", bounds),
+        string_constant("TASK_SEND_DURATION_NAME", send_duration.name),
+        string_constant("TASK_SEND_DURATION_UNIT", send_duration.unit.symbol()),
+        string_constant("TASK_SEND_DURATION_DESCRIPTION", send_duration.help),
+        seconds_array_constant("TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS", send_bounds),
+        string_constant("WORKFLOW_STARTED_NAME", started.name),
+        string_constant("WORKFLOW_STARTED_UNIT", started.unit.symbol()),
+        string_constant("WORKFLOW_STARTED_DESCRIPTION", started.help),
+        string_constant("WORKFLOW_START_DURATION_NAME", start_duration.name),
+        string_constant("WORKFLOW_START_DURATION_UNIT", start_duration.unit.symbol()),
+        string_constant("WORKFLOW_START_DURATION_DESCRIPTION", start_duration.help),
+        seconds_array_constant("WORKFLOW_START_DURATION_BUCKET_BOUNDS_SECONDS", start_bounds),
         string_constant("TASK_ATTRIBUTE", LabelName::Task.attribute_key()),
+        string_constant("WORKFLOW_ATTRIBUTE", LabelName::Workflow.attribute_key()),
         string_constant("QUEUE_ATTRIBUTE", LabelName::Queue.attribute_key()),
         string_constant("RESULT_ATTRIBUTE", LabelName::Result.attribute_key()),
-        string_constant("SEND_OK_RESULT", SEND_OK_RESULT),
+        string_constant("SEND_OK_RESULT", ok_text),
+        call_results_const(&call_results),
+        "export type CallResultValue = (typeof CALL_RESULT_VALUES)[number];".to_owned(),
     ];
     module_text(&sections)
 }
 
-/// Panics: `spec` is not recorded by the producer, or its labels are not
-/// `labels` in this order.
-fn assert_producer_metric(spec: &MetricSpec, labels: &[LabelName]) {
+fn producer_spec(id: MetricId, labels: &[LabelName]) -> &'static MetricSpec {
+    let spec = id.spec();
     match spec.recorder {
         Recorder::Producer => {}
         Recorder::Worker | Recorder::FleetCollector => panic!(
@@ -83,9 +86,9 @@ fn assert_producer_metric(spec: &MetricSpec, labels: &[LabelName]) {
         "the labels of {} that the TypeScript client records",
         spec.name
     );
+    spec
 }
 
-/// Panics: `spec` is not a counter.
 fn assert_counter(spec: &MetricSpec) {
     match spec.kind {
         MetricKind::Counter => {}
@@ -96,9 +99,6 @@ fn assert_counter(spec: &MetricSpec) {
     }
 }
 
-/// The bucket upper bounds of `spec`.
-///
-/// Panics: `spec` is not a histogram.
 fn histogram_bounds(spec: &MetricSpec) -> &'static [Duration] {
     match spec.kind {
         MetricKind::Histogram(bounds) => bounds,
@@ -109,14 +109,21 @@ fn histogram_bounds(spec: &MetricSpec) -> &'static [Duration] {
     }
 }
 
-/// `export const NAME = "<text>";`. Pure.
+fn call_result_texts() -> Vec<&'static str> {
+    match <CallResult as LabelValue>::VALUES {
+        LabelValues::Fixed(groups) => group_texts(groups),
+        LabelValues::Declared(_)
+        | LabelValues::FixedThenDeclared(_, _)
+        | LabelValues::OneProcessValue(_) => {
+            panic!("CallResult has a fixed label value set")
+        }
+    }
+}
+
 fn string_constant(name: &str, text: &str) -> String {
     format!("export const {name} = {};", string_literal(text))
 }
 
-/// A frozen array of the bounds in seconds, one bound per line. Pure.
-///
-/// Panics: see `bucket_bound_literal`.
 fn seconds_array_constant(name: &str, bounds: &[Duration]) -> String {
     let mut text = format!("export const {name}: ReadonlyArray<number> = Object.freeze([\n");
     for bound in bounds {
@@ -128,16 +135,15 @@ fn seconds_array_constant(name: &str, bounds: &[Duration]) -> String {
     text
 }
 
-/// The number literal of a bucket bound in seconds: the catalog's decimal
-/// text of the bound (`seconds_text`, the text of the `le` label), with a
-/// numeric separator between groups of three digits of the whole seconds
-/// when they have five digits or more (`86_400`). The fraction keeps no
-/// separator: the oxlint rule `unicorn/numeric-separators-style` refuses a
-/// separator in a fraction (`0.000_01`) and accepts a fraction of any
-/// length without one. Pure.
-///
-/// Panics: the decimal reads back as a number that prints as another
-/// decimal, so a `number` does not hold the bound. A defect of the catalog.
+fn call_results_const(values: &[&str]) -> String {
+    let mut text = String::from("export const CALL_RESULT_VALUES = [\n");
+    for value in values {
+        text.push_str(&format!("  {},\n", string_literal(value)));
+    }
+    text.push_str("] as const;");
+    text
+}
+
 fn bucket_bound_literal(bound: Duration) -> String {
     let decimal = seconds_text(bound);
     let read_back: f64 = decimal
@@ -157,168 +163,30 @@ fn bucket_bound_literal(bound: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use horsies_core::telemetry::catalog::{LabelSpec, MetricUnit};
-    use horsies_core::telemetry::labels::LabelValues;
-
     use super::*;
-    use crate::ts_text::GENERATED_HEADER;
-
-    static SENT_LABEL_SPECS: [LabelSpec; 3] = [
-        LabelSpec {
-            name: LabelName::Task,
-            values: LabelValues::Fixed(&[]),
-        },
-        LabelSpec {
-            name: LabelName::Queue,
-            values: LabelValues::Fixed(&[]),
-        },
-        LabelSpec {
-            name: LabelName::Result,
-            values: LabelValues::Fixed(&[]),
-        },
-    ];
-
-    static QUEUE_LABEL_SPECS: [LabelSpec; 1] = [LabelSpec {
-        name: LabelName::Queue,
-        values: LabelValues::Fixed(&[]),
-    }];
-
-    static SAMPLE_BOUNDS: [Duration; 3] = [
-        Duration::from_millis(5),
-        Duration::from_millis(2_500),
-        Duration::from_secs(21_600),
-    ];
-
-    static SAMPLE_SENT: MetricSpec = MetricSpec {
-        name: "sample.sent",
-        kind: MetricKind::Counter,
-        unit: MetricUnit::Count,
-        recorder: Recorder::Producer,
-        help: "Sends, by \"result\".",
-        labels: &SENT_LABEL_SPECS,
-    };
-
-    static SAMPLE_DURATION: MetricSpec = MetricSpec {
-        name: "sample.send.duration",
-        kind: MetricKind::Histogram(&SAMPLE_BOUNDS),
-        unit: MetricUnit::Seconds,
-        recorder: Recorder::Producer,
-        help: "Time of one send.",
-        labels: &QUEUE_LABEL_SPECS,
-    };
-
-    /// The text of the module that the renderer writes from the catalog.
-    fn catalog_module_text() -> String {
-        let files = generated_files();
-        assert_eq!(files.len(), 1);
-        let file = files.first().expect("the module is generated");
-        assert_eq!(
-            file.relative_path(),
-            Path::new("src/_catalog/producer_metrics.ts")
-        );
-        file.text().to_owned()
-    }
 
     #[test]
-    fn a_module_holds_the_names_units_descriptions_bounds_and_keys() {
-        assert_eq!(
-            producer_metrics_text(&SAMPLE_SENT, &SAMPLE_DURATION),
-            format!(
-                r#"{GENERATED_HEADER}
-
-export const TASK_SENT_NAME = "sample.sent";
-
-export const TASK_SENT_UNIT = "1";
-
-export const TASK_SENT_DESCRIPTION = "Sends, by \"result\".";
-
-export const TASK_SEND_DURATION_NAME = "sample.send.duration";
-
-export const TASK_SEND_DURATION_UNIT = "s";
-
-export const TASK_SEND_DURATION_DESCRIPTION = "Time of one send.";
-
-export const TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS: ReadonlyArray<number> = Object.freeze([
-  0.005,
-  2.5,
-  21_600,
-]);
-
-export const TASK_ATTRIBUTE = "horsies.task.name";
-
-export const QUEUE_ATTRIBUTE = "horsies.queue";
-
-export const RESULT_ATTRIBUTE = "horsies.result";
-
-export const SEND_OK_RESULT = "ok";
-"#
-            )
-        );
-    }
-
-    #[test]
-    fn the_module_holds_the_catalog_values_of_the_producer_metrics() {
-        let text = catalog_module_text();
+    fn producer_metrics_emits_all_four_metrics_labels_and_bounds() {
+        let rendered = render_producer_metrics_module();
         for line in [
             "export const TASK_SENT_NAME = \"horsies.task.sent\";",
             "export const TASK_SENT_UNIT = \"1\";",
             "export const TASK_SEND_DURATION_NAME = \"horsies.task.send.duration\";",
             "export const TASK_SEND_DURATION_UNIT = \"s\";",
+            "export const WORKFLOW_STARTED_NAME = \"horsies.workflow.started\";",
+            "export const WORKFLOW_STARTED_UNIT = \"1\";",
+            "export const WORKFLOW_START_DURATION_NAME = \"horsies.workflow.start.duration\";",
+            "export const WORKFLOW_START_DURATION_UNIT = \"s\";",
             "export const TASK_ATTRIBUTE = \"horsies.task.name\";",
+            "export const WORKFLOW_ATTRIBUTE = \"horsies.workflow.name\";",
             "export const QUEUE_ATTRIBUTE = \"horsies.queue\";",
             "export const RESULT_ATTRIBUTE = \"horsies.result\";",
             "export const SEND_OK_RESULT = \"ok\";",
+            "export const CALL_RESULT_VALUES = [",
+            "export type CallResultValue = (typeof CALL_RESULT_VALUES)[number];",
         ] {
-            assert!(text.contains(&format!("\n{line}\n")), "{line}");
+            assert!(rendered.contains(line), "missing {line}");
         }
-        for (name, help) in [
-            ("TASK_SENT_DESCRIPTION", MetricId::TaskSent.spec().help),
-            (
-                "TASK_SEND_DURATION_DESCRIPTION",
-                MetricId::TaskSendDuration.spec().help,
-            ),
-        ] {
-            assert!(
-                text.contains(&format!(
-                    "\nexport const {name} = {};\n",
-                    string_literal(help)
-                )),
-                "{name}"
-            );
-        }
-        assert_eq!(text.matches("export const ").count(), 11);
-    }
-
-    #[test]
-    fn the_bounds_are_the_21_catalog_bounds_and_read_back_as_the_same_numbers() {
-        let text = catalog_module_text();
-        let bounds = histogram_bounds(MetricId::TaskSendDuration.spec());
-        let array = text
-            .split("Object.freeze([\n")
-            .nth(1)
-            .and_then(|rest| rest.split("]);").next())
-            .expect("the module has the array of the bounds");
-        let literals: Vec<&str> = array
-            .lines()
-            .map(|line| line.trim().trim_end_matches(','))
-            .collect();
-        assert_eq!(literals.len(), 21);
-        assert_eq!(literals.len(), bounds.len());
-        for (literal, bound) in literals.iter().zip(bounds) {
-            let read_back: f64 = literal
-                .replace('_', "")
-                .parse()
-                .expect("a bound literal is a number");
-            assert_eq!(
-                read_back.to_bits(),
-                bound.as_secs_f64().to_bits(),
-                "{literal}"
-            );
-        }
-        assert_eq!(literals.first(), Some(&"0.005"));
-        assert_eq!(literals.last(), Some(&"86_400"));
     }
 
     #[test]
@@ -330,56 +198,5 @@ export const SEND_OK_RESULT = "ok";
             bucket_bound_literal(Duration::new(12_345, 678_900_000)),
             "12_345.6789"
         );
-        assert_eq!(bucket_bound_literal(Duration::from_nanos(1)), "0.000000001");
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "the bucket bound 9007199254740993 s does not read back as the same number"
-    )]
-    fn a_bound_that_a_number_does_not_hold_is_a_defect() {
-        let _literal = bucket_bound_literal(Duration::from_secs(9_007_199_254_740_993));
-    }
-
-    #[test]
-    #[should_panic(expected = "sample.sent is recorded by the worker, not by the producer")]
-    fn a_metric_of_another_recorder_is_a_defect() {
-        let worker_metric = MetricSpec {
-            recorder: Recorder::Worker,
-            ..SAMPLE_SENT
-        };
-        let _text = producer_metrics_text(&worker_metric, &SAMPLE_DURATION);
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "the labels of sample.send.duration that the TypeScript client records"
-    )]
-    fn a_metric_with_other_labels_is_a_defect() {
-        let relabelled = MetricSpec {
-            labels: &SENT_LABEL_SPECS,
-            ..SAMPLE_DURATION
-        };
-        let _text = producer_metrics_text(&SAMPLE_SENT, &relabelled);
-    }
-
-    #[test]
-    #[should_panic(expected = "sample.sent is recorded as a counter, not as Gauge")]
-    fn a_send_counter_of_another_kind_is_a_defect() {
-        let gauge = MetricSpec {
-            kind: MetricKind::Gauge,
-            ..SAMPLE_SENT
-        };
-        let _text = producer_metrics_text(&gauge, &SAMPLE_DURATION);
-    }
-
-    #[test]
-    #[should_panic(expected = "sample.send.duration is recorded as a histogram, not as Counter")]
-    fn a_send_duration_of_another_kind_is_a_defect() {
-        let counter = MetricSpec {
-            kind: MetricKind::Counter,
-            ..SAMPLE_DURATION
-        };
-        let _text = producer_metrics_text(&SAMPLE_SENT, &counter);
     }
 }

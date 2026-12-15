@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use horsies_core::frame_protocol::ChildLogLevel;
-use horsies_core::ChildLogSetup;
+use horsies_core::host::ChildLogSetup;
 
 use super::format::{current_format, record_line, spill_text};
 use super::forwarder;
@@ -350,6 +350,7 @@ impl LogSink {
     /// waits, `ForwarderStopped` when records wait and the forwarder does not
     /// run, `BoundReached` when records wait for the running forwarder.
     /// Reads only counters.
+    #[cfg(test)]
     pub fn drain_state(&self) -> DrainOutcome {
         let left = self.in_channel.load(Ordering::SeqCst);
         match (left, self.forwarder_running.load(Ordering::SeqCst)) {
