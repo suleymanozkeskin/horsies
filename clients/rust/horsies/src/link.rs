@@ -169,6 +169,22 @@ impl Link {
         })
         .await
     }
+
+    /// Builds the caller-transaction operation `O` from its request and runs it on `caller`.
+    pub(crate) async fn run_caller<
+        O: horsies_core::operations::wire::operation::WireCallerOperation,
+        T: horsies_core::operations::caller::CallerTransaction,
+    >(
+        &self,
+        request: O::Request,
+        caller: &mut T,
+    ) -> Result<O::Answer, CoreRefusal> {
+        with_v9_defects(async {
+            let operation = self.core().build_caller::<O>(request, self.form).await?;
+            self.core().run_caller(operation, caller, self.form).await
+        })
+        .await
+    }
 }
 
 /// The attempt handle of a body, held by its `Attempt`.

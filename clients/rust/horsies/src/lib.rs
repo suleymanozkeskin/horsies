@@ -21,10 +21,13 @@
     reason = "the refusal enums and the signatures of the frozen v9 surface are large and nested; the client does not change them"
 )]
 
+#[cfg(feature = "tokio-postgres")]
+mod adapters;
 mod app;
 pub mod blocking;
 mod bodies;
 mod calls;
+mod calls_caller;
 mod calls_commands;
 mod calls_durable;
 mod calls_ops;

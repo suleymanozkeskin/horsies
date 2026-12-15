@@ -10,9 +10,14 @@ readme = "README.md"
 keywords = ["task-queue", "workflow", "distributed", "postgresql", "async"]
 categories = ["asynchronous", "database"]
 
+[features]
+default = []
+tokio-postgres = ["dep:tokio-postgres"]
+
 [dependencies]
 horsies-core = { version = "0.8.2", path = "../../../core", features = ["web"] }
 horsies-derive = { version = "0.9.0", path = "../macros" }
+tokio-postgres = { version = "0.7.18", optional = true, features = ["with-uuid-1", "with-chrono-0_4"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
