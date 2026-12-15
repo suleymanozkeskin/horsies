@@ -1579,7 +1579,10 @@ mod tests {
             assert_eq!(written.as_built_in_code(), Some(code), "{text}");
             assert_eq!(written.as_custom_code(), None, "{text}");
             let stored = serde_json::to_string(&written).unwrap();
-            assert_eq!(serde_json::from_str::<TaskErrorCode>(&stored).unwrap(), written);
+            assert_eq!(
+                serde_json::from_str::<TaskErrorCode>(&stored).unwrap(),
+                written
+            );
             assert!(
                 serde_json::from_str::<TaskErrorCode>(&format!("\"{text}\"")).is_err(),
                 "a plain text that names {text} is refused"

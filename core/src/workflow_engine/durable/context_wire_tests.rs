@@ -856,13 +856,11 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
                 note(during);
                 let mut bytes = CallBytes::new();
                 let carry = bytes.slot(b"{\"n\":2}");
-                let reply = ctx.new_segment_wire(
-                    &bytes.call(&json!({
-                        "carry": carry,
-                        "target_workflow": "dur.parent",
-                        "target_version": null,
-                    })),
-                );
+                let reply = ctx.new_segment_wire(&bytes.call(&json!({
+                    "carry": carry,
+                    "target_workflow": "dur.parent",
+                    "target_version": null,
+                })));
                 let result = answer(reply.clone());
                 note(reply);
                 Ok(DurableBodyResult::NewSegment {
@@ -928,7 +926,11 @@ async fn a_new_segment_that_names_another_workflow_quarantines_the_run() {
     };
     let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
     let _report = run_with(&fx, &code, &body).await;
-    let reply = heard_reply.lock().expect("lock").take().expect("the body ran");
+    let reply = heard_reply
+        .lock()
+        .expect("lock")
+        .take()
+        .expect("the body ran");
     let heard_reply = heard(reply);
     let refused = unanswered(&heard_reply);
     assert_eq!(refused["error"]["class"], "quarantine", "{refused}");

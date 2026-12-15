@@ -30,10 +30,10 @@ use crate::operations::wire::context::calls::{
     read_context_call, CallUnread, ContextCallSchema, WireContextCall,
 };
 use crate::operations::wire::context::failures::{BodyResultWire, UnansweredReply};
+use crate::operations::wire::context::members::NameText;
 use crate::operations::wire::context::resolve::{
     prepare_answer, resolve_wire_call, PreparedAnswer,
 };
-use crate::operations::wire::context::members::NameText;
 use crate::operations::wire::context::scalars::{SlotNumber, Small, Unsigned32};
 use crate::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
 use crate::operations::wire::operation::WireAnswer;

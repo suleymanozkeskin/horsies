@@ -319,10 +319,7 @@ impl From<DurableStepOutcome> for StepOutcomeWire {
                 cancel_cause: cancel_cause.map(Code),
                 deadline_cause: deadline_cause.map(Code),
             },
-            DurableStepOutcome::Released {
-                child,
-                released_at,
-            } => Self::Released {
+            DurableStepOutcome::Released { child, released_at } => Self::Released {
                 child_run: child,
                 released_at,
             },

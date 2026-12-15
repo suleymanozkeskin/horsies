@@ -30,6 +30,7 @@ use CallInFlight
 use CallLatch
 use CallWhileAnotherRuns
 use CancelCause
+use CatalogOnlyCode
 use ChangeAnswer
 use ChangeMemberRefusal
 use ChangeOfMember
@@ -90,6 +91,7 @@ use DurableSuspendReason
 use DurableSuspendSignal
 use DurableSuspendToken
 use DurableTaskRequest
+use EndFailure
 use EndPathEntry
 use EndPathStep
 use EndRequestAnswer
@@ -105,6 +107,7 @@ use EventHandlerRefused
 use EventHandlerSet
 use EventLoopWatch
 use ExceptionRecord
+use FailureMessage
 use FencingToken
 use FencingTokenRefused
 use GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM

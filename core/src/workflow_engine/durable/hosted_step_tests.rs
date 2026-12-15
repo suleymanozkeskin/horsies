@@ -388,7 +388,8 @@ fn database_body(script: &Arc<HostScript>) -> impl DurableBody {
                     error_message: None,
                     error_data: None,
                 }),
-                ended @ (DurableStepOutcome::Cancelled { .. } | DurableStepOutcome::Released { .. }) => {
+                ended @ (DurableStepOutcome::Cancelled { .. }
+                | DurableStepOutcome::Released { .. }) => {
                     panic!("the database step ended as {ended:?}")
                 }
             }

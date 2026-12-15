@@ -29,12 +29,12 @@ use crate::workflow_engine::change_waiters::{
     TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::journal_state::StoredObservedFact;
-use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandIssuer,
     CommandOutcome, WorkflowRunCommand, WorkflowRunCommandAction,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
+use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 
 /// The body of a wait's registration in the waiter's frontier: lock S of a
@@ -369,9 +369,7 @@ async fn a_workflow_run_that_an_operator_failed_answers_its_end_with_its_failure
         target,
     )
     .await;
-    let MemberFactRead::Changed(StoredObservedFact::WorkflowEnded {
-        state, failure, ..
-    }) = read
+    let MemberFactRead::Changed(StoredObservedFact::WorkflowEnded { state, failure, .. }) = read
     else {
         panic!("the end fact, got {read:?}");
     };
@@ -389,16 +387,15 @@ async fn a_workflow_run_that_an_operator_failed_answers_its_end_with_its_failure
 async fn failed_task_end(h: &GraphTestHarness, outcome: TaskHandlerOutcome) -> MemberFactRead {
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    let registered = h
-        .db
-        .connect()
-        .await
-        .execute(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+    let registered =
+        h.db.connect()
+            .await
+            .execute(
+                "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
              VALUES (900902, 'MY_ERROR') ON CONFLICT (code) DO NOTHING",
-            &[],
-        )
-        .await;
+                &[],
+            )
+            .await;
     assert!(registered.is_ok(), "{registered:?}");
     let item = TaskSendItem::new("t.echo", h.task_class_id, b"\"x\"".to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared");

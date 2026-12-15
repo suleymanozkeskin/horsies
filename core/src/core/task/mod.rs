@@ -16,10 +16,10 @@ pub mod send_types;
 pub use crash_rule::ProcessLossRetryCoverage;
 pub use declared_options::check_max_attempts;
 pub use error::{
-    error_code_label, BuiltInTaskCode, ContractCode, CustomCode, CustomCodeRefused,
-    DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
-    ErrorCodeLabel, ExceptionRecord, OperationalCode, OutcomeCode, RetrievalCode,
-    StoredErrorRefused, SubWorkflowFailure, TaskError, TaskErrorCode, TaskErrorKind,
+    error_code_label, BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode,
+    CustomCodeRefused, DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode,
+    DeclaredErrorCodes, ErrorCodeLabel, ExceptionRecord, OperationalCode, OutcomeCode,
+    RetrievalCode, StoredErrorRefused, SubWorkflowFailure, TaskError, TaskErrorCode, TaskErrorKind,
     UNDECLARED_LABEL,
 };
 pub use exception_text::{EXCEPTION_CUT_MARK, MAX_EXCEPTION_TEXT_BYTES, MAX_TRACEBACK_BYTES};

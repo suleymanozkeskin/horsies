@@ -69,9 +69,9 @@ pub use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata, TaskModule,
 };
 pub use crate::core::task::{
-    BuiltInTaskCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord, OperationalCode,
-    OutcomeCode, ResultBlocks, ResultOverBound, RetrievalCode, StoredErrorRefused, TaskError,
-    TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
+    BuiltInTaskCode, CatalogOnlyCode, ContractCode, CustomCode, CustomCodeRefused, ExceptionRecord,
+    OperationalCode, OutcomeCode, ResultBlocks, ResultOverBound, RetrievalCode, StoredErrorRefused,
+    TaskError, TaskErrorCode, TaskErrorKind, MAX_RESULT_VALUE_BYTES,
 };
 
 // How an app stores its values (`AppCode` and the client config hold it).
@@ -146,8 +146,8 @@ pub use crate::core::task::error::{
 pub use crate::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};
 pub use crate::workflow_engine::args_merge::NodeInputBinding;
 pub use crate::workflow_engine::change_waiters::{
-    ChangeMemberRefusal, ObservedFact, SeenToken, TaskEndOutcome, TaskRunFact, TaskRunLocation,
-    WatchedFact, WorkflowRunFact,
+    ChangeMemberRefusal, EndFailure, FailureMessage, ObservedFact, SeenToken, TaskEndOutcome,
+    TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 pub use crate::workflow_engine::durable::{
     DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,

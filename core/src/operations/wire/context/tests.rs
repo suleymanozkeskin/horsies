@@ -610,12 +610,12 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
 
 #[test]
 fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
+    use crate::catalog::WorkflowRunState;
     use crate::operations::wire::context::wait_answers::ObservedFactWire;
+    use crate::operations::wire::write::WriteWire;
     use crate::workflow_engine::change_waiters::{
         EndFailure, FailureMessage, ObservedFact, TaskEndOutcome,
     };
-    use crate::catalog::WorkflowRunState;
-    use crate::operations::wire::write::WriteWire;
     use chrono::DateTime;
     use uuid::Uuid;
     let ts = DateTime::from_timestamp_micros(1_700_000_000_123_456).expect("ts");

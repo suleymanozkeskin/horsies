@@ -18,9 +18,9 @@ use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::wire::context::members::{
-    AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText, MessageText, NameText,
-    ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire, StepOutcomeWire,
-    StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
+    AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText, MessageText,
+    NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
+    StepOutcomeWire, StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
 };
 use crate::operations::wire::context::scalars::{Count, Int32, Small};
 use crate::operations::wire::families::reads::codes::Code;

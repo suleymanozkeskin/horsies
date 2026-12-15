@@ -600,8 +600,7 @@ impl ReplayCursor {
                 }));
             }
             DurableStepState::Released => {
-                let (Some(child), Some(released_at)) =
-                    (step.child_workflow_run_id, step.ended_at)
+                let (Some(child), Some(released_at)) = (step.child_workflow_run_id, step.ended_at)
                 else {
                     return Err(ReplayMismatch::of(
                         step_seq,
