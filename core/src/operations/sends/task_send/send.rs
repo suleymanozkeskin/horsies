@@ -146,6 +146,11 @@ impl SendTask {
         TaskRunId::new(self.prepared.task_run_id)
     }
 
+    /// The task name that the send targets.
+    pub fn task_name(&self) -> &str {
+        &self.prepared.task_name
+    }
+
     fn site(&self) -> CallSite {
         CallSite {
             call: CallName::Send,

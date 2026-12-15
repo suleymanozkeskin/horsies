@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard, PoisonError
 
 use tokio::sync::Mutex;
 
+use uuid::Uuid;
+
 use crate::host::body_end::{settle_by_seal, BodySeal, EndingFailure, HostBodyEnd, Keeping};
 use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
 use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
@@ -169,6 +171,7 @@ pub struct BodyFacts {
 
 /// The shared state of the context of one wake-up.
 pub struct ContextCell {
+    workflow_run_id: Uuid,
     facts: BodyFacts,
     context: Mutex<DurableContext>,
     services: HostServices,
@@ -275,6 +278,7 @@ impl DurableContextHandle {
     pub(crate) fn with_code(context: DurableContext, code: CodeAccess) -> DurableContextHandle {
         DurableContextHandle {
             inner: Arc::new(ContextCell {
+                workflow_run_id: context.workflow_run_id(),
                 facts: BodyFacts {
                     input: context.input().to_vec(),
                     origin: context.origin().clone(),
@@ -298,6 +302,11 @@ impl DurableContextHandle {
     /// The facts of the wake-up at its start.
     pub fn facts(&self) -> &BodyFacts {
         &self.inner.facts
+    }
+
+    /// The id of the workflow run of this wake-up.
+    pub fn workflow_run_id(&self) -> Uuid {
+        self.inner.workflow_run_id
     }
 
     fn held_record(&self) -> StdMutexGuard<'_, HeldRecordSlot> {

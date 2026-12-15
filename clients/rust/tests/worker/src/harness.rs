@@ -1,78 +1,43 @@
-//! One test of the suite: a fresh database, the app of an instance in the
-//! test process, a marker directory, and the worker and scheduler
-//! processes of the test binary (Python `clients/python/tests/e2e/conftest.py`,
-//! `helpers/worker.py`).
-//!
-//! The test process is a producer: it sends and reads through the client
-//! API. Task bodies run only in the children of the worker processes, which
-//! build the same app from the environment that [`Suite::process_env`]
-//! gives them.
+//! One E2E worker test harness: a fresh PostgreSQL database, a v0.9 producer
+//! [`Client`], a marker directory, and spawned worker/scheduler processes of
+//! `horsies-test-worker` (running `Client::serve()` + core child processes).
 
-use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use horsies::{
-    CustomErrorCode, Horsies, TaskFunction, TaskFunctionNotFound, TaskHandle, TaskOutcome,
-    TaskRuntime, WaitLimit,
-};
+use horsies::{BlockingTask, Client, HorsiesError, Task, TaskRunRef, TaskWaitError, Value};
 use horsies_test_support::database::{TestDatabase, Topology};
 use horsies_test_support::process::TestProcess;
-use horsies_test_support::rows;
-use serde::de::DeserializeOwned;
 
 use crate::instance::{Connection, Instance, Profile, ReadyClass, INSTANCE_ENV};
 use crate::markers::{MarkerDir, MARKER_DIR_ENV};
 use crate::tasks::{basic, classes, custom, recovery};
 
-/// The longest wait for a worker to run its readiness task: the start of
-/// the parent, its children and the first claim.
+/// Longest wait for a spawned worker to install schema, start children, and
+/// complete its readiness probe task.
 pub const READY_LIMIT: Duration = Duration::from_secs(60);
 
-/// The line that the core worker logs once its start ended: its children,
-/// its startup coverage, the liveness lock and its services (the ping
-/// responder among them) run (`horsies-core` `worker/worker.rs`).
-pub const WORKER_READY_LINE: &str = "worker ready";
-
-/// The result wait of one readiness probe.
+/// Wait slice for one readiness probe poll.
 const READY_PROBE: Duration = Duration::from_millis(500);
 
-/// The longest wait for a scheduler to write its first schedule state.
+/// Longest wait for a scheduler to write its first schedule state row.
 pub const SCHEDULER_READY_LIMIT: Duration = Duration::from_secs(30);
 
-/// The worker log level of the test processes.
-const LOG_LEVEL: &str = "INFO";
-
-/// A wait limit of `duration`.
-pub fn within(duration: Duration) -> WaitLimit {
-    WaitLimit::Within(duration)
-}
-
-/// The `function` associated function that the task attribute generates: the
-/// typed function of the task in a runtime, or why it is not there.
-pub type GeneratedHandle<A, T, E> =
-    fn(&TaskRuntime) -> Result<TaskFunction<A, T, E>, TaskFunctionNotFound>;
-
-/// The resources of one test. Dropped in field order: the app, the marker
-/// directory, then the database.
+/// Resources of one E2E test. Dropped in field order: client, markers, database.
 pub struct Suite {
     instance: Instance,
     binary: PathBuf,
     connection: Connection,
-    runtime: TaskRuntime,
-    /// The app of the instance in the test process.
-    pub app: Horsies,
-    /// The marker directory that the worker children see.
+    pub app: Client,
     pub markers: MarkerDir,
-    /// The database of the test.
     pub db: TestDatabase,
 }
 
 impl Suite {
-    /// A fresh database, the app of `instance` on it with its schema
-    /// installed, and a marker directory. `binary` is the test worker
-    /// binary: `env!("CARGO_BIN_EXE_horsies-test-worker")` in a test of this
-    /// crate. Panics with the cause when a step fails.
+    /// Creates a fresh database, producer client, and marker directory.
+    ///
+    /// Note: in v0.9, `Client::serve()` installs the schema automatically on an
+    /// empty database when the first worker or scheduler starts.
     pub async fn start(binary: &str, instance: Instance) -> Suite {
         let db = TestDatabase::create().await;
         let connection = match db.topology() {
@@ -85,47 +50,30 @@ impl Suite {
                 session_database_url: Some(db.url().to_owned()),
             },
         };
-        let app = crate::build_app(instance, &connection)
-            .unwrap_or_else(|error| panic!("build the app of {}: {error}", instance.name()));
-        // The schema install of the app, before any worker starts.
-        let _installed = app
-            .install_schema()
-            .await
-            .unwrap_or_else(|error| panic!("install the schema in {}: {error}", db.name()));
+        let app = crate::build_sender_client(instance, &connection)
+            .unwrap_or_else(|error| panic!("build sender client of {}: {error}", instance.name()));
         Suite {
             instance,
             binary: PathBuf::from(binary),
             connection,
-            runtime: app.task_runtime(),
             app,
             markers: MarkerDir::create(),
             db,
         }
     }
 
-    /// The instance of the suite.
     pub fn instance(&self) -> Instance {
         self.instance
     }
 
-    /// The configuration of the suite's app: a second app of a test, on
-    /// the same database, starts from it.
-    pub fn config(&self) -> horsies::AppConfig {
-        self.instance.config(&self.connection)
+    pub fn connection(&self) -> &Connection {
+        &self.connection
     }
 
-    /// The typed function of a task of the app, through its generated
-    /// `function`: `suite.function(basic::simple::function)`.
-    pub fn function<A, T, E>(&self, handle: GeneratedHandle<A, T, E>) -> TaskFunction<A, T, E> {
-        handle(&self.runtime).unwrap_or_else(|missing| panic!("{missing}"))
-    }
-
-    /// A direct connection to the database of the test.
     pub async fn client(&self) -> horsies_test_support::tokio_postgres::Client {
         self.db.connect().await
     }
 
-    /// The environment of a process of the test binary.
     pub fn process_env(&self) -> Vec<(&'static str, String)> {
         let mut env = self.connection.env();
         env.push((INSTANCE_ENV, self.instance.name().to_owned()));
@@ -134,90 +82,81 @@ impl Suite {
         env
     }
 
-    /// Start the test binary with `args`. Not waited for.
     pub fn spawn(&self, label: &str, args: &[&str]) -> TestProcess {
         TestProcess::spawn(label, Path::new(&self.binary), args, &self.process_env())
     }
 
-    /// Start a worker of `profile` without waiting for it.
     pub fn spawn_worker(&self, profile: Profile) -> TestProcess {
         self.spawn(
             &format!("worker {}", profile.name()),
-            &[
-                "worker",
-                "--profile",
-                profile.name(),
-                "--log-level",
-                LOG_LEVEL,
-            ],
+            &["worker", "--profile", profile.name()],
         )
     }
 
-    /// Start a worker of `profile` and wait until it logged
-    /// [`WORKER_READY_LINE`] and a readiness task of the profile's class ran
-    /// (Python `run_worker` with its ready check). The log line is this
-    /// worker's own: with two workers of one profile, the first can run the
-    /// readiness task of the second before the second answers pings.
+    /// Start a worker of `profile` and wait until it installs the schema (if needed),
+    /// starts its children, and runs a readiness task of its execution class.
     pub async fn worker(&self, profile: Profile) -> TestProcess {
         let mut worker = self.spawn_worker(profile);
-        worker.wait_for_log(WORKER_READY_LINE, READY_LIMIT).await;
         self.wait_ready(&mut worker, profile).await;
         worker
     }
 
-    /// Wait until `worker`, of `profile`, ran a readiness task. Panics with
-    /// the worker's output when it exits first or [`READY_LIMIT`] passes.
     pub async fn wait_ready(&self, worker: &mut TestProcess, profile: Profile) {
-        let ready = self.ready_function(profile.ready_class());
-        let handle = ready
-            .send(())
-            .await
-            .unwrap_or_else(|error| panic!("send the readiness task: {error}"));
+        let mut sent_run = None;
         worker
             .wait_until(
                 READY_LIMIT,
-                "the worker runs its readiness task",
+                "worker installs schema and accepts probe",
                 async || {
-                    matches!(
-                        handle.get(within(READY_PROBE)).await,
-                        Ok(TaskOutcome::Succeeded(_))
-                    )
+                    let ready_call = match (self.instance, profile.ready_class()) {
+                        (Instance::CustomQueues, ReadyClass::Isolated) => {
+                            custom::CustomHealthcheck::call(())
+                        }
+                        (Instance::RecoveryQueues, ReadyClass::Isolated) => {
+                            recovery::RecoveryHealthcheck::call(())
+                        }
+                        (_, ReadyClass::Isolated) => basic::Healthcheck::call(()),
+                        (_, ReadyClass::SharedAsync) => classes::SharedHealthcheck::call(()),
+                        (_, ReadyClass::SharedThread) => classes::ThreadHealthcheck::call(()),
+                    };
+                    match self.app.send(ready_call).await {
+                        Ok(sent) => {
+                            sent_run = Some(sent.run);
+                            true
+                        }
+                        Err(_) => false,
+                    }
+                },
+            )
+            .await;
+        let run = sent_run.expect("probe sent");
+        worker
+            .wait_until(
+                READY_LIMIT,
+                "worker runs its readiness task",
+                async || match self.app.wait(&run, READY_PROBE).await {
+                    Ok(ref s) if s == "ready" => true,
+                    Err(TaskWaitError::WaitTimedOut(_)) => false,
+                    other => panic!("readiness task {} ended unexpectedly: {other:?}", run.id()),
                 },
             )
             .await;
     }
 
-    fn ready_function(&self, class: ReadyClass) -> TaskFunction<(), String, Infallible> {
-        match (self.instance, class) {
-            (Instance::CustomQueues, ReadyClass::Isolated) => {
-                self.function(custom::custom_healthcheck::function)
-            }
-            (Instance::CustomQueues, ReadyClass::SharedAsync | ReadyClass::SharedThread) => {
-                panic!("the custom queue instance has no shared readiness task")
-            }
-            (Instance::RecoveryQueues, ReadyClass::Isolated) => {
-                self.function(recovery::recovery_healthcheck::function)
-            }
-            (Instance::RecoveryQueues, ReadyClass::SharedAsync | ReadyClass::SharedThread) => {
-                panic!("the recovery queue instance has no shared readiness task")
-            }
-            (_, ReadyClass::Isolated) => self.function(basic::healthcheck::function),
-            (_, ReadyClass::SharedAsync) => self.function(classes::shared_healthcheck::function),
-            (_, ReadyClass::SharedThread) => self.function(classes::thread_healthcheck::function),
-        }
-    }
-
-    /// Start the scheduler and wait until it wrote a schedule state row.
+    /// Start a scheduler process and wait until `horsies.horsies_schedule_state` has rows.
     pub async fn scheduler(&self) -> TestProcess {
-        let mut scheduler = self.spawn("scheduler", &["scheduler", "--log-level", LOG_LEVEL]);
+        let mut scheduler = self.spawn("scheduler", &["scheduler"]);
         let client = self.client().await;
         scheduler
             .wait_until(
                 SCHEDULER_READY_LIMIT,
-                "the scheduler writes its state",
-                async || {
-                    rows::count(&client, "SELECT count(*) FROM horsies_schedule_state", &[]).await
-                        > 0
+                "scheduler writes its schedule state",
+                async || match client
+                    .query_one("SELECT count(*) FROM horsies.horsies_schedule_state", &[])
+                    .await
+                {
+                    Ok(row) => row.get::<_, i64>(0) > 0,
+                    Err(_) => false,
                 },
             )
             .await;
@@ -225,44 +164,32 @@ impl Suite {
     }
 }
 
-/// The outcome of `handle` within `limit`. Panics when the read fails.
-pub async fn outcome<T, E>(handle: &TaskHandle<T, E>, limit: Duration) -> TaskOutcome<T, E>
+/// Wait for `run` to succeed within `limit`. Panics on failure or timeout.
+pub async fn succeeded<In, T, E>(app: &Client, run: &TaskRunRef<In, T, E>, limit: Duration) -> T
 where
-    T: DeserializeOwned + Clone,
-    E: CustomErrorCode,
+    In: Value,
+    T: Value,
+    E: HorsiesError + std::fmt::Debug,
 {
-    handle
-        .get(within(limit))
-        .await
-        .unwrap_or_else(|error| panic!("read the outcome of task {}: {error}", handle.task_id()))
-}
-
-/// The value of a task that succeeded within `limit`. Panics on a failed
-/// task with its error.
-pub async fn succeeded<T, E>(handle: &TaskHandle<T, E>, limit: Duration) -> T
-where
-    T: DeserializeOwned + Clone,
-    E: CustomErrorCode + std::fmt::Debug,
-{
-    match outcome(handle, limit).await {
-        TaskOutcome::Succeeded(value) => value,
-        TaskOutcome::Failed(error) => {
-            panic!("task {} failed: {error:?}", handle.task_id())
-        }
+    match app.wait(run, limit).await {
+        Ok(value) => value,
+        Err(other) => panic!("task {} did not succeed: {other:?}", run.id()),
     }
 }
 
-/// The error code text of a task that failed within `limit`. Panics on a
-/// task that succeeded.
-pub async fn failed_code<T, E>(handle: &TaskHandle<T, E>, limit: Duration) -> String
+/// Wait for `run` to fail (declared error or system failure) within `limit`.
+pub async fn failed<In, T, E>(
+    app: &Client,
+    run: &TaskRunRef<In, T, E>,
+    limit: Duration,
+) -> TaskWaitError<E>
 where
-    T: DeserializeOwned + Clone + std::fmt::Debug,
-    E: CustomErrorCode,
+    In: Value,
+    T: Value + std::fmt::Debug,
+    E: HorsiesError,
 {
-    match outcome(handle, limit).await {
-        TaskOutcome::Failed(error) => error.code().as_str().to_owned(),
-        TaskOutcome::Succeeded(value) => {
-            panic!("task {} succeeded with {value:?}", handle.task_id())
-        }
+    match app.wait(run, limit).await {
+        Err(err) => err,
+        Ok(value) => panic!("task {} unexpectedly succeeded with {value:?}", run.id()),
     }
 }

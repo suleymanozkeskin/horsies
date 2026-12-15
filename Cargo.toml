@@ -3,6 +3,16 @@ resolver = "2"
 members = [
     "core",
     "core/derive",
+    "clients/rust/horsies",
+    "clients/rust/macros",
+    "clients/rust/tests/surface",
+    "clients/rust/tests/programs",
+    "clients/rust/tests/acme-billing",
+    "clients/rust/tests/support",
+    "clients/rust/tests/arbitrary-precision",
+    "clients/rust/tests/queue_mismatch",
+    "clients/rust/tests/parity",
+    "clients/rust/tests/worker",
     "core/tests/outside-client",
     "clients/typescript/bridge",
     "clients/typescript/codegen",
@@ -14,16 +24,9 @@ members = [
 # - Contract check tool: deferred to client phase
 # - Rust examples & docs-check: deferred to verification phase
 exclude = [
-    "clients/rust/horsies",
-    "clients/rust/macros",
     "clients/rust/examples",
     "clients/rust/examples/showcase",
-    "clients/rust/tests/arbitrary-precision",
     "clients/rust/tests/docs-check",
-    "clients/rust/tests/parity",
-    "clients/rust/tests/support",
-    "clients/rust/tests/worker",
-    "clients/rust/tests/queue_mismatch",
     "clients/python/bridge",
     "clients/python/codegen",
     "tools/contract-check",

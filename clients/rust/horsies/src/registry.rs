@@ -1,680 +1,698 @@
-//! The registration rules of the app's tasks and queues.
-//!
-//! A task name is unique. The queue of a task follows the queue mode: in
-//! `Default` mode a task names no queue and runs on `default`; in `Custom`
-//! mode it names one of the configured queues (Python
-//! `Horsies.validate_queue`). Each registered task carries its resolved
-//! queue and priority, which sends and workflow nodes inherit.
-//!
-//! The custom error codes that a task declares (`CustomErrorCode::CODES` of its
-//! code type, which the task macros fill) follow the rules of a declared
-//! set (`DeclaredErrorCodes::parse`). The cancel grace of a task's options is
-//! checked here, once, against its bounds (`check_cancel_grace_ms`).
-//!
-//! Every function is pure: it reads the config and changes only the registry
-//! it is given.
+//! What `Definitions` holds: the declarations of the app as plain data, with the typed adapters (bodies, key
+//! functions, type checks) behind erased handles. `compile` turns it into the core's definitions and code.
 
-use horsies_core::core::task::error::CodeTextRefusal;
-use horsies_core::{
-    check_cancel_grace_ms, check_key_horizon, DeclaredCodeRefusal, DeclaredErrorCodes,
-    EffectiveKeyHorizon, RegisteredTask, TaskRegistry, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY,
+use std::any::Any;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
+use horsies_core::host::{
+    DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
 };
 
-use crate::{AppConfig, HorsiesError, HorsiesErrorCode, QueueMode, ValidationReport};
+use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::results::{CallName, InvalidCall, InvalidCallCode};
+use crate::runs::BuiltInCode;
 
-/// Where a registration takes the queue of its task from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QueueSource<'a> {
-    /// The `queue` of the task's options; no options name no queue.
-    TaskOptions,
-    /// The queue that the registration call names.
-    Named(&'a str),
+/// A time bound as the call gave it: a length after now (or after the due time) or an instant.
+#[derive(Debug, Clone, Copy)]
+pub enum Bound {
+    After(Duration),
+    At(DateTime<Utc>),
 }
 
-/// Register `task` as `name` in `tasks`, with the queue that `source` gives
-/// and its priority.
-///
-/// Refuses: a definition-time `good_until` (`TaskInvalidOptions`); a
-/// `cancel_grace_ms` outside its bounds (`TaskCancelGraceOutOfRange`); a set
-/// of declared error codes that breaks a rule of a declared set
-/// (`CheckReservedCodeCollision`, `TaskInvalidErrorCode`,
-/// `TaskDuplicateErrorCode`; [`refuse_bad_error_codes`]); a queue that the
-/// queue mode does not admit (`ConfigInvalidQueueMode`, `TaskInvalidQueue`);
-/// an empty or repeated name (the core registry's refusals). After a
-/// refusal `tasks` is unchanged.
-pub(crate) fn register_task(
-    tasks: &mut TaskRegistry,
-    config: &AppConfig,
-    name: String,
-    mut task: RegisteredTask,
-    source: QueueSource<'_>,
-) -> Result<(), HorsiesError> {
-    refuse_definition_deadline(&name, &task)?;
-    refuse_cancel_grace_out_of_range(&name, &task)?;
-    refuse_bad_error_codes(&name, &task)?;
-    let requested = match source {
-        QueueSource::TaskOptions => task
-            .task_options()
-            .and_then(|options| options.queue.clone()),
-        QueueSource::Named(queue) => Some(queue.to_owned()),
-    };
-    let queue = resolve_task_queue(config, requested.as_deref())?;
-    refuse_key_horizon_above_retention(config, &name, &task, &queue)?;
-    let priority = queue_priority(config, &queue);
-    task.set_queue(queue);
-    task.set_priority(priority);
-    tasks.register(name, task)
+/// The key of a keyed run limit, computed from the typed input of a call.
+#[derive(Clone)]
+pub(crate) enum KeyFn {
+    Text(Arc<dyn Fn(&dyn Any) -> Option<String> + Send + Sync>),
+    Int(Arc<dyn Fn(&dyn Any) -> Option<i64> + Send + Sync>),
 }
 
-/// Refuses a task whose key horizon (its own, else the app's) is above the
-/// retention period of the class that a send on `queue` stamps when it
-/// chooses none: the queue's mapping, else the 30-day default
-/// (`check_key_horizon`, code `KEY_HORIZON_ABOVE_RETENTION`). A send that
-/// chooses a shorter class, or a key with a longer horizon, is checked at
-/// the send. Pure.
-fn refuse_key_horizon_above_retention(
-    config: &AppConfig,
-    name: &str,
-    task: &RegisteredTask,
-    queue: &str,
-) -> Result<(), HorsiesError> {
-    let resolved =
-        EffectiveKeyHorizon::resolve(config.idempotency_key_horizon, task.key_horizon(), None);
-    let retention = config.retention.resolve_queue_retention(queue);
-    check_key_horizon(name, resolved.horizon(), retention)
-        .map(|_horizon| ())
-        .map_err(|refused| refused.to_horsies_error(resolved.source()))
+/// What a run limit counts.
+#[derive(Clone)]
+pub(crate) enum ScopeData {
+    WholeLimit,
+    InputField { field: &'static str, key: KeyFn },
+    CreatingRun,
 }
 
-/// The queue of a task that asks for `requested` (Python
-/// `Horsies.validate_queue`).
-///
-/// - `Default` mode: no queue is `default`; any named queue is refused with
-///   `ConfigInvalidQueueMode`, `default` too, as in Python.
-/// - `Custom` mode: no queue is refused with `ConfigInvalidQueueMode`; a
-///   queue that is not configured is refused with `TaskInvalidQueue`.
-pub(crate) fn resolve_task_queue(
-    config: &AppConfig,
-    requested: Option<&str>,
-) -> Result<String, HorsiesError> {
-    match (config.queue_mode, requested) {
-        (QueueMode::Default, None) => Ok(DEFAULT_QUEUE_NAME.to_owned()),
-        (QueueMode::Default, Some(queue)) => Err(HorsiesError::new(
-            "cannot specify a queue in Default queue mode",
-        )
-        .with_code(HorsiesErrorCode::ConfigInvalidQueueMode)
-        .with_note(format!("queue '{queue}' was specified"))
-        .with_note("the app is configured with QueueMode::Default")
-        .with_help("either remove the queue or switch to QueueMode::Custom")),
-        (QueueMode::Custom, None) => Err(HorsiesError::new(
-            "a queue is required in Custom queue mode",
-        )
-        .with_code(HorsiesErrorCode::ConfigInvalidQueueMode)
-        .with_note("the app is configured with QueueMode::Custom")
-        .with_help("name one of the configured queues")),
-        (QueueMode::Custom, Some(queue)) => match is_configured_queue(config, queue) {
-            true => Ok(queue.to_owned()),
-            false => Err(unknown_queue(config, queue)),
-        },
+/// A run limit of a definition.
+#[derive(Clone)]
+pub struct RunLimitData {
+    pub(crate) name: &'static str,
+    pub(crate) initial_max_open: u32,
+    pub(crate) when_full: WhenFull,
+    pub(crate) place_reuse_delay: Option<Duration>,
+    pub(crate) scope: ScopeData,
+}
+
+impl std::fmt::Debug for RunLimitData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunLimitData")
+            .field("name", &self.name)
+            .finish()
     }
 }
 
-/// The queue names that the app admits: `default` in `Default` mode, the
-/// configured queues in `Custom` mode.
-pub(crate) fn valid_queue_names(config: &AppConfig) -> Vec<String> {
-    match config.queue_mode {
-        QueueMode::Default => vec![DEFAULT_QUEUE_NAME.to_owned()],
-        QueueMode::Custom => configured_queues(config)
-            .map(|queue| queue.name.clone())
-            .collect(),
+/// The retry rule of a task.
+#[derive(Debug, Clone)]
+pub(crate) enum RetryPolicy {
+    NoRetry,
+    Fixed {
+        max_attempts: u32,
+        delay: Duration,
+        jitter_pct: u32,
+    },
+    Exponential {
+        max_attempts: u32,
+        base: Duration,
+        max_delay: Duration,
+        jitter_pct: u32,
+    },
+}
+
+/// The retry rule and the failures that it retries.
+#[derive(Debug, Clone)]
+pub(crate) struct RetryData {
+    pub(crate) policy: RetryPolicy,
+    pub(crate) on_errors: Vec<&'static str>,
+    pub(crate) on_built_in: Vec<BuiltInCode>,
+}
+
+impl RetryData {
+    /// Attempts a run of the task may make, the first one included.
+    pub(crate) fn max_attempts(&self) -> u32 {
+        match &self.policy {
+            RetryPolicy::NoRetry => 1,
+            RetryPolicy::Fixed { max_attempts, .. }
+            | RetryPolicy::Exponential { max_attempts, .. } => *max_attempts,
+        }
     }
 }
 
-/// Whether the app admits `queue` as the queue of a send. Refuses with
-/// `TaskInvalidQueue` and the valid names.
-pub(crate) fn check_queue(config: &AppConfig, queue: &str) -> Result<(), HorsiesError> {
-    let admitted = match config.queue_mode {
-        QueueMode::Default => queue == DEFAULT_QUEUE_NAME,
-        QueueMode::Custom => is_configured_queue(config, queue),
-    };
-    match admitted {
-        true => Ok(()),
-        false => Err(unknown_queue(config, queue)),
+/// Where and how a task runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExecutionData {
+    pub(crate) queue: Queue,
+    pub(crate) kind: ExecutionKind,
+    pub(crate) cancel_grace: Option<Duration>,
+    pub(crate) on_stop_request: OnStopRequest,
+}
+
+/// Where and how a workflow runs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WorkflowExecutionData {
+    pub(crate) queue: Queue,
+    pub(crate) kind: ExecutionKind,
+}
+
+/// The spec of a queued task.
+#[derive(Debug, Clone)]
+pub(crate) struct TaskSpecData {
+    pub(crate) execution: ExecutionData,
+    pub(crate) timeout: Duration,
+    pub(crate) retry: RetryData,
+    pub(crate) retention: Retention,
+    pub(crate) published: Vec<&'static str>,
+    pub(crate) run_limit: Option<RunLimitData>,
+}
+
+/// The spec of a database step task.
+#[derive(Debug, Clone)]
+pub(crate) struct DatabaseStepSpecData {
+    pub(crate) timeout: Duration,
+    pub(crate) retry: Option<RetryData>,
+}
+
+/// One declared end hook target.
+#[derive(Debug, Clone)]
+pub(crate) enum EndHookTargetData {
+    Task {
+        name: &'static str,
+        deadline: Option<Duration>,
+    },
+    Workflow {
+        name: &'static str,
+        version: u16,
+    },
+}
+
+/// One declared signal of a workflow version.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SignalSpecData {
+    pub(crate) name: &'static str,
+    pub(crate) buffer_limit: u32,
+}
+
+/// One declared wait target of a workflow version (`waits_on`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum WaitTargetData {
+    Task(&'static str),
+    Workflow(&'static str),
+}
+
+/// The spec of a durable function version.
+#[derive(Debug, Clone)]
+pub(crate) struct DurableFunctionSpecData {
+    pub(crate) execution: WorkflowExecutionData,
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) retention: Retention,
+    pub(crate) signals: Vec<SignalSpecData>,
+    pub(crate) published: Vec<&'static str>,
+    pub(crate) end_hooks: Vec<EndHookTargetData>,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) patches: Vec<&'static str>,
+    pub(crate) max_steps_per_segment: u32,
+    pub(crate) waits_on: Vec<WaitTargetData>,
+}
+
+/// The spec of a graph version.
+#[derive(Debug, Clone)]
+pub(crate) struct GraphSpecData {
+    pub(crate) execution: WorkflowExecutionData,
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) retention: Retention,
+    pub(crate) signals: Vec<SignalSpecData>,
+    pub(crate) published: Vec<&'static str>,
+    pub(crate) end_hooks: Vec<EndHookTargetData>,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) waits_on: Vec<WaitTargetData>,
+    pub(crate) check_inputs: Vec<Result<Vec<u8>, String>>,
+}
+
+/// A queued task of the app.
+pub(crate) struct TaskEntry {
+    pub(crate) name: &'static str,
+    pub(crate) blocking: bool,
+    pub(crate) spec: TaskSpecData,
+    pub(crate) error_codes: &'static [&'static str],
+    /// The registered body, made once for each registry that is built from this entry.
+    pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+/// A database step task of the app.
+pub(crate) struct DatabaseStepEntry {
+    pub(crate) name: &'static str,
+    pub(crate) blocking: bool,
+    pub(crate) spec: DatabaseStepSpecData,
+    pub(crate) error_codes: &'static [&'static str],
+    pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> Arc<dyn DatabaseStepBody> + Send + Sync>,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+/// The form-specific payload of a workflow version entry.
+pub(crate) enum WorkflowKindEntry {
+    Durable {
+        blocking: bool,
+        spec: DurableFunctionSpecData,
+        error_codes: &'static [&'static str],
+        body: Arc<
+            dyn Fn(
+                    Arc<CallSpecs>,
+                    Arc<dyn horsies_core::values::ValueCodec>,
+                ) -> Arc<dyn DurableBody>
+                + Send
+                + Sync,
+        >,
+    },
+    Graph {
+        spec: GraphSpecData,
+        builder: Arc<dyn Fn(Arc<CallSpecs>) -> Arc<dyn GraphBuilder> + Send + Sync>,
+        build_check: Arc<
+            dyn Fn(
+                    &Arc<CallSpecs>,
+                    &horsies_core::host::GraphBuildContext,
+                ) -> Result<
+                    horsies_core::host::GraphBlueprint,
+                    horsies_core::host::GraphBuildFailure,
+                > + Send
+                + Sync,
+        >,
+    },
+}
+
+/// A workflow version (durable function or graph) of the app.
+pub(crate) struct WorkflowEntry {
+    pub(crate) name: &'static str,
+    pub(crate) version: u16,
+    pub(crate) kind: WorkflowKindEntry,
+    pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
+    pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
+}
+
+impl WorkflowEntry {
+    pub(crate) fn execution(&self) -> WorkflowExecutionData {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.execution,
+            WorkflowKindEntry::Graph { spec, .. } => spec.execution,
+        }
+    }
+
+    pub(crate) fn retention(&self) -> Retention {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.retention,
+            WorkflowKindEntry::Graph { spec, .. } => spec.retention,
+        }
+    }
+
+    pub(crate) fn run_limit(&self) -> Option<&RunLimitData> {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.run_limit.as_ref(),
+            WorkflowKindEntry::Graph { spec, .. } => spec.run_limit.as_ref(),
+        }
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Duration> {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => spec.deadline,
+            WorkflowKindEntry::Graph { spec, .. } => spec.deadline,
+        }
+    }
+
+    pub(crate) fn signals(&self) -> &[SignalSpecData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.signals,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.signals,
+        }
+    }
+
+    pub(crate) fn published(&self) -> &[&'static str] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.published,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.published,
+        }
+    }
+
+    pub(crate) fn end_hooks(&self) -> &[EndHookTargetData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.end_hooks,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.end_hooks,
+        }
+    }
+
+    pub(crate) fn waits_on(&self) -> &[WaitTargetData] {
+        match &self.kind {
+            WorkflowKindEntry::Durable { spec, .. } => &spec.waits_on,
+            WorkflowKindEntry::Graph { spec, .. } => &spec.waits_on,
+        }
     }
 }
 
-/// The priority of `queue`: its configured priority in `Custom` mode, else
-/// [`DEFAULT_QUEUE_PRIORITY`].
-pub(crate) fn queue_priority(config: &AppConfig, queue: &str) -> u32 {
-    configured_queues(config)
-        .find(|configured| configured.name == queue)
-        .map_or(DEFAULT_QUEUE_PRIORITY, |configured| configured.priority)
+/// A code-owned schedule of the app.
+#[derive(Debug, Clone)]
+pub(crate) struct CodeScheduleEntry {
+    pub(crate) name: &'static str,
+    pub(crate) target: ScheduleTargetData,
+    pub(crate) pattern: PatternData,
+    pub(crate) timezone: Tz,
+    pub(crate) catch_up: u32,
+    pub(crate) retention: Option<Retention>,
+    pub(crate) deadline_after: Option<Duration>,
+    pub(crate) priority: Option<u8>,
 }
 
-fn configured_queues(config: &AppConfig) -> impl Iterator<Item = &crate::CustomQueueConfig> {
-    config.custom_queues.iter().flatten()
+/// The definitions of the app, by kind.
+pub(crate) struct Registry {
+    pub(crate) tasks: Vec<TaskEntry>,
+    pub(crate) database_steps: Vec<DatabaseStepEntry>,
+    pub(crate) workflows: Vec<WorkflowEntry>,
+    pub(crate) schedules: Vec<CodeScheduleEntry>,
 }
 
-fn is_configured_queue(config: &AppConfig, queue: &str) -> bool {
-    configured_queues(config).any(|configured| configured.name == queue)
+/// Lightweight, body-free call metadata for a task (shared with `Client`, `NoWaitApp`, and `WorkflowContext`).
+#[derive(Debug, Clone)]
+pub(crate) struct TaskCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) retention: Retention,
+    pub(crate) run_limit: Option<RunLimitData>,
+    pub(crate) max_attempts: u32,
+    pub(crate) timeout: Duration,
+    pub(crate) stored_options: Option<String>,
 }
 
-fn unknown_queue(config: &AppConfig, queue: &str) -> HorsiesError {
-    HorsiesError::new(format!("invalid queue '{queue}'"))
-        .with_code(HorsiesErrorCode::TaskInvalidQueue)
-        .with_note(format!("valid queues: {:?}", valid_queue_names(config)))
-        .with_help("use one of the configured queue names")
+/// Lightweight, body-free call metadata for a database step task.
+#[derive(Debug, Clone)]
+pub(crate) struct DatabaseStepCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) timeout: Duration,
+    pub(crate) stored_options: Option<String>,
 }
 
-/// A task deadline belongs to a send or a workflow node, never to the task
-/// definition: a deadline fixed at registration would be in the past for
-/// every later send.
-fn refuse_definition_deadline(name: &str, task: &RegisteredTask) -> Result<(), HorsiesError> {
-    match task.task_options().and_then(|options| options.good_until) {
-        None => Ok(()),
-        Some(_) => Err(HorsiesError::new(format!(
-            "task '{name}' sets good_until in its definition"
-        ))
-        .with_code(HorsiesErrorCode::TaskInvalidOptions)
-        .with_help(
-            "set good_until per send with TaskSendOptions, or per workflow node with \
-             good_until on the node",
-        )),
+/// Lightweight, body-free call metadata for a workflow version.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkflowCallSpec {
+    pub(crate) name: &'static str,
+    pub(crate) version: u16,
+    pub(crate) retention: Retention,
+    pub(crate) run_limit: Option<RunLimitData>,
+}
+
+/// Lightweight, body-free lookup table for building task sends, workflow starts, and graph nodes.
+#[derive(Debug, Clone, Default)]
+pub struct CallSpecs {
+    pub(crate) tasks: Vec<TaskCallSpec>,
+    pub(crate) database_steps: Vec<DatabaseStepCallSpec>,
+    pub(crate) workflows: Vec<WorkflowCallSpec>,
+    pub(crate) stored_value_limit: usize,
+}
+
+impl CallSpecs {
+    pub(crate) fn task(&self, name: &str) -> Option<&TaskCallSpec> {
+        self.tasks.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn database_step(&self, name: &str) -> Option<&DatabaseStepCallSpec> {
+        self.database_steps.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowCallSpec> {
+        self.workflows
+            .iter()
+            .find(|entry| entry.name == name && entry.version == version)
+    }
+
+    pub(crate) fn latest_workflow(&self, name: &str) -> Option<&WorkflowCallSpec> {
+        self.workflows
+            .iter()
+            .filter(|entry| entry.name == name)
+            .max_by_key(|entry| entry.version)
+    }
+
+    pub(crate) fn task_retention(&self, name: &str) -> Retention {
+        self.task(name)
+            .map(|spec| spec.retention)
+            .unwrap_or_else(Retention::forever)
+    }
+
+    pub(crate) fn workflow_retention(&self, name: &str, version: u16) -> Retention {
+        self.workflow(name, version)
+            .or_else(|| self.latest_workflow(name))
+            .map(|spec| spec.retention)
+            .unwrap_or_else(Retention::forever)
     }
 }
 
-/// The cancel grace of `task`'s options is from `MIN_CANCEL_GRACE_MS` to
-/// `MAX_CANCEL_GRACE_MS` (Python `_check_cancel_grace`). A task with no
-/// options or no grace passes. The task attribute checks the bounds at
-/// compile time; a hand-built `TaskOptions` is checked here.
-///
-/// Errors: `TaskCancelGraceOutOfRange` (`HRS-111`), with the bounds.
-fn refuse_cancel_grace_out_of_range(name: &str, task: &RegisteredTask) -> Result<(), HorsiesError> {
-    let Some(options) = task.task_options() else {
-        return Ok(());
-    };
-    match options.cancel_grace_ms.map(check_cancel_grace_ms) {
-        None | Some(Ok(_)) => Ok(()),
-        Some(Err(refused)) => Err(HorsiesError::new("cancel_grace_ms is out of range")
-            .with_code(HorsiesErrorCode::TaskCancelGraceOutOfRange)
-            .with_note(format!("task '{name}'"))
-            .with_note(refused.to_string())
-            .with_note(format!("execution is {}", options.execution))
-            .with_help("set a value in the range, or remove cancel_grace_ms")),
+/// The options that a task call sets.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TaskCallOptions {
+    pub(crate) deadline: Option<crate::definitions::Deadline>,
+    pub(crate) delay: Option<Bound>,
+    pub(crate) priority: Option<u8>,
+    pub(crate) queue: Option<Queue>,
+    pub(crate) retention: Option<Retention>,
+}
+
+/// The distinct retention periods of the definitions, in whole days.
+pub(crate) struct RetentionPeriods(Vec<u32>);
+
+impl RetentionPeriods {
+    pub(crate) fn days(&self) -> &[u32] {
+        &self.0
     }
 }
 
-/// The error codes that `task` declares follow the rules of a declared
-/// set: the code-text rule, no built-in or reserved name, each code once.
-/// A derived code type keeps the last two rules at compile time; a code
-/// type whose variant name does not give an `UPPER_SNAKE_CASE` code (for
-/// example a leading `_`) or a hand-written impl can break one.
-///
-/// Errors: one error per refused code, with the HRS code of its refusal
-/// (`DeclaredCodeRefusal::error_code`); several refusals come in one error
-/// (`ValidationReport::into_result`).
-fn refuse_bad_error_codes(name: &str, task: &RegisteredTask) -> Result<(), HorsiesError> {
-    match DeclaredErrorCodes::parse(task.error_codes()) {
-        Ok(_declared) => Ok(()),
-        Err(refused) => {
-            let mut report = ValidationReport::new("task registration");
-            for refusal in refused.refusals() {
-                report.add(declared_code_error(name, refusal));
+impl Registry {
+    pub(crate) fn new() -> Registry {
+        Registry {
+            tasks: Vec::new(),
+            database_steps: Vec::new(),
+            workflows: Vec::new(),
+            schedules: Vec::new(),
+        }
+    }
+
+    /// The queues of the definitions, once each, in the order of their first use.
+    pub(crate) fn queues(&self) -> Vec<Queue> {
+        let mut queues: Vec<Queue> = Vec::new();
+        for entry in &self.tasks {
+            let queue = entry.spec.execution.queue;
+            if !queues.iter().any(|seen| seen.name() == queue.name()) {
+                queues.push(queue);
             }
-            report.into_result()
+        }
+        for entry in &self.workflows {
+            let queue = entry.execution().queue;
+            if !queues.iter().any(|seen| seen.name() == queue.name()) {
+                queues.push(queue);
+            }
+        }
+        queues
+    }
+
+    pub(crate) fn retention_periods(&self) -> RetentionPeriods {
+        let mut days: Vec<u32> = self
+            .tasks
+            .iter()
+            .filter_map(|entry| entry.spec.retention.period_days())
+            .chain(
+                self.workflows
+                    .iter()
+                    .filter_map(|entry| entry.retention().period_days()),
+            )
+            .chain(
+                self.schedules
+                    .iter()
+                    .filter_map(|entry| entry.retention.and_then(|r| r.period_days())),
+            )
+            .collect();
+        days.sort_unstable();
+        days.dedup();
+        RetentionPeriods(days)
+    }
+
+    pub(crate) fn task(&self, name: &str) -> Option<&TaskEntry> {
+        self.tasks.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn database_step(&self, name: &str) -> Option<&DatabaseStepEntry> {
+        self.database_steps.iter().find(|entry| entry.name == name)
+    }
+
+    pub(crate) fn workflow(&self, name: &str, version: u16) -> Option<&WorkflowEntry> {
+        self.workflows
+            .iter()
+            .find(|entry| entry.name == name && entry.version == version)
+    }
+
+    pub(crate) fn latest_workflow(&self, name: &str) -> Option<&WorkflowEntry> {
+        self.workflows
+            .iter()
+            .filter(|entry| entry.name == name)
+            .max_by_key(|entry| entry.version)
+    }
+
+    /// Lightweight, body-free call metadata for building sends, starts, and graph nodes.
+    pub(crate) fn call_specs(&self) -> Arc<CallSpecs> {
+        Arc::new(self.call_specs_with(
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            horsies_core::values::STORED_VALUE_MAXIMUM,
+        ))
+    }
+
+    /// Call metadata enriched with compiled stored options and cluster stored-value limit.
+    pub(crate) fn call_specs_with(
+        &self,
+        task_options: &std::collections::HashMap<&'static str, String>,
+        db_step_options: &std::collections::HashMap<&'static str, String>,
+        stored_value_limit: usize,
+    ) -> CallSpecs {
+        let tasks = self
+            .tasks
+            .iter()
+            .map(|entry| TaskCallSpec {
+                name: entry.name,
+                retention: entry.spec.retention,
+                run_limit: entry.spec.run_limit.clone(),
+                max_attempts: entry.spec.retry.max_attempts(),
+                timeout: entry.spec.timeout,
+                stored_options: task_options.get(entry.name).cloned(),
+            })
+            .collect();
+        let database_steps = self
+            .database_steps
+            .iter()
+            .map(|entry| DatabaseStepCallSpec {
+                name: entry.name,
+                timeout: entry.spec.timeout,
+                stored_options: db_step_options.get(entry.name).cloned(),
+            })
+            .collect();
+        let workflows = self
+            .workflows
+            .iter()
+            .map(|entry| WorkflowCallSpec {
+                name: entry.name,
+                version: entry.version,
+                retention: entry.retention(),
+                run_limit: entry.run_limit().cloned(),
+            })
+            .collect();
+        CallSpecs {
+            tasks,
+            database_steps,
+            workflows,
+            stored_value_limit,
         }
     }
 }
 
-/// The registration error of one refused declared code.
-fn declared_code_error(name: &str, refusal: &DeclaredCodeRefusal) -> HorsiesError {
-    let help = match refusal {
-        DeclaredCodeRefusal::Text {
-            refusal: CodeTextRefusal::ReservedName,
-            ..
-        }
-        | DeclaredCodeRefusal::BuiltInName { .. } => {
-            "rename the code: a built-in or reserved name is not a custom code; derive the code \
-             type with #[derive(horsies::CustomErrorCode)]"
-        }
-        DeclaredCodeRefusal::Text {
-            refusal:
-                CodeTextRefusal::Empty
-                | CodeTextRefusal::ExceptionClassName
-                | CodeTextRefusal::NotUpperSnakeCase,
-            ..
-        } => "give the code an UPPER_SNAKE_CASE name, for example RATE_LIMITED",
-        DeclaredCodeRefusal::Repeated { .. } => "list each code once in CustomErrorCode::CODES",
-    };
-    HorsiesError::new(format!("task '{name}': {refusal}"))
-        .with_code(refusal.error_code())
-        .with_note("the error codes of a task are CustomErrorCode::CODES of its code type")
-        .with_help(help)
+/// The list that a `RunFilter` names.
+#[derive(Debug, Clone)]
+pub(crate) enum ListKind {
+    TaskRuns,
+    NotCompletedTaskRuns,
+    LiveTaskRuns,
+    WorkflowRuns,
+    NotCompletedWorkflowRuns,
+    Quarantined,
+    ChildrenOf(crate::runs::WorkflowRunId),
+    StepsOf(crate::runs::WorkflowRunId),
+    RerunsOf(crate::results::RunId),
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
+/// The options that a workflow call sets.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WorkflowCallOptions {
+    pub(crate) deadline: Option<Duration>,
+    pub(crate) delay: Option<Bound>,
+    pub(crate) priority: Option<u8>,
+    pub(crate) retention: Option<Retention>,
+}
 
-    use horsies_core::core::task::fn_trait::{BlockingTaskFn, RawTaskResult, TaskMetadata};
-    use horsies_core::core::task::ResultBlocks;
-    use horsies_core::TaskOptions;
+/// What a schedule fires, as a schedule target call gives it.
+#[derive(Debug, Clone)]
+pub struct ScheduleTargetData {
+    pub(crate) kind: ScheduleTargetKind,
+    pub(crate) name: &'static str,
+    pub(crate) workflow_version: Option<u16>,
+    /// The input as the JSON the core stores, or the reason it does not encode.
+    pub(crate) input: Result<Vec<u8>, String>,
+    pub(crate) forbidden_options: Vec<&'static str>,
+}
 
-    use super::*;
-    use crate::CustomQueueConfig;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScheduleTargetKind {
+    Task,
+    Workflow,
+}
 
-    struct EchoTask;
+/// A schedule pattern as the core reads it: its document, or the reason that its values make no pattern.
+#[derive(Debug, Clone)]
+pub(crate) enum PatternData {
+    /// A JSON document of the core's pattern, or a five-field cron text.
+    Document(String),
+    /// A pattern whose values the constructor could not place (an hour above 23, an empty list of days).
+    Invalid(String),
+}
 
-    impl BlockingTaskFn for EchoTask {
-        fn execute(&self, input: &[u8]) -> RawTaskResult {
-            RawTaskResult::Ok(ResultBlocks::from_vec(input.to_vec()))
+fn time_of_day(hour: u8, minute: u8) -> Result<chrono::NaiveTime, String> {
+    chrono::NaiveTime::from_hms_opt(u32::from(hour), u32::from(minute), 0)
+        .ok_or_else(|| format!("the time of day {hour}:{minute} does not exist"))
+}
+
+impl PatternData {
+    fn document(
+        pattern: Result<horsies_core::definitions::SchedulePattern, String>,
+    ) -> PatternData {
+        match pattern
+            .and_then(|pattern| serde_json::to_string(&pattern).map_err(|cause| cause.to_string()))
+        {
+            Ok(text) => PatternData::Document(text),
+            Err(reason) => PatternData::Invalid(reason),
         }
     }
 
-    fn plain_task() -> RegisteredTask {
-        RegisteredTask::Blocking {
-            task: Arc::new(EchoTask),
-            metadata: TaskMetadata::default(),
-        }
+    pub(crate) fn daily(hour: u8, minute: u8) -> PatternData {
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Daily(
+                horsies_core::definitions::DailySchedule { time },
+            )
+        }))
     }
 
-    fn task_with_options(queue: Option<&str>, good_until: bool) -> RegisteredTask {
-        plain_task().with_task_options(TaskOptions {
-            task_name: "echo".to_owned(),
-            queue: queue.map(str::to_owned),
-            good_until: good_until.then(chrono::Utc::now),
-            retry_for: None,
-            retry_policy: None,
-            timeout_ms: None,
-            execution: horsies_core::Execution::Isolated,
-            cancel_grace_ms: None,
-        })
+    pub(crate) fn interval(every: Duration) -> PatternData {
+        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Interval(
+            horsies_core::definitions::IntervalSchedule { every },
+        )))
     }
 
-    fn default_config() -> AppConfig {
-        AppConfig::from_database_url(
-            "postgresql://localhost/horsies",
-            crate::OutageTolerance::none(),
-            crate::TEST_KEY_HORIZON,
-        )
+    pub(crate) fn hourly(minute: u8, second: u8) -> PatternData {
+        PatternData::document(Ok(horsies_core::definitions::SchedulePattern::Hourly(
+            horsies_core::definitions::HourlySchedule {
+                minute: u32::from(minute),
+                second: u32::from(second),
+            },
+        )))
     }
 
-    fn custom_config() -> AppConfig {
-        AppConfig {
-            queue_mode: QueueMode::Custom,
-            custom_queues: Some(vec![
-                CustomQueueConfig {
-                    name: "critical".to_owned(),
-                    priority: 1,
-                    max_concurrency: None,
+    pub(crate) fn weekly(
+        days: &[crate::definitions::Weekday],
+        hour: u8,
+        minute: u8,
+    ) -> PatternData {
+        use crate::definitions::Weekday as V9;
+        use horsies_core::definitions::Weekday as Core;
+        let weekdays = days
+            .iter()
+            .map(|day| match day {
+                V9::Monday => Core::Monday,
+                V9::Tuesday => Core::Tuesday,
+                V9::Wednesday => Core::Wednesday,
+                V9::Thursday => Core::Thursday,
+                V9::Friday => Core::Friday,
+                V9::Saturday => Core::Saturday,
+                V9::Sunday => Core::Sunday,
+            })
+            .collect();
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Weekly(
+                horsies_core::definitions::WeeklySchedule { weekdays, time },
+            )
+        }))
+    }
+
+    pub(crate) fn monthly(day: u8, hour: u8, minute: u8) -> PatternData {
+        PatternData::document(time_of_day(hour, minute).map(|time| {
+            horsies_core::definitions::SchedulePattern::Monthly(
+                horsies_core::definitions::MonthlySchedule {
+                    day_of_month: u32::from(day),
+                    time,
                 },
-                CustomQueueConfig {
-                    name: "bulk".to_owned(),
-                    priority: 90,
-                    max_concurrency: Some(4),
-                },
-            ]),
-            ..default_config()
-        }
+            )
+        }))
     }
 
-    fn days(count: u64) -> crate::KeyHorizon {
-        crate::KeyHorizon::from_days(count).expect("inside the bounds")
-    }
-
-    fn register_on(config: &AppConfig, task: RegisteredTask) -> Result<(), HorsiesError> {
-        register_task(
-            &mut TaskRegistry::new(),
-            config,
-            "echo".to_owned(),
-            task,
-            QueueSource::TaskOptions,
-        )
-    }
-
-    /// A task-level horizon at the 30-day default period registers; one a
-    /// day longer is `KEY_HORIZON_ABOVE_RETENTION`, naming the task level.
-    #[test]
-    fn a_task_horizon_above_its_queue_period_is_refused_at_register() {
-        assert!(register_on(&default_config(), plain_task().with_key_horizon(days(30))).is_ok());
-        let refused = register_on(&default_config(), plain_task().with_key_horizon(days(31)))
-            .expect_err("31 days is above the 30-day default");
-        assert_eq!(
-            refused.code,
-            Some(HorsiesErrorCode::KeyHorizonAboveRetention)
-        );
-        assert!(
-            refused.message.contains("task 'echo'"),
-            "{}",
-            refused.message
-        );
-        assert_eq!(refused.notes, ["the horizon is declared at the task level"]);
-    }
-
-    /// The app-level horizon of a task with none of its own is checked
-    /// against the task's queue: refused on the 30-day default, admitted on
-    /// a queue kept forever.
-    #[test]
-    fn the_app_horizon_is_checked_against_each_task_queue() {
-        let long_app = AppConfig {
-            idempotency_key_horizon: days(90),
-            ..custom_config()
+    /// Parses this pattern through the core's schedule pattern parser (handling both canonical JSON and five-field cron).
+    pub(crate) fn parse_core(
+        &self,
+        call: CallName,
+    ) -> Result<horsies_core::definitions::SchedulePattern, InvalidCall> {
+        let text = match self {
+            PatternData::Document(text) => text,
+            PatternData::Invalid(reason) => {
+                return Err(crate::wire::invalid_call(
+                    call,
+                    InvalidCallCode::TextFormMalformed,
+                    "pattern",
+                    reason.clone(),
+                ))
+            }
         };
-        let refused = register_on(&long_app, task_with_options(Some("critical"), false))
-            .expect_err("90 days is above the 30-day default");
-        assert_eq!(refused.notes, ["the horizon is declared at the app level"]);
-        let mut forever = long_app.clone();
-        let _previous = forever
-            .retention
-            .queue_retention
-            .insert("critical".to_owned(), None);
-        assert!(register_on(&forever, task_with_options(Some("critical"), false)).is_ok());
-    }
-
-    #[test]
-    fn default_mode_without_a_queue_resolves_default_with_priority_100() {
-        let mut tasks = TaskRegistry::new();
-        register_task(
-            &mut tasks,
-            &default_config(),
-            "echo".to_owned(),
-            plain_task(),
-            QueueSource::TaskOptions,
-        )
-        .unwrap();
-        let task = tasks.get("echo").unwrap();
-        assert_eq!(task.queue(), Some(DEFAULT_QUEUE_NAME));
-        assert_eq!(task.priority(), Some(DEFAULT_QUEUE_PRIORITY));
-    }
-
-    #[test]
-    fn default_mode_refuses_any_named_queue() {
-        for queue in ["default", "critical"] {
-            let refused = resolve_task_queue(&default_config(), Some(queue)).unwrap_err();
-            assert_eq!(
-                refused.code,
-                Some(HorsiesErrorCode::ConfigInvalidQueueMode),
-                "{queue}"
-            );
-        }
-    }
-
-    #[test]
-    fn custom_mode_refuses_a_task_without_a_queue() {
-        let refused = resolve_task_queue(&custom_config(), None).unwrap_err();
-        assert_eq!(refused.code, Some(HorsiesErrorCode::ConfigInvalidQueueMode));
-    }
-
-    #[test]
-    fn custom_mode_refuses_an_unknown_queue_and_names_the_valid_ones() {
-        let refused = resolve_task_queue(&custom_config(), Some("other")).unwrap_err();
-        assert_eq!(refused.code, Some(HorsiesErrorCode::TaskInvalidQueue));
-        assert!(refused.notes.iter().any(|note| note.contains("critical")));
-    }
-
-    #[test]
-    fn custom_mode_takes_the_queue_of_the_task_options_and_its_priority() {
-        let mut tasks = TaskRegistry::new();
-        register_task(
-            &mut tasks,
-            &custom_config(),
-            "echo".to_owned(),
-            task_with_options(Some("bulk"), false),
-            QueueSource::TaskOptions,
-        )
-        .unwrap();
-        let task = tasks.get("echo").unwrap();
-        assert_eq!(task.queue(), Some("bulk"));
-        assert_eq!(task.priority(), Some(90));
-    }
-
-    #[test]
-    fn a_named_queue_replaces_the_queue_of_the_task_options() {
-        let mut tasks = TaskRegistry::new();
-        register_task(
-            &mut tasks,
-            &custom_config(),
-            "echo".to_owned(),
-            task_with_options(Some("bulk"), false),
-            QueueSource::Named("critical"),
-        )
-        .unwrap();
-        assert_eq!(tasks.get("echo").unwrap().queue(), Some("critical"));
-    }
-
-    #[test]
-    fn a_definition_deadline_is_refused_and_nothing_is_registered() {
-        let mut tasks = TaskRegistry::new();
-        let refused = register_task(
-            &mut tasks,
-            &default_config(),
-            "echo".to_owned(),
-            task_with_options(None, true),
-            QueueSource::TaskOptions,
-        )
-        .unwrap_err();
-        assert_eq!(refused.code, Some(HorsiesErrorCode::TaskInvalidOptions));
-        assert!(tasks.is_empty());
-    }
-
-    fn task_with_grace(execution: horsies_core::Execution, grace: u32) -> RegisteredTask {
-        plain_task().with_task_options(TaskOptions {
-            task_name: "echo".to_owned(),
-            queue: None,
-            good_until: None,
-            retry_for: None,
-            retry_policy: None,
-            timeout_ms: Some(5_000),
-            execution,
-            cancel_grace_ms: Some(grace),
-        })
-    }
-
-    /// The registration checks the cancel grace once: a grace outside 100 to
-    /// 10,000 ms is `HRS-111`, and nothing is registered.
-    #[test]
-    fn a_cancel_grace_outside_its_bounds_is_refused_and_nothing_is_registered() {
-        for (execution, grace) in [
-            (horsies_core::Execution::SharedAsync, 99),
-            (horsies_core::Execution::Isolated, 10_001),
-        ] {
-            let mut tasks = TaskRegistry::new();
-            let refused = register_task(
-                &mut tasks,
-                &default_config(),
-                "echo".to_owned(),
-                task_with_grace(execution, grace),
-                QueueSource::TaskOptions,
-            )
-            .unwrap_err();
-            assert_eq!(
-                refused.code,
-                Some(HorsiesErrorCode::TaskCancelGraceOutOfRange),
-                "{execution} {grace}"
-            );
-            assert!(tasks.is_empty());
-        }
-    }
-
-    #[test]
-    fn a_cancel_grace_at_its_bounds_registers() {
-        for grace in [100, 10_000] {
-            let mut tasks = TaskRegistry::new();
-            register_task(
-                &mut tasks,
-                &default_config(),
-                "echo".to_owned(),
-                task_with_grace(horsies_core::Execution::SharedAsync, grace),
-                QueueSource::TaskOptions,
-            )
-            .unwrap();
-            assert_eq!(
-                tasks
-                    .get("echo")
-                    .unwrap()
-                    .task_options()
-                    .and_then(|options| options.cancel_grace_ms),
-                Some(grace)
-            );
-        }
-    }
-
-    #[test]
-    fn a_repeated_name_is_refused() {
-        let mut tasks = TaskRegistry::new();
-        let config = default_config();
-        register_task(
-            &mut tasks,
-            &config,
-            "echo".to_owned(),
-            plain_task(),
-            QueueSource::TaskOptions,
-        )
-        .unwrap();
-        let refused = register_task(
-            &mut tasks,
-            &config,
-            "echo".to_owned(),
-            plain_task(),
-            QueueSource::TaskOptions,
-        )
-        .unwrap_err();
-        assert_eq!(refused.code, Some(HorsiesErrorCode::TaskDuplicateName));
-    }
-
-    fn task_declaring(codes: &'static [&'static str]) -> RegisteredTask {
-        RegisteredTask::Blocking {
-            task: Arc::new(EchoTask),
-            metadata: TaskMetadata::default().with_error_codes(codes),
-        }
-    }
-
-    fn register_declaring(
-        codes: &'static [&'static str],
-    ) -> (TaskRegistry, Result<(), HorsiesError>) {
-        let mut tasks = TaskRegistry::new();
-        let registered = register_task(
-            &mut tasks,
-            &default_config(),
-            "charge".to_owned(),
-            task_declaring(codes),
-            QueueSource::TaskOptions,
-        );
-        (tasks, registered)
-    }
-
-    #[test]
-    fn a_valid_set_of_declared_codes_registers() {
-        let (tasks, registered) = register_declaring(&["CARD_DECLINED", "RATE_LIMITED"]);
-        assert!(registered.is_ok());
-        assert_eq!(
-            tasks.get("charge").unwrap().error_codes(),
-            ["CARD_DECLINED", "RATE_LIMITED"]
-        );
-    }
-
-    #[test]
-    fn a_built_in_or_reserved_name_is_refused_with_hrs_212_and_nothing_is_registered() {
-        let cases: [&'static [&'static str]; 2] =
-            [&["FINE", "DATABASE_ERROR"], &["WORKFLOW_STOPPED"]];
-        for codes in cases {
-            let (tasks, registered) = register_declaring(codes);
-            let refused = registered.unwrap_err();
-            assert_eq!(
-                refused.code,
-                Some(HorsiesErrorCode::CheckReservedCodeCollision),
-                "{codes:?}"
-            );
-            assert!(
-                refused.message.contains("task 'charge'"),
-                "{}",
-                refused.message
-            );
-            assert!(tasks.is_empty());
-        }
-    }
-
-    #[test]
-    fn a_code_outside_the_code_text_rule_is_refused_with_hrs_112() {
-        let cases: [&'static [&'static str]; 4] =
-            [&["_INTERNAL"], &["\u{c4}RGER"], &["TimeoutError"], &[""]];
-        for codes in cases {
-            let (tasks, registered) = register_declaring(codes);
-            let refused = registered.unwrap_err();
-            assert_eq!(
-                refused.code,
-                Some(HorsiesErrorCode::TaskInvalidErrorCode),
-                "{codes:?}"
-            );
-            assert!(tasks.is_empty());
-        }
-    }
-
-    #[test]
-    fn a_repeated_code_is_refused_with_hrs_113() {
-        let (tasks, registered) = register_declaring(&["RATE_LIMITED", "RATE_LIMITED"]);
-        let refused = registered.unwrap_err();
-        assert_eq!(refused.code, Some(HorsiesErrorCode::TaskDuplicateErrorCode));
-        assert!(
-            refused.message.contains("RATE_LIMITED"),
-            "{}",
-            refused.message
-        );
-        assert!(tasks.is_empty());
-    }
-
-    #[test]
-    fn every_refused_code_is_named_in_one_error() {
-        let (_tasks, registered) = register_declaring(&["bad", "DATABASE_ERROR", "OK", "OK"]);
-        let refused = registered.unwrap_err();
-        assert_eq!(refused.notes.len(), 3, "{refused}");
-        assert_eq!(refused.code, None);
-        for code in ["HRS-112", "HRS-212", "HRS-113"] {
-            assert!(
-                refused.notes.iter().any(|note| note.contains(code)),
-                "{code}: {refused}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_task_that_declares_no_code_registers() {
-        let (tasks, registered) = register_declaring(&[]);
-        assert!(registered.is_ok());
-        assert!(tasks.get("charge").unwrap().error_codes().is_empty());
-    }
-
-    #[test]
-    fn valid_queue_names_follow_the_queue_mode() {
-        assert_eq!(valid_queue_names(&default_config()), vec!["default"]);
-        assert_eq!(
-            valid_queue_names(&custom_config()),
-            vec!["critical", "bulk"]
-        );
-    }
-
-    #[test]
-    fn check_queue_admits_only_the_valid_names() {
-        assert!(check_queue(&default_config(), "default").is_ok());
-        assert_eq!(
-            check_queue(&default_config(), "bulk").unwrap_err().code,
-            Some(HorsiesErrorCode::TaskInvalidQueue)
-        );
-        assert!(check_queue(&custom_config(), "bulk").is_ok());
-        assert!(check_queue(&custom_config(), "default").is_err());
-    }
-
-    #[test]
-    fn queue_priority_is_the_configured_one_else_100() {
-        assert_eq!(queue_priority(&custom_config(), "critical"), 1);
-        assert_eq!(queue_priority(&custom_config(), "bulk"), 90);
-        assert_eq!(
-            queue_priority(&custom_config(), "unknown"),
-            DEFAULT_QUEUE_PRIORITY
-        );
-        assert_eq!(
-            queue_priority(&default_config(), "default"),
-            DEFAULT_QUEUE_PRIORITY
-        );
+        let args = crate::wire::Args::new()
+            .plain("name", serde_json::json!("p"))
+            .plain("target", serde_json::json!({"kind": "task", "name": "t"}))
+            .user_value("input", b"{}")
+            .plain("pattern", serde_json::Value::String(text.clone()))
+            .plain("timezone", serde_json::json!("UTC"))
+            .plain("catch_up", serde_json::json!(1))
+            .plain("retention", serde_json::json!({"kind": "forever"}))
+            .plain("reason", serde_json::json!("r"))
+            .read::<horsies_core::operations::wire::families::commands::DefinitionArgs>(call)?;
+        Ok(args.pattern.0)
     }
 }

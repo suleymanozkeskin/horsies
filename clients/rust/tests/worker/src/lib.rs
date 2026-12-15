@@ -1,18 +1,13 @@
-//! The app of the Rust end-to-end tests (Python `clients/python/tests/e2e/tasks/`).
+//! The app of the Rust end-to-end worker tests (v0.9.0).
 //!
 //! The same crate is the test binary's library and the tests' harness:
-//!
 //! - [`instance`]: the app instances and the worker profiles;
-//! - [`tasks`]: the task definitions and their registration;
-//! - [`handlers`]: the event handlers and their registration;
+//! - [`tasks`]: the task, durable function, and graph definitions;
+//! - [`handlers`]: the notice handlers of [`instance::Instance::Handlers`];
 //! - [`markers`]: marker files between a task in a child and its test;
-//! - [`harness`]: the database, app and processes of one test.
-//!
-//! `src/main.rs` builds the app of the instance that its environment names
-//! and hands over to `horsies::cli::run`, which serves the worker, its
-//! children and the scheduler.
+//! - [`harness`]: the database, client, and worker/scheduler processes of one test.
 
-use horsies::{Horsies, HorsiesError};
+use horsies::{Client, InvalidConfig};
 
 pub mod handlers;
 pub mod harness;
@@ -20,16 +15,43 @@ pub mod instance;
 pub mod markers;
 pub mod tasks;
 
-use instance::{Connection, Instance};
+use instance::{Connection, Instance, Profile};
 
-/// The app of `instance` on `connection`, with the instance's tasks and
-/// event handlers. No I/O: the app connects at its first operation.
-///
-/// Errors: the config refusal of the instance, or the first registration
-/// refusal.
-pub fn build_app(instance: Instance, connection: &Connection) -> Result<Horsies, HorsiesError> {
-    let mut app = Horsies::new(instance.config(connection))?;
-    tasks::register(&mut app, instance)?;
-    handlers::register(&mut app, instance)?;
-    Ok(app)
+/// Build a sender-only client for `instance` on `connection`.
+pub fn build_sender_client(
+    instance: Instance,
+    connection: &Connection,
+) -> Result<Client, InvalidConfig> {
+    Client::create(
+        tasks::definitions(instance),
+        instance.sender_config(connection),
+    )
+}
+
+/// Build a worker client for `instance` and `profile` on `connection`,
+/// registering notice handlers when `instance == Instance::Handlers`.
+pub fn build_worker_client(
+    instance: Instance,
+    profile: Profile,
+    connection: &Connection,
+) -> Result<Client, InvalidConfig> {
+    let client = Client::create(
+        tasks::definitions(instance),
+        instance.worker_config(profile, connection),
+    )?;
+    handlers::register(&client, instance);
+    Ok(client)
+}
+
+/// Build a scheduler client for `instance` on `connection`.
+pub fn build_scheduler_client(
+    instance: Instance,
+    connection: &Connection,
+) -> Result<Client, InvalidConfig> {
+    let client = Client::create(
+        tasks::definitions(instance),
+        instance.scheduler_config(connection),
+    )?;
+    handlers::register(&client, instance);
+    Ok(client)
 }

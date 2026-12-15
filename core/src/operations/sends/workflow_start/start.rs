@@ -100,6 +100,16 @@ impl StartWorkflow {
     pub(crate) fn prepared(&self) -> &PreparedWorkflowStart {
         &self.prepared
     }
+
+    /// The workflow name that the start targets.
+    pub fn workflow_name(&self) -> &str {
+        &self.prepared.workflow_name
+    }
+
+    /// The workflow version that the start targets, if pinned.
+    pub fn workflow_version(&self) -> Option<i16> {
+        self.prepared.version
+    }
 }
 
 /// The site of a step that runs before any statement: nothing is written.

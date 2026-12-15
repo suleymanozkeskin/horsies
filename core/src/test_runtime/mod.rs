@@ -293,7 +293,7 @@ pub struct TestRuntime {
     /// The pools of the clock; they outlive every worker.
     control: CoreHandle,
     clock: TestClock,
-    app: ClientCore,
+    app: Arc<ClientCore>,
     shared: Arc<RuntimeShared>,
     stand_ins: StandIns,
     kit: CodeKit,
@@ -406,11 +406,11 @@ impl TestRuntime {
             },
         });
         let hooks: Arc<dyn crate::client::TestFaultHooks> = Arc::clone(&shared) as _;
-        let app = ClientCore::create_with(
+        let app = Arc::new(ClientCore::create_with(
             checked,
             FaultSeam::TestRuntime(hooks),
             IdClock::DatabaseClock,
-        );
+        ));
         let current = kit.code_with(workflows);
         Ok(TestRuntime {
             url,
@@ -431,6 +431,11 @@ impl TestRuntime {
     /// it can lose its reply or crash.
     pub fn app(&self) -> &ClientCore {
         &self.app
+    }
+
+    /// A shared handle to the client of the app on the database of this runtime.
+    pub fn app_arc(&self) -> Arc<ClientCore> {
+        Arc::clone(&self.app)
     }
 
     /// The database clock.

@@ -72,9 +72,9 @@ use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
-    execute_count, query_rows, query_rows_unnamed, run_command, AttemptError, BoundStatement,
-    LargestRow, ParameterBytes, ParameterType, SqlScript, Stage, StatementProtocol, CANCEL_GRACE,
-    CANCEL_REQUEST_BOUND,
+    execute_count, execute_count_unnamed, query_rows, query_rows_unnamed, run_command,
+    AttemptError, BoundStatement, LargestRow, ParameterBytes, ParameterType, SqlScript, Stage,
+    StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
@@ -1502,6 +1502,30 @@ impl PooledConnection {
         .await;
         self.carried(name, Payload::SentParameters(sent.encoded()));
         self.carried(name, Payload::ReadRow(read.bytes()));
+        self.settle(name, outcome)
+    }
+
+    /// Runs a leaf-targeted statement using the unnamed statement protocol
+    /// and reads the count of affected rows. Outcomes as in
+    /// [`PooledConnection::query_unnamed`].
+    pub(crate) async fn execute_unnamed(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameter_types: &[ParameterType],
+        values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        deadline: WorkDeadline,
+    ) -> Result<u64, StatementFailure> {
+        self.ensure_usable(name)?;
+        let bounding = self.bounding(name, deadline)?;
+        self.start_run();
+        let sent = ParameterBytes::default();
+        let outcome = run_bounded(
+            execute_count_unnamed(&self.pooled().client, sql, parameter_types, values, &sent),
+            bounding,
+        )
+        .await;
+        self.carried(name, Payload::SentParameters(sent.encoded()));
         self.settle(name, outcome)
     }
 

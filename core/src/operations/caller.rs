@@ -25,12 +25,15 @@ pub(crate) mod test_adapter;
 pub mod values;
 pub mod workflow_start;
 
-// The answers of the calls in a caller's transaction.
-pub use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome};
-pub use crate::core::history::rerun::{CallerRerunOutcome, CallerWorkflowRerunOutcome};
+// The answers and statement contract of the calls in a caller's transaction.
+pub use crate::broker::outbox::{CallerBatchOutcome, CallerSendOutcome, DeferredCallRecord};
+pub use crate::core::history::rerun::{
+    BoundedRows, CallerColumn, CallerRerunOutcome, CallerResult, CallerRow, CallerStatement,
+    CallerTransaction, CallerType, CallerWorkflowRerunOutcome, RowBound, RowShape, SqlStateCode,
+    SqlStateOf, StatementValue,
+};
 
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam};
-use crate::core::history::rerun::CallerTransaction;
 use crate::operations::dispatch::{lost_caller_reply_kind, settle, Applied};
 use crate::operations::{sealed, CallName, OperationFuture};
 use crate::refusal::{

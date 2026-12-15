@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::host::context_calls::execute;
 use crate::host::context_handle::CallError;
-use crate::host::{ContextCall, ContextReply, DurableContextHandle};
+use crate::host::{ContextAnswer, ContextCall, ContextReply, DurableContextHandle};
 use crate::operations::wire::context::answers::{RecordBegunWire, StatementOutcomeWire};
 use crate::operations::wire::context::calls::{
     read_context_call, CallUnread, ContextCallSchema, WireContextCall,
@@ -76,6 +76,30 @@ pub const NEW_SEGMENT_SCHEMA: ContextCallSchema = ContextCallSchema {
 };
 
 impl DurableContextHandle {
+    /// Runs one context call whose retention classes and published value names
+    /// are given by name, resolving them through the durable registry cache
+    /// before executing the call.
+    pub async fn dispatch_named(&self, call: WireContextCall) -> ContextReply {
+        if let WireContextCall::Direct(ContextCall::StepStatement { tx, statement }) = call {
+            return ContextReply::Answer(ContextAnswer::StepStatement(
+                self.services().open_step.run_statement(tx, statement).await,
+            ));
+        }
+        let services = self.services();
+        match self
+            .run_call(move |context| {
+                Box::pin(async move {
+                    let typed = resolve_wire_call(context, call).await?;
+                    execute(context, typed, services).await
+                })
+            })
+            .await
+        {
+            Ok(answer) => ContextReply::Answer(answer),
+            Err(error) => reply_of_call_error(error),
+        }
+    }
+
     /// Runs one context call from its wire form: `{"call": "<name>",
     /// ...members}` in the metadata and the value slots in the value area. It
     /// runs through [`Self::dispatch_wire`], so its journal is the journal of
