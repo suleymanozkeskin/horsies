@@ -137,10 +137,10 @@ fn parse_variants(body: TokenStream) -> Result<Vec<CodedVariant>, String> {
         let mut index = 0;
         let mut code: Option<String> = None;
         while is_attribute_start(&tokens, index) {
-            if let Some(TokenTree::Group(group)) = tokens.get(index + 1) {
-                if let Some(found) = code_of_attribute(group.stream())? {
-                    code = Some(found);
-                }
+            if let Some(TokenTree::Group(group)) = tokens.get(index + 1)
+                && let Some(found) = code_of_attribute(group.stream())?
+            {
+                code = Some(found);
             }
             index += 2;
         }
