@@ -16,12 +16,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{json, Value};
 
 use super::tests::{
-    app_call, class_of, definitions, end_outcome, failing_stand_in, idle, runtime_on, runtime_with,
+    app_call, definitions, end_outcome, failing_stand_in, idle, runtime_on, runtime_with,
     send_echo, start_flow, ECHO, PARENT_FLOW, PUBLISHED_VALUE, SLEEP_LENGTH,
 };
 use super::*;
 use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
-use crate::broker::registries::RetentionFamily;
 use crate::catalog::CodeEnum;
 use crate::client::AttemptHandle;
 use crate::core::value_codec::{CodecRoot, ValueCodec};
@@ -98,7 +97,7 @@ fn writing_stand_in(seen: &Seen) -> AsyncStandIn {
     Arc::new(move |handle: AttemptHandle, view: AttemptView| {
         let seen = Arc::clone(&seen);
         Box::pin(async move {
-            let run = json!({"id": view.task_run_id.to_string(), "retention_class": 1});
+            let run = json!({"id": view.task_run_id.to_string(), "retention_class": view.retention_class_id});
             for (seq, chunk) in [(1, b"ab".as_slice()), (2, b"cd".as_slice())] {
                 let args = json!({"run": run, "seq": seq, "chunk": {"offset": 0, "length": 2}});
                 call_until_known(&handle, &seen, "write_output", args, chunk).await;
@@ -533,40 +532,32 @@ impl crate::core::value_codec::ValueCodec for RootFramedCodec {
     }
 }
 
-/// A stand-in that publishes `{"pct":40}` and notes the id of its run. The
-/// retention class of a run is a fact of its claim that the view does not
-/// carry: the stand-in names the class of the family that its run belongs to
-/// by trying the classes in `classes` until the publish finds the run.
-fn publishing_stand_in(run: &Arc<Mutex<Option<Uuid>>>, classes: Vec<i16>) -> AsyncStandIn {
+/// A stand-in that publishes `{"pct":40}` under the retention class of its
+/// claim and notes the id of its run.
+fn publishing_stand_in(run: &Arc<Mutex<Option<Uuid>>>) -> AsyncStandIn {
     let run = Arc::clone(run);
     Arc::new(move |handle: AttemptHandle, view: AttemptView| {
         let run = Arc::clone(&run);
-        let classes = classes.clone();
         Box::pin(async move {
             *run.lock().unwrap_or_else(PoisonError::into_inner) = Some(view.task_run_id);
             let value = br#"{"pct":40}"#;
-            let mut replies = Vec::new();
-            for class in classes {
-                let args = json!({
-                    "run": {"id": view.task_run_id.to_string(), "retention_class": class},
-                    "name": PUBLISHED_VALUE,
-                    "value": {"offset": 0, "length": value.len()},
-                });
-                let call = WireCall {
-                    meta: serde_json::to_vec(&json!({"op": "publish_from_attempt", "args": args}))
-                        .expect("meta"),
-                    values: value.to_vec(),
-                };
-                let reply = run_attempt_wire(call, &handle, ClientFamily::Rust).await;
-                // A publish under the wrong class fails and is recorded: the
-                // call answers success whichever class holds the run.
-                replies.push(reply);
-            }
+            let args = json!({
+                "run": {
+                    "id": view.task_run_id.to_string(),
+                    "retention_class": view.retention_class_id,
+                },
+                "name": PUBLISHED_VALUE,
+                "value": {"offset": 0, "length": value.len()},
+            });
+            let call = WireCall {
+                meta: serde_json::to_vec(&json!({"op": "publish_from_attempt", "args": args}))
+                    .expect("meta"),
+                values: value.to_vec(),
+            };
+            let reply = run_attempt_wire(call, &handle, ClientFamily::Rust).await;
             assert!(
-                replies
-                    .iter()
-                    .all(|reply| matches!(reply, WireReply::Answered { .. })),
-                "a progress write answers success: {replies:?}"
+                matches!(reply, WireReply::Answered { .. }),
+                "the publish answers success: {reply:?}"
             );
             StandInResult::Completed(view.input)
         })
@@ -588,12 +579,8 @@ async fn a_stand_in_attempt_in_a_child_workflow_tree_writes_its_values_under_the
     inputs.code.codec = AppCodec::Codec(Arc::clone(&codec) as Arc<dyn ValueCodec>);
     let runtime = runtime_with(inputs, &database).await;
     let task_run = Arc::new(Mutex::new(None));
-    let classes = vec![
-        class_of(&runtime, RetentionFamily::Task).await,
-        class_of(&runtime, RetentionFamily::Workflow).await,
-    ];
     runtime
-        .with_body(ECHO, publishing_stand_in(&task_run, classes))
+        .with_body(ECHO, publishing_stand_in(&task_run))
         .expect("declared");
     let tree_root = start_flow(&runtime, PARENT_FLOW).await;
     idle(&runtime).await;
@@ -648,12 +635,8 @@ async fn a_stand_in_attempt_in_a_rerun_chain_writes_its_values_under_the_chain_r
     );
 
     let task_run = Arc::new(Mutex::new(None));
-    let classes = vec![
-        class_of(&runtime, RetentionFamily::Task).await,
-        class_of(&runtime, RetentionFamily::Workflow).await,
-    ];
     runtime
-        .with_body(ECHO, publishing_stand_in(&task_run, classes))
+        .with_body(ECHO, publishing_stand_in(&task_run))
         .expect("declared");
     let rerun = json!({
         "source": tree_root.to_string(),

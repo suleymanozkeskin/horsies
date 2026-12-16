@@ -42,6 +42,10 @@ pub struct AttemptView {
     pub max_attempts: i16,
     /// The workflow run that the task is a step of, if any.
     pub workflow_run_id: Option<Uuid>,
+    /// The retention class of the claimed run. An attempt call names it: a
+    /// call that names another class finds no run, and a progress write that
+    /// finds none is recorded, not refused.
+    pub retention_class_id: i16,
     /// The plain input bytes of the run.
     pub input: Vec<u8>,
 }
