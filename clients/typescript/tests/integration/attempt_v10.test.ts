@@ -2,41 +2,19 @@
 // Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
-import { before, describe, test } from "node:test";
+import { describe, test } from "node:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { makeOutcome } from "../../horsies/src/api/outcomes.ts";
-import { registerNoWaitAppFactory } from "../../horsies/src/v9/attempt.ts";
 import { Definitions, defineTask, definePublishedValue, implement, Retention, Retry } from "../../horsies/src/v9/definitions.ts";
 import { err, ok } from "../../horsies/src/v9/results.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
 import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
 import { Duration } from "../../horsies/src/v9/units.ts";
 import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
-import type { NoWaitApp, TaskResult } from "../../horsies/src/v9/types.ts";
+import type { TaskResult } from "../../horsies/src/v9/types.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 requireDevAddon();
-
-const REASON = {
-  kind: "TRANSIENT_ERROR",
-  code: "DATABASE_UNREACHABLE",
-  retry: "LATER",
-  subject: { call: "SEND" },
-  detail: "database down",
-};
-
-// The attempt app is owned by the write calls. The test registers an app whose `send` fails, so each body makes a
-// failed outcome in the ledger of its attempt.
-before(() => {
-  // The test registers after every module is loaded, so it replaces the factory that `app.ts` registers.
-  registerNoWaitAppFactory(
-    (_transport, ledger) =>
-      ({
-        send: async () => makeOutcome("NOT_SENT", { reason: REASON }, ledger, "app.send"),
-      }) as unknown as NoWaitApp,
-  );
-});
 
 const Progress = definePublishedValue({ name: "progress", value: h.int() });
 
@@ -51,7 +29,8 @@ const Work = defineTask({
 });
 
 const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<number>> => {
-  const failed = async () => (attempt.app as unknown as { send(): Promise<{ readonly kind: string }> }).send();
+  // An input that fails the schema: the call is refused at the boundary, so `NOT_SENT` needs no wire answer.
+  const failed = async () => attempt.app.send(Work, { mode: 7 as never });
 
   switch (input.mode) {
     case "clean":
