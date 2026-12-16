@@ -30,6 +30,7 @@ import {
 import type {
   Attempt,
   NoStopRequest,
+  Definitions,
   NoWaitApp,
   NotPublishedYet,
   NotRead,
@@ -49,7 +50,11 @@ import { microsToDate, parseOriginJson } from "./wire_convert.ts";
 
 /** Builds the `attempt.app` of one attempt: the write calls and the commands over the attempt's own wire, with the
  * outcomes registered in the ledger of the body. The app module registers it. */
-export type NoWaitAppFactory = (transport: NativeCoreAttempt, ledger: OutcomeLedger) => NoWaitApp;
+export type NoWaitAppFactory = (
+  transport: NativeCoreAttempt,
+  ledger: OutcomeLedger,
+  context: { readonly definitions: Definitions; readonly valueCodec: ValueCodec | undefined },
+) => NoWaitApp;
 
 let noWaitAppFactory: NoWaitAppFactory | undefined;
 
@@ -180,7 +185,12 @@ class TaskAttemptRuntime implements Attempt {
   readonly #ledger: LedgerSlot;
   #resolvedRetention: number;
 
-  constructor(nativeAttempt: NativeCoreAttempt, valueCodec: ValueCodec | undefined, ledger: OutcomeLedger) {
+  constructor(
+    nativeAttempt: NativeCoreAttempt,
+    valueCodec: ValueCodec | undefined,
+    ledger: OutcomeLedger,
+    definitions: Definitions,
+  ) {
     if (noWaitAppFactory === undefined) {
       throw new HorsiesDefect("attempt.app", "no factory of the attempt app is registered");
     }
@@ -205,7 +215,7 @@ class TaskAttemptRuntime implements Attempt {
       meta.retentionClassId,
       this.progressFailures,
     );
-    this.app = noWaitAppFactory(nativeAttempt, ledger);
+    this.app = noWaitAppFactory(nativeAttempt, ledger, { definitions, valueCodec });
   }
 
   stopRequest(): StopRequested | NoStopRequest {
@@ -316,7 +326,11 @@ class TaskAttemptRuntime implements Attempt {
 /** Build a v10 `Attempt` backed by a native `CoreAttempt`. `ledger` registers the failed outcomes of the body. */
 export function createAttempt(
   nativeAttempt: NativeCoreAttempt,
-  options: { readonly valueCodec?: ValueCodec | undefined; readonly ledger: OutcomeLedger },
+  options: {
+    readonly valueCodec?: ValueCodec | undefined;
+    readonly ledger: OutcomeLedger;
+    readonly definitions: Definitions;
+  },
 ): Attempt {
-  return new TaskAttemptRuntime(nativeAttempt, options.valueCodec, options.ledger);
+  return new TaskAttemptRuntime(nativeAttempt, options.valueCodec, options.ledger, options.definitions);
 }

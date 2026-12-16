@@ -2,7 +2,13 @@
 // without modifying any file under `api/v10/`. Injects in-memory stand-ins for the
 // outside-service `clients.ts` modules declared by each program.
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
 import { plugin } from "bun";
+
+/** The entry of the client under test: the programs import `horsies`, which resolves here. */
+const CLIENT_ENTRY = path.resolve(import.meta.dirname, "../../horsies/src/index.ts");
 
 const DEFAULT_ADMIN_URL = "postgresql://postgres@127.0.0.1:55433/postgres";
 
@@ -25,7 +31,7 @@ export function createInitialV10State(): V10ProgramState {
 
   return {
     settings: new Map<string, string>([
-      ["DATABASE_URL", adminUrl],
+      ["DATABASE_URL", process.env["DATABASE_URL"] ?? adminUrl],
       ["HORSIES_TEST_DATABASE_URL", adminUrl],
     ]),
     printed: [],
@@ -198,6 +204,11 @@ plugin({
     build.onLoad({ filter: /\/programs\/.*\/clients\.ts$/ }, () => ({
       exports: virtualClients,
       loader: "object",
+    }));
+    // A program imports `horsies`; a bare name would resolve to an installed package, so the import names the client.
+    build.onLoad({ filter: /\/programs\/.*\.ts$/ }, ({ path: file }) => ({
+      contents: readFileSync(file, "utf8").replaceAll(/from "horsies"/g, `from ${JSON.stringify(CLIENT_ENTRY)}`),
+      loader: "ts",
     }));
   },
 });

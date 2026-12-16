@@ -110,7 +110,7 @@ import type {
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
 import { failureTextOf, judgeBodyEnd } from "./body_end.ts";
-import { createAttempt } from "./attempt.ts";
+import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
   NativeCheckProblem,
@@ -217,6 +217,7 @@ import { durationToMicros, durationToMs } from "./units.ts";
 import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
+  NoWaitApp,
   ReplayTestOutcome,
   ServeFaults,
   AnyErrorDefinition,
@@ -725,7 +726,7 @@ export function createHostCallbacks(
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
           const ledger = new OutcomeLedger();
-          const attempt = createAttempt(inv.attempt, { valueCodec, ledger });
+          const attempt = createAttempt(inv.attempt, { valueCodec, ledger, definitions });
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -2226,6 +2227,16 @@ const ENCODED_WRITE_REFS: WriteRefs = {
 // =============================================================================
 // createHorsiesApp
 // =============================================================================
+
+// The app of an attempt (`attempt.app`) is the write and command calls of the app over the wire of the attempt.
+registerNoWaitAppFactory(
+  (transport, ledger, context) =>
+    // SAFETY: the transport of an attempt has the `runWire` that the write and command calls use.
+    createHorsiesApp(transport as unknown as NativeCoreClient, context.definitions, {
+      valueCodec: context.valueCodec,
+      ledger,
+    }) as unknown as NoWaitApp,
+);
 
 /** Construct a full `Horsies` client app bound to a `NativeCoreClient`. */
 export function createHorsiesApp(
