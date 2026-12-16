@@ -7,13 +7,11 @@ import {
   defineTask,
   Duration,
   err,
-  Execution,
   h,
   ok,
   Queue,
   Retention,
   Retry,
-  WorkflowExecution,
 } from "../../horsies/src/index.ts";
 import {
   checkSchemaBytes,
@@ -161,8 +159,8 @@ describe("defineError, ok, and err helpers", () => {
     assert.ok(Object.isFrozen(declinedVal));
 
     assert.deepEqual(ok("done"), { ok: true, kind: "OK", value: "done" });
-    assert.deepEqual(err(notFoundVal), { ok: false, error: { kind: "NOT_FOUND" } });
-    assert.deepEqual(err(declinedVal), { ok: false, error: declinedVal });
+    assert.deepEqual(err(notFoundVal), { ok: false, kind: "ERR", error: { kind: "NOT_FOUND" } });
+    assert.deepEqual(err(declinedVal), { ok: false, kind: "ERR", error: declinedVal });
   });
 });
 
@@ -173,12 +171,10 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
   const chargeTask = defineTask({
     name: "charge",
-    signature: {
-      input: h.object({ orderId: h.string() }),
+    input: h.object({ orderId: h.string() }),
       output: h.object({ chargeId: h.string(), chargedAt: h.date() }),
       errors: [NotFound, Declined] as const,
-    },
-    execution: Execution.sharedAsync(queue, { cancelGrace: Duration.seconds(5) }),
+    execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: queue,
     timeout: Duration.seconds(30),
     retry: Retry.none(),
     retention: Retention.days(7),
@@ -187,12 +183,10 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
   const orderWf = defineDurableFunction({
     name: "order_wf",
     version: 1,
-    signature: {
-      input: h.object({ orderId: h.string() }),
+    input: h.object({ orderId: h.string() }),
       output: h.object({ receiptId: h.string() }),
       errors: [Declined] as const,
-    },
-    execution: WorkflowExecution.sharedAsync(queue),
+    execution: "SHARED_ASYNC", queue: queue,
     deadline: Duration.minutes(10),
     retention: Retention.days(7),
   });
@@ -205,17 +199,18 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       value: { chargeId: "ch_1", chargedAt: "2026-06-15T10:00:00.000Z" },
     });
 
-    assert.equal(okOutcome.ok, true);
-    assert.equal(okOutcome.kind, "OK");
-    assert.equal(okOutcome.value.chargeId, "ch_1");
-    assert.ok(okOutcome.value.chargedAt instanceof Date);
+    assert.equal(okOutcome.kind, "COMPLETED");
+
+    if (okOutcome.kind === "COMPLETED") {
+      assert.equal(okOutcome.value.chargeId, "ch_1");
+      assert.ok(okOutcome.value.chargedAt instanceof Date);
+    }
 
     const declaredVoid = fromWireJsonValue(outcomeSchema, {
       kind: "FAILED",
       error_code: "NOT_FOUND",
     });
 
-    assert.equal(declaredVoid.ok, false);
     assert.equal(declaredVoid.kind, "NOT_FOUND");
 
     const declaredTyped = fromWireJsonValue(outcomeSchema, {
@@ -224,7 +219,6 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       error_data: { reason: "expired_card" },
     });
 
-    assert.equal(declaredTyped.ok, false);
     assert.equal(declaredTyped.kind, "DECLINED");
 
     if (declaredTyped.kind === "DECLINED") {
@@ -240,13 +234,15 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       deadline_cause: null,
     });
 
-    assert.equal(systemFailure.ok, false);
-    assert.equal(systemFailure.kind, "SYSTEM_FAILURE");
+    assert.equal(systemFailure.kind, "NOT_COMPLETED");
 
-    if (systemFailure.kind === "SYSTEM_FAILURE") {
-      assert.equal(systemFailure.code, "TASK_TIMEOUT");
-      assert.equal(systemFailure.detail, "attempt exceeded timeout");
-      assert.equal(systemFailure.endedAt.toISOString(), "2026-06-15T10:04:00.000Z");
+    if (systemFailure.kind === "NOT_COMPLETED") {
+      const reason = systemFailure.reason;
+
+      assert.equal(reason.kind, "SYSTEM_FAILURE");
+      assert.equal(reason.code, "TASK_TIMEOUT");
+      assert.equal(reason.detail, "attempt exceeded timeout");
+      assert.equal(reason.kind === "SYSTEM_FAILURE" ? reason.endedAt.toISOString() : "", "2026-06-15T10:04:00.000Z");
     }
 
     assert.throws(
@@ -261,15 +257,21 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       deadline_cause: "WORKFLOW_RUN_DEADLINE_PASSED",
     });
 
-    assert.equal(cancelledByDeadline.ok, false);
-    assert.equal(cancelledByDeadline.kind, "DEADLINE_PASSED");
+    assert.equal(cancelledByDeadline.kind, "NOT_COMPLETED");
+    assert.equal(cancelledByDeadline.kind === "NOT_COMPLETED" ? cancelledByDeadline.reason.kind : "", "DEADLINE_PASSED");
 
     const skipped = fromWireJsonValue(outcomeSchema, {
       kind: "SKIPPED",
       node_id: "charge_step",
     });
 
-    assert.deepEqual(skipped, { ok: false, kind: "NODE_SKIPPED", node: "charge_step" });
+    assert.equal(skipped.kind, "NOT_COMPLETED");
+
+    if (skipped.kind === "NOT_COMPLETED") {
+      assert.equal(skipped.reason.kind, "NODE_SKIPPED");
+      assert.equal(skipped.reason.kind === "NODE_SKIPPED" ? skipped.reason.node : "", "charge_step");
+      assert.equal(skipped.reason.retry, "NEVER");
+    }
 
     const cancelled = fromWireJsonValue(outcomeSchema, {
       kind: "CANCELLED",
@@ -277,12 +279,13 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       ended_at: "2026-06-15T10:05:00.000Z",
     });
 
-    assert.equal(cancelled.ok, false);
-    assert.equal(cancelled.kind, "CANCELLED");
+    assert.equal(cancelled.kind, "NOT_COMPLETED");
 
-    if (cancelled.kind === "CANCELLED") {
-      assert.equal(cancelled.cause, "CANCELLED_BY_OPERATOR");
-      assert.equal(cancelled.endedAt.toISOString(), "2026-06-15T10:05:00.000Z");
+    if (cancelled.kind === "NOT_COMPLETED" && cancelled.reason.kind === "CANCELLED") {
+      assert.equal(cancelled.reason.code, "CANCELLED_BY_OPERATOR");
+      assert.equal(cancelled.reason.endedAt.toISOString(), "2026-06-15T10:05:00.000Z");
+    } else {
+      assert.fail("a cancelled node gives NOT_COMPLETED with a CANCELLED reason");
     }
 
     const deadlinePassed = fromWireJsonValue(outcomeSchema, {
@@ -291,12 +294,13 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       ended_at: "2026-06-15T10:06:00.000Z",
     });
 
-    assert.equal(deadlinePassed.ok, false);
-    assert.equal(deadlinePassed.kind, "DEADLINE_PASSED");
+    assert.equal(deadlinePassed.kind, "NOT_COMPLETED");
 
-    if (deadlinePassed.kind === "DEADLINE_PASSED") {
-      assert.equal(deadlinePassed.cause, "DEADLINE_PASSED_BEFORE_ATTEMPT");
-      assert.equal(deadlinePassed.endedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+    if (deadlinePassed.kind === "NOT_COMPLETED" && deadlinePassed.reason.kind === "DEADLINE_PASSED") {
+      assert.equal(deadlinePassed.reason.code, "DEADLINE_PASSED_BEFORE_ATTEMPT");
+      assert.equal(deadlinePassed.reason.endedAt.toISOString(), "2026-06-15T10:06:00.000Z");
+    } else {
+      assert.fail("a deadline node gives NOT_COMPLETED with a DEADLINE_PASSED reason");
     }
 
     const wfOutcomeSchema = h.nodeOutcome(orderWf);
@@ -308,14 +312,17 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       ended_at: "2026-06-15T10:07:00.000Z",
     });
 
-    assert.equal(endJoinNotMet.ok, false);
-    assert.equal(endJoinNotMet.kind, "END_JOIN_NOT_MET");
+    assert.equal(endJoinNotMet.kind, "NOT_COMPLETED");
 
-    if (endJoinNotMet.kind === "END_JOIN_NOT_MET") {
-      assert.deepEqual(endJoinNotMet.notCompleted, ["step_a", "step_b"]);
-      assert.equal(endJoinNotMet.total, 3);
-      assert.equal(endJoinNotMet.endedAt.toISOString(), "2026-06-15T10:07:00.000Z");
-    }
+    // SAFETY: the node outcome of a graph child can end with the join reason; the test reads its fields.
+    const joinReason = (endJoinNotMet as unknown as {
+      readonly reason: { readonly kind: string; readonly notCompleted: readonly string[]; readonly total: number; readonly endedAt: Date };
+    }).reason;
+
+    assert.equal(joinReason.kind, "END_JOIN_NOT_MET");
+    assert.deepEqual(joinReason.notCompleted, ["step_a", "step_b"]);
+    assert.equal(joinReason.total, 3);
+    assert.equal(joinReason.endedAt.toISOString(), "2026-06-15T10:07:00.000Z");
   });
 
   it("refuses to invent missing ended_at or cause on CANCELLED, DEADLINE_PASSED, and END_JOIN_NOT_MET", () => {
@@ -383,7 +390,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     assert.ok(runHook.run.id.toText().startsWith("wr_"));
     assert.deepEqual(runHook.input, { orderId: "ord-99" });
     assert.equal(runHook.endKind, "COMPLETED");
-    assert.equal(runHook.end.ok, true);
+    assert.equal(runHook.end.kind, "COMPLETED");
 
     const stepHookSchema = h.stepEndHookInput(orderWf);
 
@@ -401,11 +408,13 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
 
     assert.equal(releasedStepHook.step, 4);
     assert.equal(releasedStepHook.endKind, "CHILD_RELEASED");
-    assert.equal(releasedStepHook.end.kind, "CHILD_STEP_RELEASED");
+    assert.equal(releasedStepHook.end.kind, "NOT_COMPLETED");
 
-    if (releasedStepHook.end.kind === "CHILD_STEP_RELEASED") {
-      assert.ok(releasedStepHook.end.child.toText().startsWith("wr_"));
-      assert.equal(releasedStepHook.end.releasedAt.toISOString(), "2026-06-15T11:00:00.000Z");
+    if (releasedStepHook.end.kind === "NOT_COMPLETED" && releasedStepHook.end.reason.kind === "CHILD_STEP_RELEASED") {
+      assert.ok(releasedStepHook.end.reason.child.toText().startsWith("wr_"));
+      assert.equal(releasedStepHook.end.reason.releasedAt.toISOString(), "2026-06-15T11:00:00.000Z");
+    } else {
+      assert.fail("a released step gives NOT_COMPLETED with a CHILD_STEP_RELEASED reason");
     }
   });
 });
