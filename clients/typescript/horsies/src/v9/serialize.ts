@@ -311,7 +311,7 @@ export function serializeDefinitions(
 
       registeredTaskNames.push(def.name);
       addQueue(def._execution._queue);
-      addRetention("TASK", def._retention);
+      addRetention("TASK", def._retention ?? defs._defaultRetention);
       addRunLimit(def._runLimit);
 
       const declaredErrors = (def._signature.errors ?? []).map((e) => e.code);
@@ -453,7 +453,7 @@ export function serializeDefinitions(
     const def = impl._definition;
 
     addQueue(def._execution._queue);
-    addRetention("WORKFLOW", def._retention);
+    addRetention("WORKFLOW", def._retention ?? defs._defaultRetention);
     addRunLimit(def._runLimit);
 
     let wfAgg = workflowsMap.get(def.name);
@@ -662,7 +662,7 @@ export function serializeDefinitions(
     const target = sched._target;
     const inputBytes = encodeSchemaBytes(target._signature.input, sched._input);
     const inputUtf8 = UTF8_DECODER.decode(inputBytes);
-    const retention = sched._retention ?? target._retention;
+    const retention = sched._retention ?? target._retention ?? defs._defaultRetention;
 
     addRetention(target.kind === "TASK" ? "TASK" : "WORKFLOW", retention);
 

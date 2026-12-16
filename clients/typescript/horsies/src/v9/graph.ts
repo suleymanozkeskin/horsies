@@ -11,6 +11,7 @@ import type {
   EndJoinNotMet,
   GraphBody,
   GraphBuilder,
+  RunEndReason,
   GraphEnd,
   Join,
   JoinMember,
@@ -130,20 +131,20 @@ export function QuorumOf(minCompleted: number, members: readonly JoinMember[]): 
   return makeJoin({ QUORUM_OF: { min_met: minCompleted } }, members);
 }
 
-export function outcomesOf<O, E>(nodes: readonly WorkNode<O, E>[]): readonly NodeOutcome<O, E>[] {
+export function outcomesOf<O, E, N extends RunEndReason>(nodes: readonly WorkNode<O, E, N>[]): readonly NodeOutcome<O, E, N>[] {
   if (nodes.length === 0) {
     return Object.freeze([]);
   }
 
   const seqs = nodes.map((n) => (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ n as unknown as NodeInternal)._stepSeq);
 
-  return makeBindingProxy<readonly NodeOutcome<O, E>[]>({
+  return makeBindingProxy<readonly NodeOutcome<O, E, N>[]>({
     kind: "OUTCOMES_OF",
     sourceStepSeqs: seqs,
   });
 }
 
-export function valuesOf<O>(nodes: readonly WorkNode<O, unknown>[]): readonly O[] {
+export function valuesOf<O>(nodes: readonly WorkNode<O, unknown, RunEndReason>[]): readonly O[] {
   if (nodes.length === 0) {
     return Object.freeze([]);
   }
@@ -488,14 +489,15 @@ export function buildGraphBlueprintJson<I, O>(
       });
     },
 
-    child<CI, CO, CE>(
+    // The three overloads of `child` (a task-free durable function, a graph) share this implementation.
+    child: (function child<CI, CO, CE>(
       nodeId: string,
       workflow: WorkflowDefinition<CI, CO, CE>,
       childInput: NoInfer<CI>,
       options?: {
         readonly waitsFor?: Node | Join | undefined;
         readonly deadline?: Duration | undefined;
-        readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<CI>, NoInfer<CO>, NoInfer<CE> | EndJoinNotMet>>[] | undefined;
+        readonly endHooks?: readonly EndHook<unknown>[] | undefined;
       },
     ): WorkNode<CO, CE | EndJoinNotMet> {
       const stepSeq = nextStepSeq++;
@@ -538,7 +540,7 @@ export function buildGraphBlueprintJson<I, O>(
           });
         },
       });
-    },
+    }) as unknown as GraphBuilder["child"],
 
     signalWait<N extends string, P>(
       nodeId: string,

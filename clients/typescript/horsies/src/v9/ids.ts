@@ -482,7 +482,7 @@ export const DeferredCall: DeferredCallApi = Object.freeze({
       return invalidTextCall(res.code, res.detail);
     }
 
-    return ok(makeDeferredCall<HeldAnswer>(res.value, (bytes) => makeEncodedValue(bytes)));
+    return ok(makeDeferredCall<HeldAnswer>(res.value));
   },
 });
 
@@ -494,7 +494,7 @@ function parseLostCallText(
   const res = unwrapSync("lostCallSubtag", () => getAddon().lostCallSubtag(text));
 
   if (!res.ok || typeof res.value !== "string") {
-    return invalidTextCall<ParseLostInvalid["code"]>(res.code, res.detail);
+    return invalidTextCall<ParseLostInvalid>(res.code, res.detail);
   }
 
   if (expectedSubtag !== undefined && res.value !== expectedSubtag) {
@@ -505,7 +505,7 @@ function parseLostCallText(
         "PARSE",
         `expected lost call subtag ${expectedSubtag}, got ${res.value}`,
         "text",
-      ) as InvalidCall<ParseLostInvalid["code"] & InvalidCallCode>,
+      ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
     );
   }
 

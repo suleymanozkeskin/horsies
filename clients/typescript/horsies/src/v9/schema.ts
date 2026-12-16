@@ -606,7 +606,7 @@ function reviveNodeOutcome(
 
   if (kind === "CANCELLED") {
     // SAFETY: the cancelled or deadline outcome belongs to the node outcome union.
-    return reviveCancelledStep("h.nodeOutcome", nodeEndedFacts(obj)) as NodeOutcome<unknown, unknown>;
+    return reviveCancelledStep("h.nodeOutcome", nodeEndedFacts(obj));
   }
 
   if (kind === "DEADLINE_PASSED") {
@@ -650,7 +650,7 @@ function reviveNodeOutcome(
     };
 
     // SAFETY: an unmet end join is a reason of the outcome of a graph run.
-    return notCompleted(joinNotMet) as unknown as NodeOutcome<unknown, unknown>;
+    return notCompleted(joinNotMet);
   }
 
   if (kind === "ERR" || kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {
@@ -665,15 +665,13 @@ function reviveNodeOutcome(
       obj["error_data"] ?? obj["errorData"] ?? obj["data"],
       errors,
       nodeEndedFacts(obj),
-    ) as NodeOutcome<unknown, unknown>;
+    ) as RevivedOutcome;
   }
 
   // Already a declared error object `{ kind: "DECLINED", ... }`
   // SAFETY: declared/system error union matches the validated error payload.
-  return reviveDeclaredOrSystemError(rawKind, String(obj["message"] ?? ""), obj, errors, nodeEndedFacts(obj).endedAt) as NodeOutcome<
-    unknown,
-    unknown
-  >;
+  // SAFETY: a declared error or a built-in failure is an outcome that has a `kind`.
+  return reviveDeclaredOrSystemError(rawKind, String(obj["message"] ?? ""), obj, errors, nodeEndedFacts(obj).endedAt) as RevivedOutcome;
 }
 
 /** A revived outcome of a run, step or node: `COMPLETED`, a declared error, or `NOT_COMPLETED`. */

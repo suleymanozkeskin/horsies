@@ -5,25 +5,33 @@
 // `defineGraph`, `implement`, `SchedulePattern`, `Schedule`, `Definitions`).
 
 import { getAddon, unwrapSync } from "./bridge.ts";
-import { makeTaskRunRef, makeWorkflowRunRef, parseLostCallText } from "./ids.ts";
-import { makeInvalidCall, ok, PROCESS_LOSS_CODES } from "./results.ts";
-import { durationToMicros, durationToMs } from "./units.ts";
+import { isReservedKind } from "../api/reserved_kinds.ts";
+import { makeOutcome } from "../api/outcomes.ts";
+import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
+import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
+import { Duration as DurationValue, durationToMicros, durationToMs } from "./units.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
   AnyPublishedValue,
+  AnyTaskDefinition,
+  AnyWorkflowDefinition,
+  ScheduleDeclaration,
   AnySignal,
   Attempt,
   BuiltInCode,
   CallerTransaction,
   Cap as CapType,
   CapApi,
-  DatabaseStepTaskDeclaration,
+  defineDatabaseStepTaskApi,
+  defineDurableFunctionApi,
+  defineGraphApi,
+  defineTaskApi,
+  implementApi,
   DatabaseStepTaskDefinition,
   Deadline as DeadlineType,
   DeadlineApi,
   Definitions as DefinitionsType,
-  DurableFunctionDeclaration,
   DurableFunctionDefinition,
   Duration,
   EndHook as EndHookType,
@@ -31,21 +39,26 @@ import type {
   EndRequestApi,
   ErrorDefinition,
   ErrorOf,
-  Execution as ExecutionType,
   ExecutionKind,
-  ExecutionNamespace,
   GraphBody,
-  GraphDeclaration,
   GraphDefinition,
   InvalidCall,
   InvalidCallCode,
-  KeyConflict,
   KeyedRunLimit,
+  DurableRunRef,
+  Err,
+  FireTimesInvalid,
+  GraphRunRef,
+  LostReply,
+  MaybeSent,
+  MaybeStarted,
   Ok,
+  ParseInvalid,
+  ParseLostInvalid,
+  Weekday as WeekdayType,
   OnStopRequest,
   Once as OnceType,
   OnceApi,
-  OutcomeUnknown,
   Patch as PatchType,
   PublishedValue,
   Queue as QueueType,
@@ -55,17 +68,13 @@ import type {
   RetryApi,
   RunEndHookInput,
   RunLimit as RunLimitType,
-  RunLimitFull,
   Schedule as ScheduleType,
   SchedulePattern as SchedulePatternType,
   SchedulePatternApi,
   Schema,
-  Sent,
   SignalDefinition,
   Signature,
-  Started,
   StepEndHookInput,
-  TaskDeclaration,
   TaskDefinition,
   TaskImplementation,
   TaskResult,
@@ -75,8 +84,6 @@ import type {
   WhenFull,
   WorkflowContext,
   WorkflowDefinition,
-  WorkflowExecution as WorkflowExecutionType,
-  WorkflowExecutionNamespace,
   WorkflowImplementation,
   WorkflowResult,
   WorkflowRunId,
@@ -100,14 +107,16 @@ export interface RetentionInternal extends RetentionType {
   readonly _days?: number | undefined;
 }
 
-export interface ExecutionInternal extends ExecutionType {
+/** Where a task runs: its kind, its queue, and the stop and grace settings of its kind. */
+export interface ExecutionInternal {
   readonly _mode: ExecutionKind;
   readonly _queue: QueueInternal;
   readonly _onStopRequest?: OnStopRequest | undefined;
   readonly _grace?: Duration | undefined;
 }
 
-export interface WorkflowExecutionInternal extends WorkflowExecutionType {
+/** Where a workflow runs: its kind and its queue. */
+export interface WorkflowExecutionInternal {
   readonly _mode: ExecutionKind;
   readonly _queue: QueueInternal;
 }
@@ -168,7 +177,7 @@ export interface TaskDefinitionInternal<I, O, E> extends TaskDefinition<I, O, E>
   readonly _execution: ExecutionInternal;
   readonly _timeout: Duration;
   readonly _retry: RetryInternal<AnyErrorDefinition>;
-  readonly _retention: RetentionInternal;
+  readonly _retention: RetentionInternal | undefined;
   readonly _published: readonly AnyPublishedValue[];
   readonly _runLimit?: RunLimitInternal | undefined;
   readonly _runLimitKeyField?: string | undefined;
@@ -188,7 +197,7 @@ export interface DurableFunctionDefinitionInternal<I, O, E>
   readonly _signature: Signature<I, O, AnyErrorDefinition>;
   readonly _execution: WorkflowExecutionInternal;
   readonly _deadline: Duration | null;
-  readonly _retention: RetentionInternal;
+  readonly _retention: RetentionInternal | undefined;
   readonly _signals: readonly AnySignal[];
   readonly _published: readonly AnyPublishedValue[];
   readonly _endHooks: readonly EndHookInternal<unknown>[];
@@ -208,7 +217,7 @@ export interface GraphDefinitionInternal<I, O> extends GraphDefinition<I, O> {
   readonly _signature: Signature<I, O, never>;
   readonly _execution: WorkflowExecutionInternal;
   readonly _deadline: Duration | null;
-  readonly _retention: RetentionInternal;
+  readonly _retention: RetentionInternal | undefined;
   readonly _signals: readonly AnySignal[];
   readonly _published: readonly AnyPublishedValue[];
   readonly _endHooks: readonly EndHookInternal<unknown>[];
@@ -260,6 +269,8 @@ export interface ScheduleInternal extends ScheduleType {
 }
 
 export interface DefinitionsInternal extends DefinitionsType {
+  /** The retention of a definition that names none (default 7 days). */
+  readonly _defaultRetention: RetentionInternal;
   readonly _tasks: readonly TaskImplementationInternal[];
   readonly _workflows: readonly WorkflowImplementationInternal[];
   readonly _schedules: readonly ScheduleInternal[];
@@ -308,88 +319,48 @@ export const Retention: RetentionApi = Object.freeze({
   },
 });
 
+/** The retention of a definition that names none, when `Definitions` names no default: 7 days. */
+const DEFAULT_RETENTION_DAYS = 7;
+
 export const SUPPORTED_EXECUTION_KINDS: readonly ExecutionKind[] = Object.freeze([
   "ISOLATED",
   "SHARED_ASYNC",
 ]);
 
-export const Execution: ExecutionNamespace = Object.freeze({
-  sharedAsync(queue: QueueType, options: { readonly cancelGrace: Duration }): ExecutionType {
-    const exec: ExecutionInternal = {
-      [brand]: "Execution",
-      queue,
-      kind: "SHARED_ASYNC",
-      _mode: "SHARED_ASYNC",
-      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
-      _grace: options.cancelGrace,
-    };
+/** The default cancel grace of a task that names none: 5 seconds. */
+const DEFAULT_CANCEL_GRACE: Duration = DurationValue.seconds(5);
 
-    return Object.freeze(exec);
-  },
-  sharedThread(queue: QueueType): ExecutionType {
-    const exec: ExecutionInternal = {
-      [brand]: "Execution",
-      queue,
-      kind: "SHARED_THREAD",
-      _mode: "SHARED_THREAD",
-      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
-    };
+/** The queue that a definition names none uses: name `default`, priority 50, no cap. */
+export const DEFAULT_QUEUE: QueueType = Queue("default", { priority: 50 });
 
-    return Object.freeze(exec);
-  },
-  isolated(
-    queue: QueueType,
-    options: { readonly cancelGrace: Duration; readonly onStopRequest: OnStopRequest },
-  ): ExecutionType {
-    const exec: ExecutionInternal = {
-      [brand]: "Execution",
-      queue,
-      kind: "ISOLATED",
-      _mode: "ISOLATED",
-      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
-      _onStopRequest: options.onStopRequest,
-      _grace: options.cancelGrace,
-    };
+function taskExecutionOf(parts: {
+  readonly execution: ExecutionKind;
+  readonly queue?: QueueType | undefined;
+  readonly cancelGrace?: Duration | undefined;
+  readonly onStopRequest?: OnStopRequest | undefined;
+}): ExecutionInternal {
+  // SAFETY: a queue is made by `Queue`, which builds a `QueueInternal`.
+  const queue = (parts.queue ?? DEFAULT_QUEUE) as unknown as QueueInternal;
 
-    return Object.freeze(exec);
-  },
-});
+  switch (parts.execution) {
+    case "SHARED_ASYNC":
+      return Object.freeze({ _mode: "SHARED_ASYNC", _queue: queue, _grace: parts.cancelGrace ?? DEFAULT_CANCEL_GRACE });
+    case "SHARED_THREAD":
+      return Object.freeze({ _mode: "SHARED_THREAD", _queue: queue });
+    case "ISOLATED":
+      return Object.freeze({
+        _mode: "ISOLATED",
+        _queue: queue,
+        _onStopRequest: parts.onStopRequest ?? "KILL_AFTER_GRACE",
+        _grace: parts.cancelGrace ?? DEFAULT_CANCEL_GRACE,
+      });
+  }
+}
 
-export const WorkflowExecution: WorkflowExecutionNamespace = Object.freeze({
-  sharedAsync(queue: QueueType): WorkflowExecutionType {
-    const exec: WorkflowExecutionInternal = {
-      [brand]: "WorkflowExecution",
-      queue,
-      kind: "SHARED_ASYNC",
-      _mode: "SHARED_ASYNC",
-      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
-    };
-
-    return Object.freeze(exec);
-  },
-  sharedThread(queue: QueueType): WorkflowExecutionType {
-    const exec: WorkflowExecutionInternal = {
-      [brand]: "WorkflowExecution",
-      queue,
-      kind: "SHARED_THREAD",
-      _mode: "SHARED_THREAD",
-      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
-    };
-
-    return Object.freeze(exec);
-  },
-  isolated(queue: QueueType): WorkflowExecutionType {
-    const exec: WorkflowExecutionInternal = {
-      [brand]: "WorkflowExecution",
-      queue,
-      kind: "ISOLATED",
-      _mode: "ISOLATED",
-      _queue: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ queue as unknown as QueueInternal,
-    };
-
-    return Object.freeze(exec);
-  },
-});
+function workflowExecutionOf(execution: ExecutionKind, queue: QueueType | undefined): WorkflowExecutionInternal {
+  // SAFETY: a queue is made by `Queue`, which builds a `QueueInternal`.
+  return Object.freeze({ _mode: execution, _queue: (queue ?? DEFAULT_QUEUE) as unknown as QueueInternal });
+}
 
 export function defineError<const C extends string>(code: C): ErrorDefinition<C, void>;
 export function defineError<const C extends string, D>(
@@ -397,6 +368,10 @@ export function defineError<const C extends string, D>(
   data: Schema<D>,
 ): ErrorDefinition<C, D>;
 export function defineError(code: string, data?: Schema<unknown>): AnyErrorDefinition {
+  if (isReservedKind(code)) {
+    throw new HorsiesDefect("defineError", `the code ${code} is an outcome kind or a reason kind of horsies, so a switch on kind would merge the two`);
+  }
+
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const fn = ((payload?: unknown) => {
     if (payload !== undefined && payload !== null && typeof payload === "object") {
@@ -689,22 +664,94 @@ export const EndHook: EndHookApi = Object.freeze({
   },
 });
 
-export function defineTask<I, O, X extends AnyErrorDefinition = never>(
-  declaration: TaskDeclaration<I, O, X>,
-): TaskDefinition<I, O, ErrorOf<X>> {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const retry = declaration.retry as unknown as RetryInternal<AnyErrorDefinition>;
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+/** The `MAYBE_...` outcome kind and the run field of each lost-call operation of the core. */
+const LOST_CALL_SHAPES = {
+  TASK_SEND: { kind: "MAYBE_SENT", runField: "run" },
+  TASK_SEND_BATCH: { kind: "MAYBE_BATCH_SENT", runField: "runs" },
+  WORKFLOW_START: { kind: "MAYBE_STARTED", runField: "run" },
+  WORKFLOW_START_BATCH: { kind: "MAYBE_BATCH_STARTED", runField: "runs" },
+  SIGNAL: { kind: "MAYBE_SIGNALED", runField: "none" },
+  SIGNAL_OR_START: { kind: "MAYBE_SIGNALED_OR_STARTED", runField: "run" },
+  TASK_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
+  WORKFLOW_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
+} as const;
+
+type LostCallSubtag = keyof typeof LOST_CALL_SHAPES;
+
+function isLostCallSubtag(subtag: string): subtag is LostCallSubtag {
+  return Object.hasOwn(LOST_CALL_SHAPES, subtag);
+}
+
+/**
+ * Reads the text of a lost write as the `MAYBE_...` outcome of its operation (`expectedSubtag`, when given, is the
+ * operation that the caller expects). The text form holds no run id that the client can read, so a read of `run` or
+ * `runs` of the outcome is a defect (the bridge does not parse the ids yet).
+ */
+export function parseLostWrite(
+  text: string,
+  expectedSubtag?: LostCallSubtag,
+): Ok<{ readonly kind: string; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
+  const parsed = parseLostCallTextForm(text, expectedSubtag);
+
+  if (!parsed.ok) {
+    return parsed;
+  }
+
+  const { subtag, reason } = parsed.value;
+
+  if (!isLostCallSubtag(subtag)) {
+    throw new HorsiesDefect("parseLostCall", `the core named the lost call operation ${subtag}, which this client does not know`);
+  }
+
+  const shape = LOST_CALL_SHAPES[subtag];
+  const outcome = makeOutcome(shape.kind, { reason, toText: (): string => lostCallText(reason) }, undefined, "parseLost");
+
+  if (shape.runField !== "none") {
+    Object.defineProperty(outcome, shape.runField, {
+      enumerable: false,
+      get(): never {
+        throw new HorsiesDefect(`${shape.kind}.${shape.runField}`, "a parsed lost call has no run id: the text form of this build holds none that the client can read");
+      },
+    });
+  }
+
+  return ok(outcome);
+}
+
+function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
+  readonly name: string;
+  readonly input: Schema<I>;
+  readonly output: Schema<O>;
+  readonly errors?: readonly X[] | undefined;
+  readonly timeout: Duration;
+  readonly queue?: QueueType | undefined;
+  readonly retry?: RetryType<NoInfer<X>> | undefined;
+  readonly retention?: RetentionType | undefined;
+  readonly published?: readonly AnyPublishedValue[] | undefined;
+  readonly runLimit?: RunLimitType | KeyedRunLimit<NoInfer<I>> | undefined;
+  readonly execution: ExecutionKind;
+  readonly cancelGrace?: Duration | undefined;
+  readonly onStopRequest?: OnStopRequest | undefined;
+}): TaskDefinition<I, O, ErrorOf<X>> {
+  // SAFETY: a retry is made by `Retry`, which builds a `RetryInternal`; absent means no retry.
+  const retry = (declaration.retry ?? Retry.none()) as unknown as RetryInternal<AnyErrorDefinition>;
+  // SAFETY: a run limit is made by `RunLimit` or `perKey`, which build a `RunLimitInternal`.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
+  const signature: Signature<I, O, AnyErrorDefinition> = {
+    input: declaration.input,
+    output: declaration.output,
+    errors: declaration.errors,
+  };
 
   const def: TaskDefinitionInternal<I, O, ErrorOf<X>> = {
     kind: "TASK",
     name: declaration.name,
-    _signature: /* SAFETY: declared/system error union matches the validated error payload. */ declaration.signature as Signature<I, O, AnyErrorDefinition>,
-    _execution: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.execution as unknown as ExecutionInternal,
+    _signature: signature,
+    _execution: taskExecutionOf(declaration),
     _timeout: declaration.timeout,
     _retry: retry,
-    _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal,
+    // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`; absent: the default of `Definitions`.
+    _retention: declaration.retention as unknown as RetentionInternal | undefined,
     _published: [...(declaration.published ?? [])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
@@ -713,124 +760,118 @@ export function defineTask<I, O, X extends AnyErrorDefinition = never>(
     ref(id: TaskRunId): TaskRunRef<I, O, ErrorOf<X>> {
       return makeTaskRunRef<I, O, ErrorOf<X>>(id, def);
     },
-    parseLostSend(
-      text: string,
-    ): Ok<OutcomeUnknown<Sent<TaskRunRef<I, O, ErrorOf<X>>>, KeyConflict | RunLimitFull>> | InvalidCall {
-      return parseLostCallText<Sent<TaskRunRef<I, O, ErrorOf<X>>>, KeyConflict | RunLimitFull>(
-        text,
-        "TASK_SEND",
-      );
+    parseLostSend(text: string) {
+      // SAFETY: the parsed outcome is the lost send of this task; its run is a ref of this task.
+      return parseLostWrite(text, "TASK_SEND") as ReturnType<TaskDefinition<I, O, ErrorOf<X>>["parseLostSend"]>;
     },
   };
 
   return Object.freeze(def);
 }
 
-export function defineDatabaseStepTask<I, O, X extends AnyErrorDefinition = never>(
-  declaration: DatabaseStepTaskDeclaration<I, O, X>,
-): DatabaseStepTaskDefinition<I, O, ErrorOf<X>> {
+export const defineTask: defineTaskApi = defineTaskImpl as unknown as defineTaskApi;
+
+export const defineDatabaseStepTask: defineDatabaseStepTaskApi = function defineDatabaseStepTask<
+  I,
+  O,
+  X extends AnyErrorDefinition = never,
+>(declaration: {
+  readonly name: string;
+  readonly input: Schema<I>;
+  readonly output: Schema<O>;
+  readonly errors?: readonly X[] | undefined;
+  readonly timeout: Duration;
+  readonly retry?: RetryType<NoInfer<X>> | undefined;
+}): DatabaseStepTaskDefinition<I, O, ErrorOf<X>> {
   const def: DatabaseStepTaskDefinitionInternal<I, O, ErrorOf<X>> = {
     kind: "DATABASE_STEP_TASK",
     name: declaration.name,
-    _signature: /* SAFETY: declared/system error union matches the validated error payload. */ declaration.signature as Signature<I, O, AnyErrorDefinition>,
+    _signature: { input: declaration.input, output: declaration.output, errors: declaration.errors },
     _timeout: declaration.timeout,
-    _retry: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retry as unknown as RetryInternal<AnyErrorDefinition> | undefined,
+    // SAFETY: a retry is made by `Retry`, which builds a `RetryInternal`.
+    _retry: declaration.retry as unknown as RetryInternal<AnyErrorDefinition> | undefined,
   };
 
   return Object.freeze(def);
-}
+};
 
-export function defineDurableFunction<I, O, X extends AnyErrorDefinition = never>(
-  declaration: DurableFunctionDeclaration<I, O, X>,
-): DurableFunctionDefinition<I, O, ErrorOf<X>> {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+export const defineDurableFunction: defineDurableFunctionApi = function defineDurableFunction<
+  I,
+  O,
+  X extends AnyErrorDefinition = never,
+>(declaration: Parameters<defineDurableFunctionApi>[0] & { readonly input: Schema<I>; readonly output: Schema<O>; readonly errors?: readonly X[] | undefined }): DurableFunctionDefinition<I, O, ErrorOf<X>> {
+  // SAFETY: a run limit is made by `RunLimit` or `perKey`, which build a `RunLimitInternal`.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
 
   const def: DurableFunctionDefinitionInternal<I, O, ErrorOf<X>> = {
     kind: "DURABLE_FUNCTION",
     name: declaration.name,
     version: declaration.version,
-    _signature: /* SAFETY: declared/system error union matches the validated error payload. */ declaration.signature as Signature<I, O, AnyErrorDefinition>,
-    _execution: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.execution as unknown as WorkflowExecutionInternal,
+    _signature: { input: declaration.input, output: declaration.output, errors: declaration.errors },
+    _execution: workflowExecutionOf(declaration.execution, declaration.queue),
     _deadline: declaration.deadline,
-    _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal,
+    // SAFETY: a retention is made by `Retention`; absent: the default of `Definitions`.
+    _retention: declaration.retention as unknown as RetentionInternal | undefined,
     _signals: [...(declaration.signals ?? [])],
     _published: [...(declaration.published ?? [])],
-    _endHooks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
+    // SAFETY: an end hook is made by `EndHook`, which builds an `EndHookInternal`.
+    _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
     _patches: [...(declaration.patches ?? [])],
     _maxStepsPerSegment: declaration.maxStepsPerSegment ?? 1_000,
     _waitsOn: [...(declaration.waitsOn ?? [])],
-    ref(id: WorkflowRunId): WorkflowRunRef<I, O, ErrorOf<X>> {
-      return makeWorkflowRunRef<I, O, ErrorOf<X>>(id, def);
+    ref(id: WorkflowRunId): DurableRunRef<I, O, ErrorOf<X>> {
+      // SAFETY: the definition is a durable function, so the ref has the form DURABLE_FUNCTION.
+      return makeWorkflowRunRef<I, O, ErrorOf<X>>(id, def) as DurableRunRef<I, O, ErrorOf<X>>;
     },
-    parseLostStart(
-      text: string,
-    ): Ok<OutcomeUnknown<Started<WorkflowRunRef<I, O, ErrorOf<X>>>, KeyConflict | RunLimitFull>> | InvalidCall {
-      return parseLostCallText<
-        Started<WorkflowRunRef<I, O, ErrorOf<X>>>,
-        KeyConflict | RunLimitFull
-      >(text, "WORKFLOW_START");
+    parseLostStart(text: string) {
+      // SAFETY: the parsed outcome is the lost start of this workflow.
+      return parseLostWrite(text, "WORKFLOW_START") as unknown as ReturnType<DurableFunctionDefinition<I, O, ErrorOf<X>>["parseLostStart"]>;
     },
   };
 
   return Object.freeze(def);
-}
+} as unknown as defineDurableFunctionApi;
 
-export function defineGraph<I, O>(declaration: GraphDeclaration<I, O>): GraphDefinition<I, O> {
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
+export const defineGraph: defineGraphApi = function defineGraph<I, O>(
+  declaration: Parameters<defineGraphApi>[0] & { readonly input: Schema<I>; readonly output: Schema<O> },
+): GraphDefinition<I, O> {
+  // SAFETY: a run limit is made by `RunLimit` or `perKey`, which build a `RunLimitInternal`.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
 
   const def: GraphDefinitionInternal<I, O> = {
     kind: "GRAPH",
     name: declaration.name,
     version: declaration.version,
-    _signature: declaration.signature,
-    _execution: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.execution as unknown as WorkflowExecutionInternal,
+    _signature: { input: declaration.input, output: declaration.output },
+    _execution: workflowExecutionOf(declaration.execution, declaration.queue),
     _deadline: declaration.deadline,
-    _retention: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ declaration.retention as unknown as RetentionInternal,
+    // SAFETY: a retention is made by `Retention`; absent: the default of `Definitions`.
+    _retention: declaration.retention as unknown as RetentionInternal | undefined,
     _signals: [...(declaration.signals ?? [])],
     _published: [...(declaration.published ?? [])],
-    _endHooks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
+    // SAFETY: an end hook is made by `EndHook`, which builds an `EndHookInternal`.
+    _endHooks: [...((declaration.endHooks ?? []) as unknown as EndHookInternal<unknown>[])],
     _runLimit: limit,
     _runLimitKeyField: limit?._keyField,
     _runLimitKeyFn: limit?._keyFn,
     _waitsOn: [...(declaration.waitsOn ?? [])],
-    ref(id: WorkflowRunId): WorkflowRunRef<I, O, never> {
-      return makeWorkflowRunRef<I, O, never>(id, def);
+    ref(id: WorkflowRunId): GraphRunRef<I, O> {
+      // SAFETY: the definition is a graph, so the ref has the form GRAPH.
+      return makeWorkflowRunRef<I, O, never>(id, def) as GraphRunRef<I, O>;
     },
-    parseLostStart(
-      text: string,
-    ): Ok<OutcomeUnknown<Started<WorkflowRunRef<I, O, never>>, KeyConflict | RunLimitFull>> | InvalidCall {
-      return parseLostCallText<Started<WorkflowRunRef<I, O, never>>, KeyConflict | RunLimitFull>(
-        text,
-        "WORKFLOW_START",
-      );
+    parseLostStart(text: string) {
+      // SAFETY: the parsed outcome is the lost start of this graph.
+      return parseLostWrite(text, "WORKFLOW_START") as unknown as ReturnType<GraphDefinition<I, O>["parseLostStart"]>;
     },
   };
 
   return Object.freeze(def);
-}
+} as unknown as defineGraphApi;
 
-export function implement<I, O, E>(
-  definition: TaskDefinition<I, O, E>,
-  body: (attempt: Attempt, input: I) => Promise<TaskResult<O, E>>,
-): TaskImplementation;
-export function implement<I, O, E>(
-  definition: DatabaseStepTaskDefinition<I, O, E>,
-  body: (tx: CallerTransaction, input: I) => Promise<TaskResult<O, E>>,
-): TaskImplementation;
-export function implement<I, O, E>(
-  definition: DurableFunctionDefinition<I, O, E>,
-  body: (ctx: WorkflowContext, input: I) => Promise<WorkflowResult<O, E>>,
-): WorkflowImplementation;
-export function implement<I, O>(
-  definition: GraphDefinition<I, O>,
-  body: GraphBody<I, O>,
-): WorkflowImplementation;
-export function implement(
+function implementImpl(
   definition:
     | TaskDefinition<unknown, unknown, unknown>
     | DatabaseStepTaskDefinition<unknown, unknown, unknown>
@@ -879,6 +920,9 @@ export function implement(
 
   return Object.freeze(impl);
 }
+
+/** Gives a definition its body. The type of the body follows the definition (`implementApi`); the check is made at the call. */
+export const implement: implementApi = implementImpl as implementApi;
 
 function formatTwoDigits(value: number): string {
   return String(Math.trunc(value)).padStart(2, "0");
@@ -941,7 +985,7 @@ function makeSchedulePattern(
       readonly start: Date;
       readonly end: Date;
       readonly limit: number;
-    }): Ok<readonly Date[]> | InvalidCall {
+    }): Ok<readonly Date[]> | Err<InvalidCall<FireTimesInvalid>> {
       const startUs = BigInt(options.start.getTime()) * 1_000n;
       const endUs = BigInt(options.end.getTime()) * 1_000n;
 
@@ -956,13 +1000,15 @@ function makeSchedulePattern(
       );
 
       if (!res.ok || res.timesUs === null || res.timesUs === undefined) {
-        return makeInvalidCall(
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        // SAFETY: core refusal envelope narrows to the declared codes of this call.
+        const invalid = makeInvalidCall(
           (res.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
           "PARSE",
           res.detail ?? "invalid schedule fireTimes arguments",
           "pattern",
-        );
+        ) as InvalidCall<FireTimesInvalid>;
+
+        return err(invalid);
       }
 
       return ok(res.timesUs.map((us) => new Date(Number(us / 1_000n))));
@@ -1019,28 +1065,9 @@ export const SchedulePattern: SchedulePatternApi = Object.freeze({
   },
 });
 
-type ScheduleTargetInput<T> =
-  T extends TaskDefinition<infer I, unknown, unknown>
-    ? I
-    : T extends WorkflowDefinition<infer I, unknown, unknown>
-      ? I
-      : never;
-
-type ScheduleDeclaration<T extends TaskDefinition<unknown, unknown, unknown> | WorkflowDefinition<unknown, unknown, unknown>> = {
-  readonly name: string;
-  readonly target: T;
-  readonly input: NoInfer<ScheduleTargetInput<T>>;
-  readonly pattern: SchedulePatternType;
-  readonly timezone: string;
-  readonly catchUp: number;
-  readonly retention?: RetentionType | undefined;
-} & (T extends TaskDefinition<unknown, unknown, unknown>
-  ? { readonly deadlineAfter?: Duration | undefined; readonly priority?: number | undefined }
-  : { readonly deadlineAfter?: never; readonly priority?: never });
-
-export function Schedule<
-  T extends TaskDefinition<unknown, unknown, unknown> | WorkflowDefinition<unknown, unknown, unknown>,
->(declaration: ScheduleDeclaration<T>): ScheduleType {
+export function Schedule<T extends AnyTaskDefinition | AnyWorkflowDefinition>(
+  declaration: ScheduleDeclaration<T>,
+): ScheduleType {
   const sched: ScheduleInternal = {
     [brand]: "Schedule",
     name: declaration.name,
@@ -1061,9 +1088,12 @@ export function Definitions(bundle: {
   readonly tasks?: readonly TaskImplementation[] | undefined;
   readonly workflows?: readonly WorkflowImplementation[] | undefined;
   readonly schedules?: readonly ScheduleType[] | undefined;
+  readonly defaultRetention?: RetentionType | undefined;
 }): DefinitionsType {
   const defs: DefinitionsInternal = {
     [brand]: "Definitions",
+    // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
+    _defaultRetention: (bundle.defaultRetention ?? Retention.days(DEFAULT_RETENTION_DAYS)) as unknown as RetentionInternal,
     _tasks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
     _workflows: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
     _schedules: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.schedules ?? []) as unknown as ScheduleInternal[])],
@@ -1083,8 +1113,6 @@ export type Definitions = DefinitionsType;
 
 export type EndHook<H> = EndHookType<H>;
 
-export type Execution = ExecutionType;
-
 export type Once = OnceType;
 
 export type Patch = PatchType;
@@ -1100,7 +1128,5 @@ export type RunLimit = RunLimitType;
 export type Schedule = ScheduleType;
 
 export type SchedulePattern = SchedulePatternType;
-
-export type WorkflowExecution = WorkflowExecutionType;
 
 export { durationToMicros, PROCESS_LOSS_CODES };
