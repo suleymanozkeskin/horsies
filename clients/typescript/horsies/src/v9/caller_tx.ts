@@ -95,12 +95,12 @@ import type {
   RunNotFound,
   RunNotFoundMayStillCommit,
   RunOfAnotherDefinition,
+  RunAlreadyEnded,
   Sent,
   SignalAwaitingReply,
   SignalBufferFull,
   SignalDedupKeyConflict,
   SignalDefinition,
-  SignalRefusedWorkflowRunEnded,
   SignalRefusedWorkflowRunEnding,
   SignalSent,
   SignaledOrStarted,
@@ -151,7 +151,7 @@ type SignalApplyRefusal =
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
+  | RunAlreadyEnded
   | SignalBufferFull
   | SignalDedupKeyConflict
   | ValueErased;

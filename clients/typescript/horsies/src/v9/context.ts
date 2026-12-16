@@ -224,7 +224,6 @@ import type {
   SignalDefinition,
   SignalDelivery,
   SignalReceived,
-  SignalRefusedWorkflowRunEnded,
   SignalRefusedWorkflowRunEnding,
   SignalSent,
   SignaledOrStarted,
@@ -1154,9 +1153,10 @@ function decodeChangeAnswer(
 
             if (matchedDeclared) {
               let parsedData: unknown = undefined;
+              const storedErrorData = taskFailure.storedErrorData;
 
-              if (fact.storedResult !== null && fact.storedResult.byteLength > 0) {
-                const unwrapped = unwrapStoredValueBytes(fact.storedResult, valueCodec, "ERROR_DATA", root);
+              if (storedErrorData !== null && storedErrorData.byteLength > 0) {
+                const unwrapped = unwrapStoredValueBytes(storedErrorData, valueCodec, "ERROR_DATA", root);
 
                 if (!unwrapped.ok) {
                   return makeValueErased("WAIT", "task error data erased by value codec");
@@ -1446,7 +1446,7 @@ function decodeCtxSignalRefusal(
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
+  | RunAlreadyEnded
   | SignalBufferFull
   | SignalDedupKeyConflict
   | InvalidCall {
@@ -1471,11 +1471,13 @@ function decodeCtxSignalRefusal(
     case "run_ended":
       return {
         ok: false,
-        kind: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-        code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
+        kind: "RUN_ALREADY_ENDED",
+        code: "RUN_ALREADY_ENDED",
         retry: "NEVER",
         subject,
         detail: "workflow run ended",
+        end: sig.end,
+        endedAt: microsToDate(sig.endedAt),
       };
     case "run_of_another_definition":
       return {
@@ -2431,7 +2433,7 @@ class DurableWorkflowContext implements WorkflowContext {
     | RunNotFoundMayStillCommit
     | RunOfAnotherDefinition
     | SignalRefusedWorkflowRunEnding
-    | SignalRefusedWorkflowRunEnded
+    | RunAlreadyEnded
     | SignalBufferFull
     | SignalDedupKeyConflict
     | InvalidCall
@@ -2845,15 +2847,6 @@ class DurableWorkflowContext implements WorkflowContext {
 
     if ("ok" in ans && ans.ok === false) {
       return ans;
-    }
-
-    if (ans.kind === "value_too_large") {
-      return makeInvalidCall(
-        "VALUE_TOO_LARGE",
-        "PUBLISH",
-        `published value ${ans.storedBytes} bytes exceeds limit ${ans.limitBytes}`,
-        "value",
-      );
     }
 
     return ok(null);

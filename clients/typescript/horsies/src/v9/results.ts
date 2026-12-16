@@ -649,40 +649,6 @@ export function refusalFromRecord(record: RefusalRecord): Refusal {
         subject,
         detail,
       };
-    case "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED": {
-      const rawRunKey = p["run_key"] ?? p["runKey"];
-      let runKey: string | ValueErased | undefined;
-
-      if (typeof rawRunKey === "string") {
-        runKey = rawRunKey;
-      } else if (isWireObj(rawRunKey)) {
-        const rkKind = strField(rawRunKey, "kind");
-
-        if (rkKind === "keyed") {
-          runKey = strField(rawRunKey, "key");
-        } else if (rkKind === "erased") {
-          runKey = {
-            ok: false,
-            kind: "VALUE_ERASED",
-            code: "VALUE_ERASED",
-            retry: "NEVER",
-            subject,
-            detail,
-          };
-        }
-      }
-
-      return {
-        ok: false,
-        kind: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-        code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-        retry: "NEVER",
-        subject,
-        detail,
-        ...(runKey !== undefined ? { runKey } : {}),
-      };
-    }
-
     case "ATTEMPT_LOST_CLAIM":
       return {
         ok: false,
