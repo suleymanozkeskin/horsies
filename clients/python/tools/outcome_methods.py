@@ -81,10 +81,11 @@ class Err[E]:
         return f'Err({self._error!r})\''''
 
 DEFERRED_CALL = '''\
-@final
-class DeferredCall[A = object]:
-    """A call held in a caller transaction. After the commit horsies applies it; `app.call_answer(call)` reads the
-    answer `A` of the apply. `to_text()` stores it; `DeferredCall.parse(text)` reads it back."""
+class DeferredCall:
+    """A call held in a caller transaction, of one verb (the base of the per-verb deferred calls; subclassed only by
+    horsies). After the commit horsies applies it; `app.call_answer(call)` on a per-verb deferred call reads the
+    answer of that verb. `to_text()` stores it; `DeferredCall.parse(text)` reads it back as `AnyDeferredCall`, whose
+    variant a `match` narrows before `call_answer`."""
 
     __slots__ = ('_text', '_decoder')
     _text: str
@@ -98,22 +99,19 @@ class DeferredCall[A = object]:
         return self._text
 
     @staticmethod
-    def parse(text: str) -> Ok[DeferredCall[AnyHeldAnswer]] | Err[InvalidCall[ParseDeferredInvalid]]:
+    def parse(text: str) -> Ok[AnyDeferredCall] | Err[InvalidCall[ParseDeferredInvalid]]:
         from horsies.core.lost_calls import parse_deferred_call_text
 
         return parse_deferred_call_text(text)
 
-    def _answer(self) -> A:
-        raise HorsiesDefect('DeferredCall._answer', 'a marker for the type checker; it has no value to give')
-
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, DeferredCall) and self._text == cast('DeferredCall[object]', other)._text
+        return type(other) is type(self) and self._text == cast('DeferredCall', other)._text
 
     def __hash__(self) -> int:
-        return hash(('DeferredCall', self._text))
+        return hash((type(self).__name__, self._text))
 
     def __repr__(self) -> str:
-        return f'DeferredCall({self._text!r})\''''
+        return f'{type(self).__name__}({self._text!r})\''''
 
 WHOLE_CLASSES: dict[str, str] = {'Ok': OK_ERR.split('\n\n\n@final\nclass Err')[0], 'DeferredCall': DEFERRED_CALL}
 WHOLE_CLASSES['Err'] = '@final\nclass Err' + OK_ERR.split('\n\n\n@final\nclass Err')[1]

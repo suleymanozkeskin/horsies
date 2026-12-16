@@ -501,12 +501,22 @@ class ValueCodec(Protocol):
 
 @final
 @dataclass(frozen=True)
+class CheckSubject:
+    """What a problem or a finding is about (a task, a workflow version, a schedule, a queue, a run limit, a setting),
+    as the core writes it: `task charge`, `workflow order version 2`, `schedule nightly`. 1 to 1,024 bytes; a longer
+    text is cut and ends with the truncation mark."""
+
+    text: str
+
+
+@final
+@dataclass(frozen=True)
 class ConfigProblem:
     """One check problem (`severity == "PROBLEM"` blocks check; `"FINDING"` is an advisory live-check warning)."""
 
     code: CheckProblemCode
     severity: Literal['PROBLEM', 'FINDING']
-    subject: str
+    subject: CheckSubject
     detail: str
 
 
@@ -517,12 +527,11 @@ class InvalidConfig(_RetryAfterCallChange):
 
     __slots__ = ('_problems',)
 
-    def __init__(self, *, problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]]) -> None:
+    def __init__(self, *, problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]], call: CallName) -> None:
         first = problems[0]
-        # The CallName catalog has no entry for `create` or `check`; PARSE is the nearest pure call.
         super().__init__(
             code=ReasonCode.INVALID_CONFIG,
-            subject=ReasonSubject(call=CallName.PARSE, target=None),
+            subject=ReasonSubject(call=call, target=None),
             detail=f'{len(problems)} problem(s) in the configuration or the definitions; the first: {first.detail}',
         )
         self._problems = problems
@@ -559,7 +568,7 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
                 findings=(),
             )
         )
-    return Err(decode_invalid_config(raw.get('problems', [])))
+    return Err(decode_invalid_config(raw.get('problems', []), CallName.CHECK))
 
 
 # --- Caller transactions and outbox

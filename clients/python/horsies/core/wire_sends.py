@@ -1045,7 +1045,7 @@ def decode_rerun_in_caller_reply(
     raise _held('rerun')
 
 
-def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: DeferredCall[Any]) -> Any:
+def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: DeferredCall) -> Any:
     if not answered:
         return not_read(decode_refusal(meta), CallName.CALL_ANSWER)
     ans = wo.decode_call_answer_answer(meta, values)

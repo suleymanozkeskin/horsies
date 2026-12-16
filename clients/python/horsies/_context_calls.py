@@ -313,9 +313,9 @@ class AsyncAttempt:
     _output: AsyncOutputWriter
     _app: AsyncNoWaitApp
     _run: TaskRunId
-    _worker: WorkerId
-    _origin: Origin
-    _root_origin: Origin
+    _worker: WorkerId | None
+    _origin: Origin | None
+    _root_origin: Origin | None
 
     def __init__(self, core_attempt: _core.CoreAttempt) -> None:
         from horsies._app import AsyncNoWaitApp
@@ -325,13 +325,9 @@ class AsyncAttempt:
         self._app = AsyncNoWaitApp(core_attempt)
         self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
         worker_id = core_attempt.worker_id
-        if worker_id is None:
-            raise HorsiesDefect('attempt.worker', 'core fact missing: an attempt that names no worker')
-        self._worker = WorkerId._from_int(worker_id)
-        if core_attempt.origin is None or core_attempt.root_origin is None:
-            raise HorsiesDefect('attempt.origin', 'core fact missing: an attempt that names no origin')
-        self._origin = decode_origin_dict(core_attempt.origin)
-        self._root_origin = decode_origin_dict(core_attempt.root_origin)
+        self._worker = None if worker_id is None else WorkerId._from_int(worker_id)
+        self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
+        self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
 
     @property
     def output(self) -> AsyncOutputWriter:
@@ -366,16 +362,22 @@ class AsyncAttempt:
 
     @property
     def worker(self) -> WorkerId:
+        if self._worker is None:
+            raise HorsiesDefect('attempt.worker', 'core fact missing: this attempt names no worker (a test runtime attempt has none)')
         return self._worker
 
     @property
     def origin(self) -> Origin:
         """What made this task run."""
+        if self._origin is None:
+            raise HorsiesDefect('attempt.origin', 'core fact missing: this attempt names no origin')
         return self._origin
 
     @property
     def root_origin(self) -> Origin:
         """What made the top-level run of this lineage."""
+        if self._root_origin is None:
+            raise HorsiesDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
         return self._root_origin
 
     def stop_request(self) -> StopRequested | NoStopRequest:
@@ -1109,9 +1111,9 @@ class Attempt:
     _output: OutputWriter
     _app: NoWaitApp
     _run: TaskRunId
-    _worker: WorkerId
-    _origin: Origin
-    _root_origin: Origin
+    _worker: WorkerId | None
+    _origin: Origin | None
+    _root_origin: Origin | None
 
     def __init__(self, core_attempt: _core.CoreAttempt) -> None:
         from horsies._blocking import NoWaitApp
@@ -1121,13 +1123,9 @@ class Attempt:
         self._app = NoWaitApp(core_attempt)
         self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
         worker_id = core_attempt.worker_id
-        if worker_id is None:
-            raise HorsiesDefect('attempt.worker', 'core fact missing: an attempt that names no worker')
-        self._worker = WorkerId._from_int(worker_id)
-        if core_attempt.origin is None or core_attempt.root_origin is None:
-            raise HorsiesDefect('attempt.origin', 'core fact missing: an attempt that names no origin')
-        self._origin = decode_origin_dict(core_attempt.origin)
-        self._root_origin = decode_origin_dict(core_attempt.root_origin)
+        self._worker = None if worker_id is None else WorkerId._from_int(worker_id)
+        self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
+        self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
 
     @property
     def output(self) -> OutputWriter:
@@ -1162,16 +1160,22 @@ class Attempt:
 
     @property
     def worker(self) -> WorkerId:
+        if self._worker is None:
+            raise HorsiesDefect('attempt.worker', 'core fact missing: this attempt names no worker (a test runtime attempt has none)')
         return self._worker
 
     @property
     def origin(self) -> Origin:
         """What made this task run."""
+        if self._origin is None:
+            raise HorsiesDefect('attempt.origin', 'core fact missing: this attempt names no origin')
         return self._origin
 
     @property
     def root_origin(self) -> Origin:
         """What made the top-level run of this lineage."""
+        if self._root_origin is None:
+            raise HorsiesDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
         return self._root_origin
 
     def stop_request(self) -> StopRequested | NoStopRequest:

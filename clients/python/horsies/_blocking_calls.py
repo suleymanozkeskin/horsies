@@ -41,6 +41,7 @@ from horsies._outcomes import (
     Ok,
 )
 from horsies._reasons import (
+    CallName,
     HorsiesDefect,
     InvalidCall,
     LostReplyOnlyAsRepeat,
@@ -625,7 +626,8 @@ class NoWaitApp:
 @final
 class Horsies(NoWaitApp):
 
-    """The blocking horsies client. `with app:` closes its connections."""
+    """The blocking horsies client. `close()` closes its connections; `with app:` closes them at the end of the
+    block."""
 
 
     __slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_limits', '_feed', '_ops')
@@ -690,7 +692,7 @@ class Horsies(NoWaitApp):
         core_client, err_dict = _core.CoreClient.create(inputs)
         if core_client is None:
             problems: object = err_dict.get('problems', []) if err_dict is not None else []
-            return _Err(decode_invalid_config(problems))
+            return _Err(decode_invalid_config(problems, CallName.CREATE))
         return _Ok(Horsies(core_client, definitions, database, worker, value_codec))
 
     def __enter__(self) -> Self:
@@ -698,6 +700,10 @@ class Horsies(NoWaitApp):
 
     def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
         _ = (kind, error, trace)
+        self._core.close_blocking()
+
+    def close(self) -> None:
+        """Closes the connections of the app. A call made after it is a defect."""
         self._core.close_blocking()
 
     @property
@@ -807,9 +813,43 @@ class Horsies(NoWaitApp):
             return CallerTransaction(self._core, connection, database=None)
         return OutboxTransaction(self._core, connection, database=database)
 
-    def call_answer[A](self, call: DeferredCall[A]) -> CallAnswerOutcome[A]:
-        """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
-                rolled back)."""
+    @overload
+    def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredSendBatch[R]) -> CallAnswerOutcome[SendBatchHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredSendBatchKeyed[R]) -> CallAnswerOutcome[SendBatchKeyedHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredStart[R]) -> CallAnswerOutcome[StartHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredStartKeyed[R]) -> CallAnswerOutcome[StartKeyedHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredStartBatch[R]) -> CallAnswerOutcome[StartBatchHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredStartBatchKeyed[R]) -> CallAnswerOutcome[StartBatchKeyedHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[S](self, call: DeferredSignal[S]) -> CallAnswerOutcome[SignalHeldAnswer[S]]: ...
+
+    @overload
+    def call_answer[R, S](self, call: DeferredSignalOrStart[R, S]) -> CallAnswerOutcome[SignalOrStartHeldAnswer[R, S]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredRerun[R]) -> CallAnswerOutcome[RerunHeldAnswer[R]]: ...
+
+    @overload
+    def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
+
+    def call_answer(self, call: DeferredCall) -> Any:
         meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_call_answer_reply(answered, ans_meta, ans_values, call)
@@ -1580,6 +1620,9 @@ class Schedules:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_schedule_answer)
 
     def resume(self, name: str, *, reason: str) -> SchedulePauseOutcome:
+        """Resumes a paused schedule. The fire times that passed during the pause follow the schedule's `catch_up`:
+                the newest `catch_up` of them fire once each (oldest first); the older ones are skipped and counted. Later
+                fire times follow the pattern (lead decision 2026-12-16)."""
         meta, values = wo.encode_resume_schedule(wo.ResumeScheduleReq(name=name, reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_schedule_answer)

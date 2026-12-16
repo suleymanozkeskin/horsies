@@ -51,6 +51,7 @@ from horsies._outcomes import (
     Ok,
 )
 from horsies._reasons import (
+    CallName,
     HorsiesDefect,
     InvalidCall,
     LostReplyOnlyAsRepeat,
@@ -602,7 +603,7 @@ def create(
     core_client, err_dict = _core.CoreClient.create(inputs)
     if core_client is None:
         problems: object = err_dict.get('problems', []) if err_dict is not None else []
-        return _Err(decode_invalid_config(problems))
+        return _Err(decode_invalid_config(problems, CallName.CREATE))
     return _Ok(AsyncHorsies(core_client, definitions, database, worker, value_codec))'''
 for _name, _attr in (('schedules', '_schedules'), ('queues', '_queues'), ('limits', '_limits'), ('feed', '_feed'), ('ops', '_ops')):
     APP_BODIES[(_H, _name)] = f'return self.{_attr}'
@@ -631,9 +632,11 @@ def transaction(self, connection: Any, *, database: str | None = None) -> Any:
         return AsyncCallerTransaction(self._core, connection, database=None)
     return AsyncOutboxTransaction(self._core, connection, database=database)'''
 APP_BODIES[(_H, 'call_answer')] = '''\
-meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
-answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-return decode_call_answer_reply(answered, ans_meta, ans_values, call)'''
+async def call_answer(self, call: DeferredCall) -> Any:
+    meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
+    answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
+    return decode_call_answer_reply(answered, ans_meta, ans_values, call)
+'''
 APP_BODIES[(_H, 'wait')] = '''\
 async def wait(self, run: Any, *, max_wait: timedelta) -> Any:
     return await _run(self._core, build_wait_call(run, max_wait), NotRead, _decoder(decode_wait_reply_run, run))'''
@@ -734,6 +737,7 @@ finally:
 return decode_serve_outcome(raw)'''
 APP_BODIES[(_H, '__aenter__')] = 'return self'
 APP_BODIES[(_H, '__aexit__')] = '_ = (kind, error, trace)\nawait self._core.close_async()'
+APP_BODIES[(_H, 'close')] = 'await self._core.close_async()'
 
 # ---------------------------------------------------------------------------------------------- caller transactions
 for _cls in ('AsyncCallerTransaction',):
@@ -1282,6 +1286,7 @@ finally:
             pass
 return decode_serve_outcome(raw)'''
 BLOCKING_BODIES[('Horsies', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
+BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 

@@ -82,6 +82,20 @@ def docstring_of(cls: ast.ClassDef) -> str | None:
     return ast.get_docstring(cls, clean=False)
 
 
+def render_deferred_subclass(cls: ast.ClassDef) -> str:
+    """A per-verb deferred call: the base keeps the text and the decoder; the subclass names the run type."""
+    lines = ['@final', f'class {cls.name}{type_params_text(cls)}(DeferredCall):']
+    doc = docstring_of(cls)
+    if doc is not None:
+        lines.append(quote_docstring(doc))
+    lines.append('    __slots__ = ()')
+    for item in cls.body:
+        if isinstance(item, ast.FunctionDef) and item.name == '_run_type':
+            lines.append(f'    def _run_type(self) -> {ast.unparse(item.returns)}:')
+            lines.append("        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')")
+    return '\n'.join(lines)
+
+
 def render_data_class(cls: ast.ClassDef) -> str:
     properties: dict[str, str] = {}
     methods: list[ast.FunctionDef] = []
@@ -249,6 +263,8 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
                 type_checking.append(ast.unparse(node))
             case ast.ClassDef() if is_enum(node):
                 body.append(ast.unparse(node))
+            case ast.ClassDef() if any(isinstance(b, ast.Name) and b.id == 'DeferredCall' for b in node.bases):
+                body.append(render_deferred_subclass(node))
             case ast.ClassDef() if node.name not in outcome_methods.WHOLE_CLASSES and is_reason_class(node):
                 body.append(render_reason_class(node))
             case ast.ClassDef() if any(ast.unparse(d).startswith('dataclass') for d in node.decorator_list):

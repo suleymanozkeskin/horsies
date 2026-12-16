@@ -37,6 +37,8 @@ if TYPE_CHECKING:
     )
 
 _MAX_NESTING_WALK_DEPTH: Final[int] = 32
+_MAX_HELPER_SCAN_DEPTH: Final[int] = 8
+"""How many plain functions deep the body scan follows a function that is given the context of the body."""
 
 _CLOCK_CALLS: Final[frozenset[str]] = frozenset(
     {
@@ -184,8 +186,14 @@ class _DurableBodyScanner(ast.NodeVisitor):
         observed_calls: list[dict[str, str]],
         sent_calls: list[dict[str, str]],
         inline_step_tasks: list[str],
+        function: Callable[..., Any] | None = None,
+        depth: int = 0,
+        visited: set[int] | None = None,
     ) -> None:
         self._wf = wf
+        self._function: Callable[..., Any] = function if function is not None else wf._body
+        self._depth = depth
+        self._visited: set[int] = visited if visited is not None else {id(self._function)}
         self._subject = subject
         self._problems = problems
         self._step_calls = step_calls
@@ -194,10 +202,11 @@ class _DurableBodyScanner(ast.NodeVisitor):
         self._inline_step_tasks = inline_step_tasks
         self._ctx_param = self._find_ctx_param()
         self._in_record_fn = False
+        self._lists = (problems, step_calls, observed_calls, sent_calls, inline_step_tasks)
 
     def _find_ctx_param(self) -> str:
         try:
-            params = list(inspect.signature(self._wf._body).parameters)
+            params = list(inspect.signature(self._function).parameters)
             return params[0] if params else 'ctx'
         except (TypeError, ValueError):
             return 'ctx'
@@ -271,7 +280,45 @@ class _DurableBodyScanner(ast.NodeVisitor):
                     if node.func.attr == 'record' and node.args:
                         self._scan_record_compute(node.args[0])
                         return
+        elif not self._in_record_fn:
+            self._follow_helper(node, dotted)
         self.generic_visit(node)
+
+    def _follow_helper(self, node: ast.Call, dotted: str | None) -> None:
+        """A plain function that the body gives its context runs inside the body: its steps are steps of the workflow.
+
+        The callee is found by identity (`dotted` resolves through the closure and the globals of the function that
+        calls it). A callee that is no plain function, or has no readable source, or lies deeper than the bound, adds
+        nothing: the scan is exact for what it finds, and a step that it cannot see goes in `waits_on`.
+        """
+        callee = _resolve_dotted_name(dotted, self._function)
+        if not inspect.isfunction(callee) or id(callee) in self._visited or self._depth >= _MAX_HELPER_SCAN_DEPTH:
+            return
+        position = next(
+            (i for i, arg in enumerate(node.args) if isinstance(arg, ast.Name) and arg.id == self._ctx_param), None
+        )
+        if position is None:
+            return
+        callee_ast = _parse_fn_ast(callee)
+        parameters = list(inspect.signature(callee).parameters)
+        if callee_ast is None or position >= len(parameters):
+            return
+        self._visited.add(id(callee))
+        problems, step_calls, observed_calls, sent_calls, inline_step_tasks = self._lists
+        child = _DurableBodyScanner(
+            wf=self._wf,
+            subject=self._subject,
+            problems=problems,
+            step_calls=step_calls,
+            observed_calls=observed_calls,
+            sent_calls=sent_calls,
+            inline_step_tasks=inline_step_tasks,
+            function=callee,
+            depth=self._depth + 1,
+            visited=self._visited,
+        )
+        child._ctx_param = parameters[position]
+        child.visit(callee_ast)
 
     def _scan_record_compute(self, arg: ast.AST) -> None:
         prev = self._in_record_fn
@@ -348,7 +395,7 @@ class _DurableBodyScanner(ast.NodeVisitor):
         if not node.args:
             return
         first_name = _dotted_name(node.args[0])
-        resolved = _resolve_dotted_name(first_name, self._wf._body)
+        resolved = _resolve_dotted_name(first_name, self._function)
         if method in ('run_step', 'start_step', 'run_inline_step', 'run_database_step') and isinstance(resolved, AnyTask):
             self._step_calls.append({'kind': 'TASK', 'name': resolved.name})
             if method == 'run_inline_step':

@@ -81,6 +81,21 @@ from horsies._reasons import (
 )
 from horsies._runs import (
     AnyWorkflowRunRef,
+    DatabaseStepRun,
+    InlineStepRun,
+    OnQueue,
+    PauseReason,
+    RunEnded,
+    TaskRunOpen,
+    TaskRunQueue,
+    TaskRunStatus,
+    TaskRunSummary,
+    WorkflowRunOpen,
+    WorkflowRunPaused,
+    WorkflowRunQuarantined,
+    WorkflowRunQuarantinedWhilePaused,
+    WorkflowRunStatus,
+    WorkflowRunSummary,
     AttemptCancelled,
     DurableRunRef,
     GraphRunRef,
@@ -236,54 +251,115 @@ def _decode_idempotency_key(raw: object, call: CallName) -> str | ValueErased | 
     return ValueErased(subject=ReasonSubject(call=call, target=None), detail='value erased by codec')
 
 
+def _quarantine_of(raw: Any, run: uuid.UUID) -> Quarantine:
+    return Quarantine(
+        id=QuarantineId._from_parts(raw.id, run), reason=QuarantineReason(raw.reason), detail=raw.detail, since=raw.since
+    )
+
+
+def workflow_status_of(
+    code: WorkflowRunStateCode,
+    *,
+    run: uuid.UUID,
+    quarantine: Any,
+    pause_reason: str | None,
+    end_kind: str | None,
+    subject: str,
+) -> WorkflowRunStatus:
+    """The state of a workflow run with the data of that state only. A state whose data the core did not give is a
+    defect that names it."""
+
+    def need[T](value: T | None, what: str) -> T:
+        if value is None:
+            raise HorsiesDefect(subject, f'core fact missing: {what} of a run in the state {code.value}')
+        return value
+
+    match code:
+        case WorkflowRunStateCode.ACTIVE | WorkflowRunStateCode.ENDING:
+            return WorkflowRunOpen(code=code)
+        case WorkflowRunStateCode.PAUSED:
+            return WorkflowRunPaused(pause_reason=PauseReason(need(pause_reason, 'the pause reason')))
+        case WorkflowRunStateCode.QUARANTINED | WorkflowRunStateCode.QUARANTINED_WHILE_ENDING:
+            return WorkflowRunQuarantined(code=code, quarantine=_quarantine_of(need(quarantine, 'the quarantine'), run))
+        case WorkflowRunStateCode.QUARANTINED_WHILE_PAUSED:
+            return WorkflowRunQuarantinedWhilePaused(
+                quarantine=_quarantine_of(need(quarantine, 'the quarantine'), run),
+                pause_reason=PauseReason(need(pause_reason, 'the pause reason')),
+            )
+        case WorkflowRunStateCode.ENDED:
+            return RunEnded(end=RunEndKind(need(end_kind, 'the end')))
+
+
 def decode_wf_state_record(detail: Any, call: CallName) -> WorkflowRunState:
     run = detail.run
-    quar: Quarantine | None = None
-    if run.quarantine is not None:
-        q = run.quarantine
-        quar = Quarantine(
-            id=QuarantineId._from_parts(q.id, run.workflow_run_id),
-            reason=QuarantineReason(q.reason),
-            detail=q.detail,
-            since=q.since,
-        )
+    form = RunForm.GRAPH if run.form == 'GRAPH' else RunForm.DURABLE_FUNCTION
     return WorkflowRunState(
-        state=WorkflowRunStateCode(run.state_code),
+        state=workflow_status_of(
+            WorkflowRunStateCode(run.state_code),
+            run=run.workflow_run_id,
+            quarantine=run.quarantine,
+            pause_reason=run.pause_reason,
+            end_kind=run.end_kind,
+            subject=f'ctx.{call.value}',
+        ),
         allowed_commands=frozenset(WorkflowCommand(c) for c in run.allowed_commands),
         workflow_name=run.workflow_name,
         workflow_version=run.version,
-        form=RunForm.GRAPH if run.form == 'GRAPH' else RunForm.DURABLE_FUNCTION,
+        form=form,
         origin=_origin_from_wf_state(run),
         started_at=run.started_at,
         due_at=run.due_at,
         deadline=run.deadline,
         idempotency_key=_decode_idempotency_key(run.idempotency_key, call),
         limit_place=_limit_place_from_wire(run.limit_place),
-        pause_reason=run.pause_reason,
-        quarantine=quar,
         end_requested_at=run.end_requested_at,
         end_window_ends_at=run.end_window_ends_at,
         pending_version_move=run.pending_version,
         trace_id=run.trace_id,
-        end=None if run.end_kind is None else RunEndKind(run.end_kind),
     )
+
+
+def task_status_of(state_code: TaskRunStateCode, end_kind: str | None, subject: str) -> TaskRunStatus:
+    match state_code:
+        case TaskRunStateCode.ENDED:
+            if end_kind is None:
+                raise HorsiesDefect(subject, 'core fact missing: the end of a task run in the state ENDED')
+            return RunEnded(end=RunEndKind(end_kind))
+        case (
+            TaskRunStateCode.WAITING
+            | TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN
+            | TaskRunStateCode.CLAIMED
+            | TaskRunStateCode.RUNNING
+            | TaskRunStateCode.CANCELLING
+        ):
+            return TaskRunOpen(code=state_code)
+
+
+def task_queue_of(queue: Any) -> TaskRunQueue:
+    """Where the task run waits: a queue by name, or the wake-up of its workflow run (an inline or a database step)."""
+    name = getattr(queue, 'name', None)
+    if isinstance(name, str):
+        return OnQueue(name=name)
+    kind = type(queue).__name__
+    if kind.endswith('Inline'):
+        return InlineStepRun()
+    if kind.endswith('Database'):
+        return DatabaseStepRun()
+    raise HorsiesDefect('wire.task_queue', f'core fact missing: the place of a task run that has no queue ({kind})')
 
 
 def decode_task_state_record(ans: Any, call: CallName) -> TaskRunState:
     """Decode a task run state answer of a plain read or of a context read (both carry `run`, `state`, `limit_place`)."""
     run = ans.run
-    queue_name: str | None = getattr(run.queue, 'name', None)
     live_facts = getattr(ans.state, 'facts', None)
     if live_facts is not None:
-        state_code = TaskRunStateCode(live_facts.state_code)
-        end_kind: RunEndKind | None = None
+        status = task_status_of(TaskRunStateCode(live_facts.state_code), None, f'ctx.{call.value}')
     else:
-        state_code = TaskRunStateCode.ENDED
-        end_kind = RunEndKind(ans.state.end.outcome)
+        status = RunEnded(end=RunEndKind(ans.state.end.outcome))
     return TaskRunState(
-        state=state_code,
+        state=status,
         task_name=run.task_name,
-        queue=queue_name,
+        queue=task_queue_of(run.queue),
         origin=_origin_from_task_state(run),
         sent_at=run.sent_at,
         due_at=run.due_at,
@@ -293,7 +369,6 @@ def decode_task_state_record(ans: Any, call: CallName) -> TaskRunState:
         priority=run.priority,
         limit_place=_limit_place_from_wire(ans.limit_place),
         trace_id=run.trace_id,
-        end=end_kind,
     )
 
 
@@ -1089,42 +1164,36 @@ def build_list_limit_runs_call(
 
 
 def _decode_run_summary(item: Any, forms: Mapping[str, RunForm]) -> RunSummary:
-    run_id: TaskRunId | WorkflowRunId = (
-        TaskRunId._from_uuid(item.run.id) if item.run.kind == 'task' else WorkflowRunId._from_uuid(item.run.id)
-    )
-    state: TaskRunStateCode | WorkflowRunStateCode = (
-        TaskRunStateCode(item.state.state)
-        if type(item.state).__name__.endswith('Task')
-        else WorkflowRunStateCode(item.state.state)
-    )
-    quar: Quarantine | None = None
-    if item.quarantine is not None:
-        q = item.quarantine
-        quar = Quarantine(
-            id=QuarantineId._from_parts(q.id, item.run.id if item.run.kind == 'workflow' else None),
-            reason=QuarantineReason(q.reason),
-            detail=q.detail,
-            since=q.since,
+    if item.run.kind == 'task':
+        return TaskRunSummary(
+            run=TaskRunId._from_uuid(item.run.id),
+            form=RunForm.TASK,
+            name=item.name,
+            state=task_status_of(TaskRunStateCode(item.state.state), item.end, 'wire.run_summary'),
+            sent_at=item.sent_at,
         )
-    if isinstance(run_id, TaskRunId):
-        form = RunForm.TASK
-    else:
-        found = forms.get(item.name)
-        if found is None:
-            raise HorsiesDefect(
-                'wire.run_summary',
-                f'core fact missing: a run of workflow {item.name!r} has no form in the list, and the app does not define it',
-            )
-        form = found
-    return RunSummary(
-        run=run_id,
-        form=form,
+    found = forms.get(item.name)
+    if found is None or found is RunForm.TASK:
+        raise HorsiesDefect(
+            'wire.run_summary',
+            f'core fact missing: a run of workflow {item.name!r} has no form in the list, and the app does not define it',
+        )
+    if item.workflow_version is None:
+        raise HorsiesDefect('wire.run_summary', 'core fact missing: a workflow run of a list has no version')
+    return WorkflowRunSummary(
+        run=WorkflowRunId._from_uuid(item.run.id),
+        form=RunForm.GRAPH if found is RunForm.GRAPH else RunForm.DURABLE_FUNCTION,
         name=item.name,
         workflow_version=item.workflow_version,
-        state=state,
+        state=workflow_status_of(
+            WorkflowRunStateCode(item.state.state),
+            run=item.run.id,
+            quarantine=item.quarantine,
+            pause_reason=None,
+            end_kind=item.end,
+            subject='wire.run_summary',
+        ),
         sent_at=item.sent_at,
-        end=None if item.end is None else RunEndKind(item.end),
-        quarantine=quar,
     )
 
 
@@ -1344,7 +1413,7 @@ def decode_database_time_reply(answered: bool, meta: bytes, values: bytes) -> An
 
 
 def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> Any:
-    from horsies._app import ConfigProblem
+    from horsies._app import CheckSubject, ConfigProblem
 
     if not answered:
         return NotChecked(reason_of(decode_refusal(meta), CallName.CHECK_LIVE))
@@ -1352,7 +1421,7 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     if isinstance(ans, wo.CheckLiveAnsPassed):
         return LiveCheckPassed()
     probs = tuple(
-        ConfigProblem(code=CheckProblemCode(p.code), severity=p.severity, subject=p.subject, detail=p.detail)
+        ConfigProblem(code=CheckProblemCode(p.code), severity=p.severity, subject=CheckSubject(text=p.subject), detail=p.detail)
         for p in ans.problems
     )
     if not probs:

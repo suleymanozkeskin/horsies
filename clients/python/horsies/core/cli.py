@@ -32,7 +32,7 @@ type ServeResult = Ok[WorkerStopped] | Err[InvalidCall | DeployError | Transient
 
 def _print_problems(problems: tuple[ConfigProblem, ...]) -> None:
     for p in problems:
-        sys.stderr.write(f'[{p.severity}] {p.code.value} ({p.subject}): {p.detail}\n')
+        sys.stderr.write(f'[{p.severity}] {p.code.value} ({p.subject.text}): {p.detail}\n')
 
 
 def _report_static_check(res: Ok[CheckPassed] | Err[InvalidConfig]) -> int:

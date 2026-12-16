@@ -225,9 +225,9 @@ _core: _core.CoreAttempt
 _output: AsyncOutputWriter
 _app: AsyncNoWaitApp
 _run: TaskRunId
-_worker: WorkerId
-_origin: Origin
-_root_origin: Origin
+_worker: WorkerId | None
+_origin: Origin | None
+_root_origin: Origin | None
 
 def __init__(self, core_attempt: _core.CoreAttempt) -> None:
     from horsies._app import AsyncNoWaitApp
@@ -237,13 +237,9 @@ def __init__(self, core_attempt: _core.CoreAttempt) -> None:
     self._app = AsyncNoWaitApp(core_attempt)
     self._run = TaskRunId._from_uuid(_attempt_task_uuid(core_attempt))
     worker_id = core_attempt.worker_id
-    if worker_id is None:
-        raise HorsiesDefect('attempt.worker', 'core fact missing: an attempt that names no worker')
-    self._worker = WorkerId._from_int(worker_id)
-    if core_attempt.origin is None or core_attempt.root_origin is None:
-        raise HorsiesDefect('attempt.origin', 'core fact missing: an attempt that names no origin')
-    self._origin = decode_origin_dict(core_attempt.origin)
-    self._root_origin = decode_origin_dict(core_attempt.root_origin)
+    self._worker = None if worker_id is None else WorkerId._from_int(worker_id)
+    self._origin = None if core_attempt.origin is None else decode_origin_dict(core_attempt.origin)
+    self._root_origin = None if core_attempt.root_origin is None else decode_origin_dict(core_attempt.root_origin)
 ''',
     _CTX: '''\
 __slots__ = ('_eng',)
@@ -281,9 +277,21 @@ return token
 BODIES[(_ATT, 'app')] = 'return self._app'
 BODIES[(_ATT, 'run')] = 'return self._run'
 BODIES[(_ATT, 'number')] = 'return self._core.attempt'
-BODIES[(_ATT, 'worker')] = 'return self._worker'
-BODIES[(_ATT, 'origin')] = 'return self._origin'
-BODIES[(_ATT, 'root_origin')] = 'return self._root_origin'
+BODIES[(_ATT, 'worker')] = '''\
+if self._worker is None:
+    raise HorsiesDefect('attempt.worker', 'core fact missing: this attempt names no worker (a test runtime attempt has none)')
+return self._worker
+'''
+BODIES[(_ATT, 'origin')] = '''\
+if self._origin is None:
+    raise HorsiesDefect('attempt.origin', 'core fact missing: this attempt names no origin')
+return self._origin
+'''
+BODIES[(_ATT, 'root_origin')] = '''\
+if self._root_origin is None:
+    raise HorsiesDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
+return self._root_origin
+'''
 BODIES[(_ATT, 'stop_request')] = 'return _parse_stop_request(self._core)'
 BODIES[(_ATT, 'publish')] = '''\
 known = _attempt_retention_class(self._core)

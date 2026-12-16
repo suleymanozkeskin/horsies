@@ -115,7 +115,7 @@ class TestRuntime:
             core_rt = cast('_core.CoreTestRuntime', raw['runtime'])
             return Ok(TestRuntime(core_rt, definitions, url))
         if raw.get('kind') == 'invalid_config':
-            return Err(decode_invalid_config(raw.get('problems', [])))
+            return Err(decode_invalid_config(raw.get('problems', []), CallName.CREATE))
         meta = cast('bytes', raw['refusal_meta'])
         return Err(
             cast(

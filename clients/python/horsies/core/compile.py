@@ -21,7 +21,7 @@ from horsies._outcome_support import (
     end_ledger,
     judge_body_end,
 )
-from horsies._reasons import BuiltInCode, CheckProblemCode
+from horsies._reasons import BuiltInCode, CallName, CheckProblemCode
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.checks import check_definitions_host
@@ -934,15 +934,15 @@ def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
     }
 
 
-def decode_invalid_config(raw_problems: object) -> InvalidConfig:
-    from horsies._app import ConfigProblem, InvalidConfig
+def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig:
+    from horsies._app import CheckSubject, ConfigProblem, InvalidConfig
 
     items = cast('list[dict[str, str]]', raw_problems)
     parsed: list[ConfigProblem] = [
         ConfigProblem(
             code=CheckProblemCode(p['code']),
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
-            subject=p['subject'],
+            subject=CheckSubject(text=p['subject']),
             detail=p['detail'],
         )
         for p in items
@@ -952,8 +952,8 @@ def decode_invalid_config(raw_problems: object) -> InvalidConfig:
             ConfigProblem(
                 code=CheckProblemCode.VALUE_OUT_OF_BOUND,
                 severity='PROBLEM',
-                subject='config',
+                subject=CheckSubject(text='config'),
                 detail='configuration check failed',
             )
         )
-    return InvalidConfig(problems=(parsed[0], *parsed[1:]))
+    return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)

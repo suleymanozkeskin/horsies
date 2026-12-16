@@ -31,6 +31,7 @@ from horsies import (
     KeyConflict,
     LiveCheckFoundProblems,
     LiveCheckPassed,
+    CheckSubject,
     NotChecked,
     Started,
     DurableRunRef,
@@ -148,12 +149,12 @@ def test_cli_check_definitions_valid_invalid_and_live_rejected(monkeypatch: pyte
     [
         pytest.param(LiveCheckPassed(), cli_mod.EXIT_OK, id='live_ok'),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject='db', detail='warn'),)),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND, severity='FINDING', subject=CheckSubject(text='db'), detail='warn'),)),
             cli_mod.EXIT_FINDINGS,
             id='live_warning_only_findings',
         ),
         pytest.param(
-            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject='db', detail='missing'),)),
+            LiveCheckFoundProblems(problems=(ConfigProblem(code=CheckProblemCode.APP_DATABASE_OUTBOX_MISSING, severity='PROBLEM', subject=CheckSubject(text='db'), detail='missing'),)),
             cli_mod.EXIT_REFUSED,
             id='live_problem_refused',
         ),

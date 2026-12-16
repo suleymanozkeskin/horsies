@@ -380,14 +380,72 @@ class EndHookOf:
 type Origin = SentByCaller | ScheduledFire | SentByRun | RerunOf | EndHookOf
 
 
+class PauseReason(Enum):
+    """Who paused a workflow run."""
+
+    OPERATOR = 'OPERATOR'
+    RUN = 'RUN'
+    PARENT = 'PARENT'
+
+
+@final
+@dataclass(frozen=True)
+class TaskRunOpen:
+    """A task run that has not ended."""
+
+    code: Literal[
+        TaskRunStateCode.WAITING,
+        TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN,
+        TaskRunStateCode.CLAIMED,
+        TaskRunStateCode.RUNNING,
+        TaskRunStateCode.CANCELLING,
+    ]
+
+
+@final
+@dataclass(frozen=True)
+class RunEnded:
+    """A run that ended, and how."""
+
+    end: RunEndKind
+
+
+type TaskRunStatus = TaskRunOpen | RunEnded
+"""The state of a task run: open (with its state code), or ended (with its end)."""
+
+
+@final
+@dataclass(frozen=True)
+class OnQueue:
+    """The task run waits on the queue `name`."""
+
+    name: str
+
+
+@final
+@dataclass(frozen=True)
+class InlineStepRun:
+    """The task run is an inline step of a workflow run: it runs in that run's wake-up and has no queue."""
+
+
+@final
+@dataclass(frozen=True)
+class DatabaseStepRun:
+    """The task run is a database step of a workflow run: it runs in that run's wake-up and has no queue."""
+
+
+type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun
+"""Where a task run waits for a worker."""
+
+
 @final
 @dataclass(frozen=True)
 class TaskRunState:
-    """Current state and facts of a task run (`end` is `None` while open; `trace_id` is captured from OTLP context when sent; `queue` is `None` for an inline or database step task run, which has no queue)."""
+    """Current state and facts of a task run (`trace_id` is captured from OTLP context when sent)."""
 
-    state: TaskRunStateCode
+    state: TaskRunStatus
     task_name: str
-    queue: str | None
+    queue: TaskRunQueue
     origin: Origin
     sent_at: datetime
     due_at: datetime
@@ -397,7 +455,6 @@ class TaskRunState:
     priority: int
     limit_place: LimitPlace
     trace_id: str | None
-    end: RunEndKind | None
 
 
 @final
@@ -454,10 +511,52 @@ class Quarantine:
 
 @final
 @dataclass(frozen=True)
+class WorkflowRunOpen:
+    """A workflow run that runs (`ACTIVE`) or is ending (`ENDING`: running steps or children finish or cancel before
+    the end record commits)."""
+
+    code: Literal[WorkflowRunStateCode.ACTIVE, WorkflowRunStateCode.ENDING]
+
+
+@final
+@dataclass(frozen=True)
+class WorkflowRunPaused:
+    """A paused workflow run: nothing new starts; running work finishes."""
+
+    pause_reason: PauseReason
+
+
+@final
+@dataclass(frozen=True)
+class WorkflowRunQuarantined:
+    """A quarantined workflow run that was running (`QUARANTINED`) or ending (`QUARANTINED_WHILE_ENDING`); unblock
+    returns it there."""
+
+    code: Literal[WorkflowRunStateCode.QUARANTINED, WorkflowRunStateCode.QUARANTINED_WHILE_ENDING]
+    quarantine: Quarantine
+
+
+@final
+@dataclass(frozen=True)
+class WorkflowRunQuarantinedWhilePaused:
+    """A quarantined workflow run that was paused; unblock returns it to paused with `pause_reason`."""
+
+    quarantine: Quarantine
+    pause_reason: PauseReason
+
+
+type WorkflowRunStatus = (
+    WorkflowRunOpen | WorkflowRunPaused | WorkflowRunQuarantined | WorkflowRunQuarantinedWhilePaused | RunEnded
+)
+"""The state of a workflow run, with the data that only that state has."""
+
+
+@final
+@dataclass(frozen=True)
 class WorkflowRunState:
     """Current state, allowed commands, and facts of a workflow run (`trace_id` is captured from OTLP context when started)."""
 
-    state: WorkflowRunStateCode
+    state: WorkflowRunStatus
     allowed_commands: frozenset[WorkflowCommand]
     workflow_name: str
     workflow_version: int
@@ -468,15 +567,10 @@ class WorkflowRunState:
     deadline: datetime | None
     idempotency_key: str | ValueErased | None
     limit_place: LimitPlace
-    pause_reason: Literal['OPERATOR', 'RUN', 'PARENT'] | None
-    quarantine: Quarantine | None
     end_requested_at: datetime | None
     end_window_ends_at: datetime | None
     pending_version_move: int | None
     trace_id: str | None
-    end: RunEndKind | None
-
-
 
 
 class CancelScope(Enum):
@@ -981,17 +1075,32 @@ class RunPage:
 
 @final
 @dataclass(frozen=True)
-class RunSummary:
-    """One row of a run list (`workflow_version` is `None` for task runs)."""
+class TaskRunSummary:
+    """One task run of a run list (`sent_at`: when it was sent). `TaskRunRef.of_id(run)` makes its ref."""
 
-    run: TaskRunId | WorkflowRunId
-    form: RunForm
+    run: TaskRunId
+    form: Literal[RunForm.TASK]
     name: str
-    workflow_version: int | None
-    state: TaskRunStateCode | WorkflowRunStateCode
+    state: TaskRunStatus
     sent_at: datetime
-    end: RunEndKind | None
-    quarantine: Quarantine | None
+
+
+@final
+@dataclass(frozen=True)
+class WorkflowRunSummary:
+    """One workflow run of a run list (`sent_at`: when it was started). `form` names the kind of the run, so a tool
+    makes the ref of that form with `of_id`."""
+
+    run: WorkflowRunId
+    form: Literal[RunForm.DURABLE_FUNCTION, RunForm.GRAPH]
+    name: str
+    workflow_version: int
+    state: WorkflowRunStatus
+    sent_at: datetime
+
+
+type RunSummary = TaskRunSummary | WorkflowRunSummary
+"""One row of a run list: a task run or a workflow run, each with the state of its kind."""
 
 
 @final

@@ -351,10 +351,11 @@ class RerunOnCommit[R = AnyRunRef]:
     def __init__(self, run: R) -> None:
         object.__setattr__(self, 'run', run)
 
-@final
-class DeferredCall[A = object]:
-    """A call held in a caller transaction. After the commit horsies applies it; `app.call_answer(call)` reads the
-    answer `A` of the apply. `to_text()` stores it; `DeferredCall.parse(text)` reads it back."""
+class DeferredCall:
+    """A call held in a caller transaction, of one verb (the base of the per-verb deferred calls; subclassed only by
+    horsies). After the commit horsies applies it; `app.call_answer(call)` on a per-verb deferred call reads the
+    answer of that verb. `to_text()` stores it; `DeferredCall.parse(text)` reads it back as `AnyDeferredCall`, whose
+    variant a `match` narrows before `call_answer`."""
 
     __slots__ = ('_text', '_decoder')
     _text: str
@@ -368,98 +369,181 @@ class DeferredCall[A = object]:
         return self._text
 
     @staticmethod
-    def parse(text: str) -> Ok[DeferredCall[AnyHeldAnswer]] | Err[InvalidCall[ParseDeferredInvalid]]:
+    def parse(text: str) -> Ok[AnyDeferredCall] | Err[InvalidCall[ParseDeferredInvalid]]:
         from horsies.core.lost_calls import parse_deferred_call_text
 
         return parse_deferred_call_text(text)
 
-    def _answer(self) -> A:
-        raise HorsiesDefect('DeferredCall._answer', 'a marker for the type checker; it has no value to give')
-
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, DeferredCall) and self._text == cast('DeferredCall[object]', other)._text
+        return type(other) is type(self) and self._text == cast('DeferredCall', other)._text
 
     def __hash__(self) -> int:
-        return hash(('DeferredCall', self._text))
+        return hash((type(self).__name__, self._text))
 
     def __repr__(self) -> str:
-        return f'DeferredCall({self._text!r})'
+        return f'{type(self).__name__}({self._text!r})'
+
+@final
+class DeferredSend[R = AnyTaskRunRef](DeferredCall):
+    """A held unkeyed send. `app.call_answer(call)` gives `SendHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredSendKeyed[R = AnyTaskRunRef](DeferredCall):
+    """A held keyed send. `app.call_answer(call)` gives `SendKeyedHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredSendBatch[R = AnyTaskRunRef](DeferredCall):
+    """A held unkeyed send batch. `app.call_answer(call)` gives `SendBatchHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredSendBatchKeyed[R = AnyTaskRunRef](DeferredCall):
+    """A held keyed send batch. `app.call_answer(call)` gives `SendBatchKeyedHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredStart[R = AnyWorkflowRunRef](DeferredCall):
+    """A held unkeyed start. `app.call_answer(call)` gives `StartHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredStartKeyed[R = AnyWorkflowRunRef](DeferredCall):
+    """A held keyed start. `app.call_answer(call)` gives `StartKeyedHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredStartBatch[R = AnyWorkflowRunRef](DeferredCall):
+    """A held unkeyed start batch. `app.call_answer(call)` gives `StartBatchHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredStartBatchKeyed[R = AnyWorkflowRunRef](DeferredCall):
+    """A held keyed start batch. `app.call_answer(call)` gives `StartBatchKeyedHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredSignal[S = SignalSent](DeferredCall):
+    """A held signal. `app.call_answer(call)` gives `SignalHeldAnswer[S]` or a pending answer."""
+    __slots__ = ()
+
+@final
+class DeferredSignalOrStart[R = AnyWorkflowRunRef, S = SignalSent](DeferredCall):
+    """A held signal_or_start. `app.call_answer(call)` gives `SignalOrStartHeldAnswer[R, S]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredRerun[R = AnyRunRef](DeferredCall):
+    """A held unkeyed rerun. `app.call_answer(call)` gives `RerunHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+@final
+class DeferredRerunKeyed[R = AnyRunRef](DeferredCall):
+    """A held keyed rerun. `app.call_answer(call)` gives `RerunKeyedHeldAnswer[R]` or a pending answer."""
+    __slots__ = ()
+    def _run_type(self) -> R:
+        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')
+
+type AnyDeferredCall = DeferredSend[EncodedTaskRunRef] | DeferredSendKeyed[EncodedTaskRunRef] | DeferredSendBatch[EncodedTaskRunRef] | DeferredSendBatchKeyed[EncodedTaskRunRef] | DeferredStart[EncodedWorkflowRunRef] | DeferredStartKeyed[EncodedWorkflowRunRef] | DeferredStartBatch[EncodedWorkflowRunRef] | DeferredStartBatchKeyed[EncodedWorkflowRunRef] | DeferredSignal[SignalSent] | DeferredSignalOrStart[EncodedWorkflowRunRef, SignalSent] | DeferredRerun[EncodedTaskRunRef | EncodedWorkflowRunRef] | DeferredRerunKeyed[EncodedTaskRunRef | EncodedWorkflowRunRef]
+
+'A stored held call read back by `DeferredCall.parse`, with its values left encoded: one variant per held verb.'
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class SendHeld[R = AnyTaskRunRef, A = object]:
+class SendHeld[R = AnyTaskRunRef, D: DeferredCall = DeferredSend[AnyTaskRunRef]]:
     """The send is held in the caller transaction; after the commit horsies applies it. `run` is the run it makes if
     the apply works; `app.call_answer(call)` reads the answer."""
     __match_args__ = ('run', 'call')
     run: R
-    call: DeferredCall[A]
-    def __init__(self, run: R, call: DeferredCall[A]) -> None:
+    call: D
+    def __init__(self, run: R, call: D) -> None:
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, 'call', call)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class SendBatchHeld[R = AnyTaskRunRef, A = object]:
+class SendBatchHeld[R = AnyTaskRunRef, D: DeferredCall = DeferredSendBatch[AnyTaskRunRef]]:
     """The batch is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('runs', 'call')
     runs: tuple[R, ...]
-    call: DeferredCall[A]
-    def __init__(self, runs: tuple[R, ...], call: DeferredCall[A]) -> None:
+    call: D
+    def __init__(self, runs: tuple[R, ...], call: D) -> None:
         object.__setattr__(self, 'runs', runs)
         object.__setattr__(self, 'call', call)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class StartHeld[R = AnyWorkflowRunRef, A = object]:
+class StartHeld[R = AnyWorkflowRunRef, D: DeferredCall = DeferredStart[AnyWorkflowRunRef]]:
     """The start is held in the caller transaction; after the commit horsies applies it. `run` is the run it makes
     if the apply works."""
     __match_args__ = ('run', 'call')
     run: R
-    call: DeferredCall[A]
-    def __init__(self, run: R, call: DeferredCall[A]) -> None:
+    call: D
+    def __init__(self, run: R, call: D) -> None:
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, 'call', call)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class StartBatchHeld[R = AnyWorkflowRunRef, A = object]:
+class StartBatchHeld[R = AnyWorkflowRunRef, D: DeferredCall = DeferredStartBatch[AnyWorkflowRunRef]]:
     """The batch is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('runs', 'call')
     runs: tuple[R, ...]
-    call: DeferredCall[A]
-    def __init__(self, runs: tuple[R, ...], call: DeferredCall[A]) -> None:
+    call: D
+    def __init__(self, runs: tuple[R, ...], call: D) -> None:
         object.__setattr__(self, 'runs', runs)
         object.__setattr__(self, 'call', call)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class SignalHeld[A = object]:
+class SignalHeld[S = SignalSent]:
     """The signal is held in the caller transaction; after the commit horsies applies it and finds its run then (a
     signal to a run that the same transaction starts is delivered after the commit)."""
     __match_args__ = ('call',)
-    call: DeferredCall[A]
-    def __init__(self, call: DeferredCall[A]) -> None:
+    call: DeferredSignal[S]
+    def __init__(self, call: DeferredSignal[S]) -> None:
         object.__setattr__(self, 'call', call)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class SignalOrStartHeld[R = AnyWorkflowRunRef, A = object]:
+class SignalOrStartHeld[R = AnyWorkflowRunRef, S = SignalSent]:
     """The call is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('run', 'call')
     run: R
-    call: DeferredCall[A]
-    def __init__(self, run: R, call: DeferredCall[A]) -> None:
+    call: DeferredSignalOrStart[R, S]
+    def __init__(self, run: R, call: DeferredSignalOrStart[R, S]) -> None:
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, 'call', call)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
-class RerunHeld[R = AnyRunRef, A = object]:
+class RerunHeld[R = AnyRunRef, D: DeferredCall = DeferredRerun[AnyRunRef]]:
     """The rerun is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('run', 'call')
     run: R
-    call: DeferredCall[A]
-    def __init__(self, run: R, call: DeferredCall[A]) -> None:
+    call: D
+    def __init__(self, run: R, call: D) -> None:
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, 'call', call)
 
@@ -1064,61 +1148,57 @@ type RerunHeldAnswer[R] = Rerun[R] | NotRerun[RerunRefusedSourceCompleted] | Not
 
 type RerunKeyedHeldAnswer[R] = RerunHeldAnswer[R] | KeyConflict[R]
 
-type AnyHeldAnswer = SendKeyedHeldAnswer[AnyTaskRunRef] | SendBatchKeyedHeldAnswer[AnyTaskRunRef] | StartKeyedHeldAnswer[AnyWorkflowRunRef] | StartBatchKeyedHeldAnswer[AnyWorkflowRunRef] | SignalHeldAnswer[SignalSent] | SignalOrStartHeldAnswer[AnyWorkflowRunRef, SignalSent] | RerunKeyedHeldAnswer[AnyRunRef]
-
-'The answer of any held call, as `DeferredCall.parse` reads it back.'
-
 type CallAnswerOutcome[A] = A | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | NotRead[InvalidCall[CallAnswerInvalid]] | NotRead[DeployError[CallAnswerDeploy]] | NotRead[TransientError[CallAnswerTransient]]
 
 type TxSendOutcome[R] = SentOnCommit[R] | NotSent[CallerTransactionFailed[TxSendCallerCause]] | NotSent[InvalidCall[TxSendInvalid]] | NotSent[DeployError[TxSendDeploy]] | NotSent[TransientError[TxSendTransient]]
 
-type TxSendKeyedOutcome[R] = SendHeld[R, SendKeyedHeldAnswer[R]] | NotSent[CallerTransactionFailed[TxSendKeyedCallerCause]] | NotSent[InvalidCall[TxSendKeyedInvalid]] | NotSent[DeployError[TxSendKeyedDeploy]] | NotSent[TransientError[TxSendKeyedTransient]]
+type TxSendKeyedOutcome[R] = SendHeld[R, DeferredSendKeyed[R]] | NotSent[CallerTransactionFailed[TxSendKeyedCallerCause]] | NotSent[InvalidCall[TxSendKeyedInvalid]] | NotSent[DeployError[TxSendKeyedDeploy]] | NotSent[TransientError[TxSendKeyedTransient]]
 
 type TxSendBatchOutcome[R] = BatchSentOnCommit[R] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxSendBatchCallerCause]] | NotSent[InvalidCall[TxSendBatchInvalid]] | NotSent[DeployError[TxSendBatchDeploy]] | NotSent[TransientError[TxSendBatchTransient]]
 
-type TxSendBatchKeyedOutcome[R] = SendBatchHeld[R, SendBatchKeyedHeldAnswer[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxSendBatchKeyedCallerCause]] | NotSent[InvalidCall[TxSendBatchKeyedInvalid]] | NotSent[DeployError[TxSendBatchKeyedDeploy]] | NotSent[TransientError[TxSendBatchKeyedTransient]]
+type TxSendBatchKeyedOutcome[R] = SendBatchHeld[R, DeferredSendBatchKeyed[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[TxSendBatchKeyedCallerCause]] | NotSent[InvalidCall[TxSendBatchKeyedInvalid]] | NotSent[DeployError[TxSendBatchKeyedDeploy]] | NotSent[TransientError[TxSendBatchKeyedTransient]]
 
-type TxStartOutcome[R] = StartHeld[R, StartHeldAnswer[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]] | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]] | NotStarted[TransientError[TxStartTransient]]
+type TxStartOutcome[R] = StartHeld[R, DeferredStart[R]] | NotStarted[CallerTransactionFailed[TxStartCallerCause]] | NotStarted[InvalidCall[TxStartInvalid]] | NotStarted[DeployError[TxStartDeploy]] | NotStarted[TransientError[TxStartTransient]]
 
-type TxStartKeyedOutcome[R] = StartHeld[R, StartKeyedHeldAnswer[R]] | NotStarted[CallerTransactionFailed[TxStartKeyedCallerCause]] | NotStarted[InvalidCall[TxStartKeyedInvalid]] | NotStarted[DeployError[TxStartKeyedDeploy]] | NotStarted[TransientError[TxStartKeyedTransient]]
+type TxStartKeyedOutcome[R] = StartHeld[R, DeferredStartKeyed[R]] | NotStarted[CallerTransactionFailed[TxStartKeyedCallerCause]] | NotStarted[InvalidCall[TxStartKeyedInvalid]] | NotStarted[DeployError[TxStartKeyedDeploy]] | NotStarted[TransientError[TxStartKeyedTransient]]
 
-type TxStartBatchOutcome[R] = StartBatchHeld[R, StartBatchHeldAnswer[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]] | NotStarted[DeployError[TxStartBatchDeploy]] | NotStarted[TransientError[TxStartBatchTransient]]
+type TxStartBatchOutcome[R] = StartBatchHeld[R, DeferredStartBatch[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]] | NotStarted[DeployError[TxStartBatchDeploy]] | NotStarted[TransientError[TxStartBatchTransient]]
 
-type TxStartBatchKeyedOutcome[R] = StartBatchHeld[R, StartBatchKeyedHeldAnswer[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]] | NotStarted[DeployError[TxStartBatchDeploy]] | NotStarted[TransientError[TxStartBatchTransient]]
+type TxStartBatchKeyedOutcome[R] = StartBatchHeld[R, DeferredStartBatchKeyed[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[TxStartBatchCallerCause]] | NotStarted[InvalidCall[TxStartBatchInvalid]] | NotStarted[DeployError[TxStartBatchDeploy]] | NotStarted[TransientError[TxStartBatchTransient]]
 
-type TxSignalOutcome[S] = SignalHeld[SignalHeldAnswer[S]] | NotSignaled[CallerTransactionFailed[TxSignalCallerCause]] | NotSignaled[InvalidCall[TxSignalInvalid]] | NotSignaled[DeployError[TxSignalDeploy]] | NotSignaled[TransientError[TxSignalTransient]]
+type TxSignalOutcome[S] = SignalHeld[S] | NotSignaled[CallerTransactionFailed[TxSignalCallerCause]] | NotSignaled[InvalidCall[TxSignalInvalid]] | NotSignaled[DeployError[TxSignalDeploy]] | NotSignaled[TransientError[TxSignalTransient]]
 
-type TxSignalOrStartOutcome[R, S] = SignalOrStartHeld[R, SignalOrStartHeldAnswer[R, S]] | NotSignaledOrStarted[CallerTransactionFailed[TxSignalOrStartCallerCause]] | NotSignaledOrStarted[InvalidCall[TxSignalOrStartInvalid]] | NotSignaledOrStarted[DeployError[TxSignalOrStartDeploy]] | NotSignaledOrStarted[TransientError[TxSignalOrStartTransient]]
+type TxSignalOrStartOutcome[R, S] = SignalOrStartHeld[R, S] | NotSignaledOrStarted[CallerTransactionFailed[TxSignalOrStartCallerCause]] | NotSignaledOrStarted[InvalidCall[TxSignalOrStartInvalid]] | NotSignaledOrStarted[DeployError[TxSignalOrStartDeploy]] | NotSignaledOrStarted[TransientError[TxSignalOrStartTransient]]
 
 type TxTaskRerunOutcome[R] = RerunOnCommit[R] | _RerunSource | NotRerun[CallerTransactionFailed[TxRerunCallerCause]] | NotRerun[InvalidCall[TxRerunInvalid]] | NotRerun[DeployError[TxRerunDeploy]] | NotRerun[TransientError[TxRerunTransient]]
 
 type TxWorkflowRerunOutcome[R] = RerunOnCommit[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[CallerTransactionFailed[TxRerunCallerCause]] | NotRerun[InvalidCall[TxRerunInvalid]] | NotRerun[DeployError[TxRerunDeploy]] | NotRerun[TransientError[TxRerunTransient]]
 
-type TxRerunKeyedOutcome[R] = RerunHeld[R, RerunKeyedHeldAnswer[R]] | NotRerun[CallerTransactionFailed[TxRerunKeyedCallerCause]] | NotRerun[InvalidCall[TxRerunKeyedInvalid]] | NotRerun[DeployError[TxRerunKeyedDeploy]] | NotRerun[TransientError[TxRerunKeyedTransient]]
+type TxRerunKeyedOutcome[R] = RerunHeld[R, DeferredRerunKeyed[R]] | NotRerun[CallerTransactionFailed[TxRerunKeyedCallerCause]] | NotRerun[InvalidCall[TxRerunKeyedInvalid]] | NotRerun[DeployError[TxRerunKeyedDeploy]] | NotRerun[TransientError[TxRerunKeyedTransient]]
 
-type OutboxSendOutcome[R] = SendHeld[R, SendHeldAnswer[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]] | NotSent[TransientError[OutboxCallTransient]]
+type OutboxSendOutcome[R] = SendHeld[R, DeferredSend[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]] | NotSent[TransientError[OutboxCallTransient]]
 
-type OutboxSendKeyedOutcome[R] = SendHeld[R, SendKeyedHeldAnswer[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]] | NotSent[TransientError[OutboxCallTransient]]
+type OutboxSendKeyedOutcome[R] = SendHeld[R, DeferredSendKeyed[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]] | NotSent[TransientError[OutboxCallTransient]]
 
-type OutboxSendBatchOutcome[R] = SendBatchHeld[R, SendBatchHeldAnswer[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]] | NotSent[TransientError[OutboxCallTransient]]
+type OutboxSendBatchOutcome[R] = SendBatchHeld[R, DeferredSendBatch[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]] | NotSent[TransientError[OutboxCallTransient]]
 
-type OutboxSendBatchKeyedOutcome[R] = SendBatchHeld[R, SendBatchKeyedHeldAnswer[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]] | NotSent[TransientError[OutboxCallTransient]]
+type OutboxSendBatchKeyedOutcome[R] = SendBatchHeld[R, DeferredSendBatchKeyed[R]] | NotSent[BatchItemRefused] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]] | NotSent[TransientError[OutboxCallTransient]]
 
-type OutboxStartOutcome[R] = StartHeld[R, StartHeldAnswer[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]] | NotStarted[TransientError[OutboxCallTransient]]
+type OutboxStartOutcome[R] = StartHeld[R, DeferredStart[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]] | NotStarted[TransientError[OutboxCallTransient]]
 
-type OutboxStartKeyedOutcome[R] = StartHeld[R, StartKeyedHeldAnswer[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]] | NotStarted[TransientError[OutboxCallTransient]]
+type OutboxStartKeyedOutcome[R] = StartHeld[R, DeferredStartKeyed[R]] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]] | NotStarted[TransientError[OutboxCallTransient]]
 
-type OutboxStartBatchOutcome[R] = StartBatchHeld[R, StartBatchHeldAnswer[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]] | NotStarted[TransientError[OutboxCallTransient]]
+type OutboxStartBatchOutcome[R] = StartBatchHeld[R, DeferredStartBatch[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]] | NotStarted[TransientError[OutboxCallTransient]]
 
-type OutboxStartBatchKeyedOutcome[R] = StartBatchHeld[R, StartBatchKeyedHeldAnswer[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]] | NotStarted[TransientError[OutboxCallTransient]]
+type OutboxStartBatchKeyedOutcome[R] = StartBatchHeld[R, DeferredStartBatchKeyed[R]] | NotStarted[BatchItemRefused] | NotStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotStarted[InvalidCall[OutboxCallInvalid]] | NotStarted[DeployError[OutboxCallDeploy]] | NotStarted[TransientError[OutboxCallTransient]]
 
-type OutboxSignalOutcome[S] = SignalHeld[SignalHeldAnswer[S]] | NotSignaled[CallerTransactionFailed[OutboxCallCallerCause]] | NotSignaled[InvalidCall[OutboxCallInvalid]] | NotSignaled[DeployError[OutboxCallDeploy]] | NotSignaled[TransientError[OutboxCallTransient]]
+type OutboxSignalOutcome[S] = SignalHeld[S] | NotSignaled[CallerTransactionFailed[OutboxCallCallerCause]] | NotSignaled[InvalidCall[OutboxCallInvalid]] | NotSignaled[DeployError[OutboxCallDeploy]] | NotSignaled[TransientError[OutboxCallTransient]]
 
-type OutboxSignalOrStartOutcome[R, S] = SignalOrStartHeld[R, SignalOrStartHeldAnswer[R, S]] | NotSignaledOrStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotSignaledOrStarted[InvalidCall[OutboxCallInvalid]] | NotSignaledOrStarted[DeployError[OutboxCallDeploy]] | NotSignaledOrStarted[TransientError[OutboxCallTransient]]
+type OutboxSignalOrStartOutcome[R, S] = SignalOrStartHeld[R, S] | NotSignaledOrStarted[CallerTransactionFailed[OutboxCallCallerCause]] | NotSignaledOrStarted[InvalidCall[OutboxCallInvalid]] | NotSignaledOrStarted[DeployError[OutboxCallDeploy]] | NotSignaledOrStarted[TransientError[OutboxCallTransient]]
 
-type OutboxRerunOutcome[R] = RerunHeld[R, RerunHeldAnswer[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]] | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]] | NotRerun[TransientError[OutboxCallTransient]]
+type OutboxRerunOutcome[R] = RerunHeld[R, DeferredRerun[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]] | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]] | NotRerun[TransientError[OutboxCallTransient]]
 
-type OutboxRerunKeyedOutcome[R] = RerunHeld[R, RerunKeyedHeldAnswer[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]] | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]] | NotRerun[TransientError[OutboxCallTransient]]
+type OutboxRerunKeyedOutcome[R] = RerunHeld[R, DeferredRerunKeyed[R]] | NotRerun[CallerTransactionFailed[OutboxCallCallerCause]] | NotRerun[InvalidCall[OutboxCallInvalid]] | NotRerun[DeployError[OutboxCallDeploy]] | NotRerun[TransientError[OutboxCallTransient]]
 
 type StateReadOutcome[S] = Found[S] | _ReadTarget | NotRead[InvalidCall[ReadStateInvalid]] | NotRead[DeployError[ReadStateDeploy]] | NotRead[TransientError[ReadStateTransient]]
 
@@ -1314,9 +1394,9 @@ type WorkflowCallFailure = NotCompleted | NotSent | NotStarted | NotSignaled | N
 
 'A failed outcome of a `ctx` call. A durable body may return it: the run ends as failed with that cause.'
 
-type TaskResult[T, E: Error = Never] = Ok[T] | Err[E] | AttemptCallFailure
+type TaskResult[T, E: Error = Never] = Ok[T] | Err[E] | AttemptCallFailure | StopRequested
 
-'What a task body returns. `E` is the union of its declared errors (subclasses of `horsies.Error`); omit it when\nthere are none.'
+"What a task body returns. `E` is the union of its declared errors (subclasses of `horsies.Error`); omit it when\nthere are none. A body that saw a stop request ends cleanly by returning the `StopRequested` that\n`attempt.stop_request()` gave it: a cancel ends the run `Cancelled` with the request's cancel cause, `WORKER_DRAINING`\nreleases the attempt (no failure, no retry), and a timeout, a wake-up time limit or a lost claim keep their own end."
 
 type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure | EndRunCancelled | NewSegment
 

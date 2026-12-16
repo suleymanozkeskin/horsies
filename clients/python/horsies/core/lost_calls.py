@@ -84,11 +84,12 @@ def parse_lost_start_text(workflow: object, text: str) -> Ok[Any] | Err[InvalidC
 
 
 def parse_deferred_call_text(text: str) -> Ok[Any] | Err[InvalidCall[ParseDeferredInvalid]]:
-    """`DeferredCall.parse`: a held call read back from its text (it keeps no answer type: read it with its call)."""
-    from horsies._outcomes import DeferredCall
-
+    """`DeferredCall.parse`: the text is checked. A valid text is a defect until the core names the verb of a held call
+    (the text has no verb, and a per-verb deferred call needs it): WAITS FOR the held-call package of the core."""
     try:
-        canon = _core.parse_deferred_call(text)
+        _ = _core.parse_deferred_call(text)
     except ValueError as err:
         return Err(_parse_error(err, CallName.PARSE))
-    return Ok(DeferredCall(canon, None))
+    raise HorsiesDefect(
+        'DeferredCall.parse', 'core fact missing: the stored text does not name the verb of the held call'
+    )

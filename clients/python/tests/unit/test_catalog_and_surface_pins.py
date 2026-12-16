@@ -64,6 +64,8 @@ def _catalog_enum_classes() -> list[type[enum.Enum]]:
 _CATALOG_ENUMS = _catalog_enum_classes()
 
 _IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
+    # WAITS FOR the core package that names `create` and `check` as calls of a refusal.
+    'CallName': {'CREATE', 'CHECK'},
     # WAITS FOR the core package of the end codes (the end of a body that left a failed outcome unlooked at or returned it).
     'BuiltInCode': {'FAILED_OUTCOME_RETURNED', 'UNHANDLED_FAILED_OUTCOME'},
     # WAITS FOR the core package of the check contracts (the client check producers give these codes).
@@ -228,7 +230,7 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     assert horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in horsies.PROCESS_LOSS_CODES
     assert horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in horsies.PROCESS_LOSS_CODES
     assert horsies.BuiltInCode.NEIGHBOUR_STUCK in horsies.PROCESS_LOSS_CODES
-    assert len(list(horsies.CallName)) == 62
+    assert len(list(horsies.CallName)) == 64
     assert len(horsies.SUPPORTED_EXECUTION_KINDS) == 3
     assert horsies.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
 
