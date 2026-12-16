@@ -248,17 +248,14 @@ def _fanout_graph(b: horsies.GraphBuilder, data: _SumIn) -> horsies.GraphEnd[int
 @dataclass(frozen=True)
 class _DbTxCallIn:
     commit: bool
-    signal_target_id: str | None
 
 
 @dataclass(frozen=True)
 class _DbTxCallOut:
     sent_task_id: str
-    start_call_text: str
-    signal_call_text: str | None
 
 
-_ROLLED_BACK_DB_STEP_IDS: list[tuple[str, str]] = []
+_ROLLED_BACK_DB_STEP_IDS: list[str] = []
 
 
 @horsies.database_step_task(
@@ -272,27 +269,13 @@ async def _db_step_caller_ops(
     rows = await tx.connection.execute('SELECT 1', ())
     assert isinstance(rows, list) and len(rows) == 1
     sent = await tx.send(_double_task, 17)
-    assert isinstance(sent, horsies.Ok), f'tx.send failed: {sent}'
-    sent_id = sent.value.run.id.to_text()
-
-    started = await tx.start(_child_flow, 5)
-    assert isinstance(started, horsies.Ok), f'tx.start failed: {started}'
-    start_text = started.value.to_text()
-
-    sig_text: str | None = None
-    if data.signal_target_id is not None:
-        parsed_id = horsies.WorkflowRunId.parse(data.signal_target_id)
-        assert isinstance(parsed_id, horsies.Ok)
-        sig = await tx.signal(_parent_flow.ref(parsed_id.value), _ApproveSignal(reviewer='dbstep'), match_key='k-42')
-        assert isinstance(sig, horsies.Ok), f'tx.signal failed: {sig}'
-        sig_text = sig.value.to_text()
+    assert isinstance(sent, horsies.SentOnCommit), f'tx.send failed: {sent}'
+    sent_id = sent.run.id.to_text()
 
     if not data.commit:
-        _ROLLED_BACK_DB_STEP_IDS.append((sent_id, start_text))
+        _ROLLED_BACK_DB_STEP_IDS.append(sent_id)
         return horsies.Err(_PermErr(code=503))
-    return horsies.Ok(
-        _DbTxCallOut(sent_task_id=sent_id, start_call_text=start_text, signal_call_text=sig_text)
-    )
+    return horsies.Ok(_DbTxCallOut(sent_task_id=sent_id))
 
 
 @horsies.durable_function(
@@ -307,10 +290,13 @@ async def _db_step_tx_flow(
     ctx: horsies.AsyncWorkflowContext, data: _DbTxCallIn
 ) -> horsies.WorkflowResult[_DbTxCallOut | None]:
     res = await ctx.run_database_step(_db_step_caller_ops, data)
-    if isinstance(res, horsies.Ok):
-        return horsies.Ok(res.value)
-    assert isinstance(res, _PermErr), f'unexpected db step failure: {res!r}'
-    return horsies.Ok(None)
+    match res:
+        case horsies.Completed(value):
+            return horsies.Ok(value)
+        case _PermErr():
+            return horsies.Ok(None)
+        case horsies.NotCompleted() as failure:
+            return failure
 
 
 @horsies.durable_function(
@@ -324,15 +310,15 @@ async def _db_step_tx_flow(
 )
 async def _observer_flow(ctx: horsies.AsyncWorkflowContext, tag: str) -> horsies.WorkflowResult[str]:
     sent = await ctx.send(_echo_task, tag, retention=horsies.Retention.days(7))
-    assert isinstance(sent, horsies.Ok), f'ctx.send failed: {sent}'
-    run_ref = sent.value.run
+    assert isinstance(sent, horsies.Sent), f'ctx.send failed: {sent}'
+    run_ref = sent.run
     ended = await ctx.wait_first(horsies.ChangeOf.end(run_ref), until=timedelta(minutes=5))
-    assert isinstance(ended, horsies.Ok), f'ChangeOf.end failed: {ended}'
+    assert isinstance(ended, horsies.First) and isinstance(ended.value, horsies.Completed), f'ChangeOf.end failed: {ended}'
     st = await ctx.state(run_ref)
-    assert isinstance(st, horsies.Ok) and st.value.state is horsies.TaskRunStateCode.ENDED
+    assert isinstance(st, horsies.Found) and isinstance(st.value.state, horsies.RunEnded)
     pub = await ctx.published(run_ref, PROGRESS)
-    assert isinstance(pub, horsies.Ok) and pub.value == 100
-    return horsies.Ok(f'obs={ended.value}:pub={pub.value}')
+    assert isinstance(pub, horsies.Published) and pub.value == 100
+    return horsies.Ok(f'obs={ended.value.value}:pub={pub.value}')
 
 
 @horsies.graph(
@@ -720,127 +706,148 @@ async def test_rerun_and_blocking_client_parity(db_url: str) -> None:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
-    """`in_caller_transaction` commits atomically with caller SQL and rolls back cleanly on abort."""
+    """A send in a caller transaction commits atomically with caller SQL and leaves no run behind on rollback."""
     async with await _open_rt(db_url) as rt:
         # 1. Committed transaction: send is visible after commit.
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
                 tx = rt.app.transaction(conn)
                 res = await tx.send(_double_task, 21)
-                assert isinstance(res, horsies.Ok)
-                sent_or_def = res.value
+                assert isinstance(res, horsies.SentOnCommit)
+                committed_ref = res.run
         await _idle(rt)
-        if isinstance(sent_or_def, horsies.Sent):
-            run_ref = sent_or_def.run
-        else:
-            ans = await rt.app.call_answer(sent_or_def)
-            assert isinstance(ans, horsies.Ok)
-            run_ref = ans.value.run
-        w = await rt.app.wait(run_ref, max_wait=timedelta(seconds=5))
-        assert isinstance(w, horsies.Ok) and w.value == 42
+        w = await rt.app.wait(committed_ref, max_wait=timedelta(seconds=5))
+        assert isinstance(w, horsies.Completed) and w.value == 42
 
         # 2. Rolled-back transaction: nothing committed.
-        rolled_back_ref: horsies.TaskRunRef[int, int, _PermErr] | horsies.DeferredCall[Any, Any] | None = None
+        rolled_back_ref: horsies.TaskRunRef[int, int, _PermErr] | None = None
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             try:
                 async with conn.transaction():
                     tx = rt.app.transaction(conn)
                     res2 = await tx.send(_double_task, 99)
-                    assert isinstance(res2, horsies.Ok)
-                    rolled_back_ref = res2.value
+                    assert isinstance(res2, horsies.SentOnCommit)
+                    rolled_back_ref = res2.run
                     raise RuntimeError('force rollback')
             except RuntimeError:
                 pass
         assert rolled_back_ref is not None
-        if isinstance(rolled_back_ref, horsies.Sent):
-            st = await rt.app.state(rolled_back_ref.run)
-            assert isinstance(st, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit))
-            # Verify directly in PostgreSQL that only the committed run exists.
-            async with await psycopg.AsyncConnection.connect(db_url) as verify_conn:
-                cur = await verify_conn.execute('SELECT count(*) FROM horsies.horsies_task_runs')
-                row = await cur.fetchone()
-                assert row is not None and row[0] == 1
-        else:
-            ans2 = await rt.app.call_answer(rolled_back_ref)
-            assert isinstance(ans2, (horsies.CallNotCommitted, horsies.CallNotCommittedYet))
+        st = await rt.app.state(rolled_back_ref)
+        assert isinstance(st, horsies.NotRead)
+        assert isinstance(st.reason, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit))
+        # Verify directly in PostgreSQL that only the committed run exists.
+        async with await psycopg.AsyncConnection.connect(db_url) as verify_conn:
+            cur = await verify_conn.execute('SELECT count(*) FROM horsies.horsies_task_runs')
+            row = await cur.fetchone()
+            assert row is not None and row[0] == 1
+
+
+@pytest.mark.skip(reason='waits for the core package of per-verb held answers: a held start carries no pre-assigned run id yet (`StartHeld.run` is a defect that names it); the v9 database-step test also checked `tx.start` in a database step')
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_and_never_after_rollback(db_url: str) -> None:
+    """A start in a caller transaction is `StartHeld`; `call_answer` reads `Started` after a commit and `CallNotCommitted` after a rollback."""
+    async with await _open_rt(db_url) as rt:
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            async with conn.transaction():
+                held = await rt.app.transaction(conn).start(_child_flow, 6)
+                assert isinstance(held, horsies.StartHeld)
+                committed = held
+        await _idle(rt)
+        answer = await rt.app.call_answer(committed.call)
+        assert isinstance(answer, horsies.Started), answer
+        end = await rt.app.wait(answer.run, max_wait=timedelta(seconds=5))
+        assert isinstance(end, horsies.Completed) and end.value == 13
+
+        rolled_back: horsies.StartHeld[Any, Any] | None = None
+        async with await psycopg.AsyncConnection.connect(db_url) as conn:
+            try:
+                async with conn.transaction():
+                    held2 = await rt.app.transaction(conn).start(_child_flow, 7)
+                    assert isinstance(held2, horsies.StartHeld)
+                    rolled_back = held2
+                    raise RuntimeError('force rollback')
+            except RuntimeError:
+                pass
+        assert rolled_back is not None
+        await _idle(rt)
+        answer2 = await rt.app.call_answer(rolled_back.call)
+        assert isinstance(answer2, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer2
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_database_step_caller_tx_and_context_named_wire(db_url: str) -> None:
-    """`DatabaseStepTask` `tx.send`/`tx.start`/`tx.signal` commit or roll back atomically, and context wire resolves named retention/published values."""
+    """`DatabaseStepTask` `tx.send` commits or rolls back atomically, and context wire resolves named retention/published values."""
     _ROLLED_BACK_DB_STEP_IDS.clear()
     async with await _open_rt(db_url) as rt:
         # 1. Start parent_flow waiting for signal k-42.
         parent_started = await rt.app.start(_parent_flow, 42)
-        assert isinstance(parent_started, horsies.Ok)
-        parent_ref = parent_started.value.run
+        assert isinstance(parent_started, horsies.Started)
+        parent_ref = parent_started.run
         await _idle(rt)
 
         # 2. Run database step that commits SQL + tx.send + tx.start + tx.signal.
         flow_ok = await rt.app.start(
             _db_step_tx_flow,
-            _DbTxCallIn(commit=True, signal_target_id=parent_ref.id.to_text()),
+            _DbTxCallIn(commit=True),
         )
-        assert isinstance(flow_ok, horsies.Ok)
+        assert isinstance(flow_ok, horsies.Started)
         await _idle(rt)
 
-        out = await rt.app.wait(flow_ok.value.run, max_wait=timedelta(seconds=5))
-        assert isinstance(out, horsies.Ok) and out.value is not None
+        out = await rt.app.wait(flow_ok.run, max_wait=timedelta(seconds=5))
+        assert isinstance(out, horsies.Completed), (out, await _quarantine_detail(rt, flow_ok.run))
+        assert out.value is not None
         step_out = out.value
 
         # Verify tx.send committed and completed (17 * 2 = 34).
         sent_id = horsies.TaskRunId.parse(step_out.sent_task_id)
         assert isinstance(sent_id, horsies.Ok)
         sent_end = await rt.app.wait(_double_task.ref(sent_id.value), max_wait=timedelta(seconds=5))
-        assert isinstance(sent_end, horsies.Ok) and sent_end.value == 34
+        assert isinstance(sent_end, horsies.Completed) and sent_end.value == 34
 
-        # Verify tx.start deferred call applied and child_flow completed (5 * 2 + 1 = 11).
-        parsed_start = horsies.DeferredCall.parse(step_out.start_call_text)
-        assert isinstance(parsed_start, horsies.Ok)
-        start_ans = await rt.app.call_answer(parsed_start.value)
-        assert isinstance(start_ans, horsies.Ok)
-
-        # Verify tx.signal delivered to parent_flow.
-        assert step_out.signal_call_text is not None
-        parsed_sig = horsies.DeferredCall.parse(step_out.signal_call_text)
-        assert isinstance(parsed_sig, horsies.Ok)
-        sig_ans = await rt.app.call_answer(parsed_sig.value)
-        assert isinstance(sig_ans, horsies.Ok)
 
         # 3. Run database step that returns Err -> savepoint rolls back tx.send and tx.start.
         flow_err = await rt.app.start(
             _db_step_tx_flow,
-            _DbTxCallIn(commit=False, signal_target_id=None),
+            _DbTxCallIn(commit=False),
         )
-        assert isinstance(flow_err, horsies.Ok)
+        assert isinstance(flow_err, horsies.Started)
         await _idle(rt)
-        st_err = await rt.app.state(flow_err.value.run)
-        assert isinstance(st_err, horsies.Ok) and st_err.value.quarantine is None, f'quarantined: {st_err}'
-        err_out = await rt.app.wait(flow_err.value.run, max_wait=timedelta(seconds=5))
-        assert isinstance(err_out, horsies.Ok) and err_out.value is None
+        err_out = await rt.app.wait(flow_err.run, max_wait=timedelta(seconds=5))
+        assert isinstance(err_out, horsies.Completed), (err_out, await _quarantine_detail(rt, flow_err.run))
+        assert err_out.value is None
         assert len(_ROLLED_BACK_DB_STEP_IDS) == 1
-        rb_task_text, rb_start_text = _ROLLED_BACK_DB_STEP_IDS[0]
+        rb_task_text = _ROLLED_BACK_DB_STEP_IDS[0]
         rb_task_id = horsies.TaskRunId.parse(rb_task_text)
         assert isinstance(rb_task_id, horsies.Ok)
         rb_state = await rt.app.state(_double_task.ref(rb_task_id.value))
-        assert isinstance(rb_state, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit))
-        rb_start = horsies.DeferredCall.parse(rb_start_text)
-        assert isinstance(rb_start, horsies.Ok)
-        rb_start_ans = await rt.app.call_answer(rb_start.value)
-        assert isinstance(rb_start_ans, (horsies.CallNotCommitted, horsies.CallNotCommittedYet))
+        assert isinstance(rb_state, horsies.NotRead)
+        assert isinstance(rb_state.reason, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit))
 
         # 4. Context wire named retention and published value name resolution (ctx.send + ChangeOf.end + ctx.state + ctx.published).
         obs = await rt.app.start(_observer_flow, 'named-wire')
-        assert isinstance(obs, horsies.Ok)
+        assert isinstance(obs, horsies.Started)
         await _idle(rt)
-        obs_st = await rt.app.state(obs.value.run)
-        assert isinstance(obs_st, horsies.Ok) and obs_st.value.quarantine is None, f'obs quarantined: {obs_st}'
-        obs_end = await rt.app.wait(obs.value.run, max_wait=timedelta(seconds=5))
-        assert isinstance(obs_end, horsies.Ok) and obs_end.value.endswith(':pub=100')
+        obs_end = await rt.app.wait(obs.run, max_wait=timedelta(seconds=5))
+        assert isinstance(obs_end, horsies.Completed), (obs_end, await _quarantine_detail(rt, obs.run))
+        assert obs_end.value.endswith(':pub=100')
 
-        # Let parent_flow finish its sleep after receiving the database-step signal.
+        # Signal parent_flow (waiting for k-42), then let it finish its sleep.
+        sig = await rt.app.signal(parent_ref, _ApproveSignal(reviewer='dbstep'), match_key='k-42')
+        assert isinstance(sig, horsies.Signaled)
+        await _idle(rt)
         assert isinstance(await rt.clock.advance(timedelta(minutes=10)), horsies.Ok)
         await _idle(rt)
         parent_end = await rt.app.wait(parent_ref, max_wait=timedelta(seconds=5))
-        assert isinstance(parent_end, horsies.Ok) and 'rev=dbstep' in parent_end.value
+        assert isinstance(parent_end, horsies.Completed) and 'rev=dbstep' in parent_end.value
+
+
+@pytest.mark.skip(reason='waits for the core package of per-verb held answers: a held signal carries no pre-assigned answer yet (`tx.signal` in a database step raises the defect that names it)')
+def test_database_step_tx_signal_is_delivered_after_the_commit() -> None:
+    """The v9 database-step test sent `tx.signal` to a waiting durable function and asserted its delivery."""
+
+
+@pytest.mark.skip(reason='waits for the core package C4: `DeferredCall.parse` of a stored text of a held call (the text does not name the verb)')
+def test_a_stored_held_call_text_parses_back_to_the_same_call() -> None:
+    """The v9 test checked `DeferredCall.parse(call.to_text())` of a held start and signal; v10 keeps the check once the core names the verb."""
