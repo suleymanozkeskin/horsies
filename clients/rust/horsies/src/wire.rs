@@ -388,7 +388,7 @@ pub(crate) fn registered_name(
 // A task send
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidCall> {
+pub(crate) fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidCall> {
     let once = match key.keep_length() {
         None => SendOnce::forever(key.key()),
         Some(keep) => {
@@ -435,11 +435,11 @@ pub(crate) fn task_send_deadline_of(
     })
 }
 
-fn deadline_wire(call: CallName, deadline: &Deadline) -> Result<TaskDeadlineWire, InvalidCall> {
+pub(crate) fn deadline_wire(call: CallName, deadline: &Deadline) -> Result<TaskDeadlineWire, InvalidCall> {
     task_send_deadline_of(call, deadline).map(TaskDeadlineWire)
 }
 
-fn due_wire(call: CallName, delay: Option<Bound>) -> Result<DueWire, InvalidCall> {
+pub(crate) fn due_wire(call: CallName, delay: Option<Bound>) -> Result<DueWire, InvalidCall> {
     let due = match delay {
         None => TaskSendDue::Immediate,
         Some(bound) => match wire_bound(call, "delay", bound)? {

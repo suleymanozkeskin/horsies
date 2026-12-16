@@ -265,9 +265,18 @@ pub(crate) fn any_refusal_of_struct<E: FromAnyRefusal>(any: AnyRefusal) -> E {
 
 /// The reason or answer of `refusal`. Pure.
 pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
-    let subject = subject_of(&refusal.subject);
-    let detail = refusal.detail.as_str().to_owned();
-    match refusal.kind {
+    any_refusal_parts(refusal.kind, &refusal.subject, refusal.detail.as_str())
+}
+
+/// The reason or answer of the parts of a core refusal. Pure.
+pub(crate) fn any_refusal_parts(
+    kind: RefusalKind,
+    subject: &core_refusal::RefusalSubject,
+    detail: &str,
+) -> AnyRefusal {
+    let subject = subject_of(subject);
+    let detail = detail.to_owned();
+    match kind {
         RefusalKind::Transient(code) => AnyRefusal::TransientError(TransientError {
             code: mirror::transient_code_of_core(code),
             subject,
@@ -635,17 +644,26 @@ fn batch_item_refusal(
 #[cfg(test)]
 mod tests {
     use horsies_core::operations::CallName as CoreCallName;
-    use horsies_core::refusal::{Refusal, RefusalDetail, RefusalSubject, SubjectTarget};
+    use horsies_core::refusal::{RefusalSubject, SubjectTarget};
 
     use super::*;
     use crate::code_sets::{SendReason, SignalReason};
 
-    fn core_refusal(kind: RefusalKind) -> Refusal {
-        Refusal {
-            kind,
-            subject: RefusalSubject { call: CoreCallName::Send, target: SubjectTarget::NoTarget },
-            detail: RefusalDetail::new("detail"),
-        }
+    /// The parts of a core refusal: the core builds a `Refusal` only inside its dispatch, so a test gives the kind and
+    /// the subject to the mapping that `any_refusal` runs.
+    struct Parts(RefusalKind);
+
+    fn core_refusal(kind: RefusalKind) -> Parts {
+        Parts(kind)
+    }
+
+    fn any_refusal(parts: Parts) -> AnyRefusal {
+        let subject = RefusalSubject { call: CoreCallName::Send, target: SubjectTarget::NoTarget };
+        any_refusal_parts(parts.0, &subject, "detail")
+    }
+
+    fn refusal_of<E: FromAnyRefusal>(parts: Parts) -> E {
+        from_any(any_refusal(parts))
     }
 
     #[test]
@@ -674,9 +692,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "which the reasons of this call do not list")]
     fn a_refusal_that_the_set_does_not_list_is_a_defect_that_names_the_call_and_the_code() {
-        let _: SignalReason = refusal_of(core_refusal(RefusalKind::NotQuarantined));
+        let caught = std::panic::catch_unwind(|| {
+            let _: SignalReason = refusal_of(core_refusal(RefusalKind::NotQuarantined));
+        });
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("the payload is a HorsiesDefect");
+        assert!(defect.cause.contains("this call does not list"), "{}", defect.cause);
+        assert!(defect.cause.contains("NotQuarantined"), "{}", defect.cause);
     }
 
     #[test]

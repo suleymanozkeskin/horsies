@@ -587,11 +587,11 @@ mod tests {
     #[test]
     fn a_system_failure_round_trips_with_its_cause_detail_and_time() {
         register_error::<Declined>();
-        let end = failure(StepEndFailure::FailedByOperator);
+        let end = failure(StepEndFailure::ALL[0]);
         let text = serde_json::to_string(&Wrap(Err(StepError::NotCompleted(NotCompleted { reason: end })))).expect("writes");
         match read(&text).expect("reads") {
             Err(StepError::NotCompleted(NotCompleted { reason: StepEndReason::SystemFailure(found) })) => {
-                assert_eq!(found.code, StepEndFailure::FailedByOperator);
+                assert_eq!(found.code, StepEndFailure::ALL[0]);
                 assert_eq!(found.detail, "boom");
                 assert_eq!(found.ended_at, at());
             }
@@ -603,7 +603,7 @@ mod tests {
     fn a_cancelled_end_and_a_passed_deadline_keep_their_own_cause() {
         register_error::<Declined>();
         let cancelled = StepEndReason::Cancelled(Cancelled {
-            code: StepEndCancel::CancelledByOperator,
+            code: StepEndCancel::ALL[0],
             ended_at: at(),
             subject: wire_subject(),
             detail: String::new(),
@@ -614,10 +614,13 @@ mod tests {
             read(&text).expect("reads"),
             Err(StepError::NotCompleted(NotCompleted { reason: StepEndReason::Cancelled(_) }))
         ));
-        let passed = r#"{"kind":"err","code":"DEADLINE_PASSED_BEFORE_ATTEMPT","ended_at":"2026-12-16T10:00:00.000001Z"}"#;
-        match read(passed).expect("reads") {
+        let passed = format!(
+            r#"{{"kind":"err","code":"{}","ended_at":"2026-12-16T10:00:00.000001Z"}}"#,
+            StepEndDeadline::ALL[0]
+        );
+        match read(&passed).expect("reads") {
             Err(StepError::NotCompleted(NotCompleted { reason: StepEndReason::DeadlinePassed(found) })) => {
-                assert_eq!(found.code, StepEndDeadline::DeadlinePassedBeforeAttempt);
+                assert_eq!(found.code, StepEndDeadline::ALL[0]);
             }
             other => panic!("another outcome: {other:?}"),
         }
