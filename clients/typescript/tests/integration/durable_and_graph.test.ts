@@ -587,6 +587,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
   test("durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error", async () => {
     await withTempDatabase("durable_seg_patch_endreq", async (dbUrl) => {
+      let firstOpenStepsRefusal: string | undefined;
       const tinyTask = defineTask({
         name: "tiny_seg_task",
         input: h.object({ n: h.int() }),
@@ -639,7 +640,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         if (input.checkOpenRefusal) {
           // Verify newSegment refuses while a step is open (without suspending so wake-up #1 returns directly)
-          await ctx.startStep(tinyTask, { n: input.count });
+          const openStep = await ctx.startStep(tinyTask, { n: input.count });
 
           const refusedSeg = ctx.newSegment(segmentFlow, {
             count: input.count + 1,
@@ -648,7 +649,12 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
             checkOpenRefusal: false,
           });
 
-          const refusalKind = refusedSeg.ok ? "UNEXPECTED_OK" : refusedSeg.kind;
+          // The body runs again after the wait below; the refusal of the first run is the one that counts.
+          firstOpenStepsRefusal ??= refusedSeg.ok ? "UNEXPECTED_OK" : refusedSeg.error.kind;
+          const refusalKind = firstOpenStepsRefusal;
+
+          // A run that ends with an open step is quarantined; wait for the step first.
+          await ctx.waitAll([openStep]);
 
           return ok({
             finalCount: input.count,
@@ -1311,6 +1317,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
 
         const runHooksStarted = assertOk(await rt.app.endHooks(rFeat.run));
         assert.equal(runHooksStarted.runs.length, 1);
+        await runIdle(rt);
         assert.equal(stepHookCalls.length, 1);
         assert.equal(runHookCalls.length, 1);
 
@@ -1612,9 +1619,9 @@ const defs = Definitions({
     implement(secretWorkflow, async (ctx, input) => {
       await ctx.publish(ProgressPub, { stage: "wf:" + input.prompt, percent: 50 });
       const arrived = await ctx.waitFirst([PingSignal.arrival()], { until: Duration.seconds(30) });
-      if (arrived.kind === "SIGNAL_RECEIVED") {
-        await ctx.reply(arrived, { pong: "secret_pong:" + arrived.payload.tag });
-        return ok({ answer: input.prompt + "+" + arrived.payload.tag });
+      if (arrived.kind === "FIRST") {
+        await ctx.reply(arrived.value, { pong: "secret_pong:" + arrived.value.payload.tag });
+        return ok({ answer: input.prompt + "+" + arrived.value.payload.tag });
       }
       return ok({ answer: "timed_out" });
     }),
@@ -1762,7 +1769,8 @@ process.exit(0);
 
         // 4) Erased key client observes VALUE_ERASED
         const erasedIn = await erasedClient.input(sentTask.run);
-        assert.equal(erasedIn.kind, "VALUE_ERASED");
+        assert.equal(erasedIn.kind, "NOT_READ");
+        assert.equal(erasedIn.kind === "NOT_READ" ? erasedIn.reason.kind : "NOT_A_REFUSAL", "VALUE_ERASED");
         assert.ok(encodeEvents.length > 0);
         assert.ok(decodeEvents.length > 0);
 

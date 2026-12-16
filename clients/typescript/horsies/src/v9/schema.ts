@@ -465,7 +465,7 @@ export function reviveDeclaredOrSystemError(
   }
 
   if (endedAt === undefined) {
-    throw new HorsiesDefect("reviveDeclaredOrSystemError", `core gave no ended_at for the failure ${code}`);
+    throw new HorsiesDefect("reviveDeclaredOrSystemError", `core gave no ended_at for the failure ${code} (${message})`);
   }
 
   // SAFETY: the core writes only catalog codes for a failure that is not declared.
@@ -705,34 +705,119 @@ function deriveRunEndKind(end: RevivedOutcome, rawKind: unknown): "COMPLETED" | 
   }
 }
 
+/** The version of the end hook input text that the core writes (`end_hook_input`). */
+const END_HOOK_INPUT_TEXT_VERSION = 2;
+
+function hookTextObject(raw: unknown, subject: "RUN_END" | "STEP_END"): Record<string, unknown> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new SchemaValidationError(`${subject} hook input: expected object`);
+  }
+
+  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
+  const obj = raw as Record<string, unknown>;
+
+  if (obj["end_hook_input"] !== END_HOOK_INPUT_TEXT_VERSION || obj["subject"] !== subject) {
+    throw new SchemaValidationError(
+      `${subject} hook input: expected end_hook_input ${END_HOOK_INPUT_TEXT_VERSION} with subject ${subject}`,
+    );
+  }
+
+  return obj;
+}
+
+function hookMemberText(obj: Record<string, unknown>, member: string): string {
+  const value = obj[member];
+
+  if (typeof value !== "string") {
+    throw new SchemaValidationError(`end hook input: member ${member} is not text`);
+  }
+
+  return value;
+}
+
+/**
+ * The node-outcome form of the `outcome` and `end_cause` members of an end hook input: a stored value is
+ * `COMPLETED`; a stored error is a failure with its code; no stored outcome is a cancel, a deadline or a failure by
+ * command, named by `end_cause`.
+ */
+function hookOutcomeAsNodeOutcome(obj: Record<string, unknown>): Record<string, unknown> {
+  const outcome = obj["outcome"];
+  const cause = obj["end_cause"];
+
+  if (outcome === null || typeof outcome !== "object" || Array.isArray(outcome)) {
+    throw new SchemaValidationError("end hook input: member outcome is not an object");
+  }
+
+  if (cause === null || typeof cause !== "object" || Array.isArray(cause)) {
+    throw new SchemaValidationError("end hook input: member end_cause is not an object");
+  }
+
+  // SAFETY: runtime checks above.
+  const storedOutcome = outcome as Record<string, unknown>;
+  // SAFETY: runtime checks above.
+  const endCause = cause as Record<string, unknown>;
+  const endedAt = obj["ended_at"];
+
+  switch (storedOutcome["kind"]) {
+    case "VALUE":
+      return { kind: "COMPLETED", value: storedOutcome["value"] };
+    case "ERROR":
+      return {
+        kind: "FAILED",
+        error_code: storedOutcome["code"],
+        error_message: storedOutcome["message"] ?? "",
+        error_data: storedOutcome["data"],
+        ended_at: endedAt,
+        cancel_cause: endCause["kind"] === "CANCEL" ? endCause["code"] : undefined,
+        deadline_cause: endCause["kind"] === "DEADLINE" ? endCause["code"] : undefined,
+      };
+    case "NONE":
+      switch (endCause["kind"]) {
+        case "CANCEL":
+          return { kind: "CANCELLED", cancel_cause: endCause["code"], ended_at: endedAt };
+        case "DEADLINE":
+          return { kind: "CANCELLED", deadline_cause: endCause["code"], ended_at: endedAt };
+        case "WORKFLOW_FAILURE":
+          return {
+            kind: "FAILED",
+            error_code: endCause["code"],
+            error_message: endCause["reason"] ?? "",
+            ended_at: endedAt,
+          };
+        default:
+          throw new SchemaValidationError(
+            `end hook input: outcome NONE with end_cause ${String(endCause["kind"])} gives no ended outcome`,
+          );
+      }
+    default:
+      throw new SchemaValidationError(`end hook input: unknown outcome kind ${String(storedOutcome["kind"])}`);
+  }
+}
+
 function reviveRunEndHookInput(
   raw: unknown,
   inputSchema: SchemaInternal<unknown>,
   outputSchema: SchemaInternal<unknown>,
   errors: readonly AnyErrorDefinition[],
 ): RunEndHookInput<unknown, unknown, unknown> {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new SchemaValidationError("RunEndHookInput: expected object");
+  const obj = hookTextObject(raw, "RUN_END");
+  const workflowVersion = obj["workflow_version"];
+
+  if (typeof workflowVersion !== "number") {
+    throw new SchemaValidationError("end hook input: member workflow_version is not a number");
   }
 
-  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-  const obj = raw as Record<string, unknown>;
-  const runIdText = String(obj["workflow_run_id"] ?? obj["workflowRun"] ?? obj["run"] ?? "");
-  const workflowName = String(obj["workflow_name"] ?? obj["workflowName"] ?? "");
-
-  const workflowVersion = typeof obj["workflow_version"] === "number"
-    ? obj["workflow_version"]
-    : typeof obj["workflowVersion"] === "number"
-      ? obj["workflowVersion"]
-      : 1;
-
   const input = fromWireJsonValue(inputSchema, obj["input"]);
-  const outcome = reviveNodeOutcome(obj["end"] ?? obj["outcome"], outputSchema, errors);
-  const endKind = deriveRunEndKind(outcome, obj["end_kind"] ?? obj["endKind"]);
+  const outcome = reviveNodeOutcome(hookOutcomeAsNodeOutcome(obj), outputSchema, errors);
+  const endKind = deriveRunEndKind(outcome, obj["end_kind"]);
 
   return {
     // SAFETY: a hook of a durable function and a hook of a graph take the same input; the form is not stored in it.
-    run: makeWorkflowRunRef(makeWorkflowRunIdFromWire(runIdText), { name: workflowName, version: workflowVersion }, true) as RunEndHookInput<unknown, unknown, unknown>["run"],
+    run: makeWorkflowRunRef(
+      makeWorkflowRunIdFromWire(hookMemberText(obj, "run_id")),
+      { name: hookMemberText(obj, "workflow_name"), version: workflowVersion },
+      true,
+    ) as RunEndHookInput<unknown, unknown, unknown>["run"],
     input,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome as RunEndHookInput<unknown, unknown, unknown>["end"],
     endKind,
@@ -745,32 +830,25 @@ function reviveStepEndHookInput(
   outputSchema: SchemaInternal<unknown>,
   errors: readonly AnyErrorDefinition[],
 ): StepEndHookInput<unknown, unknown, unknown> {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new SchemaValidationError("StepEndHookInput: expected object");
+  const obj = hookTextObject(raw, "STEP_END");
+  const step = obj["step_seq"];
+
+  if (typeof step !== "number") {
+    throw new SchemaValidationError("end hook input: member step_seq is not a number");
   }
 
-  // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-  const obj = raw as Record<string, unknown>;
-  const wfRunText = String(obj["workflow_run_id"] ?? obj["workflowRun"] ?? obj["run"] ?? "");
+  const run = makeWorkflowRunIdFromWire(hookMemberText(obj, "run_id"));
   const input = fromWireJsonValue(inputSchema, obj["input"]);
-  const rawEnd = obj["end"] ?? obj["outcome"];
-  const rawStep = obj["step"] ?? obj["step_seq"] ?? 1;
-  const step = typeof rawStep === "number" ? rawStep : Number(rawStep) || 1;
 
-  if (
-    rawEnd !== null &&
-    typeof rawEnd === "object" &&
-    !Array.isArray(rawEnd) &&
-    ((/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ rawEnd as Record<string, unknown>)["kind"] === "CHILD_STEP_RELEASED" ||
-      obj["end_kind"] === "CHILD_RELEASED" ||
-      obj["endKind"] === "CHILD_RELEASED")
-  ) {
-    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-    const endObj = rawEnd as Record<string, unknown>;
-    const childIdText = String(endObj["child_run_id"] ?? endObj["childRun"] ?? endObj["run"] ?? "");
+  if (obj["step_state"] === "RELEASED") {
+    const work = obj["work"];
+    const childId =
+      work !== null && typeof work === "object" && !Array.isArray(work)
+        ? String((/* SAFETY: runtime check above. */ work as Record<string, unknown>)["id"] ?? "")
+        : "";
 
     return {
-      run: makeWorkflowRunIdFromWire(wfRunText),
+      run,
       step,
       input,
       end: notCompleted({
@@ -779,22 +857,21 @@ function reviveStepEndHookInput(
         retry: "NEVER",
         subject: endReasonSubject("STEP"),
         detail: "the parent run ended and released the child run of the step",
-        child: makeWorkflowRunIdFromWire(childIdText),
-        releasedAt: parseDateOpt(endObj["released_at"] ?? endObj["releasedAt"]),
+        child: makeWorkflowRunIdFromWire(childId),
+        releasedAt: parseDateOpt(obj["ended_at"]),
       }),
       endKind: "CHILD_RELEASED",
     };
   }
 
-  const outcome = reviveNodeOutcome(rawEnd, outputSchema, errors);
-  const endKind = deriveRunEndKind(outcome, obj["end_kind"] ?? obj["endKind"]);
+  const outcome = reviveNodeOutcome(hookOutcomeAsNodeOutcome(obj), outputSchema, errors);
 
   return {
-    run: makeWorkflowRunIdFromWire(wfRunText),
+    run,
     step,
     input,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome as StepEndHookInput<unknown, unknown, unknown>["end"],
-    endKind,
+    endKind: deriveRunEndKind(outcome, undefined),
   };
 }
 
