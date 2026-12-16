@@ -1205,7 +1205,7 @@ BLOCKING_PRELUDE = PRELUDE.replace(
 class DbConnection(Protocol):
     """A blocking driver connection in an open transaction."""
 
-    def execute(self, query: str, *params: object) -> object: ...
+    def execute(self, query: str, params: Sequence[object], /) -> object: ...
 
 
 class _BlockingWire(Protocol):

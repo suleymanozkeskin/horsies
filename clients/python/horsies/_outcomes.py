@@ -73,22 +73,27 @@ class Err[E]:
         return f'Err({self._error!r})'
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Sent[R = AnyTaskRunRef]:
     """The send committed. `already_sent` is true when the key named a run of an earlier, equal send."""
     __match_args__ = ('run', 'already_sent')
     run: R
     already_sent: bool
+    def __init__(self, run: R, already_sent: bool) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'already_sent', already_sent)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotSent[R: Reason = Reason](metaclass=FailedOutcomeKind):
     """Nothing was sent, and nothing will be."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
     """The send may have committed. `run` is the run it has if it exists. `reason.retry` says the repair: the same
     call again with a key, `app.repeat(maybe)` without one. `to_text()` stores it (it holds the input: private data)."""
@@ -97,25 +102,34 @@ class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=Faile
     run: R
     _text: str = field(default='', repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
         return self._text
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class KeyConflict[R = AnyRunRef]:
     """Keyed calls only: the key names a run made from another request. `run` is that run."""
     __match_args__ = ('run',)
     run: R
+    def __init__(self, run: R) -> None:
+        object.__setattr__(self, 'run', run)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class BatchSent[R = AnyTaskRunRef]:
     """Every item of the batch committed in one transaction: one answer per item, in input order."""
     __match_args__ = ('answers',)
     answers: tuple[Sent[R], ...]
+    def __init__(self, answers: tuple[Sent[R], ...]) -> None:
+        object.__setattr__(self, 'answers', answers)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ('reason',)
@@ -123,26 +137,36 @@ class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=
     runs: tuple[R, ...]
     _text: str = field(default='', repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, runs: tuple[R, ...], _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'runs', runs)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
         return self._text
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Started[R = AnyWorkflowRunRef]:
     """The start committed. `already_started` is true when the key named a run of an earlier, equal start."""
     __match_args__ = ('run', 'already_started')
     run: R
     already_started: bool
+    def __init__(self, run: R, already_started: bool) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'already_started', already_started)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotStarted[R: Reason = Reason](metaclass=FailedOutcomeKind):
     """Nothing was started, and nothing will be."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
     """The start may have committed. `run` is the run it has if it exists."""
     __match_args__ = ('reason',)
@@ -150,18 +174,25 @@ class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclas
     run: R
     _text: str = field(default='', repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
         return self._text
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class BatchStarted[R = AnyWorkflowRunRef]:
     """Every item of the batch committed in one transaction: one answer per item, in input order."""
     __match_args__ = ('answers',)
     answers: tuple[Started[R], ...]
+    def __init__(self, answers: tuple[Started[R], ...]) -> None:
+        object.__setattr__(self, 'answers', answers)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
     """The batch may have committed. `runs` are the runs it has if it exists, in input order."""
     __match_args__ = ('reason',)
@@ -169,86 +200,115 @@ class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](met
     runs: tuple[R, ...]
     _text: str = field(default='', repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, runs: tuple[R, ...], _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'runs', runs)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
         return self._text
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Signaled[S = SignalSent]:
     """The signal committed. `sent` is a `SignalAwaitingReply[R]` for a signal with a reply type."""
     __match_args__ = ('sent',)
     sent: S
+    def __init__(self, sent: S) -> None:
+        object.__setattr__(self, 'sent', sent)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotSignaled[R: Reason = Reason](metaclass=FailedOutcomeKind):
     """The signal was not written. An ended run gives `NotSignaled(RunAlreadyEnded)`."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
     """The signal may have committed. `retry` is `SAME_CALL_AGAIN` with a dedup key, else `ONLY_AS_REPEAT`."""
     __match_args__ = ('reason',)
     reason: M
     _text: str = field(default='', repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
         return self._text
     def _sent_type(self) -> S:
         raise HorsiesDefect('_sent_type', 'a marker for the type checker; it has no value to give')
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class SignaledOpenRun[R = AnyWorkflowRunRef, S = SignalSent]:
     """The key named an open run; the signal went to it."""
     __match_args__ = ('run', 'sent')
     run: R
     sent: S
+    def __init__(self, run: R, sent: S) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'sent', sent)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class StartedWithSignal[R = AnyWorkflowRunRef, S = SignalSent]:
     """No open run had the key; a new run started with the key and the signal."""
     __match_args__ = ('run', 'sent')
     run: R
     sent: S
+    def __init__(self, run: R, sent: S) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'sent', sent)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotSignaledOrStarted[R: Reason = Reason](metaclass=FailedOutcomeKind):
     """Nothing was signaled and nothing was started."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReason = MaybeReason](metaclass=FailedOutcomeKind):
     """The call may have committed. The key makes the same call again safe. `run` is the run a start would make."""
     __match_args__ = ('reason',)
     reason: M
     run: R
+    def __init__(self, reason: M, run: R) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'run', run)
     def _sent_type(self) -> S:
         raise HorsiesDefect('_sent_type', 'a marker for the type checker; it has no value to give')
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Rerun[R = AnyRunRef]:
     """The rerun committed: `run` is the new run. `already_rerun` is true when the key named an earlier, equal rerun."""
     __match_args__ = ('run', 'already_rerun')
     run: R
     already_rerun: bool
+    def __init__(self, run: R, already_rerun: bool) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'already_rerun', already_rerun)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotRerun[R: Reason = Reason]:
     """No rerun was made."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class MaybeRerun[R = AnyRunRef, M: MaybeReason = MaybeReason]:
     """The rerun may have committed. `run` is the new run if it exists."""
     __match_args__ = ('reason',)
@@ -256,29 +316,40 @@ class MaybeRerun[R = AnyRunRef, M: MaybeReason = MaybeReason]:
     run: R
     _text: str = field(default='', repr=False, compare=False)
     _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str = '', _decoder: Callable[[object, bool], Any] | None = None) -> None:
+        object.__setattr__(self, 'reason', reason)
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, '_text', _text)
+        object.__setattr__(self, '_decoder', _decoder)
     def to_text(self) -> str:
         return self._text
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class SentOnCommit[R = AnyTaskRunRef]:
     """The send is written in the caller transaction; the run exists if and only if that transaction commits."""
     __match_args__ = ('run',)
     run: R
+    def __init__(self, run: R) -> None:
+        object.__setattr__(self, 'run', run)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class BatchSentOnCommit[R = AnyTaskRunRef]:
     """The batch is written in the caller transaction; the runs exist if and only if it commits."""
     __match_args__ = ('runs',)
     runs: tuple[R, ...]
+    def __init__(self, runs: tuple[R, ...]) -> None:
+        object.__setattr__(self, 'runs', runs)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class RerunOnCommit[R = AnyRunRef]:
     """The rerun is written in the caller transaction; the new run exists if and only if it commits."""
     __match_args__ = ('run',)
     run: R
+    def __init__(self, run: R) -> None:
+        object.__setattr__(self, 'run', run)
 
 @final
 class DeferredCall[A = object]:
@@ -315,62 +386,82 @@ class DeferredCall[A = object]:
         return f'DeferredCall({self._text!r})'
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class SendHeld[R = AnyTaskRunRef, A = object]:
     """The send is held in the caller transaction; after the commit horsies applies it. `run` is the run it makes if
     the apply works; `app.call_answer(call)` reads the answer."""
     __match_args__ = ('run', 'call')
     run: R
     call: DeferredCall[A]
+    def __init__(self, run: R, call: DeferredCall[A]) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'call', call)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class SendBatchHeld[R = AnyTaskRunRef, A = object]:
     """The batch is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('runs', 'call')
     runs: tuple[R, ...]
     call: DeferredCall[A]
+    def __init__(self, runs: tuple[R, ...], call: DeferredCall[A]) -> None:
+        object.__setattr__(self, 'runs', runs)
+        object.__setattr__(self, 'call', call)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class StartHeld[R = AnyWorkflowRunRef, A = object]:
     """The start is held in the caller transaction; after the commit horsies applies it. `run` is the run it makes
     if the apply works."""
     __match_args__ = ('run', 'call')
     run: R
     call: DeferredCall[A]
+    def __init__(self, run: R, call: DeferredCall[A]) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'call', call)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class StartBatchHeld[R = AnyWorkflowRunRef, A = object]:
     """The batch is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('runs', 'call')
     runs: tuple[R, ...]
     call: DeferredCall[A]
+    def __init__(self, runs: tuple[R, ...], call: DeferredCall[A]) -> None:
+        object.__setattr__(self, 'runs', runs)
+        object.__setattr__(self, 'call', call)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class SignalHeld[A = object]:
     """The signal is held in the caller transaction; after the commit horsies applies it and finds its run then (a
     signal to a run that the same transaction starts is delivered after the commit)."""
     __match_args__ = ('call',)
     call: DeferredCall[A]
+    def __init__(self, call: DeferredCall[A]) -> None:
+        object.__setattr__(self, 'call', call)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class SignalOrStartHeld[R = AnyWorkflowRunRef, A = object]:
     """The call is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('run', 'call')
     run: R
     call: DeferredCall[A]
+    def __init__(self, run: R, call: DeferredCall[A]) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'call', call)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class RerunHeld[R = AnyRunRef, A = object]:
     """The rerun is held in the caller transaction; after the commit horsies applies it."""
     __match_args__ = ('run', 'call')
     run: R
     call: DeferredCall[A]
+    def __init__(self, run: R, call: DeferredCall[A]) -> None:
+        object.__setattr__(self, 'run', run)
+        object.__setattr__(self, 'call', call)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -404,11 +495,13 @@ class AlreadyInTargetState:
     __match_args__ = ()
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotApplied[R: Reason = Reason](metaclass=FailedOutcomeKind):
     """The command was not applied."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -460,11 +553,13 @@ class ScheduleNameTaken:
     __match_args__ = ()
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotCreated[R: Reason = Reason]:
     """No schedule was created."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -491,11 +586,13 @@ class AlreadyFired:
     fire_time: datetime
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotFired[R: Reason = Reason]:
     """The fire time made no run."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -519,11 +616,13 @@ class ReaderAlreadyRegistered:
     position: FeedPosition
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotRegistered[R: Reason = Reason]:
     """The reader was not registered."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -545,11 +644,13 @@ class ReaderAlreadyAbsent:
     __match_args__ = ()
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotRemoved[R: Reason = Reason]:
     """The reader was not removed."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -583,40 +684,50 @@ class MaybeRead:
     reason: LostReplyCallAgain
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Completed[T = object]:
     """The step or run completed with `value`."""
     __match_args__ = ('value',)
     value: T
+    def __init__(self, value: T) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotCompleted[R: RunEndReason = RunEndReason](metaclass=FailedOutcomeKind):
     """The step or run ended with no output and with no declared error. Returning it from a body ends the body as
     failed, with this call as the cause (`FAILED_OUTCOME_RETURNED`)."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class StillOpen[S = TaskRunStateCode | WorkflowRunStateCode]:
     """`max_wait` passed and the run is still open. `state` is its state then."""
     __match_args__ = ('state',)
     state: S
+    def __init__(self, state: S) -> None:
+        object.__setattr__(self, 'state', state)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotRead[R: Reason = Reason](metaclass=FailedOutcomeKind):
     """The read or the wait could not read."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Replied[V = object]:
     """The run replied to the signal with `value`."""
     __match_args__ = ('value',)
     value: V
+    def __init__(self, value: V) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -627,18 +738,22 @@ class ReplyNotComing:
     receiver_end: RunEndKind
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Found[V = object]:
     """The read found its value (a state, an input, a page, a report)."""
     __match_args__ = ('value',)
     value: V
+    def __init__(self, value: V) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Published[V = object]:
     """The latest value published under this name."""
     __match_args__ = ('value',)
     value: V
+    def __init__(self, value: V) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -659,27 +774,35 @@ class SubjectNotEnded:
     __match_args__ = ()
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Seen[V = object]:
     """A change wait saw `value` at `token`; `skipped` counts the changes between `after` and `token`."""
     __match_args__ = ('value', 'token')
     value: V
     token: ChangeToken
     skipped: int
+    def __init__(self, value: V, token: ChangeToken, skipped: int) -> None:
+        object.__setattr__(self, 'value', value)
+        object.__setattr__(self, 'token', token)
+        object.__setattr__(self, 'skipped', skipped)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NoChangeYet[S = WorkflowRunStateCode]:
     """`wait_change`: `max_wait` passed with no newer state. `state` is the state of the run then."""
     __match_args__ = ('state',)
     state: S
+    def __init__(self, state: S) -> None:
+        object.__setattr__(self, 'state', state)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NoNewValueYet[S = TaskRunStateCode | WorkflowRunStateCode]:
     """`wait_published`: no newer value within `max_wait`, or the run ended with none (`state` says which)."""
     __match_args__ = ('state',)
     state: S
+    def __init__(self, state: S) -> None:
+        object.__setattr__(self, 'state', state)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -736,11 +859,13 @@ class ReplayIncomplete:
     report: ReplayReport
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotTested[R: Reason = Reason]:
     """The replay test did not run."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
@@ -756,67 +881,85 @@ class LiveCheckFoundProblems:
     problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]]
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class NotChecked[R: Reason = Reason]:
     """The live check did not run."""
     __match_args__ = ('reason',)
     reason: R
+    def __init__(self, reason: R) -> None:
+        object.__setattr__(self, 'reason', reason)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class First[A]:
     """Member 1 of the wait came first; `value` is its answer."""
     __match_args__ = ('value',)
     value: A
+    def __init__(self, value: A) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Second[A]:
     """Member 2 of the wait came first; `value` is its answer."""
     __match_args__ = ('value',)
     value: A
+    def __init__(self, value: A) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Third[A]:
     """Member 3 of the wait came first; `value` is its answer."""
     __match_args__ = ('value',)
     value: A
+    def __init__(self, value: A) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Fourth[A]:
     """Member 4 of the wait came first; `value` is its answer."""
     __match_args__ = ('value',)
     value: A
+    def __init__(self, value: A) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Fifth[A]:
     """Member 5 of the wait came first; `value` is its answer."""
     __match_args__ = ('value',)
     value: A
+    def __init__(self, value: A) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Sixth[A]:
     """Member 6 of the wait came first; `value` is its answer."""
     __match_args__ = ('value',)
     value: A
+    def __init__(self, value: A) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Seventh[A]:
     """Member 7 of the wait came first; `value` is its answer."""
     __match_args__ = ('value',)
     value: A
+    def __init__(self, value: A) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
-@dataclass(frozen=True, slots=True, match_args=False, eq=True)
+@dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)
 class Eighth[A]:
     """Member 8 of the wait came first; `value` is its answer."""
     __match_args__ = ('value',)
     value: A
+    def __init__(self, value: A) -> None:
+        object.__setattr__(self, 'value', value)
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)

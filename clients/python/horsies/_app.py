@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -568,7 +568,7 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
 class AsyncDbConnection(Protocol):
     """An async driver connection in an open transaction."""
 
-    def execute(self, query: str, *params: object) -> Awaitable[object]: ...
+    def execute(self, query: str, params: Sequence[object], /) -> Awaitable[object]: ...
 
 
 @final

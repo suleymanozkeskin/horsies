@@ -103,7 +103,12 @@ def render_data_class(cls: ast.ClassDef) -> str:
     for name in order:
         if name not in properties:
             fail(f'{cls.name}: __match_args__ names {name}, which is not a property')
-    lines = ['@final', '@dataclass(frozen=True, slots=True, match_args=False, eq=True)']
+    # A generic class writes its own `__init__` (`init=False`): the `__init__` that a dataclass makes puts the type
+    # parameters in an argument that the type checker reads as a write, so that a frozen dataclass stays invariant. With
+    # a written `__init__` the checker infers the covariance that the stub's read-only properties have.
+    generic = bool(cls.type_params)
+    dataclass_line = '@dataclass(frozen=True, slots=True, match_args=False, eq=True' + (', init=False)' if generic else ')')
+    lines = ['@final', dataclass_line]
     bases = ''
     meta = ''
     if cls.name in FAILURE_NAMES:
@@ -120,6 +125,16 @@ def render_data_class(cls: ast.ClassDef) -> str:
         lines.append(f'    {name}: {properties[name]}')
     for extra in outcome_methods.EXTRA_FIELDS.get(cls.name, ()):
         lines.append(f'    {extra}')
+    if generic:
+        parameters = [f'{name}: {properties[name]}' for name in order]
+        assignments = [f"        object.__setattr__(self, '{name}', {name})" for name in order]
+        for extra in outcome_methods.EXTRA_FIELDS.get(cls.name, ()):
+            extra_name, _, rest = extra.partition(':')
+            extra_type = rest.split(' = ')[0].strip()
+            parameters.append(f"{extra_name}: {extra_type} = {'None' if 'None' in extra_type else repr('')}")
+            assignments.append(f"        object.__setattr__(self, '{extra_name}', {extra_name})")
+        lines.append(f"    def __init__(self, {', '.join(parameters)}) -> None:")
+        lines.extend(assignments or ['        pass'])
     for method in methods:
         source = outcome_methods.METHODS.get((cls.name, method.name))
         if source is None:
