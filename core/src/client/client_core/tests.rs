@@ -101,6 +101,23 @@ pub(crate) fn checked_with_definitions(
     worker: CheckedWorker,
     definitions: AppDefinitions,
 ) -> CheckedClient {
+    checked_giving_up_after(
+        config,
+        sends,
+        worker,
+        definitions,
+        crate::client::GiveUpAfter::default(),
+    )
+}
+
+/// The checked inputs of a client with the bound `give_up_after`.
+pub(crate) fn checked_giving_up_after(
+    config: PostgresConfig,
+    sends: SendsAndStarts,
+    worker: CheckedWorker,
+    definitions: AppDefinitions,
+    give_up_after: crate::client::GiveUpAfter,
+) -> CheckedClient {
     let data = ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
@@ -119,6 +136,7 @@ pub(crate) fn checked_with_definitions(
         codec: AppCodec::PlainValues,
         sends_and_starts: sends,
         process_exit: crate::process_exit::ProcessExit::default(),
+        give_up_after,
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");
@@ -143,6 +161,7 @@ fn client_on(url: &str) -> ClientCore {
 macro_rules! probe_operation {
     ($name:ident, $call:expr) => {
         /// A call that answers the address of the connection that it ran on.
+        #[derive(Clone)]
         struct $name;
 
         impl sealed::Sealed for $name {}
@@ -232,6 +251,7 @@ impl CallerTransaction for NoStatements {
 
 /// A wait that ends when `close` cancels the calls of its client, as the
 /// waits of the operation families do.
+#[derive(Clone)]
 struct WaitsForClose;
 
 impl sealed::Sealed for WaitsForClose {}
@@ -261,6 +281,7 @@ impl CoreOperation for WaitsForClose {
 }
 
 /// A write that holds the close of the pools until it ends.
+#[derive(Clone)]
 struct SlowWrite {
     ended: Arc<AtomicBool>,
 }
@@ -1019,6 +1040,7 @@ async fn each_creating_call_is_refused_through_run_caller_before_any_connect() {
 
 #[tokio::test]
 async fn a_run_gives_its_operation_the_first_copy_of_a_call_of_the_app() {
+    #[derive(Clone)]
     struct ReadsMode;
     impl sealed::Sealed for ReadsMode {}
     impl CoreOperation for ReadsMode {
@@ -1157,4 +1179,108 @@ async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refus
     let taken = client.take_notice_handlers().expect("the set is open");
     assert_eq!(taken.len(), 1);
     database.drop().await;
+}
+
+// ---- A failed call in the caller's transaction ----
+
+/// A caller transaction that records the name of each statement that it runs
+/// and fails each one with a division by zero, as PostgreSQL fails the abort
+/// statement.
+#[derive(Default)]
+pub(crate) struct RecordsStatements {
+    pub(crate) ran: Vec<&'static str>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("division by zero")]
+pub(crate) struct DivisionByZero;
+
+impl CallerTransaction for RecordsStatements {
+    type Error = DivisionByZero;
+
+    async fn run(&mut self, statement: &CallerStatement) -> Result<CallerResult, DivisionByZero> {
+        self.ran.push(statement.name());
+        Err(DivisionByZero)
+    }
+
+    fn sql_state(_error: &DivisionByZero) -> SqlStateOf {
+        SqlStateOf::of_database_error_code(Some("22012"))
+    }
+}
+
+#[tokio::test]
+async fn a_refused_call_in_the_callers_transaction_runs_the_abort_statement_once() {
+    let client = ClientCore::create(checked_on(
+        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        SendsAndStarts::TurnedOff,
+        CheckedWorker::NoWorker,
+    ));
+    let mut caller = RecordsStatements::default();
+    let refused = client
+        .run_caller(CallerSend, &mut caller, CallForm::Async)
+        .await
+        .expect_err("a creating call is refused");
+    assert_eq!(refused.code(), RefusalCode::SendsAndStartsTurnedOff);
+    assert_eq!(caller.ran, vec!["caller_transaction_abort"]);
+}
+
+#[tokio::test]
+async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alone() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+    let mut caller = RecordsStatements::default();
+    client
+        .run_caller(CallerWait, &mut caller, CallForm::Async)
+        .await
+        .expect("the call answers");
+    assert_eq!(caller.ran, Vec::<&'static str>::new());
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+// ---- The retry and the repair of a call of the app ----
+
+#[tokio::test]
+async fn a_call_of_the_app_retries_a_transient_fault_inside_give_up_after() {
+    use crate::operations::repair::tests::{FaultScript, Step};
+    let database = TestDatabase::create().await;
+    let script = FaultScript::new(
+        vec![Step::TransientBeforeWrite],
+        crate::operations::repair::tests::record(),
+    );
+    let client = ClientCore::create_with(
+        checked_on(
+            small_config(database.url()),
+            SendsAndStarts::Allowed,
+            CheckedWorker::NoWorker,
+        ),
+        FaultSeam::TestRuntime(Arc::clone(&script) as Arc<dyn crate::client::TestFaultHooks>),
+        IdClock::Wall,
+    );
+    let answered = client.run(ProbeSend, CallForm::Async).await;
+    assert!(answered.is_ok(), "{answered:?}");
+    assert_eq!(script.tries(), 2);
+    assert_eq!(client.repair_counts().transient_retried, 1);
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_transient_refusal_of_the_lazy_connect_is_retried_until_give_up_after_and_then_answered()
+{
+    let client = ClientCore::create(checked_giving_up_after(
+        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        SendsAndStarts::Allowed,
+        CheckedWorker::NoWorker,
+        empty_definitions(),
+        crate::client::GiveUpAfter::from_millis(400),
+    ));
+    let refused = client
+        .run(ProbeWait, CallForm::Async)
+        .await
+        .expect_err("no server answers");
+    assert_eq!(refused.code(), RefusalCode::DatabaseUnreachable);
+    let counts = client.repair_counts();
+    assert!(counts.transient_retried >= 1, "{counts:?}");
+    assert_eq!(counts.gave_up_nothing_written, 1);
 }

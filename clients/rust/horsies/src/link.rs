@@ -198,8 +198,9 @@ impl Link {
         caller: &mut T,
     ) -> Result<O::Answer, CoreRefusal> {
         with_v9_defects(async {
-            let operation = self.core().build_caller::<O>(request, self.form).await?;
-            self.core().run_caller(operation, caller, self.form).await
+            self.core()
+                .run_caller_request::<O, T>(request, caller, self.form)
+                .await
         })
         .await
     }

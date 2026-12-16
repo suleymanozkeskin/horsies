@@ -408,3 +408,28 @@ async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_horsie
     assert_eq!(answer["call"]["kind"]["kind"], "signal_or_start");
     caller.commit().await;
 }
+
+#[tokio::test]
+async fn a_refused_wire_call_in_the_callers_transaction_leaves_it_able_only_to_roll_back() {
+    use crate::operations::caller::rollback_only::tests::{fixture_with_rows_table, insert, rows};
+    let fixture = fixture_with_rows_table().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let args = json!({
+        "database": { "kind": "app", "name": "billing" },
+        "call": send_call(task_item(whole(input))),
+    });
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    insert(&caller, 1).await;
+    let record = refused(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
+    let (class, code, _field) = class_code_field(&record);
+    assert_eq!(
+        (class.as_str(), code.as_str()),
+        ("InvalidCall", "APP_DATABASE_NOT_IN_CONFIG")
+    );
+    let later = caller.client().batch_execute("SELECT 1").await;
+    let error = later.expect_err("a later statement fails in the aborted transaction");
+    assert_eq!(error.code().map(|code| code.code()), Some("25P02"));
+    caller.commit().await;
+    assert_eq!(rows(&fixture).await, Vec::<i32>::new());
+}

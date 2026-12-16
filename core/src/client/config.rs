@@ -19,6 +19,7 @@ use std::time::Duration;
 use crate::broker::pools::main_pool_plan;
 use crate::broker::PoolProfile;
 use crate::client::defaults::CLIENT_DEFAULTS;
+use crate::client::give_up::GiveUpAfter;
 use crate::client::worker_settings::{SchedulerSettings, WorkerSettings};
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
@@ -246,6 +247,9 @@ pub struct ClientConfigData {
     /// How a self-stopping worker of this client ends its process. Default:
     /// [`ProcessExit::Standard`].
     pub process_exit: ProcessExit,
+    /// How long one app call works on its retries and repairs before it
+    /// answers with what it has. Default: [`GiveUpAfter::default`] (5 s).
+    pub give_up_after: GiveUpAfter,
 }
 
 /// Why the database settings are refused. The same settings are refused
@@ -392,6 +396,7 @@ pub struct ClientConfig {
     pub(crate) codec: AppCodec,
     pub(crate) sends_and_starts: SendsAndStarts,
     pub(crate) process_exit: ProcessExit,
+    pub(crate) give_up_after: GiveUpAfter,
 }
 
 impl ClientConfig {
@@ -410,7 +415,13 @@ impl ClientConfig {
             codec: data.codec,
             sends_and_starts: data.sends_and_starts,
             process_exit: data.process_exit,
+            give_up_after: data.give_up_after,
         }
+    }
+
+    /// How long one app call works on its retries and repairs.
+    pub fn give_up_after(&self) -> GiveUpAfter {
+        self.give_up_after
     }
 
     /// The parsed database settings.

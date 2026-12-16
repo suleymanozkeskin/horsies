@@ -28,6 +28,7 @@ pub mod ops;
 pub(crate) mod prepare;
 pub mod reads;
 pub mod refusal_sets;
+pub(crate) mod repair;
 pub mod repeat;
 pub mod sends;
 pub mod site;

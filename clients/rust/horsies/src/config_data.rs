@@ -248,5 +248,6 @@ pub(crate) fn client_config_data(
             false => SendsAndStarts::TurnedOff,
         },
         process_exit: ProcessExit::Standard,
+        give_up_after: horsies_core::client::GiveUpAfter::default(),
     })
 }

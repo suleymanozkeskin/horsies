@@ -9,6 +9,7 @@ mod connected
 mod creating
 mod defaults
 mod faults
+mod give_up
 mod guards
 mod serve
 mod worker_settings
@@ -44,12 +45,15 @@ use ConnectInputsRefused
 use ConnectWait
 use Connected
 use CrashOr
+use DEFAULT_GIVE_UP_AFTER_MILLISECONDS
 use DatabaseDefaults
 use DatabaseDurationField
 use DatabaseSettings
 use DurationSettingRefused
 use ExitDrain
 use FaultSeam
+use GiveUpAfter
+use GiveUpAfterRefused
 use GuardFacts
 use HeldFence
 use HostCallbackOnThread
@@ -88,6 +92,9 @@ use RelayOutcome
 use RelayPollEveryMicros
 use RelayWakeManifest
 use Remembered
+use RepairCounts
+use RepairCountsSnapshot
+use RepairEvent
 use RowBound
 use RowShape
 use RunCreation
