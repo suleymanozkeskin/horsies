@@ -1181,6 +1181,63 @@ async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refus
     database.drop().await;
 }
 
+// ---- A failed call in the caller's transaction ----
+
+/// A caller transaction that records the name of each statement that it runs
+/// and fails each one with a division by zero, as PostgreSQL fails the abort
+/// statement.
+#[derive(Default)]
+pub(crate) struct RecordsStatements {
+    pub(crate) ran: Vec<&'static str>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("division by zero")]
+pub(crate) struct DivisionByZero;
+
+impl CallerTransaction for RecordsStatements {
+    type Error = DivisionByZero;
+
+    async fn run(&mut self, statement: &CallerStatement) -> Result<CallerResult, DivisionByZero> {
+        self.ran.push(statement.name());
+        Err(DivisionByZero)
+    }
+
+    fn sql_state(_error: &DivisionByZero) -> SqlStateOf {
+        SqlStateOf::of_database_error_code(Some("22012"))
+    }
+}
+
+#[tokio::test]
+async fn a_refused_call_in_the_callers_transaction_runs_the_abort_statement_once() {
+    let client = ClientCore::create(checked_on(
+        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        SendsAndStarts::TurnedOff,
+        CheckedWorker::NoWorker,
+    ));
+    let mut caller = RecordsStatements::default();
+    let refused = client
+        .run_caller(CallerSend, &mut caller, CallForm::Async)
+        .await
+        .expect_err("a creating call is refused");
+    assert_eq!(refused.code(), RefusalCode::SendsAndStartsTurnedOff);
+    assert_eq!(caller.ran, vec!["caller_transaction_abort"]);
+}
+
+#[tokio::test]
+async fn an_answered_call_in_the_callers_transaction_leaves_the_transaction_alone() {
+    let database = TestDatabase::create().await;
+    let client = client_on(database.url());
+    let mut caller = RecordsStatements::default();
+    client
+        .run_caller(CallerWait, &mut caller, CallForm::Async)
+        .await
+        .expect("the call answers");
+    assert_eq!(caller.ran, Vec::<&'static str>::new());
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
 // ---- The retry and the repair of a call of the app ----
 
 #[tokio::test]

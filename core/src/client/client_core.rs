@@ -31,6 +31,7 @@ use crate::client::give_up::{RepairCounts, RepairCountsSnapshot};
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
 use crate::core::history::rerun::CallerTransaction;
+use crate::operations::caller::rollback_only::make_rollback_only;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::repair::{connect_within_bound, dispatch_within_bound, CallBound};
 use crate::operations::{dispatch_caller, CallMode, CallName, CallerOperation, CoreOperation};
@@ -213,9 +214,69 @@ impl ClientCore {
     }
 
     /// Runs `op` in the transaction of the caller, with the steps of
-    /// [`ClientCore::run`]. A transient failure of the lazy connect is a
-    /// refusal that the caller's transaction did not meet.
+    /// [`ClientCore::run`], and no retry and no repair: the commit of the
+    /// caller decides. A transient failure of the lazy connect is a refusal
+    /// that the caller's transaction did not meet.
+    ///
+    /// A refusal leaves the transaction able only to roll back
+    /// ([`crate::operations::caller::rollback_only`]). The call commits and
+    /// rolls back nothing itself.
     pub async fn run_caller<O: CallerOperation, T: CallerTransaction>(
+        &self,
+        op: O,
+        caller: &mut T,
+        form: CallForm,
+    ) -> Result<O::Answer, Refusal> {
+        let result = self.run_caller_leaving_transaction(op, caller, form).await;
+        self.close_failed_call(&result, caller).await;
+        result
+    }
+
+    /// Builds the caller-transaction operation `O` from `request` and runs it
+    /// on `caller`: [`ClientCore::build_caller`] then
+    /// [`ClientCore::run_caller`], with one end for both. A refusal of either
+    /// step leaves the transaction able only to roll back.
+    ///
+    /// Errors: the refusals of the two steps. A defect panics with a
+    /// [`HorsiesDefect`] payload.
+    pub async fn run_caller_request<
+        O: crate::operations::wire::operation::WireCallerOperation,
+        T: CallerTransaction,
+    >(
+        &self,
+        request: O::Request,
+        caller: &mut T,
+        form: CallForm,
+    ) -> Result<O::Answer, Refusal> {
+        let result = match self.build_caller::<O>(request, form).await {
+            Ok(operation) => {
+                self.run_caller_leaving_transaction(operation, caller, form)
+                    .await
+            }
+            Err(refusal) => Err(refusal),
+        };
+        self.close_failed_call(&result, caller).await;
+        result
+    }
+
+    /// Makes the caller's transaction able only to roll back when `result` is
+    /// a refusal; does nothing for an answer.
+    pub(crate) async fn close_failed_call<A, T: CallerTransaction>(
+        &self,
+        result: &Result<A, Refusal>,
+        caller: &mut T,
+    ) {
+        match result {
+            Ok(_answer) => {}
+            Err(refusal) => {
+                let _state = make_rollback_only(caller, &refusal.subject).await;
+            }
+        }
+    }
+
+    /// [`ClientCore::run_caller`] without the end of a failed call: the
+    /// transaction stays as the call left it.
+    pub(crate) async fn run_caller_leaving_transaction<O: CallerOperation, T: CallerTransaction>(
         &self,
         op: O,
         caller: &mut T,
