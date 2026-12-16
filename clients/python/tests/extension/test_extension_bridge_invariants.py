@@ -52,7 +52,7 @@ async def _ext_echo(attempt: horsies.AsyncAttempt, text: str) -> horsies.TaskRes
 )
 async def _ext_flow(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
     res = await ctx.run_step(_ext_echo, str(x))
-    assert isinstance(res, horsies.Ok)
+    assert isinstance(res, horsies.Completed)
     return horsies.Ok(x + 1)
 
 
@@ -147,7 +147,6 @@ print('HANDLE_CREATE_OK')
     assert 'HANDLE_CREATE_OK' in proc.stdout
 
 
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 def test_invalid_config_create_refuses_without_starting_core() -> None:
     """A refused configuration returns `InvalidConfig` and leaves core `not_started`."""
     script = """
@@ -158,7 +157,7 @@ res = horsies.AsyncHorsies.create(
     horsies.Definitions(),
     database=horsies.Database(url='not-a-postgres-url'),
 )
-assert isinstance(res, horsies.InvalidConfig), res
+assert isinstance(res, horsies.Err) and isinstance(res.error, horsies.InvalidConfig), res
 assert core.core_state() == 'not_started', f'unexpected core_state={core.core_state()}'
 print('INVALID_CFG_OK')
 """
@@ -189,25 +188,23 @@ async def test_async_call_returns_future_of_calling_loop(db_url: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 async def test_many_concurrent_awaits_add_no_os_thread(db_url: str) -> None:
     """Hundreds of concurrent async calls reuse the core runtime without adding per-call OS threads."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
     assert isinstance(rt_res, horsies.Ok), rt_res
     async with rt_res.value as rt:
         warm = await rt.app.ops.database_time()
-        assert isinstance(warm, horsies.Ok)
+        assert isinstance(warm, horsies.Found)
         before = psutil.Process().num_threads()
 
         results = await asyncio.gather(*(rt.app.ops.database_time() for _ in range(200)))
-        assert all(isinstance(r, horsies.Ok) for r in results)
+        assert all(isinstance(r, horsies.Found) for r in results)
 
         after = psutil.Process().num_threads()
         assert after <= before + 4, f'concurrent awaits grew OS threads: before={before} after={after}'
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 async def test_idle_producer_keeps_bounded_core_threads(db_url: str) -> None:
     """After a producer sends a task and sits idle, OS thread count remains bounded to core threads."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
@@ -217,11 +214,11 @@ async def test_idle_producer_keeps_bounded_core_threads(db_url: str) -> None:
         assert isinstance(prod_res, horsies.Ok), prod_res
         async with prod_res.value as prod:
             sent = await prod.send(_ext_echo, 'idle-check')
-            assert isinstance(sent, horsies.Ok), sent
+            assert isinstance(sent, horsies.Sent), sent
             threads_after_first = psutil.Process().num_threads()
             for i in range(25):
                 s = await prod.send(_ext_echo, f'burst-{i}')
-                assert isinstance(s, horsies.Ok), s
+                assert isinstance(s, horsies.Sent), s
             await asyncio.sleep(0.15)
             threads_after_idle = psutil.Process().num_threads()
             assert threads_after_idle <= threads_after_first + 4, (
@@ -230,16 +227,15 @@ async def test_idle_producer_keeps_bounded_core_threads(db_url: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 async def test_cancel_reaches_awaited_call_in_flight(db_url: str) -> None:
     """Cancelling an awaited `app.wait` interrupts the call promptly without hanging or breaking the client."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
     assert isinstance(rt_res, horsies.Ok), rt_res
     async with rt_res.value as rt:
         sent = await rt.app.send(_ext_echo, 'never-run-yet')
-        assert isinstance(sent, horsies.Ok), sent
+        assert isinstance(sent, horsies.Sent), sent
         t0 = time.monotonic()
-        waiter = asyncio.create_task(rt.app.wait(sent.value.run, max_wait=timedelta(seconds=30)))
+        waiter = asyncio.create_task(rt.app.wait(sent.run, max_wait=timedelta(seconds=30)))
         await asyncio.sleep(0.08)
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -247,11 +243,10 @@ async def test_cancel_reaches_awaited_call_in_flight(db_url: str) -> None:
         elapsed = time.monotonic() - t0
         assert elapsed < 2.0, f'cancelled wait took too long: {elapsed:.2f}s'
         now = await rt.app.ops.database_time()
-        assert isinstance(now, horsies.Ok)
+        assert isinstance(now, horsies.Found)
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) -> None:
     """A cancelled workflow read drops cleanly while a write started before cancel keeps the database consistent."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
@@ -259,11 +254,11 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
     async with rt_res.value as rt:
         # 1. Cancelled long workflow wait_change read drops cleanly.
         started = await rt.app.start(_ext_flow, 3)
-        assert isinstance(started, horsies.Ok), started
-        seen = await rt.app.wait_change(started.value.run, max_wait=timedelta(seconds=5))
-        assert isinstance(seen, horsies.Ok), seen
+        assert isinstance(started, horsies.Started), started
+        seen = await rt.app.wait_change(started.run, max_wait=timedelta(seconds=5))
+        assert isinstance(seen, horsies.Seen), seen
         read_task = asyncio.create_task(
-            rt.app.wait_change(started.value.run, after=seen.value.token, max_wait=timedelta(seconds=30))
+            rt.app.wait_change(started.run, after=seen.token, max_wait=timedelta(seconds=30))
         )
         await asyncio.sleep(0.05)
         read_task.cancel()
@@ -272,7 +267,7 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
 
         # 2. Keyed write cancelled immediately after scheduling runs to its end on the runtime.
         key = horsies.Once('cancel-write-key', keep=timedelta(minutes=5))
-        write_task = asyncio.create_task(rt.app.send(_ext_echo, 'cancel-write', key=key))
+        write_task = asyncio.create_task(rt.app.send_keyed(_ext_echo, 'cancel-write', key=key))
         await asyncio.sleep(0)
         write_task.cancel()
         try:
@@ -280,10 +275,10 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
         except asyncio.CancelledError:
             pass
         await asyncio.sleep(0.15)
-        after_send = await rt.app.send(_ext_echo, 'cancel-write', key=key)
-        assert isinstance(after_send, horsies.Ok), after_send
-        st = await rt.app.state(after_send.value.run)
-        assert isinstance(st, horsies.Ok)
+        after_send = await rt.app.send_keyed(_ext_echo, 'cancel-write', key=key)
+        assert isinstance(after_send, horsies.Sent), after_send
+        st = await rt.app.state(after_send.run)
+        assert isinstance(st, horsies.Found)
 
 
 # ---------------------------------------------------------------------------
@@ -292,15 +287,14 @@ async def test_cancelled_read_drops_and_write_remains_consistent(db_url: str) ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 async def test_blocking_call_releases_gil(db_url: str) -> None:
     """A blocking `Horsies.wait` releases the GIL so sibling Python threads run freely."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
     assert isinstance(rt_res, horsies.Ok), rt_res
     async with rt_res.value as rt:
         sent = await rt.app.send(_ext_echo, 'gil-wait')
-        assert isinstance(sent, horsies.Ok), sent
-        run_ref = sent.value.run
+        assert isinstance(sent, horsies.Sent), sent
+        run_ref = sent.run
 
         def _run_blocking_wait_with_ticker() -> int:
             created = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
@@ -319,7 +313,7 @@ async def test_blocking_call_releases_gil(db_url: str) -> None:
                 t.start()
                 try:
                     res = sync_app.wait(run_ref, max_wait=timedelta(milliseconds=450))
-                    assert isinstance(res, horsies.WaitTimedOut), res
+                    assert isinstance(res, horsies.StillOpen), res
                 finally:
                     stop.set()
                     t.join(timeout=5)
@@ -331,7 +325,6 @@ async def test_blocking_call_releases_gil(db_url: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('target_kind', ['task_wait', 'workflow_wait'])
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 async def test_raising_signal_handler_ends_blocking_wait_within_one_slice(db_url: str, target_kind: str) -> None:
     """A raising signal handler (Ctrl-C / SIGALRM) ends blocking task and workflow waits within one signal slice."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
@@ -339,12 +332,12 @@ async def test_raising_signal_handler_ends_blocking_wait_within_one_slice(db_url
     async with rt_res.value as rt:
         if target_kind == 'task_wait':
             s = await rt.app.send(_ext_echo, 'sig-task')
-            assert isinstance(s, horsies.Ok), s
-            run_id_text = s.value.run.id.to_text()
+            assert isinstance(s, horsies.Sent), s
+            run_id_text = s.run.id.to_text()
         else:
             w = await rt.app.start(_ext_flow, 7)
-            assert isinstance(w, horsies.Ok), w
-            run_id_text = w.value.run.id.to_text()
+            assert isinstance(w, horsies.Started), w
+            run_id_text = w.run.id.to_text()
 
         script = f"""
 import signal
@@ -361,7 +354,7 @@ created = horsies.Horsies.create(_EXT_DEFS, database=horsies.Database(url={db_ur
 assert isinstance(created, horsies.Ok), created
 with created.value as sync_app:
     now_res = sync_app.ops.database_time()
-    assert isinstance(now_res, horsies.Ok), now_res
+    assert isinstance(now_res, horsies.Found), now_res
     t0 = time.monotonic()
     signal.setitimer(signal.ITIMER_REAL, 0.15)
     try:
@@ -412,7 +405,6 @@ async def test_blocking_call_on_running_event_loop_is_refused(db_url: str) -> No
     'case_name',
     ['workflow_ops', 'absent_workflow', 'ops_health', 'unreachable_database'],
 )
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 async def test_blocking_form_matches_async_form_outcome(db_url: str, case_name: str) -> None:
     """Every blocking `Horsies` form matches its `AsyncHorsies` counterpart across success, absent, health, and unreachable DB."""
     if case_name == 'unreachable_database':
@@ -430,17 +422,19 @@ async def test_blocking_form_matches_async_form_outcome(db_url: str, case_name: 
 
         b_err = await asyncio.to_thread(_sync_bad)
         assert type(a_err) is type(b_err)
-        assert isinstance(a_err, (horsies.TransientError, horsies.DeployError)), a_err
+        assert isinstance(a_err, horsies.NotRead), a_err
+        assert isinstance(a_err.reason, (horsies.TransientError, horsies.DeployError)), a_err
+        assert isinstance(b_err, horsies.NotRead) and type(a_err.reason) is type(b_err.reason)
         return
 
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
     assert isinstance(rt_res, horsies.Ok), rt_res
     async with rt_res.value as rt:
         started = await rt.app.start(_ext_flow, 10)
-        assert isinstance(started, horsies.Ok), started
+        assert isinstance(started, horsies.Started), started
         idle = await rt.run_until_idle(max_steps=100)
         assert isinstance(idle, horsies.Ok), idle
-        wf_ref = started.value.run
+        wf_ref = started.run
 
         if case_name == 'workflow_ops':
             ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
@@ -461,10 +455,11 @@ async def test_blocking_form_matches_async_form_outcome(db_url: str, case_name: 
                     )
 
             b_state, b_in, b_wait = await asyncio.to_thread(_sync_wf)
-            assert isinstance(a_state, horsies.Ok) and isinstance(b_state, horsies.Ok)
-            assert a_state.value.state is b_state.value.state is horsies.WorkflowRunStateCode.ENDED
-            assert a_in == b_in == horsies.Ok(10)
-            assert a_wait == b_wait == horsies.Ok(11)
+            assert isinstance(a_state, horsies.Found) and isinstance(b_state, horsies.Found)
+            assert isinstance(a_state.value.state, horsies.RunEnded) and isinstance(b_state.value.state, horsies.RunEnded)
+            assert a_state.value.state == b_state.value.state
+            assert a_in == b_in == horsies.Found(10)
+            assert a_wait == b_wait == horsies.Completed(11)
 
         elif case_name == 'absent_workflow':
             missing_ref = _ext_flow.ref(horsies.WorkflowRunId(uuid.UUID('0195b77c-8a7a-7d00-9f1a-ffffffffffff')))
@@ -481,8 +476,9 @@ async def test_blocking_form_matches_async_form_outcome(db_url: str, case_name: 
                     return (sync_app.state(missing_ref), sync_app.input(missing_ref))
 
             b_st, b_in = await asyncio.to_thread(_sync_absent)
-            assert type(a_st) is type(b_st) is horsies.RunNotFound
-            assert type(a_in) is type(b_in) is horsies.RunNotFound
+            for absent in (a_st, b_st, a_in, b_in):
+                assert isinstance(absent, horsies.NotRead), absent
+                assert isinstance(absent.reason, horsies.RunNotFound), absent
 
         elif case_name == 'ops_health':
             ac = horsies.AsyncHorsies.create(_EXT_DEFS, database=horsies.Database(url=db_url))
@@ -498,8 +494,8 @@ async def test_blocking_form_matches_async_form_outcome(db_url: str, case_name: 
                     return (sync_app.ops.health(), sync_app.ops.database_time())
 
             b_h, b_t = await asyncio.to_thread(_sync_health)
-            assert isinstance(a_h, horsies.Ok) and isinstance(b_h, horsies.Ok)
-            assert isinstance(a_t, horsies.Ok) and isinstance(b_t, horsies.Ok)
+            assert isinstance(a_h, horsies.Found) and isinstance(b_h, horsies.Found)
+            assert isinstance(a_t, horsies.Found) and isinstance(b_t, horsies.Found)
 
 
 # ---------------------------------------------------------------------------
@@ -545,7 +541,6 @@ print('FORK_AFTER_START_REFUSED_OK')
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
 async def test_fork_before_core_start_gives_working_child(db_url: str) -> None:
     """Forking before core starts gives a clean child that starts core and runs real database calls."""
     rt_res = await horsies.TestRuntime.create(_EXT_DEFS, url=db_url)
@@ -566,7 +561,7 @@ if pid == 0:
         assert isinstance(c, horsies.Ok), c
         with c.value as app:
             res = app.ops.database_time()
-            assert isinstance(res, horsies.Ok), res
+            assert isinstance(res, horsies.Found), res
             assert core.core_state() == 'running'
         os._exit(0)
     except BaseException as exc:
