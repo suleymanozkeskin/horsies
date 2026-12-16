@@ -110,7 +110,7 @@ import type {
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
 import { failureTextOf, judgeBodyEnd } from "./body_end.ts";
-import { createAttempt } from "./attempt.ts";
+import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
   NativeCheckProblem,
@@ -726,7 +726,7 @@ export function createHostCallbacks(
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
           const ledger = new OutcomeLedger();
-          const attempt = createAttempt(inv.attempt, { valueCodec, ledger });
+          const attempt = createAttempt(inv.attempt, { valueCodec, ledger, definitions });
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -2228,6 +2228,15 @@ const ENCODED_WRITE_REFS: WriteRefs = {
 // createHorsiesApp
 // =============================================================================
 
+// `attempt.app`: the write calls and commands over the wire of the attempt, with the ledger of the body.
+registerNoWaitAppFactory((transport, ledger, context) => {
+  // SAFETY: the transport of an attempt has the `runWire` that the write calls and commands use; its other members
+  // (caller-transaction wire, serve, close) are never called on `attempt.app`.
+  const client = transport as unknown as NativeCoreClient;
+
+  return createHorsiesApp(client, context.definitions, { valueCodec: context.valueCodec, ledger });
+});
+
 /** Construct a full `Horsies` client app bound to a `NativeCoreClient`. */
 export function createHorsiesApp(
   client: NativeCoreClient,
@@ -2963,6 +2972,22 @@ export function createHorsiesApp(
 
       if (typeof internal._decodeOutcome === "function") {
         return internal._decodeOutcome(ans.outcome);
+      }
+
+      // A held call of the caller transaction names its definition: its answer holds refs typed by it.
+      const target = (callRef as unknown as { readonly _targetDef?: unknown })._targetDef as
+        | { readonly kind?: string; ref?(id: TaskRunId | WorkflowRunId): unknown }
+        | undefined;
+
+      if (target !== undefined && typeof target.ref === "function") {
+        const typedRef = target.ref.bind(target);
+        const typed: WriteRefs = {
+          task: (id) => (target.kind === "TASK" ? typedRef(id) : ENCODED_WRITE_REFS.task(id)) as ReturnType<WriteRefs["task"]>,
+          workflow: (id) =>
+            (target.kind === "TASK" ? ENCODED_WRITE_REFS.workflow(id) : typedRef(id)) as ReturnType<WriteRefs["workflow"]>,
+        };
+
+        return decodeAppliedHeldOutcome(ans.outcome, typed) as A;
       }
 
       // SAFETY: the applied outcome of a parsed call is decoded with encoded refs; its type is the held answer.

@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+
+import { FAILED_OUTCOME_KINDS } from "../../horsies/src/api/outcomes.ts";
+
+/** Kinds whose `value` is the payload of the call. */
+type ValueKind = "OK" | "COMPLETED" | "FOUND" | "SEEN" | "PUBLISHED" | "REPLIED";
+/** Outcome kinds that are not a success of the call. */
+
+type NotSuccessKind =
+  | "ERR"
+  | `NOT_${string}`
+  | `MAYBE_${string}`
+  | "STILL_OPEN"
+  | "KEY_CONFLICT"
+  | "NO_CHANGE_YET"
+  | "NO_NEW_VALUE_YET"
+  | "NO_OUTPUT_YET"
+  | "REPLY_NOT_COMING"
+  | "NO_RUN_FOR_KEY"
+  | "SUBJECT_NOT_ENDED"
+  | "SCHEDULE_NAME_TAKEN"
+  | "READER_ALREADY_REGISTERED"
+  | "FEED_EMPTY"
+  | "OUTPUT_DONE"
+  | "ALREADY_FIRED";
+
+const NOT_SUCCESS_KINDS: ReadonlySet<string> = new Set([
+  ...FAILED_OUTCOME_KINDS,
+  "STILL_OPEN",
+  "KEY_CONFLICT",
+  "NO_CHANGE_YET",
+  "NO_NEW_VALUE_YET",
+  "NO_OUTPUT_YET",
+  "REPLY_NOT_COMING",
+  "NO_RUN_FOR_KEY",
+  "SUBJECT_NOT_ENDED",
+  "SCHEDULE_NAME_TAKEN",
+  "READER_ALREADY_REGISTERED",
+  "FEED_EMPTY",
+  "OUTPUT_DONE",
+  "ALREADY_FIRED",
+]);
+
+const VALUE_KINDS: ReadonlySet<string> = new Set(["OK", "COMPLETED", "FOUND", "SEEN", "PUBLISHED", "REPLIED"]);
+
+/** What `assertOk` gives for the outcome `O`: the payload of a value kind, else the outcome of a success kind. */
+export type Unwrapped<O extends { readonly kind: string }> = O extends { readonly kind: NotSuccessKind }
+  ? never
+  : O extends { readonly kind: ValueKind; readonly value: infer V }
+    ? V
+    : O;
+
+/**
+ * Asserts that the call succeeded and gives its payload: `value` of `OK`, `COMPLETED`, `FOUND`, ...; the outcome itself
+ * of a fact such as `SENT`. A failure outcome fails the assertion with its text.
+ */
+export function assertOk<O extends { readonly kind: string }>(outcome: O): Unwrapped<O> {
+  if (NOT_SUCCESS_KINDS.has(outcome.kind)) {
+    assert.fail(`expected a success, got ${JSON.stringify(outcome)}`);
+  }
+
+  // SAFETY: the type `Unwrapped` mirrors this branch.
+  return (VALUE_KINDS.has(outcome.kind) ? (outcome as unknown as { value: unknown }).value : outcome) as Unwrapped<O>;
+}
+
+/** Asserts the kind of `outcome` and narrows it to that kind. */
+export function assertKind<O extends { readonly kind: string }, K extends O["kind"]>(
+  outcome: O,
+  kind: K,
+): Extract<O, { readonly kind: K }> {
+  if (outcome.kind !== kind) {
+    assert.fail(`expected ${kind}, got ${JSON.stringify(outcome)}`);
+  }
+
+  // SAFETY: the assertion above checked the kind.
+  return outcome as Extract<O, { readonly kind: K }>;
+}

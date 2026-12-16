@@ -8,7 +8,6 @@ import {
   Definitions,
   Duration,
   EndHook,
-  Execution,
   Horsies,
   HorsiesDefect,
   Once,
@@ -19,7 +18,6 @@ import {
   RunLimit,
   SchedulePattern,
   TestRuntime,
-  WorkflowExecution,
   defineDatabaseStepTask,
   defineDurableFunction,
   defineError,
@@ -30,7 +28,9 @@ import {
   implement,
   ok,
 } from "horsies";
+import type { DeferredStart, SentOnCommit, TaskRunRef } from "horsies";
 
+import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("sub_work", { priority: 50 });
@@ -46,14 +46,6 @@ const ResumeSig = defineSignal({
   bufferLimit: 16,
 });
 
-function assertOk<T>(
-  result: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly kind: string },
-): T {
-  assert.equal(result.ok, true, `expected ok, got ${result.ok ? "OK" : JSON.stringify(result)}`);
-
-  return result.value;
-}
-
 async function runIdle(rt: TestRuntime, maxSteps = 500): Promise<number> {
   return assertOk(await rt.runUntilIdle({ maxSteps }));
 }
@@ -63,12 +55,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
     await withTempDatabase("caller_tx_commit", async (dbUrl) => {
       const workTask = defineTask({
         name: "tx_work_task",
-        signature: {
-          input: h.object({ label: h.string(), fail: h.bool() }),
+        input: h.object({ label: h.string(), fail: h.bool() }),
           output: h.object({ done: h.string() }),
           errors: [TaskFailErr],
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -77,11 +67,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const waitSigFlow = defineDurableFunction({
         name: "tx_wait_sig_flow",
         version: 1,
-        signature: {
-          input: h.object({ name: h.string() }),
+        input: h.object({ name: h.string() }),
           output: h.object({ name: h.string(), note: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
         signals: [ResumeSig],
@@ -90,11 +78,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const quickFlow = defineDurableFunction({
         name: "tx_quick_flow",
         version: 1,
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ out: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -115,8 +101,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
               until: Duration.minutes(5),
             });
 
-            if (arrived.kind === "SIGNAL_RECEIVED") {
-              return ok({ name: input.name, note: arrived.payload.note });
+            if (arrived.kind === "FIRST") {
+              return ok({ name: input.name, note: arrived.value.payload.note });
             }
 
             return ok({ name: input.name, note: "timed_out" });
@@ -143,57 +129,54 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(failedOutcome.kind, "TASK_FAIL_ERR");
 
         // --- COMMIT transaction exercising every CallerTransaction method ---
-        await pg.query("BEGIN");
-        const tx = rt.app.transaction(pg);
+        const committed = await rt.app.inTransaction(pg, async (tx) => {
+          await tx.connection.query("INSERT INTO app_orders (id, status) VALUES ($1, $2)", [
+            "ord-commit-1",
+            "CREATED",
+          ]);
 
-        await tx.connection.query("INSERT INTO app_orders (id, status) VALUES ($1, $2)", [
-          "ord-commit-1",
-          "CREATED",
-        ]);
+          return {
+            inlineSend: await tx.send(workTask, { label: "inline", fail: false }),
+            keyedSendDef: await tx.sendKeyed(
+              workTask,
+              { label: "keyed", fail: false },
+              { key: Once.forever("tx-k-send") },
+            ),
+            startDef: await tx.start(quickFlow, { tag: "started_in_tx" }),
+            inlineBatch: await tx.sendBatch(workTask, [
+              { input: { label: "b1", fail: false } },
+              { input: { label: "b2", fail: false } },
+            ]),
+            keyedBatchDef: await tx.sendBatchKeyed(workTask, [
+              { input: { label: "kb1", fail: false }, key: Once.forever("tx-kb-1") },
+              { input: { label: "kb2", fail: false }, key: Once.forever("tx-kb-2") },
+            ]),
+            startBatchDef: await tx.startBatch(quickFlow, [{ input: { tag: "sb1" } }, { input: { tag: "sb2" } }]),
+            signalDef: await tx.signal(waitingWf.run, ResumeSig, { note: "from_caller_tx" }),
+            rerunInline: await tx.rerun(failedTask.run, { reason: "inline_rerun" }),
+            rerunKeyedDef: await tx.rerunKeyed(failedTask.run, {
+              reason: "keyed_rerun",
+              key: Once.forever("tx-rerun-key"),
+            }),
+          };
+        });
 
-        const inlineSend = assertOk(await tx.send(workTask, { label: "inline", fail: false }));
+        assert.equal(committed.kind, "COMMITTED");
 
-        const keyedSendDef = assertOk(
-          await tx.send(workTask, { label: "keyed", fail: false }, { key: Once.forever("tx-k-send") }),
-        );
+        if (committed.kind !== "COMMITTED") {
+          throw new Error(`expected COMMITTED, got ${JSON.stringify(committed)}`);
+        }
 
-        const startDef = assertOk(await tx.start(quickFlow, { tag: "started_in_tx" }));
-
-        const inlineBatch = assertOk(
-          await tx.sendBatch(workTask, [
-            { input: { label: "b1", fail: false } },
-            { input: { label: "b2", fail: false } },
-          ]),
-        );
-
-        const keyedBatchDef = assertOk(
-          await tx.sendBatchKeyed(workTask, [
-            { input: { label: "kb1", fail: false }, key: Once.forever("tx-kb-1") },
-            { input: { label: "kb2", fail: false }, key: Once.forever("tx-kb-2") },
-          ]),
-        );
-
-        const startBatchDef = assertOk(
-          await tx.startBatch(quickFlow, [
-            { input: { tag: "sb1" } },
-            { input: { tag: "sb2" } },
-          ]),
-        );
-
-        const signalDef = assertOk(
-          await tx.signal(waitingWf.run, ResumeSig, { note: "from_caller_tx" }),
-        );
-
-        const rerunInline = assertOk(await tx.rerun(failedTask.run, { reason: "inline_rerun" }));
-
-        const rerunKeyedDef = assertOk(
-          await tx.rerunKeyed(failedTask.run, {
-            reason: "keyed_rerun",
-            key: Once.forever("tx-rerun-key"),
-          }),
-        );
-
-        await pg.query("COMMIT");
+        const calls = committed.value;
+        const inlineSend = assertKind(calls.inlineSend, "SENT_ON_COMMIT");
+        const keyedSendDef = assertKind(calls.keyedSendDef, "SEND_HELD");
+        const startDef = assertKind(calls.startDef, "START_HELD");
+        const inlineBatch = assertKind(calls.inlineBatch, "BATCH_SENT_ON_COMMIT");
+        const keyedBatchDef = assertKind(calls.keyedBatchDef, "SEND_BATCH_HELD");
+        const startBatchDef = assertKind(calls.startBatchDef, "START_BATCH_HELD");
+        const signalDef = assertKind(calls.signalDef, "SIGNAL_HELD");
+        const rerunInline = assertKind(calls.rerunInline, "RERUN_ON_COMMIT");
+        const rerunKeyedDef = assertKind(calls.rerunKeyedDef, "RERUN_HELD");
 
         // Relay deferred calls and run work to completion
         await runIdle(rt);
@@ -211,51 +194,53 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.deepEqual(assertOk(await rt.app.wait(inlineSend.run, { maxWait: Duration.seconds(5) })), {
           done: "ok:inline",
         });
-        assert.equal(inlineBatch.answers.length, 2);
-        const batch0 = inlineBatch.answers[0];
+        assert.equal(inlineBatch.runs.length, 2);
+        const batch0 = inlineBatch.runs[0];
         assert.ok(batch0 !== undefined);
-        assert.deepEqual(assertOk(await rt.app.wait(batch0.run, { maxWait: Duration.seconds(5) })), {
+        assert.deepEqual(assertOk(await rt.app.wait(batch0, { maxWait: Duration.seconds(5) })), {
           done: "ok:b1",
         });
         assert.equal(
-          (await rt.app.wait(rerunInline.run, { maxWait: Duration.seconds(5) })).kind,
+          // SAFETY: the test narrows the type of this value by the kind checked next to it.
+          (await rt.app.wait(rerunInline.run as typeof failedTask.run, { maxWait: Duration.seconds(5) })).kind,
           "TASK_FAIL_ERR",
         );
 
         // Verify callAnswer on every deferred call
-        const keyedSendAns = assertOk(await rt.app.callAnswer(keyedSendDef));
-        assert.equal(keyedSendAns.replayed, false);
+        const keyedSendAns = assertKind(await rt.app.callAnswer(keyedSendDef.call), "SENT");
+        assert.equal(keyedSendAns.alreadySent, false);
         assert.deepEqual(
           assertOk(await rt.app.wait(keyedSendAns.run, { maxWait: Duration.seconds(5) })),
           { done: "ok:keyed" },
         );
 
         // DeferredCall.parse(deferred.toText()) round-trip
-        const defText = startDef.toText();
+        const defText = startDef.call.toText();
         const parsedDef = assertOk(DeferredCall.parse(defText));
         assert.equal(parsedDef.toText(), defText);
-        assertOk(await rt.app.callAnswer(parsedDef));
+        // SAFETY: a parsed call names no verb in its type; this one is the held start.
+        assert.equal((await rt.app.callAnswer(parsedDef as never) as { kind: string }).kind, "STARTED");
 
-        const startAns = assertOk(await rt.app.callAnswer(startDef));
+        const startAns = assertKind(await rt.app.callAnswer(startDef.call), "STARTED");
         assert.deepEqual(assertOk(await rt.app.wait(startAns.run, { maxWait: Duration.seconds(5) })), {
           out: "wf:started_in_tx",
         });
 
-        const kbAns = assertOk(await rt.app.callAnswer(keyedBatchDef));
+        const kbAns = assertKind(await rt.app.callAnswer(keyedBatchDef.call), "BATCH_SENT");
         assert.equal(kbAns.answers.length, 2);
 
-        const sbAns = assertOk(await rt.app.callAnswer(startBatchDef));
+        const sbAns = assertKind(await rt.app.callAnswer(startBatchDef.call), "BATCH_STARTED");
         assert.equal(sbAns.answers.length, 2);
 
-        const sigAns = assertOk(await rt.app.callAnswer(signalDef));
-        assert.equal(sigAns.delivery, "DELIVERED");
+        const sigAns = assertKind(await rt.app.callAnswer(signalDef.call), "SIGNALED");
+        assert.equal(sigAns.sent.delivery, "DELIVERED");
         assert.deepEqual(assertOk(await rt.app.wait(waitingWf.run, { maxWait: Duration.seconds(5) })), {
           name: "target_wf",
           note: "from_caller_tx",
         });
 
-        const rerunKeyedAns = assertOk(await rt.app.callAnswer(rerunKeyedDef));
-        assert.equal(rerunKeyedAns.replayed, false);
+        const rerunKeyedAns = assertKind(await rt.app.callAnswer(rerunKeyedDef.call), "RERUN");
+        assert.ok(rerunKeyedAns.run !== undefined);
       } finally {
         await pg.end();
         await rt.close();
@@ -266,11 +251,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
     await withTempDatabase("caller_tx_rollback", async (dbUrl) => {
       const workTask = defineTask({
         name: "tx_rb_task",
-        signature: {
-          input: h.object({ label: h.string() }),
+        input: h.object({ label: h.string() }),
           output: h.object({ ok: h.bool() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -279,11 +262,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const quickFlow = defineDurableFunction({
         name: "tx_rb_flow",
         version: 1,
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ ok: h.bool() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -300,14 +281,23 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       try {
         await pg.query("CREATE TABLE app_rb_items (id text PRIMARY KEY)");
 
-        await pg.query("BEGIN");
-        const tx = rt.app.transaction(pg);
+        let inlineSent: SentOnCommit<TaskRunRef<{ readonly label: string }, { readonly ok: boolean }, never>> | undefined;
+        let deferredStart: DeferredStart<unknown> | undefined;
 
-        await tx.connection.query("INSERT INTO app_rb_items (id) VALUES ($1)", ["rb-1"]);
-        const inlineSent = assertOk(await tx.send(workTask, { label: "rolled_back" }));
-        const deferredStart = assertOk(await tx.start(quickFlow, { tag: "rolled_back_wf" }));
+        // A body that throws rolls back; the throw passes on.
+        await assert.rejects(
+          rt.app.inTransaction(pg, async (tx) => {
+            await tx.connection.query("INSERT INTO app_rb_items (id) VALUES ($1)", ["rb-1"]);
+            inlineSent = assertKind(await tx.send(workTask, { label: "rolled_back" }), "SENT_ON_COMMIT");
+            // SAFETY: the test narrows the type of this value by the kind checked next to it.
+            deferredStart = assertKind(await tx.start(quickFlow, { tag: "rolled_back_wf" }), "START_HELD").call as DeferredStart<unknown>;
 
-        await pg.query("ROLLBACK");
+            throw new Error("roll back on purpose");
+          }),
+          /roll back on purpose/,
+        );
+
+        assert.ok(inlineSent !== undefined && deferredStart !== undefined);
 
         // Zero rows committed in app table and horsies tables
         const appCount = await pg.query<{ readonly c: string }>("SELECT count(*)::text AS c FROM app_rb_items");
@@ -327,13 +317,16 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         // Inline sent task does not exist
         const inlineState = await rt.app.state(inlineSent.run);
+        assert.equal(inlineState.kind, "NOT_READ");
         assert.ok(
-          inlineState.kind === "RUN_NOT_FOUND" || inlineState.kind === "RUN_NOT_FOUND_MAY_STILL_COMMIT",
-          `expected absent run after rollback, got ${inlineState.kind}`,
+          inlineState.kind === "NOT_READ" &&
+            (inlineState.reason.kind === "RUN_NOT_FOUND" || inlineState.reason.kind === "RUN_NOT_FOUND_MAY_STILL_COMMIT"),
+          `expected absent run after rollback, got ${JSON.stringify(inlineState)}`,
         );
 
         // Before range closes, callAnswer reports CALL_NOT_COMMITTED_YET
-        const beforeClose = await rt.app.callAnswer(deferredStart);
+        // SAFETY: the test narrows the type of this value by the kind checked next to it.
+        const beforeClose = (await rt.app.callAnswer(deferredStart)) as { readonly kind: string };
         assert.equal(beforeClose.kind, "CALL_NOT_COMMITTED_YET");
 
         // Close open partition ranges (simulating range-close maintenance) -> CALL_NOT_COMMITTED
@@ -341,7 +334,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE state = 1 AND purged_at IS NULL",
         );
 
-        const afterClose = await rt.app.callAnswer(deferredStart);
+        // SAFETY: the test narrows the type of this value by the kind checked next to it.
+        const afterClose = (await rt.app.callAnswer(deferredStart)) as { readonly kind: string };
         assert.equal(afterClose.kind, "CALL_NOT_COMMITTED");
       } finally {
         await pg.end();
@@ -354,11 +348,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
     await withTempDatabase("db_step_task", async (dbUrl) => {
       const sideEffectTask = defineTask({
         name: "db_step_side_effect",
-        signature: {
-          input: h.object({ entryId: h.string() }),
+        input: h.object({ entryId: h.string() }),
           output: h.object({ notified: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -366,26 +358,22 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const ledgerDbStep = defineDatabaseStepTask({
         name: "record_ledger_entry",
-        signature: {
-          input: h.object({ entryId: h.string(), amount: h.int(), rejectAfterInsert: h.bool() }),
+        input: h.object({ entryId: h.string(), amount: h.int(), rejectAfterInsert: h.bool() }),
           output: h.object({ entryId: h.string(), sentTaskId: h.string() }),
           errors: [DbStepRejected],
-        },
         timeout: Duration.seconds(5),
       });
 
       const ledgerFlow = defineDurableFunction({
         name: "ledger_flow",
         version: 1,
-        signature: {
-          input: h.object({ entryId: h.string(), amount: h.int(), rejectAfterInsert: h.bool() }),
+        input: h.object({ entryId: h.string(), amount: h.int(), rejectAfterInsert: h.bool() }),
           output: h.object({
             outcomeKind: h.string(),
             sentTaskId: h.string(),
             reason: h.string(),
           }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -407,7 +395,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
             const sent = await tx.send(sideEffectTask, { entryId: input.entryId });
 
-            if (!sent.ok) {
+            if (sent.kind !== "SENT_ON_COMMIT") {
               return err(DbStepRejected({ reason: `send_failed:${sent.kind}` }));
             }
 
@@ -415,14 +403,14 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
               return err(DbStepRejected({ reason: "business_rule_rejected" }));
             }
 
-            return ok({ entryId: input.entryId, sentTaskId: sent.value.run.id.toText() });
+            return ok({ entryId: input.entryId, sentTaskId: sent.run.id.toText() });
           }),
         ],
         workflows: [
           implement(ledgerFlow, async (ctx, input) => {
             const res = await ctx.runDatabaseStep(ledgerDbStep, input);
 
-            if (res.ok) {
+            if (res.kind === "COMPLETED") {
               return ok({
                 outcomeKind: "OK",
                 sentTaskId: res.value.sentTaskId,
@@ -514,11 +502,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const schedTask = defineTask({
         name: "sub_sched_task",
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ tag: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -526,11 +512,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const pausableTask = defineTask({
         name: "sub_pausable_task",
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ n: h.int() }),
-        },
-        execution: Execution.sharedAsync(PAUSABLE_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: PAUSABLE_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -538,11 +522,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const wholeLimitedTask = defineTask({
         name: "sub_whole_limited_task",
-        signature: {
-          input: h.object({ id: h.string() }),
+        input: h.object({ id: h.string() }),
           output: h.object({ id: h.string() }),
-        },
-        execution: Execution.sharedAsync(PAUSABLE_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: PAUSABLE_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -551,11 +533,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const keyedLimitedTask = defineTask({
         name: "sub_keyed_limited_task",
-        signature: {
-          input: h.object({ tenant: h.string() }),
+        input: h.object({ tenant: h.string() }),
           output: h.object({ tenant: h.string() }),
-        },
-        execution: Execution.sharedAsync(PAUSABLE_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: PAUSABLE_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -564,11 +544,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const creatorLimitedTask = defineTask({
         name: "sub_creator_limited_task",
-        signature: {
-          input: h.object({ label: h.string() }),
+        input: h.object({ label: h.string() }),
           output: h.object({ label: h.string() }),
-        },
-        execution: Execution.sharedAsync(PAUSABLE_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: PAUSABLE_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -578,11 +556,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const creatorParentWf = defineDurableFunction({
         name: "sub_creator_parent_wf",
         version: 1,
-        signature: {
-          input: h.object({ label: h.string() }),
+        input: h.object({ label: h.string() }),
           output: h.object({ label: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -599,7 +575,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           implement(creatorParentWf, async (ctx, input) => {
             const step = await ctx.runStep(creatorLimitedTask, { label: input.label });
 
-            return ok({ label: step.ok ? step.value.label : step.kind });
+            return ok({ label: step.kind === "COMPLETED" ? step.value.label : step.kind });
           }),
         ],
       });
@@ -617,12 +593,12 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           }),
         );
 
-        assert.equal(reg.alreadyRegistered, false);
+        assert.equal(reg.kind, "READER_REGISTERED");
 
         // --- 2. Schedules full lifecycle ---
         const hourlyPattern = SchedulePattern.hourly({ minute: 0 });
 
-        const created = assertOk(
+        const created = assertKind(
           await rt.app.schedules.create({
             name: "dyn_hourly",
             target: schedTask,
@@ -632,9 +608,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
             catchUp: 1,
             reason: "initial_create",
           }),
+          "CREATED",
         );
 
-        assert.ok(created.firstFireAt instanceof Date);
+        assert.ok(created.schedule.firstFireAt instanceof Date);
 
         const st1 = assertOk(await rt.app.schedules.state("dyn_hourly"));
         assert.equal(st1.state, "FIRING");
@@ -653,7 +630,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           }),
         );
 
-        assert.equal(changed.kind, "COMMAND_COMMITTED");
+        assert.equal(changed.kind, "APPLIED");
 
         assertOk(await rt.app.schedules.pause("dyn_hourly", { reason: "pause_sched" }));
         assert.equal(assertOk(await rt.app.schedules.state("dyn_hourly")).state, "PAUSED");
@@ -670,8 +647,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           }),
         );
 
-        assert.equal(fired.kind, "FIRED_RUN");
-        assert.equal(fired.alreadyFired, false);
+        assert.equal(fired.kind, "FIRED");
         await runIdle(rt);
 
         const firesPage = assertOk(await rt.app.schedules.fires("dyn_hourly", { pageSize: 10 }));
@@ -679,7 +655,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         assertOk(await rt.app.schedules.remove("dyn_hourly", { reason: "cleanup_sched" }));
         const afterRemove = await rt.app.schedules.state("dyn_hourly");
-        assert.equal(afterRemove.kind, "SCHEDULE_WAS_REMOVED");
+        assert.equal(afterRemove.kind, "NOT_READ");
+        assert.equal(afterRemove.kind === "NOT_READ" ? afterRemove.reason.kind : undefined, "SCHEDULE_WAS_REMOVED");
 
         // --- 3. Queues pause / state / resume ---
         assertOk(await rt.app.queues.pause("sub_pausable", { reason: "hold_for_limits" }));
@@ -760,25 +737,27 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         });
 
         // --- 5. Feed read & unregister ---
-        const feedWin = assertOk(
+        const feedWin = assertKind(
           await rt.app.feed.read("sub_reader", {
             after: reg.position,
             maxWait: Duration.seconds(2),
           }),
+          "FEED_WINDOW",
         );
 
         assert.ok(feedWin.events.length > 0);
         assert.ok(feedWin.lastPosition.toText().length > 0);
 
         const unreg = assertOk(await rt.app.feed.unregister("sub_reader"));
-        assert.equal(unreg.alreadyAbsent, false);
+        assert.equal(unreg.kind, "READER_REMOVED");
 
         const afterUnreg = await rt.app.feed.read("sub_reader", {
           after: feedWin.lastPosition,
           maxWait: Duration.seconds(1),
         });
 
-        assert.equal(afterUnreg.kind, "FEED_READER_NOT_REGISTERED");
+        assert.equal(afterUnreg.kind, "NOT_READ");
+        assert.equal(afterUnreg.kind === "NOT_READ" ? afterUnreg.reason.kind : undefined, "FEED_READER_NOT_REGISTERED");
       } finally {
         await rt.close();
       }
@@ -791,11 +770,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const childSpawnedTask = defineTask({
         name: "ops_spawned_by_attempt",
-        signature: {
-          input: h.object({ from: h.string() }),
+        input: h.object({ from: h.string() }),
           output: h.object({ ack: h.string() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -803,12 +780,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const streamingTask = defineTask({
         name: "ops_streaming_task",
-        signature: {
-          input: h.object({ tag: h.string(), fail: h.bool() }),
+        input: h.object({ tag: h.string(), fail: h.bool() }),
           output: h.object({ spawnedId: h.string() }),
           errors: [TaskFailErr],
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -821,11 +796,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const runHookTask = defineTask({
         name: "ops_run_end_hook",
-        signature: {
-          input: h.runEndHookInput(hookTargetSig),
+        input: h.runEndHookInput(hookTargetSig),
           output: h.object({ ok: h.bool() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -834,11 +807,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const childWf = defineDurableFunction({
         name: "ops_child_wf",
         version: 1,
-        signature: {
-          input: h.object({ x: h.int() }),
+        input: h.object({ x: h.int() }),
           output: h.object({ y: h.int() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -846,8 +817,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const parentWf = defineDurableFunction({
         name: "ops_parent_wf",
         version: 1,
-        signature: hookTargetSig,
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        input: hookTargetSig.input, output: hookTargetSig.output,
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
         signals: [ResumeSig],
@@ -858,11 +829,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const versionedWfV1 = defineDurableFunction({
         name: "ops_versioned_wf",
         version: 1,
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ ver: h.int(), note: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
         signals: [ResumeSig],
@@ -871,11 +840,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const versionedWfV2 = defineDurableFunction({
         name: "ops_versioned_wf",
         version: 2,
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ ver: h.int(), note: h.string() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
         signals: [ResumeSig],
@@ -884,11 +851,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const quarantineWf = defineDurableFunction({
         name: "ops_quarantine_wf",
         version: 1,
-        signature: {
-          input: h.object({ tag: h.string() }),
+        input: h.object({ tag: h.string() }),
           output: h.object({ recovered: h.bool() }),
-        },
-        execution: WorkflowExecution.sharedAsync(WF_QUEUE),
+        execution: "SHARED_ASYNC", queue: WF_QUEUE,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -898,8 +863,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           implement(childSpawnedTask, async (_a, i) => ok({ ack: `ack:${i.from}` })),
           implement(streamingTask, async (attempt, input) => {
             const encoder = new TextEncoder();
-            assertOk(await attempt.output.write(encoder.encode("chunk-1:")));
-            assertOk(await attempt.output.write(encoder.encode(input.tag)));
+            await attempt.output.write(encoder.encode("chunk-1:"));
+            await attempt.output.write(encoder.encode(input.tag));
 
             if (input.fail) {
               return err(TaskFailErr({ detail: "requested_fail" }));
@@ -915,21 +880,21 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
             const s = await ctx.runStep(childSpawnedTask, { from: input.label });
             const c = await ctx.runChild(childWf, { x: 10 });
             const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
-            const note = sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none";
+            const note = sig.kind === "FIRST" ? sig.value.payload.note : "none";
 
             return ok({
-              done: `${s.ok ? s.value.ack : s.kind}|${c.ok ? c.value.y : c.kind}|${note}`,
+              done: `${s.kind === "COMPLETED" ? s.value.ack : s.kind}|${c.kind === "COMPLETED" ? c.value.y : c.kind}|${note}`,
             });
           }),
           implement(versionedWfV1, async (ctx, _input) => {
             const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
 
-            return ok({ ver: 1, note: sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none" });
+            return ok({ ver: 1, note: sig.kind === "FIRST" ? sig.value.payload.note : "none" });
           }),
           implement(versionedWfV2, async (ctx, _input) => {
             const sig = await ctx.waitFirst([ResumeSig.arrival()], { until: Duration.minutes(5) });
 
-            return ok({ ver: 2, note: sig.kind === "SIGNAL_RECEIVED" ? sig.payload.note : "none" });
+            return ok({ ver: 2, note: sig.kind === "FIRST" ? sig.value.payload.note : "none" });
           }),
           implement(quarantineWf, async (_ctx, _input) => {
             if (quarantineShouldThrow) {
@@ -946,7 +911,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       try {
         // --- 1. Attempt output.write + app.waitOutput + attempt.app.send + app.attempts + app.input + app.runForKey ---
         const streamSent = assertOk(
-          await rt.app.send(
+          await rt.app.sendKeyed(
             streamingTask,
             { tag: "stream1", fail: false },
             { key: Once.forever("stream-key-1") },
@@ -959,10 +924,12 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           await rt.app.wait(streamSent.run, { maxWait: Duration.seconds(5) }),
         );
 
+        assert.ok("spawnedId" in streamOut);
         assert.equal(streamOut.spawnedId, "output-ok:stream1");
 
-        const outRead = assertOk(
+        const outRead = assertKind(
           await rt.app.waitOutput(streamSent.run, { maxWait: Duration.seconds(5) }),
+          "OUTPUT_READ",
         );
 
         assert.equal(outRead.chunks.length, 2);
@@ -992,7 +959,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(keyedLookup.end, "COMPLETED");
 
         const noKey = await rt.app.runForKey(streamingTask, "missing-key");
-        assert.equal(noKey.kind, "NO_KEY_ROW");
+        assert.equal(noKey.kind, "NO_RUN_FOR_KEY");
 
         // --- 2. app.sendBatch / app.startBatch + app.cancel (task) + app.rerun (task) ---
         const batchTasks = assertOk(
@@ -1067,10 +1034,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           }),
         );
         await runIdle(rt);
-        assert.equal(
-          (await rt.app.wait(toFailWf.run, { maxWait: Duration.seconds(5) })).kind,
-          "SYSTEM_FAILURE",
-        );
+        const toFailWfEnd = await rt.app.wait(toFailWf.run, { maxWait: Duration.seconds(5) });
+        assert.equal(toFailWfEnd.kind, "NOT_COMPLETED");
+        assert.equal(toFailWfEnd.kind === "NOT_COMPLETED" ? toFailWfEnd.reason.kind : undefined, "SYSTEM_FAILURE");
         const wfRerun = assertOk(await rt.app.rerun(toFailWf.run, { reason: "rerun_failed_wf" }));
         await runIdle(rt);
 
@@ -1082,10 +1048,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           }),
         );
         await runIdle(rt);
-        assert.equal(
-          (await rt.app.wait(wfRerun.run, { maxWait: Duration.seconds(5) })).kind,
-          "CANCELLED",
-        );
+        const wfRerunEnd = await rt.app.wait(wfRerun.run, { maxWait: Duration.seconds(5) });
+        assert.equal(wfRerunEnd.kind, "NOT_COMPLETED");
+        assert.equal(wfRerunEnd.kind === "NOT_COMPLETED" ? wfRerunEnd.reason.kind : undefined, "CANCELLED");
 
         // moveToVersion: v1 -> v2
         const v1Run = assertOk(await rt.app.start(versionedWfV1, { tag: "mv" }));
@@ -1207,12 +1172,13 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         const checkLiveRes = await rt.app.ops.checkLive();
         assert.ok(
-          checkLiveRes.kind === "OK" || checkLiveRes.kind === "LIVE_CHECK_PROBLEMS",
+          checkLiveRes.kind === "LIVE_CHECK_PASSED" || checkLiveRes.kind === "LIVE_CHECK_FOUND_PROBLEMS",
           `unexpected checkLive kind: ${checkLiveRes.kind}`,
         );
 
-        const replayReport = assertOk(await rt.app.ops.replayTest({ maxRuns: 100 }));
-        assert.equal(replayReport.clean, true);
+        const replayRes = await rt.app.ops.replayTest({ maxRuns: 100 });
+        assert.equal(replayRes.kind, "REPLAY_CLEAN");
+        const replayReport = assertKind(replayRes, "REPLAY_CLEAN").report;
         assert.ok(replayReport.tested >= 1);
 
         // Complete the open workflow before WebUi check
@@ -1262,11 +1228,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       const pingTask = defineTask({
         name: "refuse_ping_task",
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ n: h.int() }),
-        },
-        execution: Execution.sharedAsync(q, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: q,
         timeout: Duration.seconds(10),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -1275,11 +1239,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       const pingWf = defineDurableFunction({
         name: "refuse_ping_wf",
         version: 1,
-        signature: {
-          input: h.object({ n: h.int() }),
+        input: h.object({ n: h.int() }),
           output: h.object({ n: h.int() }),
-        },
-        execution: WorkflowExecution.sharedAsync(q),
+        execution: "SHARED_ASYNC", queue: q,
         deadline: Duration.minutes(5),
         retention: Retention.days(7),
       });
@@ -1303,20 +1265,20 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         try {
           const sendRes = await roClient.send(pingTask, { n: 1 });
 
-          assert.equal(sendRes.ok, false);
+          assert.equal(sendRes.kind, "NOT_SENT");
 
-          if (!sendRes.ok) {
-            assert.equal(sendRes.kind, "DEPLOY_ERROR");
-            assert.equal(sendRes.code, "SENDS_AND_STARTS_TURNED_OFF");
+          if (sendRes.kind === "NOT_SENT") {
+            assert.equal(sendRes.reason.kind, "DEPLOY_ERROR");
+            assert.equal(sendRes.reason.code, "SENDS_AND_STARTS_TURNED_OFF");
           }
 
           const startRes = await roClient.start(pingWf, { n: 2 });
 
-          assert.equal(startRes.ok, false);
+          assert.equal(startRes.kind, "NOT_STARTED");
 
-          if (!startRes.ok) {
-            assert.equal(startRes.kind, "DEPLOY_ERROR");
-            assert.equal(startRes.code, "SENDS_AND_STARTS_TURNED_OFF");
+          if (startRes.kind === "NOT_STARTED") {
+            assert.equal(startRes.reason.kind, "DEPLOY_ERROR");
+            assert.equal(startRes.reason.code, "SENDS_AND_STARTS_TURNED_OFF");
           }
 
           const dbNow = assertOk(await roClient.ops.databaseTime());
@@ -1335,11 +1297,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
     await withTempDatabase("caller_tx_batch_keyed_unkeyed", async (dbUrl) => {
       const workTask = defineTask({
         name: "tx_keyed_batch_task",
-        signature: {
-          input: h.object({ label: h.string() }),
+        input: h.object({ label: h.string() }),
           output: h.object({ ok: h.bool() }),
-        },
-        execution: Execution.sharedAsync(WORK_QUEUE, { cancelGrace: Duration.seconds(5) }),
+        execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: WORK_QUEUE,
         timeout: Duration.seconds(30),
         retry: Retry.none(),
         retention: Retention.days(7),
@@ -1355,33 +1315,42 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
       await pg.connect();
 
       try {
-        await pg.query("BEGIN");
-        const tx = rt.app.transaction(pg);
-
         const unkeyedItems = [{ input: { label: "no_key" } }];
+        let held: DeferredCall<unknown> | undefined;
 
-        // @ts-expect-error a keyed batch item needs `key`
-        const call = tx.sendBatchKeyed(workTask, unkeyedItems);
+        const committed = await rt.app.inTransaction(pg, async (tx) => {
+          // @ts-expect-error a keyed batch item needs `key`
+          const call = tx.sendBatchKeyed(workTask, unkeyedItems);
 
-        const defect = await call.then(
-          () => undefined,
-          (rejection: HorsiesDefect) => rejection,
-        );
+          const defect = await call.then(
+            () => undefined,
+            (rejection: HorsiesDefect) => rejection,
+          );
 
-        assert.ok(defect instanceof HorsiesDefect);
-        assert.equal(defect.subject, "tx.sendBatchKeyed");
-        assert.match(defect.cause, /item 0 has no key/);
+          assert.ok(defect instanceof HorsiesDefect);
+          assert.equal(defect.subject, "tx.sendBatchKeyed");
+          assert.match(defect.cause, /item 0 has no key/);
 
-        const keyed = assertOk(
-          await tx.sendBatchKeyed(workTask, [
-            { input: { label: "with_key" }, key: Once.forever("tx-keyed-batch-only") },
-          ]),
-        );
+          const keyed = assertKind(
+            await tx.sendBatchKeyed(workTask, [
+              { input: { label: "with_key" }, key: Once.forever("tx-keyed-batch-only") },
+            ]),
+            "SEND_BATCH_HELD",
+          );
 
-        await pg.query("COMMIT");
+          // SAFETY: the test narrows the type of this value by the kind checked next to it.
+          held = keyed.call as DeferredCall<unknown>;
+
+          return "done";
+        });
+
+        assert.equal(committed.kind, "COMMITTED");
         await runIdle(rt);
 
-        const answer = assertOk(await rt.app.callAnswer(keyed));
+        assert.ok(held !== undefined);
+        // SAFETY: the test narrows the type of this value by the kind checked next to it.
+        const answer = (await rt.app.callAnswer(held)) as { readonly kind: string; readonly answers: readonly unknown[] };
+        assert.equal(answer.kind, "BATCH_SENT");
         assert.equal(answer.answers.length, 1);
       } finally {
         await pg.end();

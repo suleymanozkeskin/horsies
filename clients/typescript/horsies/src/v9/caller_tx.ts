@@ -1337,6 +1337,10 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         continue;
       }
 
+      if (keyed && it.key === undefined) {
+        throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
+      }
+
       try {
         encodedItems.push(this.#buildSendItem(def, it.input, it));
       } catch (err) {
@@ -1392,6 +1396,10 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
       if (it === undefined) {
         continue;
+      }
+
+      if (keyed && it.key === undefined) {
+        throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
       }
 
       try {

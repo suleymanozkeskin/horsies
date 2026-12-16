@@ -54,6 +54,32 @@ export {
   TestRuntime,
 } from "./api/values.ts";
 
+// Names of the lead decisions of 2026-12-16 that the frozen d.ts does not have yet.
+export type {
+  DeferredRerun,
+  DeferredSend,
+  DeferredSendBatch,
+  DeferredSignal,
+  DeferredSignalOrStart,
+  DeferredStart,
+  DeferredStartBatch,
+  DeferredVerb,
+  ParsedDeferredCall,
+  First,
+  Second,
+  Third,
+  Fourth,
+  Fifth,
+  Sixth,
+  Seventh,
+  Eighth,
+  WorkflowRunOutcome,
+  WorkflowRunReason,
+  ReadByIdDeploy,
+  ReadByIdFaults,
+  ReadByIdTransient,
+} from "./api/types.ts";
+
 export type {
   AlreadyFired,
   AlreadyInTargetState,
