@@ -19,15 +19,11 @@ PROGRESS = horsies.PublishedValue('progress', int)
 CAP_REFUSE = horsies.RunLimit('cap_refuse', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
 
 
-@horsies.error('TEMP_ERR')
-@dataclass(frozen=True)
-class _TempErr:
+class _TempErr(horsies.Error, code='TEMP_ERR'):
     reason: str
 
 
-@horsies.error('PERM_ERR')
-@dataclass(frozen=True)
-class _PermErr:
+class _PermErr(horsies.Error, code='PERM_ERR'):
     code: int
 
 

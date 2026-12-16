@@ -44,9 +44,7 @@ _SESSION_URL = 'postgresql://postgres:secret@127.0.0.1:55433/session_db'
 _LEDGER_URL = 'postgresql://postgres:secret@127.0.0.1:55433/ledger_db'
 
 
-@horsies.error('TEMP_FAIL')
-@dataclass(frozen=True)
-class _TempFail:
+class _TempFail(horsies.Error, code='TEMP_FAIL'):
     msg: str
 
 

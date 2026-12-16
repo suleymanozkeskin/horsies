@@ -259,9 +259,7 @@ def _build_v9_program_app(name: str) -> horsies.AsyncHorsies:
     raise AttributeError(name)
 
 
-@horsies.error('E2E_RETRYABLE')
-@dataclass(frozen=True)
-class E2eRetryableErr:
+class E2eRetryableErr(horsies.Error, code='E2E_RETRYABLE'):
     attempt: int
 
 

@@ -20,15 +20,11 @@ CAP_REFUSE = horsies.RunLimit('int_cap_refuse', initial_max_open=1, when_full=ho
 PATCH_V2 = horsies.Patch('int-patch-v2')
 
 
-@horsies.error('INT_TEMP')
-@dataclass(frozen=True)
-class _IntTempErr:
+class _IntTempErr(horsies.Error, code='INT_TEMP'):
     attempt_no: int
 
 
-@horsies.error('INT_PERM')
-@dataclass(frozen=True)
-class _IntPermErr:
+class _IntPermErr(horsies.Error, code='INT_PERM'):
     reason: str
 
 

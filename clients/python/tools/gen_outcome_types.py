@@ -255,6 +255,19 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
     return '\n\n'.join(out) + '\n'
 
 
+def runtime_names_of_aliases(module_text: str, sources: tuple[str, ...]) -> str:
+    """Imports at the end of a module the names that its type aliases need when `alias.__value__` is read at run time
+    (the codec expands a generic alias). Only the modules that do not import this one at run time are listed, so the
+    block makes no import cycle."""
+    lines: list[str] = ['', '', '# The names that the type aliases above read when the codec expands them at run time.']
+    for line in module_text.splitlines():
+        stripped = line.strip()
+        for source in sources:
+            if stripped.startswith(f'from .{source} import '):
+                lines.append(stripped.replace(f'from .{source} import ', f'from horsies.{source} import ', 1) + '  # noqa: E402')
+    return '\n'.join(lines) + '\n'
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print(__doc__)
@@ -271,8 +284,8 @@ def main(argv: list[str]) -> int:
     reasons = render_module(stubs / '_reasons.pyi', header, reasons_imports)
     reasons += '\n\n' + render_enum_of(stubs / '_app.pyi', 'CheckProblemCode') + '\n'
     (package / '_reasons.py').write_text(reasons)
-    (package / '_outcomes.py').write_text(outcomes)
-    (package / '_codes.py').write_text(codes)
+    (package / '_outcomes.py').write_text(outcomes + runtime_names_of_aliases(outcomes, ('_reasons', '_codes')))
+    (package / '_codes.py').write_text(codes + runtime_names_of_aliases(codes, ('_reasons',)))
     return 0
 
 

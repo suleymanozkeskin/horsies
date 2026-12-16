@@ -14,6 +14,8 @@ import pytest
 import horsies
 from horsies import (
     AsyncAttempt,
+    Completed,
+    NotCompleted,
     Attempt,
     BuiltInCode,
     CancelCause,
@@ -46,10 +48,12 @@ from horsies import (
     WorkflowFailureCause,
     WorkflowResult,
     WorkflowRunId,
-    WorkflowRunRef,
+    DurableRunRef,
 )
 from horsies.core.codec import (
     CodecError,
+    cancelled_end,
+    deadline_passed_end,
     NodeBindingPlaceholder,
     ValueCodecBridgeAdapter,
     check_wire_type,
@@ -134,16 +138,12 @@ class _RichRecord:
     extras: list[int] = field(default_factory=list)
 
 
-@horsies.error('PAYMENT_DECLINED')
-@dataclass(frozen=True)
-class _PaymentDeclined:
+class _PaymentDeclined(horsies.Error, code='PAYMENT_DECLINED'):
     reason: str
     retryable: bool = False
 
 
-@horsies.error('RATE_LIMITED')
-@dataclass(frozen=True)
-class _RateLimited:
+class _RateLimited(horsies.Error, code='RATE_LIMITED'):
     retry_after_seconds: int
 
 
@@ -290,11 +290,11 @@ def test_codec_container_and_structured_round_trip(value: object, tp: object) ->
 
 
 def test_codec_task_and_workflow_run_refs_round_trip() -> None:
-    """`TaskRunRef` and `WorkflowRunRef` serialize and decode with name and version intact."""
+    """`TaskRunRef` and `DurableRunRef` serialize and decode with name and version intact."""
     tref = TaskRunRef(_SAMPLE_TID, task_name='pay')
-    wref = WorkflowRunRef(_SAMPLE_WID, workflow_name='order', workflow_version=2)
+    wref = DurableRunRef(_SAMPLE_WID, workflow_name='order', workflow_version=2)
     assert decode_bytes(encode_value(tref), TaskRunRef[int, str, Never]) == tref
-    assert decode_bytes(encode_value(wref), WorkflowRunRef[int, str, Never]) == wref
+    assert decode_bytes(encode_value(wref), DurableRunRef[int, str, Never]) == wref
 
 
 @pytest.mark.parametrize(
@@ -405,7 +405,7 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
     tp = NodeOutcome[_NestedAddress, _PaymentDeclined | _RateLimited]
 
     ok_val = decode_parsed({'kind': 'ok', 'value': {'city': 'Paris', 'zip_code': '75001'}}, tp, error_map=err_map)
-    assert ok_val == Ok(_NestedAddress(city='Paris', zip_code='75001'))
+    assert ok_val == Completed(_NestedAddress(city='Paris', zip_code='75001'))
 
     err_val = decode_parsed(
         {'kind': 'err', 'code': 'PAYMENT_DECLINED', 'data': {'reason': 'limit', 'retryable': False}},
@@ -425,13 +425,15 @@ def test_codec_graph_node_outcome_union_decoding() -> None:
         tp,
         error_map=err_map,
     )
-    assert cancel_val == Cancelled(
-        cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
-    )
+    assert isinstance(cancel_val, NotCompleted)
+    assert isinstance(cancel_val.reason, Cancelled)
+    assert cancel_val.reason.code is CancelCause.CANCELLED_BY_OPERATOR
+    assert cancel_val.reason.ended_at == datetime(2026, 1, 2, 3, 4, 5, 6, tzinfo=timezone.utc)
 
     skipped_val = decode_parsed({'kind': 'skipped', 'node_id': 'n1'}, tp, error_map=err_map)
-    assert isinstance(skipped_val, NodeSkipped)
-    assert skipped_val.node == 'n1'
+    assert isinstance(skipped_val, NotCompleted)
+    assert isinstance(skipped_val.reason, NodeSkipped)
+    assert skipped_val.reason.node == 'n1'
 
 
 def test_codec_declared_errors_extraction_and_round_trip() -> None:
@@ -470,16 +472,18 @@ def test_codec_decode_error_outcome_variants(
 ) -> None:
     """Built-in failure codes, cancel causes, deadline causes, and `EndJoinNotMet` decode cleanly."""
     outcome = decode_error_outcome(code, message, data, {}, ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
-    assert isinstance(outcome, expected_cls)
-    if isinstance(outcome, EndJoinNotMet):
-        assert outcome.not_completed == ('n2',)
-        assert outcome.total == 3
+    assert isinstance(outcome, NotCompleted)
+    reason = outcome.reason
+    assert isinstance(reason, expected_cls)
+    if isinstance(reason, EndJoinNotMet):
+        assert reason.not_completed == ('n2',)
+        assert reason.total == 3
 
 
 @pytest.mark.parametrize(
     ('end_kind', 'end_cause', 'outcome', 'expected_end'),
     [
-        pytest.param('COMPLETED', None, {'value': {'city': 'Rome', 'zip_code': '00100'}}, Ok(_NestedAddress(city='Rome', zip_code='00100')), id='run_hook_completed'),
+        pytest.param('COMPLETED', None, {'value': {'city': 'Rome', 'zip_code': '00100'}}, Completed(_NestedAddress(city='Rome', zip_code='00100')), id='run_hook_completed'),
         pytest.param(
             'FAILED',
             None,
@@ -491,14 +495,14 @@ def test_codec_decode_error_outcome_variants(
             'CANCELLED',
             {'code': CancelCause.CANCELLED_BY_OPERATOR.value},
             None,
-            Cancelled(cause=CancelCause.CANCELLED_BY_OPERATOR, ended_at=_SAMPLE_DT_UTC),
+            cancelled_end(CancelCause.CANCELLED_BY_OPERATOR, _SAMPLE_DT_UTC),
             id='run_hook_cancelled',
         ),
         pytest.param(
             'DEADLINE_PASSED',
             {'code': DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT.value},
             None,
-            DeadlinePassed(cause=DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, ended_at=_SAMPLE_DT_UTC),
+            deadline_passed_end(DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, _SAMPLE_DT_UTC),
             id='run_hook_deadline_passed',
         ),
     ],
@@ -546,7 +550,7 @@ def test_codec_step_end_hook_input_decode() -> None:
     )
     assert isinstance(decoded, StepEndHookInput)
     assert decoded.end_kind is StepEndKind.COMPLETED
-    assert decoded.end == Ok(_NestedAddress(city='Lyon', zip_code='69001'))
+    assert decoded.end == Completed(_NestedAddress(city='Lyon', zip_code='69001'))
 
 
 @pytest.mark.parametrize(
@@ -669,7 +673,10 @@ def test_codec_graph_cancelled_outcome_with_deadline_cause_is_deadline_passed() 
         tp,
         error_map={},
     )
-    assert outcome == DeadlinePassed(cause=DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, ended_at=_ENDED_AT)
+    assert isinstance(outcome, NotCompleted)
+    assert isinstance(outcome.reason, DeadlinePassed)
+    assert outcome.reason.code is DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT
+    assert outcome.reason.ended_at == _ENDED_AT
 
 
 def test_codec_graph_err_outcome_carries_ended_at() -> None:
@@ -680,7 +687,11 @@ def test_codec_graph_err_outcome_carries_ended_at() -> None:
         tp,
         error_map={},
     )
-    assert outcome == SystemFailure(code=BuiltInCode.TASK_TIMEOUT, detail='late', ended_at=_ENDED_AT)
+    assert isinstance(outcome, NotCompleted)
+    assert isinstance(outcome.reason, SystemFailure)
+    assert outcome.reason.code is BuiltInCode.TASK_TIMEOUT
+    assert outcome.reason.detail == 'late'
+    assert outcome.reason.ended_at == _ENDED_AT
 
 
 @pytest.mark.parametrize(

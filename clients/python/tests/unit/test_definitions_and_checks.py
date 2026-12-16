@@ -61,15 +61,11 @@ _WF_THREADS = WorkflowExecution.shared_thread(_Q)
 _RET_7D = Retention.days(7)
 
 
-@horsies.error('TRANSIENT_UPSTREAM')
-@dataclass(frozen=True)
-class _UpstreamErr:
+class _UpstreamErr(horsies.Error, code='TRANSIENT_UPSTREAM'):
     detail: str
 
 
-@horsies.error('UNDECLARED_ERR')
-@dataclass(frozen=True)
-class _UndeclaredErr:
+class _UndeclaredErr(horsies.Error, code='UNDECLARED_ERR'):
     detail: str
 
 

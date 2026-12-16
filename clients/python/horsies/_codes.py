@@ -655,3 +655,7 @@ type WorkflowRunEndFailure = Literal[BuiltInCode.RESULT_TOO_LARGE, BuiltInCode.U
 type WorkflowRunEndCancel = Literal[CancelCause.CANCELLED_BY_OPERATOR, CancelCause.CANCELLED_BY_RUN, CancelCause.CANCELLED_BY_PARENT, CancelCause.END_REQUEST_ACCEPTED_BY_CODE, CancelCause.END_WINDOW_PASSED, CancelCause.END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE, CancelCause.END_WINDOW_PASSED_WHILE_QUEUE_PAUSED, CancelCause.REFUSED_BY_RUN_LIMIT]
 
 type WorkflowRunEndDeadline = Literal[DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED, DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE, DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED]
+
+
+# The names that the type aliases above read when the codec expands them at run time.
+from horsies._reasons import BuiltInCode, CancelCause, DeadlineCause, DeployCode, InvalidCallCode, TransientCode, WorkflowFailureCause  # noqa: E402
