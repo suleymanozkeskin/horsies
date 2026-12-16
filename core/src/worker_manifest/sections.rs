@@ -262,7 +262,10 @@ impl RecoveryManifest {
             wake_up_time_slice_micros: self.wake_up_time_slice_micros.0.get(),
             wake_up_linger_micros: self.wake_up_linger_micros.0.get(),
             check_interval_micros: self.check_interval_micros.0.get(),
-            worker_state_snapshot_interval_micros: self.worker_state_snapshot_interval_micros.0.get(),
+            worker_state_snapshot_interval_micros: self
+                .worker_state_snapshot_interval_micros
+                .0
+                .get(),
         }
     }
 }
@@ -310,8 +313,12 @@ impl RetentionManifest {
                     (queue.clone(), period)
                 })
                 .collect::<HashMap<String, Option<chrono::Duration>>>(),
-            partition_maintenance_interval_seconds: self.partition_maintenance_interval_seconds.0.get(),
-            retention_sweep_interval_seconds: self.retention_sweep_interval_seconds.0.get(),
+            partition_maintenance_interval_seconds: u64::from(
+                self.partition_maintenance_interval_seconds.0.get(),
+            ),
+            retention_sweep_interval_seconds: u64::from(
+                self.retention_sweep_interval_seconds.0.get(),
+            ),
             retention_delete_batch_size: self.retention_delete_batch_size.0.get(),
         }
     }
