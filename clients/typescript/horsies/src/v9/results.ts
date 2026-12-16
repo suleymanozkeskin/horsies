@@ -11,7 +11,6 @@ import type {
   CallName,
   DeployCode,
   DeployError,
-  EncodedValue,
   Err,
   FeedPosition,
   InvalidCall,
@@ -29,7 +28,6 @@ import type {
   TaskRunId,
   TaskRunStateCode,
   TransientCode,
-  ValueErased,
   WorkflowRunId,
   WorkflowRunStateCode,
 } from "./types.ts";

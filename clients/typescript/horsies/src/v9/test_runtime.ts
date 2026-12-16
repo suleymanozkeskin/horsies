@@ -47,9 +47,7 @@ import type {
   CrashPoint,
   DatabaseStepTaskDefinition,
   Definitions,
-  DeployError,
   Duration,
-  InvalidCall,
   InvalidConfig,
   Err,
   Ok,
@@ -68,7 +66,6 @@ import type {
   TestRunUntilIdleFaults,
   TestRuntime as TestRuntimeType,
   TestRuntimeApi,
-  TransientError,
 } from "./types.ts";
 
 /** The `Err` of a test runtime call that the core refused. A wire fact that no reason of this call has is a defect. */

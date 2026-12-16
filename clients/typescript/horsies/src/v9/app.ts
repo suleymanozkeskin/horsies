@@ -158,7 +158,6 @@ import {
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
   makeTaskRunIdFromWire,
-  makeTaskRunRef,
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunIdFromWire,
@@ -196,29 +195,23 @@ import {
   decodeSchemaBytes,
   encodeSchemaBytes,
   endReason,
-  fromWireJsonValue,
   notCompleted,
   reviveDeclaredOrSystemError,
 } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import {
-  convertCommandApplied,
   createFeed,
   createLimits,
   createOps,
   createQueues,
   createSchedules,
-  decodeRepeatCommandApplied,
-  decodeWireRefusal,
   decodeWorkflowRunEventRaw,
-  getLostAnswerDecoder,
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
 import { durationToMicros, durationToMs } from "./units.ts";
 import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
-  NoWaitApp,
   ReplayTestOutcome,
   ServeFaults,
   AnyErrorDefinition,
@@ -238,19 +231,11 @@ import type {
   AttemptEndedByHorsies,
   AttemptFacts,
   AttemptFailed,
-  BatchItem,
-  BatchSent,
   BuiltInCode,
   CallName,
-  CallerConnection,
-  CallNotCommitted,
-  CallNotCommittedYet,
-  CallNotYetApplied,
-  Cancelled,
   ChangeToken,
   CheckPassed,
   CheckProblemCode,
-  ChildStepReleased,
   CodecContext,
   CodecRole,
   CodecRoot,
@@ -258,64 +243,41 @@ import type {
   Database,
   DatabaseStepTaskDefinition,
   Deadline,
-  DeadlineCause,
-  DeadlinePassed,
   Definitions,
-  DeployError,
   Duration,
   EncodedError,
   EncodedValue,
   EndHooksStarted,
-  EndJoinNotMet,
-  EndRequestRecorded,
   FeedEvent,
   Horsies as HorsiesApp,
   HorsiesApi,
-  InvalidCall,
   InvalidConfig,
   KeyedRun,
-  NodeSkipped,
-  NoKeyRow,
-  NotPublishedYet,
   Ok,
   Once,
   Origin,
   OutputChunk,
-  OutputDone,
-  OutputRead,
   Page,
   PublishedValue,
   Quarantine,
-  Queue,
-  Refusal,
-  ReplayReport,
-  ReplyNotComing,
   Retention,
   RunEndKind,
   Scheduler,
   Schema,
-  Seen,
-  Sent,
   SignalAwaitingReply,
   SignalDefinition,
   SignalDelivery,
   SignalSent,
-  Started,
   StepFacts,
   StepState,
-  SubjectNotEnded,
-  SystemFailure,
   TaskDefinition,
   TaskRunId,
   TaskRunRef,
   TaskRunState,
   TaskRunStateCode,
   Telemetry,
-  TransientError,
   ValueCodec,
   ValueErased,
-  VersionMoveRecorded,
-  WaitTimedOut,
   Worker,
   WorkerStopCause,
   WorkflowCommand,
@@ -400,10 +362,6 @@ function makeValueErased(call: CallName): ValueErased {
     subject: { call },
     detail: "value erased by codec",
   });
-}
-
-function bigintJsonReplacer(_key: string, value: unknown): unknown {
-  return typeof value === "bigint" ? value.toString() : value;
 }
 
 function convertNativeProblems(
@@ -3348,7 +3306,7 @@ export function createHorsiesApp(
       return makeOutcome("FOUND", { value: ref }, undefined, "app.workflowRun") as never;
     },
 
-    async input<I>(run: AnyRunRef): Promise<never> {
+    async input(run: AnyRunRef): Promise<never> {
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
         const call = encodeReadTaskInput({ run: taskRunIdToUuid(run.id), expected: meta.expected });

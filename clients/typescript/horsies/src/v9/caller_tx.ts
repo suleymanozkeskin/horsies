@@ -86,7 +86,6 @@ import type {
   Once,
   OutboxTransaction,
   OutcomeUnknowable,
-  Queue,
   Reason,
   Retention,
   SendOptions,

@@ -35,171 +35,69 @@ import type {
   AppDatabase,
   ApplyRefused,
   Attempt,
-  AttemptCancelled,
-  AttemptCompleted,
-  AttemptEndedByHorsies,
-  AttemptFacts,
-  AttemptFailed,
-  AttemptSupersededEvent,
   BatchItemRefused,
   BatchItemRunLimitFull,
-  BatchSent,
   BuiltInCode,
   CallName,
-  CallNotCommitted,
-  CallNotCommittedYet,
-  CallNotYetApplied,
-  CallerConnection,
   CallerTransaction,
   CallerTransactionFailed,
-  CancelCause,
   CancelRefusedTaskRunning,
-  CancelScope,
   Cancelled,
   Cap,
   ChangeToken,
-  CheckPassed,
-  CheckProblemCode,
-  ChildAtParentEnd,
-  ChildProcessExitKind,
-  ChildProcessFacts,
-  ChildProcessIncidentEvent,
-  ChildProcessStart,
-  ChildStepReleased,
-  ChildStepReleasedEvent,
-  Cluster,
-  CodecContext,
-  CodecHeldCallRoot,
-  CodecRole,
-  CodecRoot,
-  CodecScheduleRoot,
-  CommandAppliedEvent,
   CommandNotAllowedInState,
   CommandOnOwnRun,
   ConfigProblem,
-  CrashPoint,
-  CreatedByNoRun,
   Database,
   DatabaseStepTaskDefinition,
   Deadline,
-  DeadlineCause,
   DeadlinePassed,
   DeclaredError,
-  DeclaredErrorCode,
-  DeferredCall,
   Definitions,
-  DeployCode,
   DeployError,
-  DroppedByRetention,
-  DuplicateInboxItemDroppedEvent,
   DurableFunctionDefinition,
   Duration,
   EncodedError,
   EncodedValue,
   EndHook,
-  EndHookNotStartedEvent,
-  EndHookOf,
-  EndHooksStarted,
   EndJoinNotMet,
-  EndRequestRecorded,
   EndRequested,
-  EndRequestedEvent,
-  EndRunCancelled,
-  Ended,
-  EndedBy,
-  Err,
   ErrorDefinition,
-  EventAtPosition,
   ExecutionKind,
-  Feed,
-  FeedEmpty,
-  FeedEvent,
   FeedGap,
   FeedPosition,
   FeedPositionAheadOfReader,
   FeedReaderNotRegistered,
-  FeedStart,
-  FeedWindow,
-  Fire,
-  FireRefused,
   FireTimeTakenByAnotherRun,
-  FiredRun,
   GraphBody,
-  GraphBuilder,
   GraphDefinition,
-  GraphEnd,
   GraphNotBuiltYet,
-  HealthCheck,
-  HealthCheckName,
-  HealthCheckStatus,
-  HealthReport,
   Horsies,
   IdRangeClosed,
   InvalidCall,
-  InvalidCallCode,
   InvalidConfig,
-  IsolatedProcesses,
-  Join,
-  JoinMember,
-  JoinNode,
   KeyConflict,
   KeyRunEndedInsideWindow,
   KeyRunEndedKeyKeptForever,
   KeyRunEnding,
-  KeyedRun,
   KeyedRunLimit,
-  LimitPlace,
-  Limits,
-  LogFormat,
-  MaxOpenChanged,
-  NameKind,
   NamedTarget,
-  NewSegment,
   NewSegmentWithOpenSteps,
-  NoStepReached,
-  NoWaitApp,
-  Node,
   NodeOutcome,
-  NodeSkipped,
-  NotPublishedYet,
   NotQuarantined,
   Ok,
   OnStopRequest,
   Once,
-  Ops,
-  Origin,
-  OutboxTransaction,
   OutcomeUnknowable,
-  OutputChunk,
-  OutputDone,
-  OutputPosition,
-  OutputRead,
-  OutputWriter,
-  Page,
   PageCursor,
-  ParentCpu,
   Patch,
-  Pending,
   PublishedValue,
-  Quarantine,
   QuarantineId,
   QuarantineNotCurrent,
   QuarantineReason,
   Queue,
-  QueueState,
-  QueueStateCode,
-  Queues,
-  RegisteredVersion,
-  RegisteredWorkflow,
-  RelayWake,
   RepeatRefusedFirstCallNotCommitted,
-  ReplayCouldNotTestGroup,
-  ReplayCouldNotTestReason,
-  ReplayQuarantineGroup,
-  ReplayReport,
   ReplyNotComing,
-  ReplyNotComingCause,
-  RerunOf,
   RerunRefusedSourceCompleted,
   RerunRefusedSourceNotEnded,
   RerunSourceIsChild,
@@ -214,125 +112,60 @@ import type {
   RunFilter,
   RunLimit,
   RunLimitFull,
-  RunLimitState,
   RunNotFound,
   RunNotFoundMayStillCommit,
   RunOfAnotherDefinition,
-  RunPage,
-  RunSummary,
-  RunningSteps,
-  Schedule,
-  ScheduleCreated,
-  ScheduleFireRefusedEvent,
   ScheduleNameTaken,
   ScheduleOwnedByCode,
-  ScheduleOwner,
   SchedulePattern,
-  ScheduleState,
-  ScheduleStateCode,
   ScheduleWasRemoved,
-  ScheduledFire,
   Scheduler,
-  Schedules,
   Schema,
   SchemaVersions,
   Seen,
   Sent,
-  SentByCaller,
-  SentByRun,
-  SharedAsyncProcesses,
-  SharedThreadProcesses,
-  SignalAcceptedEvent,
   SignalAwaitingReply,
   SignalBufferFull,
-  SignalConsumedEvent,
   SignalDedupKeyConflict,
   SignalDefinition,
-  SignalDelivery,
-  SignalNotConsumedAtEndEvent,
-  SignalReceived,
   SignalRefusedWorkflowRunEnding,
-  SignalSent,
-  SignalWaitNode,
   Signature,
-  SleepNode,
   Started,
-  StateChangeCause,
   StepEndHookInput,
-  StepEndKind,
-  StepFacts,
-  StepKind,
   StepLimitReached,
   StepNotInGraph,
   StepNotRecordedYet,
   StepOutcome,
-  StepRecordedEvent,
-  StepState,
-  StepStateCode,
-  StopCause,
-  StopRequested,
-  StoppedAtStopRequest,
-  SubjectNotEnded,
-  SuspectGroup,
   SystemFailure,
   TaskDefinition,
   TaskImplementation,
   TaskResult,
-  TaskRunEndedEvent,
-  TaskRunEvent,
   TaskRunId,
   TaskRunIsStepOfWorkflowRun,
   TaskRunRef,
-  TaskRunSentEvent,
-  TaskRunState,
   TaskRunStateCode,
   Telemetry,
-  TestClock,
   TestRuntime,
-  TimeReached,
   TokenOfAnotherRun,
-  TransientCode,
   TransientError,
   ValueCodec,
   ValueErased,
   VersionMoveChangesRunLimit,
   VersionMoveDropsBufferedSignal,
-  VersionMoveRecorded,
-  VersionMoveRefusedEvent,
-  VersionMovedEvent,
   WaitMember,
   WaitTargetRunsInsideWakeUp,
-  WakeUpEndCode,
-  WakeUpEndedEvent,
-  WebUi,
   Weekday,
-  WhenFull,
-  WorkNode,
   Worker,
   WorkerAlreadyDeclaredDead,
-  WorkerExitCode,
-  WorkerFacts,
   WorkerId,
   WorkerNotFound,
-  WorkerStateCode,
-  WorkerStopCause,
-  WorkerStopped,
-  WorkerWithoutSnapshot,
-  WorkflowCommand,
   WorkflowContext,
   WorkflowDefinition,
-  WorkflowFailureCause,
   WorkflowImplementation,
-  WorkflowPolicy,
   WorkflowResult,
-  WorkflowRunEndedEvent,
-  WorkflowRunEvent,
   WorkflowRunId,
-  WorkflowRunQuarantinedEvent,
   WorkflowRunRef,
-  WorkflowRunStartedEvent,
   WorkflowRunState,
-  WorkflowRunStateChangedEvent,
   WorkflowRunStateCode,
 } from "../api/types.ts";
 
@@ -484,15 +317,6 @@ export type Refusal =
   | OutcomeUnknowable
   | CallerTransactionFailed;
 
-// =====================================================================================================================
-// Ids, refs, tokens and pages
-// =====================================================================================================================
-
-interface TextId<B extends string> {
-  readonly [brand]: B;
-  toText(): string;
-}
-
 interface TextIdParser<I> {
   /** Refuses `TEXT_FORM_MALFORMED`, `TEXT_OF_ANOTHER_KIND` or `TEXT_FROM_NEWER_FORMAT`. */
   parse(text: string): Ok<I> | InvalidCall;
@@ -532,22 +356,6 @@ export type PROCESS_LOSS_CODESValueType = readonly BuiltInCode[];
 
 type Declared<E> = E extends unknown ? E & { readonly ok: false } : never;
 
-/** The end of a task run in an event, keyed by its end kind. */
-type TaskEndFacts =
-  | { readonly end: "COMPLETED" }
-  | { readonly end: "FAILED"; readonly cause: BuiltInCode | DeclaredErrorCode }
-  | { readonly end: "CANCELLED"; readonly cause: CancelCause | StoppedAtStopRequest }
-  | { readonly end: "DEADLINE_PASSED"; readonly cause: DeadlineCause };
-
-/** The end of a workflow run in an event, keyed by its end kind. A `FAILED` end carries a `BuiltInCode` when horsies fails
- * a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `SystemFailure.code` reports
- * for that run. */
-type WorkflowEndFacts =
-  | { readonly end: "COMPLETED" }
-  | { readonly end: "FAILED"; readonly cause: BuiltInCode | WorkflowFailureCause | DeclaredErrorCode }
-  | { readonly end: "CANCELLED"; readonly cause: CancelCause }
-  | { readonly end: "DEADLINE_PASSED"; readonly cause: DeadlineCause };
-
 // =====================================================================================================================
 // States and facts
 // =====================================================================================================================
@@ -559,12 +367,6 @@ export interface WaitTimedOut<S extends TaskRunStateCode | WorkflowRunStateCode 
   readonly kind: "WAIT_TIMED_OUT";
   readonly state: S;
 }
-
-// =====================================================================================================================
-// Call answers
-// =====================================================================================================================
-
-type SentAnswer<R> = [R] extends [never] ? SignalSent : SignalAwaitingReply<R>;
 
 /** `app.repeat` repaired a lost reply. `firstCallCommitted`: the repeat found the first call's record; else it applied
  * the request now. */
@@ -878,37 +680,6 @@ export interface SchedulePatternNamespace {
   cron(expression: string): SchedulePattern;
 }
 
-/** Common fields of a schedule declaration. `catchUp`: after downtime, how many of the newest missed fire times fire
- * (1 to 2,147,483,647). `retention`: how long fired runs are kept (absent: the target's retention). */
-interface ScheduleBase<I> {
-  readonly name: string;
-  readonly input: NoInfer<I>;
-  readonly pattern: SchedulePattern;
-  readonly timezone: string;
-  readonly catchUp: number;
-  readonly retention?: Retention | undefined;
-}
-
-interface TaskScheduleOptions {
-  /** Task target only: positive duration (no maximum) from each fire time (absent: no deadline). */
-  readonly deadlineAfter?: Duration | undefined;
-  /** Task target only: 1 to 100 (absent: the target queue's priority). */
-  readonly priority?: number | undefined;
-}
-
-type TargetInput<T> =
-  T extends TaskDefinition<infer I, unknown, unknown>
-    ? I
-    : T extends WorkflowDefinition<infer I, unknown, unknown>
-      ? I
-      : never;
-
-type ScheduleDeclaration<T extends AnyTaskDefinition | AnyWorkflowDefinition> = ScheduleBase<TargetInput<T>> & {
-  readonly target: T;
-} & (T extends AnyTaskDefinition
-    ? TaskScheduleOptions
-    : { readonly deadlineAfter?: never; readonly priority?: never });
-
 /** The refusals of a read or a wait of one run by its ref. */
 export type ReadRefusal =
   | RunNotFound
@@ -925,16 +696,6 @@ type RecordedRefusal = RunNotFound | RunDroppedByRetention | RunNotFoundMayStill
 /** The result of a send with no key: it never lists `KEY_CONFLICT`. */
 export type SendResult<R> = Ok<Sent<R>> | RunLimitFull | OutcomeUnknown<Sent<R>, RunLimitFull> | InvalidCall | DeployError | TransientError;
 
-/** The result of a send with a key (`key: Once`). */
-type KeyedSendResult<R> =
-  | Ok<Sent<R>>
-  | KeyConflict
-  | RunLimitFull
-  | OutcomeUnknown<Sent<R>, KeyConflict | RunLimitFull>
-  | InvalidCall
-  | DeployError
-  | TransientError;
-
 /** The result of a start with no key: it never lists `KEY_CONFLICT`. */
 export type StartResult<R> =
   | Ok<Started<R>>
@@ -944,60 +705,12 @@ export type StartResult<R> =
   | DeployError
   | TransientError;
 
-/** The result of a start with a key (`key: Once`). */
-type KeyedStartResult<R> =
-  | Ok<Started<R>>
-  | KeyConflict
-  | RunLimitFull
-  | OutcomeUnknown<Started<R>, KeyConflict | RunLimitFull>
-  | InvalidCall
-  | DeployError
-  | TransientError;
-
-type SignalRepeatRefusal =
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunNotFoundMayStillCommit
-  | RunOfAnotherDefinition
-  | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
-  | SignalBufferFull
-  | SignalDedupKeyConflict;
-
-type SignalRefusal = SignalRepeatRefusal | InvalidCall | DeployError | TransientError;
-
-type SignalResult<S> = Ok<S> | SignalRefusal | OutcomeUnknown<S, SignalRepeatRefusal>;
-
-type SignalOrStartRepeatRefusal =
-  | KeyConflict
-  | KeyRunEnding
-  | KeyRunEndedInsideWindow
-  | KeyRunEndedKeyKeptForever
-  | RunLimitFull
-  | SignalBufferFull
-  | SignalDedupKeyConflict;
-
-type SignalOrStartRefusal = SignalOrStartRepeatRefusal | InvalidCall | DeployError | TransientError;
-
-type RecordedSignalOrStartRefusal = SignalOrStartRepeatRefusal | InvalidCall;
-
 /** A command of the app or of the no-wait app: its answer `A`, the refusals `R` of its target's state, a lost reply, or
  * a read refusal of its target. */
 export type CommandResult<A, R> = Ok<A> | RunAlreadyEnded | R | OutcomeUnknown<A, RunAlreadyEnded | R> | ReadRefusal;
 
-/** A recorded command of durable code. */
-type RecordedCommandResult<A, R> = Ok<A> | RunAlreadyEnded | R | CommandOnOwnRun | RecordedRefusal;
-
 /** How a workflow run ended: the outcome of a child run, and the end that a run end hook gets. */
 export type RunEnd<O, E> = Ok<O> | Declared<E> | SystemFailure | Cancelled | DeadlinePassed | EndJoinNotMet;
-
-type UnblockRefusal = CommandNotAllowedInState | NotQuarantined | QuarantineNotCurrent;
-
-type VersionMoveRefusal =
-  | CommandNotAllowedInState
-  | VersionMoveOfGraphRun
-  | VersionMoveChangesRunLimit
-  | VersionMoveDropsBufferedSignal;
 
 export type TaskWaitResult<O, E> =
   | Ok<O>
@@ -1020,41 +733,12 @@ export type WorkflowWaitResult<O, E> =
   | ValueErased
   | ReadRefusal;
 
-type TaskRerunRepeatRefusal =
-  | RerunRefusedSourceCompleted
-  | RerunRefusedSourceNotEnded
-  | KeyConflict
-  | RunLimitFull
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunNotFoundMayStillCommit
-  | RunOfAnotherDefinition;
-
-type WorkflowRerunRepeatRefusal = TaskRerunRepeatRefusal | RerunSourceIsChild;
-
-type RerunRefusal = RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | KeyConflict | RunLimitFull | ReadRefusal;
-
-type StepReadRefusal = StepNotInGraph | StepNotRecordedYet | GraphNotBuiltYet | ValueErased | ReadRefusal;
-
 /** `signalOrStart`: the key's open run took the signal (`started` false), or a new run started with it. */
 export interface SignaledOrStarted<R, S> {
   readonly run: R;
   readonly started: boolean;
   readonly signal: S;
 }
-
-// =====================================================================================================================
-// Inside a worker: wait members, signals and the end request
-// =====================================================================================================================
-
-type WaitMemberKind = "Pending" | "ChangeOf" | "SignalArrival";
-
-type AnswerOf<W> = W extends WaitMember<infer A, WaitMemberKind> ? A : never;
-
-type WaitMemberCount = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
-
-/** A type error for a signal with no reply type (`R` is `never`). */
-type TakesReply<R> = [R] extends [never] ? { readonly "a signal with no reply type has no reply": never } : unknown;
 
 /** Wait members on another run; each answers as the matching app wait. */
 export interface ChangeOfNamespace {
@@ -1088,86 +772,6 @@ export interface ChangeOfNamespace {
   ): WaitMember<Ok<R> | ReplyNotComing | RunDroppedByRetention | ValueErased, "ChangeOf">;
 }
 
-// =====================================================================================================================
-// Inside a worker: task attempts
-// =====================================================================================================================
-
-interface CommandOptions {
-  /** Required operator or run reason (1 to 1,024 UTF-8 bytes). */
-  readonly reason: string;
-}
-
-/** The commands that every caller has, with its own result form `C<A, R>`. */
-interface RunCommands<Self extends "APP" | "NO_WAIT" | "RECORDED"> {
-  cancel(
-    run: AnyTaskRunRef,
-    options: CommandOptions & { readonly scope: CancelScope },
-  ): Promise<CommandResultOf<Self, CommandApplied, CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun>>;
-  /** A cancel of a workflow run that is quarantined while ending lifts the quarantine and keeps the run's intended end
-   * (`QUARANTINE_LIFTED_BY_OPERATOR_CANCEL`, `QUARANTINE_LIFTED_BY_RUN_CANCEL`). */
-  cancel(
-    run: AnyWorkflowRunRef,
-    options: CommandOptions & { readonly runningSteps: RunningSteps },
-  ): Promise<CommandResultOf<Self, CommandApplied, CommandNotAllowedInState>>;
-  /** Nothing new starts; running work finishes. */
-  pause(run: AnyWorkflowRunRef, options: CommandOptions): Promise<CommandResultOf<Self, CommandApplied, CommandNotAllowedInState>>;
-  resume(run: AnyWorkflowRunRef, options: CommandOptions): Promise<CommandResultOf<Self, CommandApplied, CommandNotAllowedInState>>;
-  /** Lets a quarantined run go on after its cause is fixed; `quarantine` must be its current one. */
-  unblock(
-    run: AnyWorkflowRunRef,
-    options: CommandOptions & { readonly quarantine: QuarantineId },
-  ): Promise<CommandResultOf<Self, CommandApplied, UnblockRefusal>>;
-  /** Ends the workflow run as `FAILED` (`FAILED_BY_OPERATOR` or `FAILED_BY_RUN`) and cancels open steps; `runningSteps`
-   * controls already-running steps. */
-  fail(
-    run: AnyWorkflowRunRef,
-    options: CommandOptions & { readonly runningSteps: RunningSteps },
-  ): Promise<CommandResultOf<Self, CommandApplied, CommandNotAllowedInState>>;
-  /** Asks a durable function run to end: delivers the built-in end request once; its code decides. If the run has not
-   * ended after `window` (> 0, no maximum), it ends cancelled. A graph run refuses it
-   * (`GRAPH_RUN_REFUSES_END_REQUEST`). */
-  requestEnd(
-    run: AnyWorkflowRunRef,
-    options: CommandOptions & { readonly window: Duration },
-  ): Promise<CommandResultOf<Self, EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest>>;
-  /** Moves an open durable function run to another registered version, checked by replay at its next wake-up. After a
-   * successful move, obtain a new typed ref from the target version definition (or use `WorkflowRunRef.ofId`). */
-  moveToVersion(
-    run: AnyWorkflowRunRef,
-    options: CommandOptions & { readonly version: number },
-  ): Promise<CommandResultOf<Self, VersionMoveRecorded, VersionMoveRefusal>>;
-}
-
-type CommandResultOf<Self, A, R> = Self extends "APP"
-  ? CommandResult<A, R>
-  : Self extends "NO_WAIT"
-    ? CommandResult<A, R | CommandOnOwnRun>
-    : RecordedCommandResult<A, R>;
-
-type RepeatResult<S, R> =
-  | Ok<Repaired<S>>
-  | R
-  | RepeatRefusedFirstCallNotCommitted
-  | OutcomeUnknowable
-  | OutcomeUnknown<S, R>
-  | DeployError
-  | TransientError;
-
-type RecordedSignalRefusal =
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunNotFoundMayStillCommit
-  | RunOfAnotherDefinition
-  | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
-  | SignalBufferFull
-  | SignalDedupKeyConflict
-  | InvalidCall;
-
-interface NodeOptions {
-  readonly waitsFor?: Join | undefined;
-}
-
 /** `ops.checkLive` found problems of this build against the live database. An answer. */
 export interface LiveCheckProblems {
   readonly ok: false;
@@ -1188,63 +792,8 @@ export interface BatchItem<I, D = Deadline> {
   readonly queue?: (D extends Deadline ? Queue : never) | undefined;
 }
 
-type UnkeyedBatchItem<I, D = Deadline> = Omit<BatchItem<I, D>, "key"> & { readonly key?: never };
-
 /** One item of a keyed batch: the item carries its `key`. */
 export type KeyedBatchItem<I, D = Deadline> = BatchItem<I, D> & { readonly key: Once };
-
-/** `TransientError` (retry `LATER`): the lazy connect, or a short read on the client's own pool, failed before the
- * caller's statements ran. The caller's own transaction is untouched; the same call can run again in it. */
-type CallerTransactionRefusal = CallerTransactionFailed | InvalidCall | DeployError | TransientError;
-
-type TxBatchRefusal = BatchItemRefused | CallerTransactionRefusal;
-
-type UnkeyedSendApplyRefusal = RunLimitFull | IdRangeClosed;
-
-type KeyedSendApplyRefusal = KeyConflict | RunLimitFull | IdRangeClosed;
-
-type UnkeyedStartApplyRefusal = RunLimitFull | IdRangeClosed;
-
-type KeyedStartApplyRefusal = KeyConflict | RunLimitFull | IdRangeClosed;
-
-type SignalApplyRefusal =
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunNotFoundMayStillCommit
-  | RunOfAnotherDefinition
-  | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
-  | SignalBufferFull
-  | SignalDedupKeyConflict
-  | ValueErased;
-
-type SignalOrStartApplyRefusal =
-  | KeyConflict
-  | KeyRunEnding
-  | KeyRunEndedInsideWindow
-  | KeyRunEndedKeyKeptForever
-  | RunLimitFull
-  | SignalBufferFull
-  | SignalDedupKeyConflict
-  | IdRangeClosed
-  | ValueErased;
-
-type TaskRerunApplyRefusal =
-  | RunNotFound
-  | RunDroppedByRetention
-  | RunOfAnotherDefinition
-  | RerunRefusedSourceCompleted
-  | RerunRefusedSourceNotEnded
-  | RunLimitFull
-  | IdRangeClosed;
-
-type KeyedTaskRerunApplyRefusal = TaskRerunApplyRefusal | KeyConflict;
-
-type WorkflowRerunApplyRefusal = TaskRerunApplyRefusal | RerunSourceIsChild;
-
-type KeyedWorkflowRerunApplyRefusal = WorkflowRerunApplyRefusal | KeyConflict;
-
-type BatchApplyRefusal = BatchItemRefused | BatchItemRunLimitFull | IdRangeClosed;
 
 export interface RunFilterNamespace {
   /** Lists open or non-completed task runs (completed task runs are read from the event feed, not run lists). `task`:
@@ -1285,50 +834,6 @@ export interface RunFilterNamespace {
   stepsOf(run: AnyWorkflowRunRef): RunFilter;
   rerunsOf(run: AnyTaskRunRef | AnyWorkflowRunRef): RunFilter;
 }
-
-interface PageOptions {
-  /** Requested items per page (1 to 1,000). */
-  readonly pageSize: number;
-  readonly after?: PageCursor | undefined;
-}
-
-type ScheduleRefusal = ScheduleWasRemoved | InvalidCall | DeployError | TransientError;
-
-type FeedRefusal = OutcomeUnknownCallAgain | InvalidCall | DeployError | TransientError;
-
-interface SendOptions {
-  readonly deadline?: Deadline | undefined;
-  /** A duration or a timestamp before the run may start. */
-  readonly delay?: Duration | Date | undefined;
-  /** Absent: the queue's priority. */
-  readonly priority?: number | undefined;
-  /** Absent: the task's retention. A class that no registered task definition declares answers `DeployError`
-   * (`RETENTION_CLASS_NOT_REGISTERED`). */
-  readonly retention?: Retention | undefined;
-  /** Absent: the task's queue. */
-  readonly queue?: Queue | undefined;
-}
-
-interface StartOptions {
-  /** Absent: the workflow version's deadline. */
-  readonly deadline?: Duration | undefined;
-  /** A duration or a timestamp before the run may start. */
-  readonly delay?: Duration | Date | undefined;
-  /** Absent: the workflow's queue priority. */
-  readonly priority?: number | undefined;
-  /** Absent: the workflow version's retention. A class that no registered workflow definition declares answers
-   * `DeployError` (`RETENTION_CLASS_NOT_REGISTERED`). */
-  readonly retention?: Retention | undefined;
-}
-
-type BatchResult<S> =
-  | Ok<BatchSent<S>>
-  | BatchItemRefused
-  | BatchItemRunLimitFull
-  | OutcomeUnknown<BatchSent<S>, BatchItemRefused | BatchItemRunLimitFull>
-  | InvalidCall
-  | DeployError
-  | TransientError;
 
 export interface HorsiesNamespace {
   /** Checks the configuration and the definitions, with no I/O. `worker` absent: a sender-only process. `scheduler`

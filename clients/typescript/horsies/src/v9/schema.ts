@@ -35,10 +35,8 @@ import type {
   Schema,
   Signature,
   StepEndHookInput,
-  SystemFailure,
   TaskDefinition,
   ValueCodec,
-  WorkflowDefinition,
   WorkflowFailureCause,
   hApi,
 } from "./types.ts";

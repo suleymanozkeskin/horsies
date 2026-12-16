@@ -18,9 +18,7 @@ import type {
   AnyWorkflowDefinition,
   ScheduleDeclaration,
   AnySignal,
-  Attempt,
   BuiltInCode,
-  CallerTransaction,
   Cap as CapType,
   CapApi,
   defineDatabaseStepTaskApi,
@@ -50,12 +48,8 @@ import type {
   FireTimesInvalid,
   GraphRunRef,
   LostReply,
-  MaybeSent,
-  MaybeStarted,
   Ok,
-  ParseInvalid,
   ParseLostInvalid,
-  Weekday as WeekdayType,
   OnStopRequest,
   Once as OnceType,
   OnceApi,
@@ -87,7 +81,6 @@ import type {
   WorkflowImplementation,
   WorkflowResult,
   WorkflowRunId,
-  WorkflowRunRef,
 } from "./types.ts";
 
 // ---- Internal runtime metadata shapes ----
