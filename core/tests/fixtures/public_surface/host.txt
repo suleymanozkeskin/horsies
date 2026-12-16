@@ -7,6 +7,7 @@ mod context_calls
 mod context_handle
 mod hosted_steps
 mod step_statements
+mod unhandled_failed_outcome
 use AppCode
 use AppCodeParts
 use AppCodec
@@ -201,6 +202,7 @@ use RerunEpoch
 use ResultBlocks
 use ResultOverBound
 use RetrievalCode
+use ReturnedFailedOutcome
 use RootOrigin
 use RunCancelSignal
 use RunCancelState
@@ -247,6 +249,7 @@ use SummaryRefused
 use SuspendFlag
 use TaskAttempt
 use TaskAttemptRefused
+use TaskEndFailure
 use TaskEndOutcome
 use TaskError
 use TaskErrorCode
@@ -261,6 +264,9 @@ use TaskSendItem
 use TaskSendTrace
 use TextGraphBuilder
 use TypeMismatch
+use UnhandledFailedOutcome
+use UnhandledFailedOutcomeName
+use UnhandledFailedOutcomeRefused
 use UnreadableRecord
 use WaitAllAnswer
 use WaitAllMemberAnswer
