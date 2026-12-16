@@ -610,6 +610,10 @@ pub(crate) fn serialize_run_end_hook_input<
             serde_json::json!({"kind": "NONE"}),
             passed.ended_at,
         ),
+        RunEnd::ChildStepReleased { .. } => crate::link::defect(
+            "run end hook input".to_owned(),
+            "a run end hook input never holds a released child step".to_owned(),
+        ),
         RunEnd::EndJoinNotMet(not_met) => (
             "FAILED",
             serde_json::json!({"kind": "STORED_ERROR"}),

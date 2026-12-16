@@ -546,10 +546,10 @@ pub(crate) fn decode_child_step_outcome<T: Value, E: HorsiesError>(
             CancelledEnd::Cancelled(cancelled) => RunEnd::Cancelled(cancelled),
             CancelledEnd::DeadlinePassed(passed) => RunEnd::DeadlinePassed(passed),
         },
-        DurableStepOutcome::Released { .. } => crate::link::defect(
-            "child outcome".to_owned(),
-            "child step ended as Released".to_owned(),
-        ),
+        DurableStepOutcome::Released { child, released_at } => RunEnd::ChildStepReleased {
+            child: WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(child)),
+            released_at,
+        },
     }
 }
 
@@ -4204,6 +4204,25 @@ mod ended_fact_tests {
         match decode_child_step_outcome::<i64, NoError>(outcome) {
             RunEnd::EndJoinNotMet(not_met) => assert_eq!(not_met.ended_at, ended_at()),
             other => panic!("expected EndJoinNotMet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_released_child_step_answers_its_child_run_and_its_release_time() {
+        let child = Uuid::from_u128(77);
+        let outcome = DurableStepOutcome::Released {
+            child,
+            released_at: ended_at(),
+        };
+        match decode_child_step_outcome::<i64, NoError>(outcome) {
+            RunEnd::ChildStepReleased {
+                child: released,
+                released_at,
+            } => {
+                assert_eq!(released.to_core().uuid(), child);
+                assert_eq!(released_at, ended_at());
+            }
+            other => panic!("expected ChildStepReleased, got {other:?}"),
         }
     }
 

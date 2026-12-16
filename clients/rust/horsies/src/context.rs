@@ -2488,6 +2488,11 @@ pub enum RunEnd<T, E> {
     Cancelled(Cancelled),
     DeadlinePassed(DeadlinePassed),
     EndJoinNotMet(EndJoinNotMet),
+    /// The parent run ended and released this child run, which keeps running (a child step only).
+    ChildStepReleased {
+        child: WorkflowRunId,
+        released_at: DateTime<Utc>,
+    },
 }
 
 /// The input of a run end hook: the run, its input and how it ended.
@@ -2532,6 +2537,10 @@ impl<In, T, E> RunEndHookInput<In, T, E> {
             }
             RunEnd::Cancelled(_) => RunEndKind::Cancelled,
             RunEnd::DeadlinePassed(_) => RunEndKind::DeadlinePassed,
+            RunEnd::ChildStepReleased { .. } => crate::link::defect(
+                "RunEndHookInput::end_kind".to_owned(),
+                "a run end hook input never holds a released child step".to_owned(),
+            ),
         }
     }
 }
