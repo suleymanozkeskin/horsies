@@ -426,6 +426,56 @@ class _DurableBodyScanner(ast.NodeVisitor):
                 )
 
 
+def scan_discarded_outcomes(function: Callable[..., Any], subject: str) -> list[dict[str, str]]:
+    """`OUTCOME_DISCARDED_WITHOUT_IGNORE`: a statement `_ = <call of horsies>` in the function.
+
+    `_ = ...` is not a discard that horsies can see: `ignore(outcome)` is the one deliberate discard. A call is a call of
+    horsies when its path starts at the first parameter of the function (the context, the attempt or the transaction) or
+    at a name that resolves by identity to an app of horsies. A function with no readable source gives no finding
+    (`BODY_SOURCE_NOT_AVAILABLE` WAITS FOR the check contracts of the core).
+
+    The code is in the public `CheckProblemCode` and not yet in the core catalog, so `check` does not send these findings
+    to the core: the caller decides (WAITS FOR the check contracts package).
+    """
+    from horsies._app import AsyncNoWaitApp
+    from horsies._blocking import NoWaitApp
+    from horsies._reasons import CheckProblemCode as PublicCheckProblemCode
+
+    fn_ast = _parse_fn_ast(function)
+    if fn_ast is None:
+        return []
+    parameters = list(inspect.signature(function).parameters)
+    roots: set[str] = {parameters[0]} if parameters else set[str]()
+    findings: list[dict[str, str]] = []
+    pending: list[ast.AST] = [fn_ast]
+    while pending:
+        node = pending.pop()
+        pending.extend(ast.iter_child_nodes(node))
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not (isinstance(target, ast.Name) and target.id == '_'):
+            continue
+        value = node.value.value if isinstance(node.value, ast.Await) else node.value
+        if not isinstance(value, ast.Call):
+            continue
+        path = _dotted_name(value.func)
+        if path is None or '.' not in path:
+            continue
+        root = path.split('.', 1)[0]
+        resolved = _resolve_name(root, function)
+        if root in roots or isinstance(resolved, (AsyncNoWaitApp, NoWaitApp)):
+            findings.append(
+                {
+                    'code': PublicCheckProblemCode.OUTCOME_DISCARDED_WITHOUT_IGNORE.value,
+                    'severity': 'FINDING',
+                    'subject': subject,
+                    'detail': f'line {node.lineno}: `_ = {path}(...)` drops the outcome; use `ignore(...)` to discard it on purpose',
+                }
+            )
+    return findings
+
+
 def check_graph_workflow(
     wf: Graph[Any, Any],
     graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]],
