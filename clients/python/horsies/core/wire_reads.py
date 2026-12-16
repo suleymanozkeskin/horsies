@@ -177,6 +177,7 @@ from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_o
 from horsies.core.refusals import LostWriteWire, ScheduleNameTakenWire, decode_refusal
 
 from horsies._definitions import retention_of
+from horsies._outcome_support import is_instance_of_class_without_marking
 
 if TYPE_CHECKING:
     from horsies._app import RunFilter
@@ -556,7 +557,7 @@ def decode_step_reply(
     outcome: Any = _decode_step_outcome_wire(
         ans.outcome, ans.ended_at or _EPOCH, definition._ok_type, definition._error_map
     )
-    if type(outcome) is NotRead:
+    if is_instance_of_class_without_marking(outcome, NotRead):
         return outcome
     return Found(StepState(facts, outcome))
 

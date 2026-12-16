@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
+from typing import Any
 from typing import cast as typing_cast
 
 
@@ -66,13 +67,48 @@ def record_looked_at(outcome: object) -> None:
 
 
 class FailedOutcomeKind(type):
-    """Metaclass of the failed outcome classes: `isinstance(outcome, Cls)` marks the outcome as looked at."""
+    """Metaclass of the failed outcome classes: `isinstance(outcome, Cls)` marks the outcome as looked at.
+
+    Python answers `isinstance(x, Cls)` with `True` at once, without calling `__instancecheck__`, when `type(x)` is
+    exactly `Cls`. So an instance is made of a hidden subclass of `Cls` that has the name and the fields of `Cls`
+    (`_looked_at_subclass`): its `isinstance` check always reaches `__instancecheck__`. Use
+    `is_instance_of_class_without_marking` to ask for the class without marking.
+    """
+
+    def __call__[Instance](cls: type[Instance], *args: Any, **kwargs: Any) -> Instance:
+        kind = typing_cast('FailedOutcomeKind', cls)
+        return typing_cast('Instance', type.__call__(_looked_at_subclass(kind), *args, **kwargs))
 
     def __instancecheck__(cls, instance: object) -> bool:
         matched = super().__instancecheck__(instance)
         if matched:
             record_looked_at(instance)
         return matched
+
+
+_SUBCLASS_ATTRIBUTE = '_looked_at_subclass'
+
+
+def _looked_at_subclass(cls: 'FailedOutcomeKind') -> 'FailedOutcomeKind':
+    """The hidden subclass of `cls` that instances are made of; made once per class."""
+    if cls.__dict__.get('_is_looked_at_subclass', False):
+        return cls
+    existing = cls.__dict__.get(_SUBCLASS_ATTRIBUTE)
+    if existing is not None:
+        return typing_cast('FailedOutcomeKind', existing)
+    made = type.__new__(
+        FailedOutcomeKind,
+        cls.__name__,
+        (cls,),
+        {'__slots__': (), '__module__': cls.__module__, '__qualname__': cls.__qualname__, '_is_looked_at_subclass': True},
+    )
+    type.__setattr__(cls, _SUBCLASS_ATTRIBUTE, made)
+    return made
+
+
+def is_instance_of_class_without_marking(value: object, cls: type) -> bool:
+    """True when `value` is an instance of `cls` (or of a subclass); the outcome is not marked as looked at."""
+    return cls in type(value).__mro__
 
 
 def is_failed_outcome(value: object) -> bool:

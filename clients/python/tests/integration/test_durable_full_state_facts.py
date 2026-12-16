@@ -9,8 +9,6 @@ import pytest
 
 import horsies
 
-pytestmark = pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
-
 _Q = horsies.Queue('fs_main', priority=1)
 _Q_WF = horsies.Queue('fs_wf', priority=2)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -55,16 +53,20 @@ async def _fs_child(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Workfl
 )
 async def _fs_reader(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
     sent = await ctx.send(_fs_task, x, delay=timedelta(hours=2))
-    assert isinstance(sent, horsies.Ok), sent
-    task_ref = sent.value.run
+    assert isinstance(sent, horsies.Sent), sent
+    task_ref = sent.run
     _SEEN['task_state'] = await ctx.state(task_ref)
 
     started = await ctx.start(_fs_child, x, delay=timedelta(hours=2))
-    assert isinstance(started, horsies.Ok), started
-    _SEEN['workflow_state'] = await ctx.state(started.value.run)
+    assert isinstance(started, horsies.Started), started
+    _SEEN['workflow_state'] = await ctx.state(started.run)
 
     _SEEN['cancel'] = await ctx.cancel(task_ref, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='fs')
-    _SEEN['ended'] = await ctx.wait_first(horsies.ChangeOf.end(task_ref), until=timedelta(minutes=5))
+    ended = await ctx.wait_first(horsies.ChangeOf.end(task_ref), until=timedelta(minutes=5))
+    # A failed outcome is looked at (an `isinstance` check) before the body ends: v10 refuses a body that ends with an unlooked-at failed outcome.
+    assert isinstance(ended, horsies.First), ended
+    assert isinstance(ended.value, horsies.NotCompleted), ended
+    _SEEN['ended'] = ended.value
     return horsies.Ok(x)
 
 
@@ -80,30 +82,31 @@ async def test_durable_state_reads_and_observed_end_carry_the_core_facts(db_url:
     assert isinstance(created, horsies.Ok), created
     async with created.value as rt:
         started = await rt.app.start(_fs_reader, 5)
-        assert isinstance(started, horsies.Ok), started
+        assert isinstance(started, horsies.Started), started
         res = await rt.run_until_idle(max_steps=400)
         assert isinstance(res, horsies.Ok), res
-        outcome = await rt.app.state(started.value.run)
-        assert isinstance(outcome, horsies.Ok), outcome
-        assert outcome.value.state is horsies.WorkflowRunStateCode.ENDED, (outcome.value.quarantine, _SEEN)
+        outcome = await rt.app.state(started.run)
+        assert isinstance(outcome, horsies.Found), outcome
+        assert isinstance(outcome.value.state, horsies.RunEnded), getattr(outcome.value.state, "quarantine").detail
 
     task_state = _SEEN['task_state']
-    assert isinstance(task_state, horsies.Ok), task_state
+    assert isinstance(task_state, horsies.Found), task_state
     assert task_state.value.task_name == 'fs_task'
-    assert task_state.value.queue == 'fs_main'
-    assert task_state.value.state is horsies.TaskRunStateCode.WAITING
+    assert task_state.value.queue == horsies.OnQueue('fs_main')
+    assert task_state.value.state == horsies.TaskRunOpen(horsies.TaskRunStateCode.WAITING)
     assert task_state.value.sent_at > _EPOCH
     assert task_state.value.due_at > task_state.value.sent_at
     assert isinstance(task_state.value.origin, horsies.SentByRun)
 
     workflow_state = _SEEN['workflow_state']
-    assert isinstance(workflow_state, horsies.Ok), workflow_state
+    assert isinstance(workflow_state, horsies.Found), workflow_state
     assert workflow_state.value.workflow_name == 'fs_child'
     assert workflow_state.value.workflow_version == 1
     assert workflow_state.value.started_at > _EPOCH
     assert isinstance(workflow_state.value.origin, horsies.SentByRun)
 
     ended = _SEEN['ended']
-    assert isinstance(ended, horsies.Cancelled), ended
-    assert ended.ended_at > _EPOCH
-    assert ended.cause is horsies.CancelCause.CANCELLED_BY_RUN
+    assert isinstance(ended, horsies.NotCompleted), ended
+    assert isinstance(ended.reason, horsies.Cancelled), ended
+    assert ended.reason.ended_at > _EPOCH
+    assert ended.reason.code is horsies.CancelCause.CANCELLED_BY_RUN
