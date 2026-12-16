@@ -1,631 +1,142 @@
-// Task attempt runtime (`Attempt`, `OutputWriter`, `NoWaitApp`) wired through
-// `NativeCoreAttempt.runWire` and `_catalog/wire_ops.ts`.
+// Task attempt runtime (`Attempt`, `OutputWriter`) wired through `NativeCoreAttempt.runWire` and
+// `_catalog/wire_ops.ts`. `attempt.app` is built by the app factory that `registerNoWaitAppFactory` receives.
+//
+// `publish` and `output.write` give no outcome. A failure of one is recorded in `progressFailures` of the attempt and
+// the body goes on. Recording the failure in the core waits for the core package that adds the progress record.
 
 import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
-import type { WireCall, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
 import {
-  decodeCancelTaskRunAnswer,
-  decodeCancelWorkflowRunAnswer,
-  decodeFailWorkflowRunAnswer,
-  decodeMoveWorkflowToVersionAnswer,
-  decodePauseWorkflowRunAnswer,
   decodePublishFromAttemptAnswer,
   decodeReadPublishedFromAttemptAnswer,
-  decodeReadTaskPublishedAnswer,
-  decodeReadTaskStateAnswer,
-  decodeReadWorkflowPublishedAnswer,
-  decodeReadWorkflowStateAnswer,
-  decodeRepeatAnswer,
-  decodeRequestWorkflowEndAnswer,
-  decodeResumeWorkflowRunAnswer,
-  decodeSendTaskAnswer,
-  decodeSignalOrStartWorkflowAnswer,
-  decodeSignalWorkflowAnswer,
-  decodeStartWorkflowAnswer,
-  decodeUnblockWorkflowRunAnswer,
   decodeWriteOutputAnswer,
-  encodeCancelTaskRun,
-  encodeCancelWorkflowRun,
-  encodeFailWorkflowRun,
-  encodeMoveWorkflowToVersion,
-  encodePauseWorkflowRun,
   encodePublishFromAttempt,
   encodeReadPublishedFromAttempt,
-  encodeReadTaskPublished,
-  encodeReadTaskState,
-  encodeReadWorkflowPublished,
-  encodeReadWorkflowState,
-  encodeRepeat,
-  encodeRequestWorkflowEnd,
-  encodeResumeWorkflowRun,
-  encodeSendTask,
-  encodeSignalOrStartWorkflow,
-  encodeSignalWorkflow,
-  encodeStartWorkflow,
-  encodeUnblockWorkflowRun,
   encodeWriteOutput,
 } from "../_catalog/wire_ops.ts";
-import type {
-  RepeatAnsRepaired,
-  SendTaskReqItemDeadline,
-  SendTaskReqItemDue,
-  SendTaskReqItemKey,
-  SendTaskReqItemRetention,
-  SendTaskReqItemRunLimit,
-  SignalOrStartWorkflowAns,
-  SignalWorkflowAns,
-} from "../_catalog/wire_ops.ts";
-import { getAddon, unwrapAsync, unwrapSync } from "./bridge.ts";
-import type { NativeCoreAttempt, NativeWireReply } from "./bridge.ts";
-import type {
-  DeadlineInternal,
-  DurableFunctionDefinitionInternal,
-  GraphDefinitionInternal,
-  OnceInternal,
-  PublishedValueInternal,
-  RetentionInternal,
-  RunLimitInternal,
-  SignalDefinitionInternal,
-  TaskDefinitionInternal,
-} from "./definitions.ts";
-import {
-  makeEncodedValue,
-  makeTaskRunIdFromUuid,
-  makeTaskRunIdFromWire,
-  makeWorkerId,
-  makeWorkflowRunIdFromUuid,
-  taskRunIdToUuid,
-  UTF8_ENCODER,
-  workflowRunIdToUuid,
-} from "./ids.ts";
-import type { TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
-import { HorsiesDefect, makeInvalidCall, ok, refusalFromRecord } from "./results.ts";
+import { makeOutcome } from "../api/outcomes.ts";
+import type { LedgerSlot, OutcomeLedger } from "../api/outcomes.ts";
+import { unwrapAsync, unwrapSync } from "./bridge.ts";
+import type { NativeCoreAttempt } from "./bridge.ts";
+import type { PublishedValueInternal } from "./definitions.ts";
+import { makeTaskRunIdFromWire, makeWorkerId, taskRunIdToUuid } from "./ids.ts";
+import { HorsiesDefect, refusalFromRecord } from "./results.ts";
+import type { WireRefusal } from "./results.ts";
 import {
   decodeSchemaBytes,
   encodeSchemaBytes,
   SchemaValidationError,
   unwrapStoredValueBytes,
 } from "./schema.ts";
-import { brand } from "./types.ts";
 import type {
   Attempt,
-  AttemptLostClaim,
-  CallName,
-  CancelRefusedTaskRunning,
-  CancelScope,
-  CommandApplied,
-  CommandNotAllowedInState,
-  CommandOnOwnRun,
-  CommandResult,
-  Deadline,
-  DeployError,
-  Duration,
-  EndRequestRecorded,
-  GraphRunRefusesEndRequest,
-  InlineStepHasNoOutput,
-  InvalidCall,
-  InvalidCallCode,
-  KeyConflict,
-  KeyRunEndedInsideWindow,
-  KeyRunEndedKeyKeptForever,
-  KeyRunEnding,
-  NamedTarget,
-  NotPublishedYet,
-  NotQuarantined,
+  NoStopRequest,
   NoWaitApp,
-  Ok,
-  Once,
+  NotPublishedYet,
+  NotRead,
   Origin,
-  OutcomeUnknowable,
-  OutcomeUnknown,
-  OutcomeUnknownCallAgain,
-  OutputAfterLimit,
   OutputWriter,
+  Published,
   PublishedValue,
-  QuarantineId,
-  QuarantineNotCurrent,
-  Queue,
-  ReadRefusal,
-  Refusal,
-  RefusalSubject,
-  Repaired,
-  RepeatRefusedFirstCallNotCommitted,
-  Retention,
-  RunLimitFull,
-  RunningSteps,
-  RunNotFound,
-  RunDroppedByRetention,
-  RunNotFoundMayStillCommit,
-  RunOfAnotherDefinition,
-  Schema,
-  SendResult,
-  Sent,
-  SignalAwaitingReply,
-  SignalBufferFull,
-  SignalDedupKeyConflict,
-  SignalDefinition,
-  SignalDelivery,
-  SignalRefusedWorkflowRunEnded,
-  SignalRefusedWorkflowRunEnding,
-  SignalSent,
-  SignaledOrStarted,
-  Started,
-  StartResult,
+  ReadPublishedFaults,
   StopCause,
   StopRequested,
-  TaskDefinition,
   TaskRunId,
-  TaskRunIsStepOfWorkflowRun,
-  TaskRunRef,
-  TaskRunState,
-  TransientError,
   ValueCodec,
   ValueErased,
-  VersionMoveChangesRunLimit,
-  VersionMoveDropsBufferedSignal,
-  VersionMoveOfGraphRun,
-  VersionMoveRecorded,
   WorkerId,
-  WorkflowDefinition,
-  WorkflowRunId,
-  WorkflowRunRef,
-  WorkflowRunState,
 } from "./types.ts";
-import { durationToMicros } from "./units.ts";
-import {
-  dateToMicros,
-  decodeTaskRunState,
-  decodeWorkflowRunState,
-  microsToDate,
-  parseOriginJson,
-} from "./wire_convert.ts";
+import { microsToDate, parseOriginJson } from "./wire_convert.ts";
 
-type AnyWorkflowDefInternal =
-  | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
-  | GraphDefinitionInternal<unknown, unknown>;
+/** Builds the `attempt.app` of one attempt: the write calls and the commands over the attempt's own wire, with the
+ * outcomes registered in the ledger of the body. The app module registers it. */
+export type NoWaitAppFactory = (transport: NativeCoreAttempt, ledger: OutcomeLedger) => NoWaitApp;
 
-type RepeatDecoder<S> = (repaired: RepeatAnsRepaired) => S;
+let noWaitAppFactory: NoWaitAppFactory | undefined;
 
-interface OutcomeUnknownWithDecoder<S, R> extends OutcomeUnknown<S, R> {
-  readonly _repeatDecoder?: RepeatDecoder<S> | undefined;
+/** Registers the factory of `attempt.app`. Called once, at load, by the module that owns the write calls. */
+export function registerNoWaitAppFactory(factory: NoWaitAppFactory): void {
+  noWaitAppFactory = factory;
 }
 
-interface SignalAwaitingReplyMeta<R> extends SignalAwaitingReply<R> {
-  readonly _signalSeq: bigint;
-  readonly _dedupDigest: string;
-  readonly _retentionClassId: number;
-  readonly _replySchema?: Schema<R> | undefined;
+/** A failure of `publish` or `output.write` that the body does not see. */
+export interface ProgressFailure {
+  readonly call: "PUBLISH" | "WRITE_OUTPUT";
+  readonly reason: WireRefusal;
 }
 
-interface SignalSentMeta extends SignalSent {
-  readonly _signalSeq: bigint;
-  readonly _dedupDigest: string;
-  readonly _retentionClassId: number;
-}
+/** The wire codes of a progress call that no code of the body can cause: the call is a defect of the code. */
+const PROGRESS_DEFECT_CODES: ReadonlySet<string> = new Set(["OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT"]);
 
-// ---- Wire encoding helpers for wire_ops ----
+/** What a progress call does with a refusal: it is a defect, a retention slot that does not exist yet, or recorded. */
+type ProgressRefusalVerdict =
+  | { readonly kind: "TRY_NEXT_RETENTION_CLASS" }
+  | { readonly kind: "RECORDED"; readonly failure: ProgressFailure };
 
-function encodeOpsRetention(ret: Retention | RetentionInternal | undefined): SendTaskReqItemRetention {
-  if (ret === undefined) {
-    return { kind: "days", days: 30 };
+function judgeProgressRefusal(call: ProgressFailure["call"], refusal: WireRefusal): ProgressRefusalVerdict {
+  if (refusal.kind === "DEFECT" && PROGRESS_DEFECT_CODES.has(refusal.wireCode)) {
+    throw new HorsiesDefect(call === "PUBLISH" ? "attempt.publish" : "output.write", `${refusal.wireCode}: ${refusal.detail}`);
   }
 
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = ret as RetentionInternal;
+  if (refusal.kind === "DEFECT" && refusal.wireCode === "ATTEMPT_LOST_CLAIM") {
+    const detail = refusal.detail.toLowerCase();
 
-  if (internal._kind === "FOREVER" || internal._days === undefined) {
-    return { kind: "forever" };
-  }
-
-  return { kind: "days", days: internal._days };
-}
-
-function encodeOpsDue(delay: Date | Duration | undefined): SendTaskReqItemDue {
-  if (delay === undefined) {
-    return { kind: "now" };
-  }
-
-  if (delay instanceof Date) {
-    return { kind: "at", at: dateToMicros(delay) };
-  }
-
-  return { kind: "after", delay: durationToMicros(delay) };
-}
-
-function encodeOpsTaskDeadline(deadline: Deadline | undefined): SendTaskReqItemDeadline | null {
-  if (deadline === undefined) {
-    return null;
-  }
-
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const d = deadline as DeadlineInternal & { readonly _startBy?: Date | Duration | undefined };
-
-  const scope: "first_attempt" | "every_attempt" =
-    d._scope === "BEFORE_EVERY_ATTEMPT" ? "every_attempt" : "first_attempt";
-
-  if (d._kind === "AT" && d._instant !== undefined) {
-    return { kind: "at", at: dateToMicros(d._instant), scope };
-  }
-
-  if (d._kind === "AFTER" && d._duration !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._duration), scope };
-  }
-
-  if (d._startBy instanceof Date) {
-    return { kind: "at", at: dateToMicros(d._startBy), scope };
-  }
-
-  if (d._startBy !== undefined) {
-    return { kind: "after_due", after: durationToMicros(d._startBy), scope };
-  }
-
-  return null;
-}
-
-function encodeOpsWorkflowDeadline(
-  deadline: Duration | Date | undefined,
-):
-  | { readonly kind: "of_version" }
-  | { readonly kind: "at"; readonly at: number }
-  | { readonly kind: "after_due"; readonly after: number } {
-  if (deadline === undefined) {
-    return { kind: "of_version" };
-  }
-
-  if (deadline instanceof Date) {
-    return { kind: "at", at: dateToMicros(deadline) };
-  }
-
-  return { kind: "after_due", after: durationToMicros(deadline) };
-}
-
-function encodeOpsOnce(key: Once | undefined): SendTaskReqItemKey | null {
-  if (key === undefined) {
-    return null;
-  }
-
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const k = key as OnceInternal & { readonly _keep?: Duration | null | undefined };
-
-  if (k._windowKind === "FOREVER" || (k._window === undefined && (k._keep === undefined || k._keep === null))) {
-    return { key: k._key, keep: { kind: "forever" } };
-  }
-
-  const dur = k._window ?? k._keep;
-
-  return {
-    key: k._key,
-    keep: {
-      kind: "window",
-      keep: dur !== undefined && dur !== null ? durationToMicros(dur) : 0,
-    },
-  };
-}
-
-function encodeOpsRunLimit(
-  limit: RunLimitInternal | undefined,
-  input: unknown,
-): SendTaskReqItemRunLimit | null {
-  if (limit === undefined) {
-    return null;
-  }
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const withLimit = limit as unknown as { readonly limit?: { readonly name?: string } | undefined };
-  const limitName = limit.name ?? withLimit.limit?.name ?? "";
-
-  if (limit._scope === "WHOLE_LIMIT") {
-    return { kind: "whole", limit: limitName };
-  }
-
-  if (limit._scope === "CREATING_RUN") {
-    return { kind: "creating_run", limit: limitName };
-  }
-
-  const field = limit._keyField ?? "key";
-  const keyVal = limit._keyFn !== undefined ? limit._keyFn(input) : "";
-
-  return {
-    kind: "input_field",
-    limit: limitName,
-    field,
-    value: UTF8_ENCODER.encode(JSON.stringify(keyVal)),
-  };
-}
-
-function isWorkflowRunRef(
-  run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-): run is WorkflowRunRef<unknown, unknown, unknown> {
-  if ("workflowName" in run && typeof run.workflowName === "string") {
-    return true;
-  }
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const raw = run as unknown as { readonly kind?: string | undefined; readonly id: { readonly kind?: string; toText(): string } };
-
-  return (
-    raw.kind === "WORKFLOW_RUN" ||
-    raw.id.kind === "WORKFLOW_RUN_ID" ||
-    raw.id.toText().startsWith("wf_")
-  );
-}
-
-function expectedTaskNameOfRef(run: TaskRunRef<unknown, unknown, unknown>): string | null {
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = run as TaskRunRefInternal<unknown, unknown, unknown>;
-
-  if (internal._isUntyped === true) {
-    return null;
-  }
-
-  if (typeof run.taskName === "string" && run.taskName.length > 0) {
-    return run.taskName;
-  }
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const def = internal._definition as { readonly name?: string } | undefined;
-
-  return def?.name ?? null;
-}
-
-function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown>): string | null {
-  // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = run as WorkflowRunRefInternal<unknown, unknown, unknown>;
-
-  if (internal._isUntyped === true) {
-    return null;
-  }
-
-  if (typeof run.workflowName === "string" && run.workflowName.length > 0) {
-    return run.workflowName;
-  }
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const def = internal._definition as { readonly name?: string } | undefined;
-
-  return def?.name ?? null;
-}
-
-// ---- Refusal decoding with OutcomeUnknown repeat decoder support ----
-
-function parseWireRunIdObj(raw: WireJson): TaskRunId | WorkflowRunId {
-  if (typeof raw === "string") {
-    return raw.startsWith("wf_") ? makeWorkflowRunIdFromUuid(raw) : makeTaskRunIdFromWire(raw);
-  }
-
-  if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-    const obj = raw as WireJsonObject;
-    const id = typeof obj["id"] === "string" ? obj["id"] : "";
-    const kind = typeof obj["kind"] === "string" ? obj["kind"] : "";
-
-    return kind === "workflow" || kind === "WORKFLOW"
-      ? makeWorkflowRunIdFromUuid(id)
-      : makeTaskRunIdFromUuid(id);
-  }
-
-  return makeTaskRunIdFromWire("");
-}
-
-function parseSubjectFromRecord(
-  call: string,
-  rawTarget: WireJsonObject | null,
-): RefusalSubject {
-  if (rawTarget === null) {
-    return { call: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ call as CallName };
-  }
-
-  const kind = rawTarget["kind"];
-
-  if (kind === "task" && typeof rawTarget["id"] === "string") {
-    return { call: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ call as CallName, target: makeTaskRunIdFromUuid(rawTarget["id"]) };
-  }
-
-  if (kind === "workflow" && typeof rawTarget["id"] === "string") {
-    return { call: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ call as CallName, target: makeWorkflowRunIdFromUuid(rawTarget["id"]) };
-  }
-
-  const nameKind = rawTarget["name_kind"] ?? rawTarget["kind"];
-  const name = rawTarget["name"];
-
-  if (typeof nameKind === "string" && typeof name === "string") {
-    return { call: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ call as CallName, target: { kind: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ nameKind as NamedTarget["kind"], name } };
-  }
-
-  return { call: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ call as CallName };
-}
-
-function decodeWireRefusal<S, R>(
-  meta: Uint8Array,
-  repeatDecoder?: RepeatDecoder<S>,
-): Refusal {
-  const record = decodeRefusalRecord(meta);
-
-  if (record.code === "OUTCOME_UNKNOWN") {
-    const subject = parseSubjectFromRecord(record.call, record.target);
-    const lostRaw = record.payload["lost_call"];
-    let newRuns: (TaskRunId | WorkflowRunId)[] = [];
-    let text = "";
-
-    if (lostRaw !== null && typeof lostRaw === "object" && !Array.isArray(lostRaw)) {
-      // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-      const obj = lostRaw as WireJsonObject;
-      const runsRaw = obj["new_runs"];
-
-      if (Array.isArray(runsRaw)) {
-        newRuns = runsRaw.map(parseWireRunIdObj);
-      }
-
-      if (typeof obj["text"] === "string") {
-        text = obj["text"];
-      }
-    } else if (typeof record.payload["lost_call_text"] === "string") {
-      text = record.payload["lost_call_text"];
+    if (detail.includes("does not exist") || detail.includes("not found")) {
+      return { kind: "TRY_NEXT_RETENTION_CLASS" };
     }
-
-    const unknownRefusal: OutcomeUnknownWithDecoder<S, R> = {
-      ok: false,
-      kind: "OUTCOME_UNKNOWN",
-      code: "OUTCOME_UNKNOWN",
-      retry: "ONLY_AS_REPEAT",
-      subject,
-      detail: record.detail,
-      newRuns: Object.freeze(newRuns),
-      toText(): string {
-        return text;
-      },
-      _repeatDecoder: repeatDecoder,
-    };
-
-    // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-    return Object.freeze(unknownRefusal) as unknown as Refusal;
   }
 
-  return refusalFromRecord(record);
+  return { kind: "RECORDED", failure: { call, reason: refusal } };
 }
 
-// ---- Strongly-typed wire_ops state/origin/signal decoders ----
+const RETENTION_CLASS_CANDIDATES: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8];
 
-function makeValueErased(call: CallName, detail: string): ValueErased {
-  return {
-    ok: false,
-    kind: "VALUE_ERASED",
-    code: "VALUE_ERASED",
-    retry: "NEVER",
-    subject: { call },
-    detail,
-  };
+function retentionCandidates(resolved: number): readonly number[] {
+  return resolved >= 1 ? [resolved] : RETENTION_CLASS_CANDIDATES;
 }
 
-function buildSignalAnswer<R>(
-  runId: WorkflowRunId,
-  delivery: SignalDelivery,
-  buffered: number | null,
-  signalSeq: bigint,
-  dedupDigest: string,
-  retentionClassId: number,
-  replySchema: Schema<R> | undefined,
-): SignalSent | SignalAwaitingReply<R> {
-  const bufferedPart = delivery === "BUFFERED" && buffered !== null ? { buffered } : {};
+class AttemptOutputWriter implements OutputWriter {
+  readonly #native: NativeCoreAttempt;
+  readonly #taskRunUuid: string;
+  readonly #failures: ProgressFailure[];
+  #resolvedRetention: number;
+  #nextSeq = 1;
 
-  if (replySchema !== undefined) {
-    const awaiting: SignalAwaitingReplyMeta<R> = {
-      [brand]: "SignalAwaitingReply",
-      run: runId,
-      delivery,
-      ...bufferedPart,
-      _signalSeq: signalSeq,
-      _dedupDigest: dedupDigest,
-      _retentionClassId: retentionClassId,
-      _replySchema: replySchema,
-    };
-
-    return Object.freeze(awaiting);
+  constructor(
+    nativeAttempt: NativeCoreAttempt,
+    taskRunUuid: string,
+    retentionClassId: number,
+    failures: ProgressFailure[],
+  ) {
+    this.#native = nativeAttempt;
+    this.#taskRunUuid = taskRunUuid;
+    this.#resolvedRetention = retentionClassId >= 1 ? retentionClassId : 0;
+    this.#failures = failures;
   }
 
-  const sent: SignalSentMeta = {
-    run: runId,
-    delivery,
-    ...bufferedPart,
-    _signalSeq: signalSeq,
-    _dedupDigest: dedupDigest,
-    _retentionClassId: retentionClassId,
-  };
+  async write(chunk: Uint8Array): Promise<void> {
+    const seq = this.#nextSeq;
 
-  return Object.freeze(sent);
-}
+    for (const retentionClass of retentionCandidates(this.#resolvedRetention)) {
+      const call = encodeWriteOutput({ run: { id: this.#taskRunUuid, retentionClass }, seq, chunk });
+      const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
-function decodeSignalAns<R>(
-  ans: SignalWorkflowAns,
-  runId: WorkflowRunId,
-  replySchema: Schema<R> | undefined,
-): [R] extends [never] ? SignalSent : SignalAwaitingReply<R> {
-  let delivery: SignalDelivery;
-  let buffered: number | null;
+      if (reply.answered) {
+        decodeWriteOutputAnswer(reply.meta, reply.values);
+        this.#resolvedRetention = retentionClass;
+        this.#nextSeq += 1;
 
-  if (ans.kind === "duplicate") {
-    delivery = "DUPLICATE";
-    buffered = null;
-  } else {
-    delivery = ans.delivery.kind === "delivered" ? "DELIVERED" : "BUFFERED";
-    buffered = ans.buffered;
+        return;
+      }
+
+      const verdict = judgeProgressRefusal("WRITE_OUTPUT", refusalFromRecord(decodeRefusalRecord(reply.meta)));
+
+      if (verdict.kind === "RECORDED") {
+        this.#failures.push(verdict.failure);
+
+        return;
+      }
+    }
   }
-
-  // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-  return buildSignalAnswer(
-    runId,
-    delivery,
-    buffered,
-    ans.signalSeq,
-    ans.sent.dedupDigest,
-    ans.sent.receiver.retentionClassId,
-    replySchema,
-  ) as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>;
-}
-
-function decodeSignalOrStartAns<I, O, E, R>(
-  ans: SignalOrStartWorkflowAns,
-  workflow: WorkflowDefinition<I, O, E>,
-  replySchema: Schema<R> | undefined,
-): SignaledOrStarted<WorkflowRunRef<I, O, E>, [R] extends [never] ? SignalSent : SignalAwaitingReply<R>> {
-  const wfId = makeWorkflowRunIdFromUuid(ans.run);
-
-  if (ans.kind === "started_with_signal") {
-    const delivery: SignalDelivery = ans.delivery.kind === "delivered" ? "DELIVERED" : "BUFFERED";
-
-    const sigObj = buildSignalAnswer(
-      wfId,
-      delivery,
-      ans.buffered,
-      ans.signalSeq,
-      ans.sent.dedupDigest,
-      ans.sent.receiver.retentionClassId,
-      replySchema,
-    );
-
-    return {
-      run: workflow.ref(wfId),
-      started: true,
-      signal: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
-    };
-  }
-
-  const sig = ans.signal;
-
-  const delivery: SignalDelivery =
-    sig.kind === "duplicate"
-      ? "DUPLICATE"
-      : sig.delivery.kind === "delivered"
-        ? "DELIVERED"
-        : "BUFFERED";
-
-  const buffered: number | null = sig.kind === "duplicate" ? null : sig.buffered;
-
-  const sigObj = buildSignalAnswer(
-    wfId,
-    delivery,
-    buffered,
-    sig.signalSeq,
-    sig.sent.dedupDigest,
-    sig.sent.receiver.retentionClassId,
-    replySchema,
-  );
-
-  return {
-    run: workflow.ref(wfId),
-    started: false,
-    signal: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
-  };
-}
-
-function decodeCommandAppliedFromWire(
-  ans: { readonly kind: "applied"; readonly appliedAt: number } | { readonly kind: "already_in_target_state" },
-): CommandApplied {
-  if (ans.kind === "applied") {
-    return { kind: "COMMAND_COMMITTED", appliedAt: microsToDate(ans.appliedAt) };
-  }
-
-  return { kind: "COMMAND_ALREADY_IN_TARGET_STATE" };
 }
 
 function mapStopCause(raw: string): StopCause {
@@ -650,943 +161,6 @@ function mapStopCause(raw: string): StopCause {
   }
 }
 
-function isMissingRetentionSlot(refusal: Refusal): boolean {
-  if (refusal.kind !== "ATTEMPT_LOST_CLAIM") {
-    return false;
-  }
-
-  const detail = refusal.detail.toLowerCase();
-
-  return detail.includes("does not exist") || detail.includes("not found");
-}
-
-// ---- OutputWriter implementation ----
-
-class AttemptOutputWriter implements OutputWriter {
-  readonly #native: NativeCoreAttempt;
-  readonly #taskRunUuid: string;
-  #resolvedRetention: number;
-  #nextSeq = 1;
-
-  constructor(nativeAttempt: NativeCoreAttempt, taskRunUuid: string, retentionClassId: number) {
-    this.#native = nativeAttempt;
-    this.#taskRunUuid = taskRunUuid;
-    this.#resolvedRetention = retentionClassId >= 1 ? retentionClassId : 0;
-  }
-
-  async write(
-    chunk: Uint8Array,
-  ): Promise<
-    | Ok<null>
-    | AttemptLostClaim
-    | OutputAfterLimit
-    | InlineStepHasNoOutput
-    | InvalidCall
-    | DeployError
-    | TransientError
-    | OutcomeUnknownCallAgain
-  > {
-    const seq = this.#nextSeq;
-
-    const candidates: readonly number[] =
-      this.#resolvedRetention >= 1 ? [this.#resolvedRetention] : [1, 2, 3, 4, 5, 6, 7, 8];
-
-    let lastRefusal: Refusal | undefined = undefined;
-
-    for (const retentionClass of candidates) {
-      const call = encodeWriteOutput({
-        run: { id: this.#taskRunUuid, retentionClass },
-        seq,
-        chunk,
-      });
-
-      const reply = await unwrapAsync("CoreAttempt.runWire", () =>
-        this.#native.runWire(call.meta, call.values),
-      );
-
-      if (reply.answered) {
-        decodeWriteOutputAnswer(reply.meta, reply.values);
-        this.#resolvedRetention = retentionClass;
-        this.#nextSeq += 1;
-
-        return ok(null);
-      }
-
-      const refusal = decodeWireRefusal(reply.meta);
-      lastRefusal = refusal;
-
-      if (!isMissingRetentionSlot(refusal)) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusal as
-          | AttemptLostClaim
-          | OutputAfterLimit
-          | InlineStepHasNoOutput
-          | InvalidCall
-          | DeployError
-          | TransientError
-          | OutcomeUnknownCallAgain;
-      }
-    }
-
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    return lastRefusal as
-      | AttemptLostClaim
-      | OutputAfterLimit
-      | InlineStepHasNoOutput
-      | InvalidCall
-      | DeployError
-      | TransientError
-      | OutcomeUnknownCallAgain;
-  }
-}
-
-// ---- NoWaitApp implementation ----
-
-class AttemptNoWaitApp implements NoWaitApp {
-  readonly #native: NativeCoreAttempt;
-  readonly #valueCodec: ValueCodec | undefined;
-
-  constructor(nativeAttempt: NativeCoreAttempt, valueCodec: ValueCodec | undefined) {
-    this.#native = nativeAttempt;
-    this.#valueCodec = valueCodec;
-  }
-
-  async #runWire(call: WireCall): Promise<NativeWireReply> {
-    return unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
-  }
-
-  send<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<SendResult<TaskRunRef<I, O, E>>>;
-  send<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<
-    | Ok<Sent<TaskRunRef<I, O, E>>>
-    | KeyConflict
-    | RunLimitFull
-    | OutcomeUnknown<Sent<TaskRunRef<I, O, E>>, KeyConflict | RunLimitFull>
-    | InvalidCall
-    | DeployError
-    | TransientError
-  >;
-  async send<I, O, E>(
-    task: TaskDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<
-    | Ok<Sent<TaskRunRef<I, O, E>>>
-    | KeyConflict
-    | RunLimitFull
-    | OutcomeUnknown<Sent<TaskRunRef<I, O, E>>, KeyConflict | RunLimitFull>
-    | InvalidCall
-    | DeployError
-    | TransientError
-  > {
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const def = task as TaskDefinitionInternal<I, O, E>;
-    let encodedInput: Uint8Array;
-
-    try {
-      encodedInput = encodeSchemaBytes(def._signature.input, input);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input");
-      }
-
-      throw err;
-    }
-
-    const call = encodeSendTask({
-      task: { name: def.name },
-      trace: null,
-      item: {
-        input: encodedInput,
-        priority: options?.priority ?? null,
-        queue: options?.queue?.name ?? null,
-        retention: encodeOpsRetention(options?.retention ?? def._retention),
-        due: encodeOpsDue(options?.delay),
-        deadline: encodeOpsTaskDeadline(options?.deadline),
-        key: encodeOpsOnce(options?.key),
-        runLimit: encodeOpsRunLimit(def._runLimit, input),
-        sentAt: null,
-        run: null,
-      },
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal<Sent<TaskRunRef<I, O, E>>, KeyConflict | RunLimitFull>(
-        reply.meta,
-        (rep) => {
-          if (rep.call !== "send_task") {
-            throw new HorsiesDefect("attempt.app.repeat", `expected send_task repair, got ${rep.call}`);
-          }
-
-          const item = rep.answer.item;
-
-          return {
-            run: task.ref(makeTaskRunIdFromUuid(item.run)),
-            replayed: item.kind === "replayed",
-          };
-        },
-      ) as
-        | KeyConflict
-        | RunLimitFull
-        | OutcomeUnknown<Sent<TaskRunRef<I, O, E>>, KeyConflict | RunLimitFull>
-        | InvalidCall
-        | DeployError
-        | TransientError;
-    }
-
-    const ans = decodeSendTaskAnswer(reply.meta, reply.values);
-
-    return ok({
-      run: task.ref(makeTaskRunIdFromUuid(ans.item.run)),
-      replayed: ans.item.kind === "replayed",
-    });
-  }
-
-  start<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<StartResult<WorkflowRunRef<I, O, E>>>;
-  start<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<
-    | Ok<Started<WorkflowRunRef<I, O, E>>>
-    | KeyConflict
-    | RunLimitFull
-    | OutcomeUnknown<Started<WorkflowRunRef<I, O, E>>, KeyConflict | RunLimitFull>
-    | InvalidCall
-    | DeployError
-    | TransientError
-  >;
-  async start<I, O, E>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<
-    | Ok<Started<WorkflowRunRef<I, O, E>>>
-    | KeyConflict
-    | RunLimitFull
-    | OutcomeUnknown<Started<WorkflowRunRef<I, O, E>>, KeyConflict | RunLimitFull>
-    | InvalidCall
-    | DeployError
-    | TransientError
-  > {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const def = workflow as unknown as AnyWorkflowDefInternal;
-    let encodedInput: Uint8Array;
-
-    try {
-      encodedInput = encodeSchemaBytes(def._signature.input, input);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "START", err.message, "input");
-      }
-
-      throw err;
-    }
-
-    const call = encodeStartWorkflow({
-      workflow: { name: def.name, version: def.version },
-      trace: null,
-      item: {
-        input: encodedInput,
-        priority: options?.priority ?? null,
-        retention: encodeOpsRetention(options?.retention ?? def._retention),
-        due: encodeOpsDue(options?.delay),
-        deadline: encodeOpsWorkflowDeadline(options?.deadline),
-        key: encodeOpsOnce(options?.key),
-        runLimit: encodeOpsRunLimit(def._runLimit, input),
-        startedAt: null,
-        run: null,
-      },
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal<Started<WorkflowRunRef<I, O, E>>, KeyConflict | RunLimitFull>(
-        reply.meta,
-        (rep) => {
-          if (rep.call !== "start_workflow") {
-            throw new HorsiesDefect("attempt.app.repeat", `expected start_workflow repair, got ${rep.call}`);
-          }
-
-          const item = rep.answer.answer.item;
-
-          return {
-            run: workflow.ref(makeWorkflowRunIdFromUuid(item.run)),
-            replayed: item.kind === "replayed",
-          };
-        },
-      ) as
-        | KeyConflict
-        | RunLimitFull
-        | OutcomeUnknown<Started<WorkflowRunRef<I, O, E>>, KeyConflict | RunLimitFull>
-        | InvalidCall
-        | DeployError
-        | TransientError;
-    }
-
-    const ans = decodeStartWorkflowAnswer(reply.meta, reply.values);
-
-    return ok({
-      run: workflow.ref(makeWorkflowRunIdFromUuid(ans.answer.item.run)),
-      replayed: ans.answer.item.kind === "replayed",
-    });
-  }
-
-  async signal<N extends string, P, R>(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    signal: SignalDefinition<N, P, R>,
-    payload: NoInfer<P>,
-    options?: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined },
-  ): Promise<
-    | Ok<[R] extends [never] ? SignalSent : SignalAwaitingReply<R>>
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | SignalRefusedWorkflowRunEnding
-    | SignalRefusedWorkflowRunEnded
-    | SignalBufferFull
-    | SignalDedupKeyConflict
-    | InvalidCall
-    | DeployError
-    | TransientError
-    | OutcomeUnknown<
-        [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
-        | RunNotFound
-        | RunDroppedByRetention
-        | RunNotFoundMayStillCommit
-        | RunOfAnotherDefinition
-        | SignalRefusedWorkflowRunEnding
-        | SignalRefusedWorkflowRunEnded
-        | SignalBufferFull
-        | SignalDedupKeyConflict
-      >
-  > {
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const sigDef = signal as SignalDefinitionInternal<N, P, R>;
-    let payloadBytes: Uint8Array;
-
-    try {
-      payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", err.message, "payload");
-      }
-
-      throw err;
-    }
-
-    const call = encodeSignalWorkflow({
-      run: workflowRunIdToUuid(run.id),
-      workflow: expectedWorkflowNameOfRef(run) ?? "",
-      signal: {
-        name: sigDef.name,
-        payload: payloadBytes,
-        matchKey: options?.matchKey ?? null,
-        dedupKey: options?.dedupKey ?? null,
-      },
-      request: null,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "signal_workflow") {
-          throw new HorsiesDefect("attempt.app.repeat", `expected signal_workflow repair, got ${rep.call}`);
-        }
-
-        return decodeSignalAns(rep.answer, run.id, sigDef._replySchema);
-      }) as never;
-    }
-
-    const ans = decodeSignalWorkflowAnswer(reply.meta, reply.values);
-
-    return ok(decodeSignalAns(ans, run.id, sigDef._replySchema));
-  }
-
-  async signalOrStart<I, O, E, N extends string, P, R>(
-    workflow: WorkflowDefinition<I, O, E>,
-    input: NoInfer<I>,
-    signal: SignalDefinition<N, P, R>,
-    payload: NoInfer<P>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly matchKey?: string | undefined;
-      readonly dedupKey?: string | undefined;
-    },
-  ): Promise<
-    | Ok<SignaledOrStarted<WorkflowRunRef<I, O, E>, [R] extends [never] ? SignalSent : SignalAwaitingReply<R>>>
-    | KeyConflict
-    | KeyRunEnding
-    | KeyRunEndedInsideWindow
-    | KeyRunEndedKeyKeptForever
-    | RunLimitFull
-    | SignalBufferFull
-    | SignalDedupKeyConflict
-    | InvalidCall
-    | DeployError
-    | TransientError
-    | OutcomeUnknown<
-        SignaledOrStarted<WorkflowRunRef<I, O, E>, [R] extends [never] ? SignalSent : SignalAwaitingReply<R>>,
-        | KeyConflict
-        | KeyRunEnding
-        | KeyRunEndedInsideWindow
-        | KeyRunEndedKeyKeptForever
-        | RunLimitFull
-        | SignalBufferFull
-        | SignalDedupKeyConflict
-      >
-  > {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    const def = workflow as unknown as AnyWorkflowDefInternal;
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const sigDef = signal as SignalDefinitionInternal<N, P, R>;
-    let encodedInput: Uint8Array;
-    let payloadBytes: Uint8Array;
-
-    try {
-      encodedInput = encodeSchemaBytes(def._signature.input, input);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", err.message, "input");
-      }
-
-      throw err;
-    }
-
-    try {
-      payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", err.message, "payload");
-      }
-
-      throw err;
-    }
-
-    const call = encodeSignalOrStartWorkflow({
-      workflow: { name: def.name, version: def.version },
-      trace: null,
-      item: {
-        input: encodedInput,
-        priority: options.priority ?? null,
-        retention: encodeOpsRetention(options.retention ?? def._retention),
-        due: encodeOpsDue(options.delay),
-        deadline: encodeOpsWorkflowDeadline(options.deadline),
-        key: encodeOpsOnce(options.key),
-        runLimit: encodeOpsRunLimit(def._runLimit, input),
-        startedAt: null,
-        run: null,
-      },
-      signal: {
-        name: sigDef.name,
-        payload: payloadBytes,
-        matchKey: options.matchKey ?? null,
-        dedupKey: options.dedupKey ?? null,
-      },
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "signal_or_start_workflow") {
-          throw new HorsiesDefect(
-            "attempt.app.repeat",
-            `expected signal_or_start_workflow repair, got ${rep.call}`,
-          );
-        }
-
-        return decodeSignalOrStartAns(rep.answer, workflow, sigDef._replySchema);
-      }) as never;
-    }
-
-    const ans = decodeSignalOrStartWorkflowAnswer(reply.meta, reply.values);
-
-    return ok(decodeSignalOrStartAns(ans, workflow, sigDef._replySchema));
-  }
-
-  state(run: TaskRunRef<unknown, unknown, unknown>): Promise<Ok<TaskRunState> | ReadRefusal>;
-  state(run: WorkflowRunRef<unknown, unknown, unknown>): Promise<Ok<WorkflowRunState> | ReadRefusal>;
-  async state(
-    run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-  ): Promise<Ok<TaskRunState> | Ok<WorkflowRunState> | ReadRefusal> {
-    if (isWorkflowRunRef(run)) {
-      const call = encodeReadWorkflowState({
-        run: workflowRunIdToUuid(run.id),
-        expected: expectedWorkflowNameOfRef(run),
-      });
-
-      const reply = await this.#runWire(call);
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as ReadRefusal;
-      }
-
-      return ok(decodeWorkflowRunState(decodeReadWorkflowStateAnswer(reply.meta, reply.values)));
-    }
-
-    const call = encodeReadTaskState({
-      run: taskRunIdToUuid(run.id),
-      expected: expectedTaskNameOfRef(run),
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta) as ReadRefusal;
-    }
-
-    return ok(decodeTaskRunState(decodeReadTaskStateAnswer(reply.meta, reply.values)));
-  }
-
-  async published<V>(
-    run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-    published: PublishedValue<V>,
-  ): Promise<Ok<V> | NotPublishedYet | ValueErased | ReadRefusal> {
-    // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const pub = published as PublishedValueInternal<V>;
-
-    if (isWorkflowRunRef(run)) {
-      const call = encodeReadWorkflowPublished({
-        run: workflowRunIdToUuid(run.id),
-        expected: expectedWorkflowNameOfRef(run),
-        value: pub.name,
-      });
-
-      const reply = await this.#runWire(call);
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as ValueErased | ReadRefusal;
-      }
-
-      const ans = decodeReadWorkflowPublishedAnswer(reply.meta, reply.values);
-
-      if (ans.kind === "not_published_yet") {
-        return { ok: false, kind: "NOT_PUBLISHED_YET" };
-      }
-
-      const unwrapped = unwrapStoredValueBytes(ans.value, this.#valueCodec, "PUBLISHED_VALUE", run.id);
-
-      if (!unwrapped.ok) {
-        return makeValueErased("PUBLISHED", "published value erased by value codec");
-      }
-
-      return ok(decodeSchemaBytes(pub._schema, unwrapped.bytes));
-    }
-
-    const call = encodeReadTaskPublished({
-      run: taskRunIdToUuid(run.id),
-      expected: expectedTaskNameOfRef(run),
-      value: pub.name,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta) as ValueErased | ReadRefusal;
-    }
-
-    const ans = decodeReadTaskPublishedAnswer(reply.meta, reply.values);
-
-    if (ans.kind === "not_published_yet") {
-      return { ok: false, kind: "NOT_PUBLISHED_YET" };
-    }
-
-    const unwrapped = unwrapStoredValueBytes(ans.value, this.#valueCodec, "PUBLISHED_VALUE", run.id);
-
-    if (!unwrapped.ok) {
-      return makeValueErased("PUBLISHED", "published value erased by value codec");
-    }
-
-    return ok(decodeSchemaBytes(pub._schema, unwrapped.bytes));
-  }
-
-  async repeat<S, R>(
-    lost: OutcomeUnknown<S, R>,
-  ): Promise<
-    | Ok<Repaired<S>>
-    | R
-    | RepeatRefusedFirstCallNotCommitted
-    | OutcomeUnknowable
-    | OutcomeUnknown<S, R>
-    | DeployError
-    | TransientError
-  > {
-    // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-    const internal = lost as OutcomeUnknownWithDecoder<S, R>;
-    const lostBytes = UTF8_ENCODER.encode(lost.toText());
-    const call = encodeRepeat({ lost: lostBytes });
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal<S, R>(reply.meta, internal._repeatDecoder) as
-        | R
-        | RepeatRefusedFirstCallNotCommitted
-        | OutcomeUnknowable
-        | OutcomeUnknown<S, R>
-        | DeployError
-        | TransientError;
-    }
-
-    const ans = decodeRepeatAnswer(reply.meta, reply.values);
-
-    if (internal._repeatDecoder !== undefined) {
-      return ok({
-        answer: internal._repeatDecoder(ans.repaired),
-        firstCallCommitted: ans.firstCallCommitted,
-      });
-    }
-
-    const encoded = makeEncodedValue(UTF8_ENCODER.encode(JSON.stringify(ans.repaired)));
-
-    return ok({
-      answer: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ encoded as unknown as S,
-      firstCallCommitted: ans.firstCallCommitted,
-    });
-  }
-
-  // ---- RunCommands<"NO_WAIT"> ----
-
-  cancel(
-    run: TaskRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly scope: CancelScope },
-  ): Promise<CommandResult<CommandApplied, CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun | CommandOnOwnRun>>;
-  cancel(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly runningSteps: RunningSteps },
-  ): Promise<CommandResult<CommandApplied, CommandNotAllowedInState | CommandOnOwnRun>>;
-  async cancel(
-    run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-    options: {
-      readonly reason: string;
-      readonly scope?: CancelScope | undefined;
-      readonly runningSteps?: RunningSteps | undefined;
-    },
-  ): Promise<
-    CommandResult<
-      CommandApplied,
-      CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun | CommandNotAllowedInState | CommandOnOwnRun
-    >
-  > {
-    if (isWorkflowRunRef(run)) {
-      const call = encodeCancelWorkflowRun({
-        run: workflowRunIdToUuid(run.id),
-        expected: expectedWorkflowNameOfRef(run),
-        runningSteps: options.runningSteps ?? "STOP_RUNNING_STEPS",
-        reason: options.reason,
-      });
-
-      const reply = await this.#runWire(call);
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta, (rep) => {
-          if (rep.call !== "cancel_workflow_run") {
-            throw new HorsiesDefect("attempt.app.repeat", `expected cancel_workflow_run repair, got ${rep.call}`);
-          }
-
-          return decodeCommandAppliedFromWire(rep.answer);
-        }) as never;
-      }
-
-      return ok(decodeCommandAppliedFromWire(decodeCancelWorkflowRunAnswer(reply.meta, reply.values)));
-    }
-
-    const call = encodeCancelTaskRun({
-      run: taskRunIdToUuid(run.id),
-      expected: expectedTaskNameOfRef(run),
-      scope: options.scope ?? "STOP_IF_RUNNING",
-      reason: options.reason,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "cancel_task_run") {
-          throw new HorsiesDefect("attempt.app.repeat", `expected cancel_task_run repair, got ${rep.call}`);
-        }
-
-        return decodeCommandAppliedFromWire(rep.answer);
-      }) as never;
-    }
-
-    return ok(decodeCommandAppliedFromWire(decodeCancelTaskRunAnswer(reply.meta, reply.values)));
-  }
-
-  async pause(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string },
-  ): Promise<CommandResult<CommandApplied, CommandNotAllowedInState | CommandOnOwnRun>> {
-    const call = encodePauseWorkflowRun({
-      run: workflowRunIdToUuid(run.id),
-      expected: expectedWorkflowNameOfRef(run),
-      reason: options.reason,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "pause_workflow_run") {
-          throw new HorsiesDefect("attempt.app.repeat", `expected pause_workflow_run repair, got ${rep.call}`);
-        }
-
-        return decodeCommandAppliedFromWire(rep.answer);
-      }) as never;
-    }
-
-    return ok(decodeCommandAppliedFromWire(decodePauseWorkflowRunAnswer(reply.meta, reply.values)));
-  }
-
-  async resume(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string },
-  ): Promise<CommandResult<CommandApplied, CommandNotAllowedInState | CommandOnOwnRun>> {
-    const call = encodeResumeWorkflowRun({
-      run: workflowRunIdToUuid(run.id),
-      expected: expectedWorkflowNameOfRef(run),
-      reason: options.reason,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "resume_workflow_run") {
-          throw new HorsiesDefect("attempt.app.repeat", `expected resume_workflow_run repair, got ${rep.call}`);
-        }
-
-        return decodeCommandAppliedFromWire(rep.answer);
-      }) as never;
-    }
-
-    return ok(decodeCommandAppliedFromWire(decodeResumeWorkflowRunAnswer(reply.meta, reply.values)));
-  }
-
-  async unblock(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly quarantine: QuarantineId },
-  ): Promise<
-    CommandResult<
-      CommandApplied,
-      CommandNotAllowedInState | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun
-    >
-  > {
-    const parsed = unwrapSync("parseQuarantineId", () =>
-      getAddon().parseQuarantineId(options.quarantine.toText()),
-    );
-
-    if (!parsed.ok || parsed.eventSeq === null || parsed.eventSeq === undefined) {
-      return makeInvalidCall(
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        (parsed.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
-        "UNBLOCK_WORKFLOW_RUN",
-        parsed.detail ?? "invalid quarantine id",
-        "quarantine",
-      );
-    }
-
-    const call = encodeUnblockWorkflowRun({
-      run: workflowRunIdToUuid(run.id),
-      expected: expectedWorkflowNameOfRef(run),
-      quarantine: parsed.eventSeq,
-      reason: options.reason,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "unblock_workflow_run") {
-          throw new HorsiesDefect("attempt.app.repeat", `expected unblock_workflow_run repair, got ${rep.call}`);
-        }
-
-        return decodeCommandAppliedFromWire(rep.answer);
-      }) as never;
-    }
-
-    return ok(decodeCommandAppliedFromWire(decodeUnblockWorkflowRunAnswer(reply.meta, reply.values)));
-  }
-
-  async fail(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly runningSteps: RunningSteps },
-  ): Promise<CommandResult<CommandApplied, CommandNotAllowedInState | CommandOnOwnRun>> {
-    const call = encodeFailWorkflowRun({
-      run: workflowRunIdToUuid(run.id),
-      expected: expectedWorkflowNameOfRef(run),
-      runningSteps: options.runningSteps,
-      reason: options.reason,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "fail_workflow_run") {
-          throw new HorsiesDefect("attempt.app.repeat", `expected fail_workflow_run repair, got ${rep.call}`);
-        }
-
-        return decodeCommandAppliedFromWire(rep.answer);
-      }) as never;
-    }
-
-    return ok(decodeCommandAppliedFromWire(decodeFailWorkflowRunAnswer(reply.meta, reply.values)));
-  }
-
-  async requestEnd(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly window: Duration },
-  ): Promise<
-    CommandResult<EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest | CommandOnOwnRun>
-  > {
-    const call = encodeRequestWorkflowEnd({
-      run: workflowRunIdToUuid(run.id),
-      expected: expectedWorkflowNameOfRef(run),
-      window: durationToMicros(options.window),
-      reason: options.reason,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "request_workflow_end") {
-          throw new HorsiesDefect("attempt.app.repeat", `expected request_workflow_end repair, got ${rep.call}`);
-        }
-
-        return {
-          windowEndsAt: microsToDate(rep.answer.windowEndsAt),
-          earlierRequestKept: rep.answer.earlierRequestKept,
-        };
-      }) as never;
-    }
-
-    const ans = decodeRequestWorkflowEndAnswer(reply.meta, reply.values);
-
-    return ok({
-      windowEndsAt: microsToDate(ans.windowEndsAt),
-      earlierRequestKept: ans.earlierRequestKept,
-    });
-  }
-
-  async moveToVersion(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly version: number },
-  ): Promise<
-    CommandResult<
-      VersionMoveRecorded,
-      | CommandNotAllowedInState
-      | VersionMoveOfGraphRun
-      | VersionMoveChangesRunLimit
-      | VersionMoveDropsBufferedSignal
-      | CommandOnOwnRun
-    >
-  > {
-    const call = encodeMoveWorkflowToVersion({
-      run: workflowRunIdToUuid(run.id),
-      expected: expectedWorkflowNameOfRef(run),
-      version: options.version,
-      reason: options.reason,
-    });
-
-    const reply = await this.#runWire(call);
-
-    if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta, (rep) => {
-        if (rep.call !== "move_workflow_to_version") {
-          throw new HorsiesDefect(
-            "attempt.app.repeat",
-            `expected move_workflow_to_version repair, got ${rep.call}`,
-          );
-        }
-
-        return { version: rep.answer.version };
-      }) as never;
-    }
-
-    const ans = decodeMoveWorkflowToVersionAnswer(reply.meta, reply.values);
-
-    return ok({ version: ans.version });
-  }
-}
-
-// ---- Attempt implementation ----
-
 class TaskAttemptRuntime implements Attempt {
   readonly output: OutputWriter;
   readonly operationKey: string;
@@ -1597,15 +171,23 @@ class TaskAttemptRuntime implements Attempt {
   readonly worker: WorkerId;
   readonly origin: Origin;
   readonly rootOrigin: Origin;
+  /** The failures of `publish` and `output.write` of this attempt, in order. */
+  readonly progressFailures: ProgressFailure[] = [];
 
   readonly #native: NativeCoreAttempt;
   readonly #taskRunUuid: string;
   readonly #valueCodec: ValueCodec | undefined;
+  readonly #ledger: LedgerSlot;
   #resolvedRetention: number;
 
-  constructor(nativeAttempt: NativeCoreAttempt, valueCodec: ValueCodec | undefined) {
+  constructor(nativeAttempt: NativeCoreAttempt, valueCodec: ValueCodec | undefined, ledger: OutcomeLedger) {
+    if (noWaitAppFactory === undefined) {
+      throw new HorsiesDefect("attempt.app", "no factory of the attempt app is registered");
+    }
+
     this.#native = nativeAttempt;
     this.#valueCodec = valueCodec;
+    this.#ledger = ledger;
     const meta = unwrapSync("CoreAttempt.metadata", () => nativeAttempt.metadata());
     this.run = makeTaskRunIdFromWire(meta.taskRunId);
     this.#taskRunUuid = taskRunIdToUuid(this.run);
@@ -1617,134 +199,124 @@ class TaskAttemptRuntime implements Attempt {
     this.origin = parseOriginJson(meta.originJson);
     this.rootOrigin = parseOriginJson(meta.rootOriginJson);
     this.#resolvedRetention = meta.retentionClassId >= 1 ? meta.retentionClassId : 0;
-    this.output = new AttemptOutputWriter(nativeAttempt, this.#taskRunUuid, meta.retentionClassId);
-    this.app = new AttemptNoWaitApp(nativeAttempt, valueCodec);
+    this.output = new AttemptOutputWriter(
+      nativeAttempt,
+      this.#taskRunUuid,
+      meta.retentionClassId,
+      this.progressFailures,
+    );
+    this.app = noWaitAppFactory(nativeAttempt, ledger);
   }
 
-  stopRequest(): StopRequested | undefined {
+  stopRequest(): StopRequested | NoStopRequest {
     const raw = unwrapSync("CoreAttempt.stopRequest", () => this.#native.stopRequest());
 
     if (raw === null || raw === undefined) {
-      return undefined;
+      return makeOutcome("NO_STOP_REQUEST", {}, this.#ledger, "attempt.stopRequest");
     }
 
-    return {
-      cause: mapStopCause(raw.cause),
-      requestedAt: microsToDate(Number(raw.requestedAtUs)),
-    };
+    return makeOutcome(
+      "STOP_REQUESTED",
+      { cause: mapStopCause(raw.cause), requestedAt: microsToDate(Number(raw.requestedAtUs)) },
+      this.#ledger,
+      "attempt.stopRequest",
+    );
   }
 
-  async publish<V>(
-    published: PublishedValue<V>,
-    value: NoInfer<V>,
-  ): Promise<
-    Ok<null> | AttemptLostClaim | InvalidCall | DeployError | TransientError | OutcomeUnknownCallAgain
-  > {
+  async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
-    let encodedVal: Uint8Array;
+    let encodedValue: Uint8Array;
 
     try {
-      encodedVal = encodeSchemaBytes(pub._schema, value);
+      encodedValue = encodeSchemaBytes(pub._schema, value);
     } catch (err) {
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "PUBLISH", err.message, "value");
+        throw new HorsiesDefect("attempt.publish", `the value does not match the schema of ${pub.name}: ${err.message}`);
       }
 
       throw err;
     }
 
-    const candidates: readonly number[] =
-      this.#resolvedRetention >= 1 ? [this.#resolvedRetention] : [1, 2, 3, 4, 5, 6, 7, 8];
-
-    let lastRefusal: Refusal | undefined = undefined;
-
-    for (const retentionClass of candidates) {
+    for (const retentionClass of retentionCandidates(this.#resolvedRetention)) {
       const call = encodePublishFromAttempt({
         run: { id: this.#taskRunUuid, retentionClass },
         name: pub.name,
-        value: encodedVal,
+        value: encodedValue,
       });
-
-      const reply = await unwrapAsync("CoreAttempt.runWire", () =>
-        this.#native.runWire(call.meta, call.values),
-      );
+      const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
       if (reply.answered) {
         decodePublishFromAttemptAnswer(reply.meta, reply.values);
         this.#resolvedRetention = retentionClass;
 
-        return ok(null);
+        return;
       }
 
-      const refusal = decodeWireRefusal(reply.meta);
-      lastRefusal = refusal;
+      const verdict = judgeProgressRefusal("PUBLISH", refusalFromRecord(decodeRefusalRecord(reply.meta)));
 
-      if (!isMissingRetentionSlot(refusal)) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusal as
-          | AttemptLostClaim
-          | InvalidCall
-          | DeployError
-          | TransientError
-          | OutcomeUnknownCallAgain;
+      if (verdict.kind === "RECORDED") {
+        this.progressFailures.push(verdict.failure);
+
+        return;
       }
     }
-
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    return lastRefusal as
-      | AttemptLostClaim
-      | InvalidCall
-      | DeployError
-      | TransientError
-      | OutcomeUnknownCallAgain;
   }
 
   async readPublished<V>(
     published: PublishedValue<V>,
-  ): Promise<Ok<V> | NotPublishedYet | ValueErased | InvalidCall | DeployError | TransientError> {
+  ): Promise<Published<V> | NotPublishedYet | NotRead<ValueErased | ReadPublishedFaults>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
     const retentionClass = this.#resolvedRetention >= 1 ? this.#resolvedRetention : 1;
-
+    const subject = "attempt.readPublished";
     const call = encodeReadPublishedFromAttempt({
       run: { id: this.#taskRunUuid, retentionClass },
       name: pub.name,
     });
-
-    const reply = await unwrapAsync("CoreAttempt.runWire", () =>
-      this.#native.runWire(call.meta, call.values),
-    );
+    const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
     if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return decodeWireRefusal(reply.meta) as
-        | ValueErased
-        | InvalidCall
-        | DeployError
-        | TransientError;
+      const refusal = refusalFromRecord(decodeRefusalRecord(reply.meta));
+
+      if (refusal.kind === "DEFECT" || refusal.kind === "KEY_CONFLICT" || refusal.kind === "SCHEDULE_NAME_TAKEN") {
+        throw new HorsiesDefect(subject, `the core refused the read with ${refusal.kind}: ${refusal.detail}`);
+      }
+
+      // SAFETY: the profile `read_published` of the core catalog allows only these reasons for this call.
+      return makeOutcome("NOT_READ", { reason: refusal }, this.#ledger, subject) as NotRead<
+        ValueErased | ReadPublishedFaults
+      >;
     }
 
     const ans = decodeReadPublishedFromAttemptAnswer(reply.meta, reply.values);
 
     if (ans.kind === "not_published_yet") {
-      return { ok: false, kind: "NOT_PUBLISHED_YET" };
+      return makeOutcome("NOT_PUBLISHED_YET", {}, this.#ledger, subject);
     }
 
     const unwrapped = unwrapStoredValueBytes(ans.value, this.#valueCodec, "PUBLISHED_VALUE", this.run);
 
     if (!unwrapped.ok) {
-      return makeValueErased("READ_PUBLISHED", "published value erased by value codec");
+      const valueErased: ValueErased = {
+        kind: "VALUE_ERASED",
+        code: "VALUE_ERASED",
+        retry: "NEVER",
+        subject: { call: "READ_PUBLISHED" },
+        detail: "published value erased by value codec",
+      };
+
+      return makeOutcome("NOT_READ", { reason: valueErased }, this.#ledger, subject);
     }
 
-    return ok(decodeSchemaBytes(pub._schema, unwrapped.bytes));
+    return makeOutcome("PUBLISHED", { value: decodeSchemaBytes(pub._schema, unwrapped.bytes) }, this.#ledger, subject);
   }
 }
 
-/** Build a v9 `Attempt` backed by a native `CoreAttempt`. */
+/** Build a v10 `Attempt` backed by a native `CoreAttempt`. `ledger` registers the failed outcomes of the body. */
 export function createAttempt(
   nativeAttempt: NativeCoreAttempt,
-  options: { readonly valueCodec?: ValueCodec | undefined },
+  options: { readonly valueCodec?: ValueCodec | undefined; readonly ledger: OutcomeLedger },
 ): Attempt {
-  return new TaskAttemptRuntime(nativeAttempt, options.valueCodec);
+  return new TaskAttemptRuntime(nativeAttempt, options.valueCodec, options.ledger);
 }

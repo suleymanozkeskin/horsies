@@ -1,0 +1,196 @@
+// The body of a task on the test runtime: the end-of-body rule, `publish` and the outcomes of `TestRuntime`.
+// Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { makeOutcome } from "../../horsies/src/api/outcomes.ts";
+import { registerNoWaitAppFactory } from "../../horsies/src/v9/attempt.ts";
+import { Definitions, defineTask, definePublishedValue, implement, Retention, Retry } from "../../horsies/src/v9/definitions.ts";
+import { err, ok } from "../../horsies/src/v9/results.ts";
+import { h } from "../../horsies/src/v9/schema.ts";
+import { TestRuntime } from "../../horsies/src/v9/test_runtime.ts";
+import { Duration } from "../../horsies/src/v9/units.ts";
+import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
+import type { NoWaitApp, TaskResult } from "../../horsies/src/v9/types.ts";
+import { withTempDatabase } from "../support/pg.ts";
+
+requireDevAddon();
+
+const REASON = {
+  kind: "TRANSIENT_ERROR",
+  code: "DATABASE_UNREACHABLE",
+  retry: "LATER",
+  subject: { call: "SEND" },
+  detail: "database down",
+};
+
+// The attempt app is owned by the write calls. The test registers an app whose `send` fails, so each body makes a
+// failed outcome in the ledger of its attempt.
+registerNoWaitAppFactory(
+  (_transport, ledger) =>
+    ({
+      send: async () => makeOutcome("NOT_SENT", { reason: REASON }, ledger, "app.send"),
+    }) as unknown as NoWaitApp,
+);
+
+const Progress = definePublishedValue({ name: "progress", value: h.int() });
+
+const Work = defineTask({
+  name: "work",
+  input: h.object({ mode: h.string() }),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+  retention: Retention.days(7),
+  published: [Progress],
+});
+
+const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<number>> => {
+  const failed = async () => (attempt.app as unknown as { send(): Promise<{ readonly kind: string }> }).send();
+
+  switch (input.mode) {
+    case "clean":
+      return ok(1);
+    case "unlooked":
+      await failed();
+      return ok(2);
+    case "looked": {
+      const outcome = await failed();
+      return outcome.kind === "NOT_SENT" ? ok(3) : ok(4);
+    }
+    case "ignored":
+      ignoreOutcome(await failed());
+      return ok(5);
+    case "returned":
+      return (await failed()) as unknown as TaskResult<number>;
+    case "publish": {
+      const nothing: void = await attempt.publish(Progress, 7);
+      assert.equal(nothing, undefined);
+      return ok(6);
+    }
+    default:
+      return err({ kind: "UNUSED" }) as unknown as TaskResult<number>;
+  }
+});
+
+async function runMode(mode: string): Promise<{ readonly kind: string; readonly text: string }> {
+  return withTempDatabase(`att_${mode}`, async (url) => {
+    const created = await TestRuntime.create(Definitions({ tasks: [WORK_BODY] }), { url });
+
+    assert.equal(created.kind, "OK");
+
+    if (created.kind !== "OK") {
+      throw new Error("unreachable");
+    }
+
+    const rt = created.value;
+
+    try {
+      const sent = (await rt.app.send(Work, { mode })) as unknown as { readonly value: { readonly run: never } };
+      const ran = await rt.runUntilIdle({ maxSteps: 200 });
+
+      assert.equal(ran.kind, "OK");
+      const answer = (await rt.app.wait(sent.value.run, { maxWait: Duration.seconds(5) })) as unknown as Record<string, unknown>;
+
+      return { kind: String(answer["kind"]), text: JSON.stringify(answer, (_k, v) => (typeof v === "bigint" ? String(v) : v)) };
+    } finally {
+      await rt.close();
+    }
+  });
+}
+
+describe("task body on the test runtime", () => {
+  test("a body with no failed outcome completes", async () => {
+    assert.match((await runMode("clean")).text, /"value":1/);
+  });
+
+  test("a failed outcome that the body never looked at ends the run as UNHANDLED_FAILED_OUTCOME", async () => {
+    const result = await runMode("unlooked");
+
+    assert.equal(result.kind, "SYSTEM_FAILURE");
+    assert.match(result.text, /UNHANDLED_FAILED_OUTCOME: NOT_SENT of app\.send/);
+  });
+
+  test("a failed outcome that the body read the kind of does not end the run", async () => {
+    assert.match((await runMode("looked")).text, /"value":3/);
+  });
+
+  test("ignore(outcome) does not end the run", async () => {
+    assert.match((await runMode("ignored")).text, /"value":5/);
+  });
+
+  test("a returned failed outcome ends the run as FAILED_OUTCOME_RETURNED", async () => {
+    const result = await runMode("returned");
+
+    assert.equal(result.kind, "SYSTEM_FAILURE");
+    assert.match(result.text, /FAILED_OUTCOME_RETURNED: the body returned NOT_SENT of SEND/);
+  });
+
+  test("publish gives no outcome and the run goes on", async () => {
+    assert.match((await runMode("publish")).text, /"value":6/);
+  });
+});
+
+describe("TestRuntime outcomes", () => {
+  test("create gives Err with INVALID_CONFIG for a retry policy that names no code", async () => {
+    await withTempDatabase("att_cfg", async (url) => {
+      const Dup = defineTask({
+        name: "dup",
+        input: h.none(),
+        output: h.none(),
+        execution: "SHARED_ASYNC",
+        timeout: Duration.seconds(30),
+        retry: Retry.fixed({ maxAttempts: 2, delay: Duration.seconds(1), on: [] }),
+        retention: Retention.days(7),
+      });
+      const body = implement(Dup, async (): Promise<TaskResult<null>> => ok(null));
+      const created = await TestRuntime.create(Definitions({ tasks: [body] }), { url });
+
+      assert.equal(created.kind, "ERR");
+
+      if (created.kind === "ERR") {
+        assert.equal(created.error.kind, "INVALID_CONFIG");
+        assert.ok(created.error.problems.length >= 1);
+      }
+    });
+  });
+
+  test("runUntilIdle gives Err with STEP_LIMIT_REACHED and the clock gives Ok", async () => {
+    await withTempDatabase("att_rt", async (url) => {
+      const created = await TestRuntime.create(Definitions({ tasks: [WORK_BODY] }), { url });
+
+      assert.equal(created.kind, "OK");
+
+      if (created.kind !== "OK") {
+        return;
+      }
+
+      const rt = created.value;
+
+      try {
+        const now = await rt.clock.now();
+
+        assert.equal(now.kind, "OK");
+        const advanced = await rt.clock.advance(Duration.seconds(1));
+
+        assert.equal(advanced.kind, "OK");
+        await rt.app.send(Work, { mode: "clean" });
+        const limited = await rt.runUntilIdle({ maxSteps: 1 });
+
+        assert.equal(limited.kind, "ERR");
+
+        if (limited.kind === "ERR") {
+          assert.equal(limited.error.kind, "STEP_LIMIT_REACHED");
+        }
+
+        const stepped = await rt.step();
+
+        assert.equal(stepped.kind === "OK" || stepped.kind === "ERR", true);
+      } finally {
+        await rt[Symbol.asyncDispose]();
+      }
+    });
+  });
+});

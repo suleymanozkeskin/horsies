@@ -29,7 +29,9 @@ import type {
   TaskDefinitionInternal,
 } from "./definitions.ts";
 import { makeWorkflowRunIdFromWire } from "./ids.ts";
+import { makeErr, OutcomeLedger } from "../api/outcomes.ts";
 import { HorsiesDefect, ok, refusalFromWireMeta } from "./results.ts";
+import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { durationToMicros } from "./units.ts";
@@ -47,6 +49,7 @@ import type {
   Duration,
   InvalidCall,
   InvalidConfig,
+  Err,
   Ok,
   ReplayCouldNotTestGroup,
   ReplayCouldNotTestReason,
@@ -56,10 +59,36 @@ import type {
   TaskDefinition,
   TaskResult,
   TestClock,
+  TestClockAdvanceFaults,
+  TestClockNowFaults,
+  TestCreateFaults,
+  TestRunFaults,
+  TestRunUntilIdleFaults,
   TestRuntime as TestRuntimeType,
   TestRuntimeApi,
   TransientError,
 } from "./types.ts";
+
+/** The `Err` of a test runtime call that the core refused. A wire fact that no reason of this call has is a defect. */
+function errOfRefusal<F>(refusal: WireRefusal, subject: string): Err<F> {
+  if (refusal.kind === "DEFECT" || refusal.kind === "KEY_CONFLICT" || refusal.kind === "SCHEDULE_NAME_TAKEN") {
+    throw new HorsiesDefect(subject, `the core refused the call with ${refusal.kind}: ${refusal.detail}`);
+  }
+
+  // SAFETY: the profile of this call in the core catalog allows only the reasons of `F`.
+  return makeErr(refusal as unknown as F, undefined, subject);
+}
+
+function invalidConfigOf(problems: readonly [ConfigProblem, ...ConfigProblem[]]): InvalidConfig {
+  return {
+    kind: "INVALID_CONFIG",
+    code: "INVALID_CONFIG",
+    retry: "AFTER_CALL_CHANGE",
+    subject: { call: "TEST_RUNTIME" },
+    detail: `${problems.length} problem(s) in the configuration or the definitions`,
+    problems,
+  };
+}
 
 function convertProblems(
   raw: ReadonlyArray<NativeCheckProblem> | null | undefined,
@@ -140,7 +169,7 @@ function buildTestRuntimeInstance(
   const app = createHorsiesApp(nativeApp, definitions, { replayTestFn });
 
   const clock: TestClock = {
-    async advance(by: Duration): Promise<Ok<Date> | InvalidCall | DeployError | TransientError> {
+    async advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>> {
       const call = encodeTestClockAdvance(durationToMicros(by));
 
       const reply = await unwrapAsync("TestClock.advance", () =>
@@ -148,14 +177,13 @@ function buildTestRuntimeInstance(
       );
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusalFromWireMeta(reply.meta) as InvalidCall | DeployError | TransientError;
+        return errOfRefusal<TestClockAdvanceFaults>(refusalFromWireMeta(reply.meta), "TestRuntime.clock.advance");
       }
 
       return ok(microsToDate(decodeTestClockAdvanceAnswer(reply.meta, reply.values)));
     },
 
-    async now(): Promise<Ok<Date> | DeployError | TransientError> {
+    async now(): Promise<Ok<Date> | Err<TestClockNowFaults>> {
       const call = encodeTestClockNow();
 
       const reply = await unwrapAsync("TestClock.now", () =>
@@ -163,8 +191,7 @@ function buildTestRuntimeInstance(
       );
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusalFromWireMeta(reply.meta) as DeployError | TransientError;
+        return errOfRefusal<TestClockNowFaults>(refusalFromWireMeta(reply.meta), "TestRuntime.clock.now");
       }
 
       return ok(microsToDate(decodeTestClockNowAnswer(reply.meta, reply.values)));
@@ -194,7 +221,8 @@ function buildTestRuntimeInstance(
       const dbStandIn = standIn as (tx: CallerTransaction, input: I) => Promise<TaskResult<O, E>>;
 
       const wrapped = wrapNativeCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
-        const tx = createDatabaseStepCallerTransaction(inv.tx, {});
+        const ledger = new OutcomeLedger();
+        const tx = createDatabaseStepCallerTransaction(inv.tx, { ledger });
 
         try {
           const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -204,6 +232,7 @@ function buildTestRuntimeInstance(
             result,
             def._signature.output,
             def._signature.errors ?? [],
+            ledger,
           );
         } catch (err) {
           return {
@@ -226,7 +255,8 @@ function buildTestRuntimeInstance(
     const taskStandIn = standIn as (attempt: Attempt, input: I) => Promise<TaskResult<O, E>>;
 
     const wrapped = wrapNativeCallback<NativeTaskInvocation, NativeTaskAnswer>(async (inv) => {
-      const attempt = createAttempt(inv.attempt, {});
+      const ledger = new OutcomeLedger();
+      const attempt = createAttempt(inv.attempt, { ledger });
 
       try {
         const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -236,6 +266,7 @@ function buildTestRuntimeInstance(
           result,
           def._signature.output,
           def._signature.errors ?? [],
+          ledger,
         );
       } catch (err) {
         return {
@@ -260,7 +291,7 @@ function buildTestRuntimeInstance(
       unwrapSync("CoreTestRuntime.loseNextReply", () => nativeRt.loseNextReply(call));
     },
 
-    async step(): Promise<Ok<boolean> | DeployError | TransientError> {
+    async step(): Promise<Ok<boolean> | Err<TestRunFaults>> {
       const call = encodeTestStep();
 
       const reply = await unwrapAsync("TestRuntime.step", () =>
@@ -268,14 +299,13 @@ function buildTestRuntimeInstance(
       );
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusalFromWireMeta(reply.meta) as DeployError | TransientError;
+        return errOfRefusal<TestRunFaults>(refusalFromWireMeta(reply.meta), "TestRuntime.step");
       }
 
       return ok(decodeTestStepAnswer(reply.meta, reply.values));
     },
 
-    async loseWorker(): Promise<Ok<null> | DeployError | TransientError> {
+    async loseWorker(): Promise<Ok<null> | Err<TestRunFaults>> {
       const call = encodeTestLoseWorker();
 
       const reply = await unwrapAsync("TestRuntime.loseWorker", () =>
@@ -283,8 +313,7 @@ function buildTestRuntimeInstance(
       );
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusalFromWireMeta(reply.meta) as DeployError | TransientError;
+        return errOfRefusal<TestRunFaults>(refusalFromWireMeta(reply.meta), "TestRuntime.loseWorker");
       }
 
       decodeTestLoseWorkerAnswer(reply.meta, reply.values);
@@ -296,7 +325,7 @@ function buildTestRuntimeInstance(
 
     async runUntilIdle(options: {
       readonly maxSteps: number;
-    }): Promise<Ok<number> | StepLimitReached | DeployError | TransientError> {
+    }): Promise<Ok<number> | Err<StepLimitReached | TestRunUntilIdleFaults>> {
       const call = encodeTestRunUntilIdle(options.maxSteps);
 
       const reply = await unwrapAsync("TestRuntime.runUntilIdle", () =>
@@ -304,14 +333,20 @@ function buildTestRuntimeInstance(
       );
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return refusalFromWireMeta(reply.meta) as StepLimitReached | DeployError | TransientError;
+        return errOfRefusal<StepLimitReached | TestRunUntilIdleFaults>(
+          refusalFromWireMeta(reply.meta),
+          "TestRuntime.runUntilIdle",
+        );
       }
 
       return ok(decodeTestRunUntilIdleAnswer(reply.meta, reply.values));
     },
 
     async close(): Promise<void> {
+      await unwrapAsync("CoreTestRuntime.close", () => nativeRt.close());
+    },
+
+    async [Symbol.asyncDispose](): Promise<void> {
       await unwrapAsync("CoreTestRuntime.close", () => nativeRt.close());
     },
   };
@@ -321,7 +356,7 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
   async create(
     definitions: Definitions,
     options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
-  ): Promise<Ok<TestRuntimeType> | InvalidConfig | InvalidCall | DeployError | TransientError> {
+  ): Promise<Ok<TestRuntimeType> | Err<InvalidConfig | TestCreateFaults>> {
     const serialized = serializeDefinitions(definitions);
     const callbacks = createHostCallbacks(definitions);
     const crashLimit = options.wakeUpCrashLimit ?? DEFAULT_WAKE_UP_CRASH_LIMIT;
@@ -341,19 +376,14 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
     }
 
     if (outcome.kind === "invalid_config") {
-      return {
-        ok: false,
-        kind: "INVALID_CONFIG",
-        problems: convertProblems(outcome.problems),
-      };
+      return makeErr(invalidConfigOf(convertProblems(outcome.problems)), undefined, "TestRuntime.create");
     }
 
     if (outcome.refusalMeta === null || outcome.refusalMeta === undefined) {
       throw new HorsiesDefect("TestRuntime.create", "test runtime creation failed without refusalMeta");
     }
 
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    return refusalFromWireMeta(outcome.refusalMeta) as InvalidCall | DeployError | TransientError;
+    return errOfRefusal<TestCreateFaults>(refusalFromWireMeta(outcome.refusalMeta), "TestRuntime.create");
   },
 });
 

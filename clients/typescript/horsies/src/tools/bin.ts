@@ -95,19 +95,22 @@ async function run(): Promise<number> {
 
     const result = check(definitions);
 
-    if (!result.ok) {
-      for (const problem of result.problems) {
-        process.stderr.write(`[${problem.severity}] [${problem.code}] ${problem.subject}: ${problem.detail}\n`);
-      }
+    switch (result.kind) {
+      case "ERR":
+        for (const problem of result.error.problems) {
+          process.stderr.write(`[${problem.severity}] [${problem.code}] ${problem.subject}: ${problem.detail}\n`);
+        }
 
-      return 1;
+        return 1;
+      case "OK":
+        process.stdout.write(
+          `horsies check passed (${result.value.definitions} definitions, ${result.value.buildersRun} builders run)\n`,
+        );
+
+        return 0;
+      default:
+        return result satisfies never;
     }
-
-    process.stdout.write(
-      `horsies check passed (${result.value.definitions} definitions, ${result.value.buildersRun} builders run)\n`,
-    );
-
-    return 0;
   }
 
   if (command === "worker") {
@@ -121,13 +124,16 @@ async function run(): Promise<number> {
 
     const result = await app.serve();
 
-    if (!result.ok) {
-      process.stderr.write(`horsies worker refused [${result.code}]: ${result.detail}\n`);
+    switch (result.kind) {
+      case "ERR":
+        process.stderr.write(`horsies worker refused [${result.error.code}]: ${result.error.detail}\n`);
 
-      return 1;
+        return 1;
+      case "OK":
+        return 0;
+      default:
+        return result satisfies never;
     }
-
-    return 0;
   }
 
   printUsage();
