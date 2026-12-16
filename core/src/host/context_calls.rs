@@ -214,7 +214,7 @@ pub(crate) fn execute(
             ContextCall::Publish { name, plain_value } => context
                 .publish(&name, &plain_value)
                 .await
-                .and_then(published_without_outcome)
+                .and_then(|outcome| published_without_outcome(&outcome))
                 .map(|()| ContextAnswer::Done),
             ContextCall::Send(item) => context.send(item).await.map(ContextAnswer::Sent),
             ContextCall::Start(item) => context.start(item).await.map(ContextAnswer::Started),
@@ -326,8 +326,8 @@ fn answer_of_another_call(call: &str, answer: &ContextAnswer) -> ! {
 /// defect of the code, and any other publish is done.
 ///
 /// Errors: `InvalidCall(PublishedValueTooLarge)` for a value over its limit.
-fn published_without_outcome(outcome: DurablePublishOutcome) -> Result<(), DurableBodyError> {
-    match outcome {
+fn published_without_outcome(outcome: &DurablePublishOutcome) -> Result<(), DurableBodyError> {
+    match *outcome {
         DurablePublishOutcome::Published { .. } => Ok(()),
         DurablePublishOutcome::ValueTooLarge {
             stored_bytes,
@@ -767,13 +767,13 @@ mod publish_answer_tests {
     #[test]
     fn a_published_value_gives_the_body_no_outcome() {
         assert!(
-            published_without_outcome(DurablePublishOutcome::Published { step_seq: 3 }).is_ok()
+            published_without_outcome(&DurablePublishOutcome::Published { step_seq: 3 }).is_ok()
         );
     }
 
     #[test]
     fn a_published_value_over_its_limit_is_an_invalid_call_of_the_code() {
-        let refused = published_without_outcome(DurablePublishOutcome::ValueTooLarge {
+        let refused = published_without_outcome(&DurablePublishOutcome::ValueTooLarge {
             step_seq: 3,
             stored_bytes: 9,
             limit_bytes: 4,

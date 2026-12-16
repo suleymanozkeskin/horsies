@@ -674,13 +674,11 @@ fn the_validation_and_the_held_errors_convert_to_their_codes() {
 
 #[test]
 fn a_refusal_that_needs_the_facts_of_the_run_and_has_none_is_a_defect() {
-    let failure = SignalWorkflowError::Send(SignalSendError::Refused(
-        SignalRefusal::RunEnded {
-            end: RunEndKind::Completed,
-            ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
-        },
-    ))
-        .failure(&write_site());
+    let failure = SignalWorkflowError::Send(SignalSendError::Refused(SignalRefusal::RunEnded {
+        end: RunEndKind::Completed,
+        ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
+    }))
+    .failure(&write_site());
     let Failure::Defect(defect) = failure else {
         panic!("expected a defect");
     };

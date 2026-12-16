@@ -23,8 +23,8 @@ use crate::results::{
     NewSegmentWithOpenSteps, OutcomeUnknown, OutcomeUnknownCallAgain, OutputAfterLimit,
     RunAlreadyEnded, RunDroppedByRetention, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit,
     RunOfAnotherDefinition, SignalAlreadyReplied, SignalBufferFull, SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnding, TokenOfAnotherRun,
-    TransientError, ValueErased, WaitTargetRunsInsideWakeUp,
+    SignalRefusedWorkflowRunEnding, TokenOfAnotherRun, TransientError, ValueErased,
+    WaitTargetRunsInsideWakeUp,
 };
 use crate::runs::{
     Cancelled, ChangeToken, CommandApplied, DeadlinePassed, EndJoinNotMet, EndRequestRecorded,

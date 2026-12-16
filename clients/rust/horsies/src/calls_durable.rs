@@ -15,16 +15,16 @@ use horsies_core::host::{
     ChangeAnswer, ChangeMemberRefusal, ChildAtParentEnd as CoreChildAtParentEnd, CommandAnswer,
     CommandRefusal, ContextAnswer, ContextReply, DatabaseStepCall as CoreDatabaseStepCall,
     DatabaseStepConfig, DurableBodyError, DurableBodyResult, DurableChildRequest,
-    DurableContextHandle, DurableHandle, DurableSleepRequest,
-    DurableStepOutcome, DurableTaskRequest, EndRequestAnswer,
-    EndRequestRefusal as CoreEndRequestRefusal, EndRequested as CoreEndRequested, FailureMessage,
-    GraphTimerTarget, InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall,
-    NewSegmentError, ObservedFact, ReceivedSignal, RecordBegun, RecordComputed, RecordedEndRequest,
-    RecordedRead, RecordedReadRefusal as CoreRecordedReadRefusal, RecordedReply,
-    RecordedRunRefusal, RecordedSend, RecordedSignal, RecordedSignalOrStart,
-    RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart, RecordedTaskRunCancel,
-    RecordedWorkflowCommand, SignalRefusal as CoreSignalRefusal, SignalSendAnswer, TaskEndOutcome,
-    WaitAllAnswer, WaitAllMemberAnswer, WaitFirstAnswer, WorkflowAbsenceReason,
+    DurableContextHandle, DurableHandle, DurableSleepRequest, DurableStepOutcome,
+    DurableTaskRequest, EndRequestAnswer, EndRequestRefusal as CoreEndRequestRefusal,
+    EndRequested as CoreEndRequested, FailureMessage, GraphTimerTarget,
+    InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
+    ObservedFact, ReceivedSignal, RecordBegun, RecordComputed, RecordedEndRequest, RecordedRead,
+    RecordedReadRefusal as CoreRecordedReadRefusal, RecordedReply, RecordedRunRefusal,
+    RecordedSend, RecordedSignal, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
+    RecordedSignalRefusal, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
+    SignalRefusal as CoreSignalRefusal, SignalSendAnswer, TaskEndOutcome, WaitAllAnswer,
+    WaitAllMemberAnswer, WaitFirstAnswer, WorkflowAbsenceReason,
 };
 use horsies_core::operations::reads::{
     ChangeSeen, ChangeToken as CoreChangeToken, ReplyNotComingCause as CoreReplyNotComingCause,
@@ -81,9 +81,9 @@ use crate::results::{
     NotQuarantined, QuarantineNotCurrent, RefusalSubject, RefusalTarget, RunAlreadyEnded,
     RunDroppedByRetention, RunId, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit,
     RunOfAnotherDefinition, RunStateCode, SignalAlreadyReplied, SignalBufferFull,
-    SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding,
-    TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, ValueErased, VersionMoveChangesRunLimit,
-    VersionMoveDropsBufferedSignal, VersionMoveOfGraphRun, WaitTargetRunsInsideWakeUp,
+    SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, TaskRunIsStepOfWorkflowRun,
+    TokenOfAnotherRun, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal,
+    VersionMoveOfGraphRun, WaitTargetRunsInsideWakeUp,
 };
 use crate::runs::{
     BuiltInCode, CancelScope, Cancelled, ChangeToken, CommandApplied, DeadlinePassed,
@@ -4279,13 +4279,7 @@ mod ended_fact_tests {
             },
             Some(stored),
         );
-        let decoded = decode_change_task_end_encoded(
-            Uuid::nil(),
-            0,
-            None,
-            answer,
-            &NoValueCodec,
-        );
+        let decoded = decode_change_task_end_encoded(Uuid::nil(), 0, None, answer, &NoValueCodec);
         assert!(
             matches!(decoded, Ok(Err(StepError::Failed(_)))),
             "a declared error with its data: {decoded:?}"

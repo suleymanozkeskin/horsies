@@ -1233,6 +1233,34 @@ fn pack_observed_fact<'a>(
     }
 }
 
+/// The failure of a stored task end: its code and message from the metadata,
+/// its error data from its slot. Pure.
+///
+/// Errors: error data of a task end that has no failure, or a missing slot.
+fn unpack_task_failure(
+    outcome: TaskEndOutcome,
+    failure: Option<EndFailure>,
+    error_data_slot: Option<u8>,
+    slots: &[&[u8]],
+) -> Result<Option<TaskEndFailure>, String> {
+    let stored_error_data = unpack_opt_slot(
+        slots,
+        error_data_slot,
+        STORED_WRAPPER_MAXIMUM,
+        "task ended error data",
+    )?;
+    match (failure, stored_error_data) {
+        (Some(failure), stored_error_data) => Ok(Some(TaskEndFailure {
+            failure,
+            stored_error_data,
+        })),
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(format!(
+            "the stored task end with the outcome {outcome:?} holds error data without a failure"
+        )),
+    }
+}
+
 fn unpack_ended_observed_fact(
     meta: ObservedFactMeta,
     slots: &[&[u8]],
@@ -1285,24 +1313,7 @@ fn unpack_ended_observed_fact(
                     "the stored task end with the outcome {outcome:?} holds the failure {failure:?}"
                 ));
             }
-            let stored_error_data = unpack_opt_slot(
-                slots,
-                error_data_slot,
-                STORED_WRAPPER_MAXIMUM,
-                "task ended error data",
-            )?;
-            let failure = match (failure, stored_error_data) {
-                (Some(failure), stored_error_data) => Some(TaskEndFailure {
-                    failure,
-                    stored_error_data,
-                }),
-                (None, None) => None,
-                (None, Some(_)) => {
-                    return Err(format!(
-                        "the stored task end with the outcome {outcome:?} holds error data without a failure"
-                    ));
-                }
-            };
+            let failure = unpack_task_failure(outcome, failure, error_data_slot, slots)?;
             Ok(StoredObservedFact::TaskEnded {
                 outcome,
                 ended_at: micros_to_utc(ended_at_micros)?,
