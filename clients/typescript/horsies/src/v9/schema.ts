@@ -8,6 +8,7 @@ import { HorsiesDefect } from "./results.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
+  CallName,
   BuiltInCode,
   Completed,
   NodeSkipped,
@@ -409,18 +410,20 @@ function stripPlainHeaderIfPresent(bytes: Uint8Array): Uint8Array {
   return bytes;
 }
 
-function endReasonSubject(): ReasonSubject {
-  return { call: "STEP" };
+function endReasonSubject(call: CallName): ReasonSubject {
+  return { call };
 }
 
-/** A run-end reason of horsies (`SYSTEM_FAILURE`, `CANCELLED`, `DEADLINE_PASSED`) with the fields that every reason has. */
-function endReason<K extends "SYSTEM_FAILURE" | "CANCELLED" | "DEADLINE_PASSED", C extends string>(
+/** A run-end reason of horsies (`SYSTEM_FAILURE`, `CANCELLED`, `DEADLINE_PASSED`) with the fields that every reason has.
+ * `call`: the call that read the end (`STEP` by default). */
+export function endReason<K extends "SYSTEM_FAILURE" | "CANCELLED" | "DEADLINE_PASSED", C extends string>(
   kind: K,
   code: C,
   detail: string,
   endedAt: Date,
+  call: CallName = "STEP",
 ): { readonly kind: K; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail: string; readonly endedAt: Date } {
-  return { kind, code, retry: "NEVER", subject: endReasonSubject(), detail, endedAt };
+  return { kind, code, retry: "NEVER", subject: endReasonSubject(call), detail, endedAt };
 }
 
 /** `NOT_COMPLETED` with `reason`, for a step, node or run that ended with no output and no declared error. */
@@ -445,6 +448,7 @@ export function reviveDeclaredOrSystemError(
   declaredErrors: readonly AnyErrorDefinition[],
   endedAt: Date | undefined,
   ledger?: OutcomeLedger,
+  call: CallName = "STEP",
 ): unknown {
   for (const errDef of declaredErrors) {
     if (errDef.code === code) {
@@ -467,7 +471,7 @@ export function reviveDeclaredOrSystemError(
   }
 
   // SAFETY: the core writes only catalog codes for a failure that is not declared.
-  return notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, endedAt), ledger);
+  return notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, endedAt, call), ledger);
 }
 
 /** Ended facts of a failed or cancelled step, as the core gives them (each can be absent). */

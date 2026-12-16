@@ -190,9 +190,13 @@ import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
 import { HorsiesDefect, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
 import {
   checkSchemaBytes,
+  completed,
   decodeSchemaBytes,
   encodeSchemaBytes,
+  endReason,
   fromWireJsonValue,
+  notCompleted,
+  reviveDeclaredOrSystemError,
 } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
 import {
@@ -213,7 +217,17 @@ import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
+  AnyRunRef,
+  AnyTaskRunRef,
+  AnyWorkflowRunRef,
   AppDatabase,
+  DurableRunRef,
+  GraphRunRef,
+  NotRead,
+  OutputPosition,
+  PageOptions,
+  RunEndReason,
+  StillOpen,
   AttemptCancelled,
   AttemptCompleted,
   AttemptEndedByHorsies,
@@ -377,7 +391,6 @@ function makeEncodedErrorV9(code: string, dataBytes: Uint8Array | null): Encoded
 
 function makeValueErased(call: CallName): ValueErased {
   return Object.freeze({
-    ok: false as const,
     kind: "VALUE_ERASED" as const,
     code: "VALUE_ERASED" as const,
     retry: "NEVER" as const,
@@ -979,9 +992,10 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
 
 function encodeRetentionOption(
   retention: Retention | undefined,
-  fallback: RetentionInternal,
+  fallback: RetentionInternal | undefined,
 ): SendTaskReqItemRetention {
-  const ret = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ retention as unknown as RetentionInternal | undefined) ?? fallback;
+  // Stopgap until the sends read the `defaultRetention` of `Definitions`: a definition with no retention keeps 7 days.
+  const ret = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ retention as unknown as RetentionInternal | undefined) ?? fallback ?? { _kind: "PERIOD", _days: 7 };
 
   if (ret._kind === "FOREVER") {
     return { kind: "forever" };
@@ -1262,6 +1276,41 @@ function decodeWorkflowStateAnswerRecord(
   };
 }
 
+/** The `NOT_READ` outcome of a refused read. A wire refusal that v10 gives no reason for is a defect of the core
+ * contract: it throws `HorsiesDefect` with the call and the code. */
+function notReadOfRefusal(meta: Uint8Array, call: string, ledger: LedgerSlot): NotRead {
+  const refusal = refusalFromWireMeta(meta);
+
+  switch (refusal.kind) {
+    case "KEY_CONFLICT":
+    case "SCHEDULE_NAME_TAKEN":
+    case "DEFECT":
+      throw new HorsiesDefect(call, `the core refused a read with ${refusal.kind}: ${refusal.detail}`);
+    default:
+      return makeOutcome("NOT_READ", { reason: refusal }, ledger, call);
+  }
+}
+
+/** `NOT_READ` with the reason `VALUE_ERASED`: the stored value was erased by its codec. */
+function notReadErased(call: CallName, ledger: LedgerSlot): NotRead<ValueErased> {
+  return makeOutcome("NOT_READ", { reason: makeValueErased(call) }, ledger, call);
+}
+
+/** `STILL_OPEN` of a wait that timed out: the run is in `state`. */
+function stillOpen<S extends TaskRunStateCode | WorkflowRunStateCode>(state: S, call: string, ledger: LedgerSlot): StillOpen<S> {
+  return makeOutcome("STILL_OPEN", { state }, ledger, call);
+}
+
+function parseErrorData(dataBytes: Uint8Array | null): unknown {
+  if (dataBytes === null || dataBytes.byteLength === 0) {
+    return undefined;
+  }
+
+  return JSON.parse(UTF8_DECODER.decode(dataBytes));
+}
+
+/** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`
+ * with a `SYSTEM_FAILURE` of the code. */
 function decodeDeclaredOrSystemErrorOutcome(
   code: string,
   message: string | null,
@@ -1269,38 +1318,27 @@ function decodeDeclaredOrSystemErrorOutcome(
   declaredErrors: readonly AnyErrorDefinition[],
   endedAt: Date,
   isUntyped: boolean,
+  call: CallName,
+  ledger: LedgerSlot,
 ): unknown {
   if (isUntyped) {
-    return Object.freeze({ ok: false, ...makeEncodedErrorV9(code, dataBytes) });
+    return makeEncodedErrorV9(code, dataBytes);
   }
 
-  for (const errDef of declaredErrors) {
-    if (errDef.code === code) {
-      const schema = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })
-        ._dataSchema;
+  return reviveDeclaredOrSystemError(code, message ?? "", parseErrorData(dataBytes), declaredErrors, endedAt, ledger, call);
+}
 
-      if (schema !== undefined && dataBytes !== null && dataBytes.byteLength > 0) {
-        const parsed: unknown = JSON.parse(UTF8_DECODER.decode(dataBytes));
-        const revived = fromWireJsonValue(schema, parsed);
-
-        if (revived !== null && typeof revived === "object" && !Array.isArray(revived)) {
-          return Object.freeze({ ok: false, kind: code, ...(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived as Record<string, unknown>) });
-        }
-      }
-
-      return Object.freeze({ ok: false, kind: code });
-    }
-  }
-
-  const failure: SystemFailure = {
-    ok: false,
-    kind: "SYSTEM_FAILURE",
-    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ code as BuiltInCode | WorkflowFailureCause,
-    detail: message ?? "",
-    endedAt,
-  };
-
-  return failure;
+/** `NOT_COMPLETED` of a run that ended with a reason of horsies. */
+function endedWith(
+  kind: "SYSTEM_FAILURE" | "CANCELLED" | "DEADLINE_PASSED",
+  code: string,
+  detail: string,
+  endedAt: Date,
+  call: CallName,
+  ledger: LedgerSlot,
+): unknown {
+  // SAFETY: the codes of the core for this end are the codes of the reason of its kind.
+  return notCompleted(endReason(kind, code, detail, endedAt, call) as RunEndReason, ledger);
 }
 
 function decodeTaskWaitEnd(
@@ -1308,81 +1346,51 @@ function decodeTaskWaitEnd(
   outputSchema: Schema<unknown> | undefined,
   declaredErrors: readonly AnyErrorDefinition[],
   isUntyped: boolean,
+  ledger: LedgerSlot,
 ): unknown {
   const endedAt = microsToDate(end.endedAt);
 
   if (end.outcome === "COMPLETED") {
     if (end.result !== null && end.result.kind === "erased") {
-      return makeValueErased("WAIT");
+      return notReadErased("WAIT", ledger);
     }
 
-    const raw = end.result !== null && end.result.kind === "decoded"
-      ? end.result.value
-      : UTF8_ENCODER.encode("null");
+    const raw = end.result !== null && end.result.kind === "decoded" ? end.result.value : UTF8_ENCODER.encode("null");
 
     if (isUntyped || outputSchema === undefined) {
-      return ok(makeEncodedValueV9(raw));
+      return completed(makeEncodedValueV9(raw));
     }
 
-    return ok(decodeSchemaBytes(outputSchema, raw));
+    return completed(decodeSchemaBytes(outputSchema, raw));
   }
 
   if (end.outcome === "CANCELLED") {
-    const cause =
-      end.cause.kind === "cancel" ? end.cause.cause : "TASK_RUN_CANCELLED_BY_OPERATOR";
+    const cause = end.cause.kind === "cancel" ? end.cause.cause : "TASK_RUN_CANCELLED_BY_OPERATOR";
 
-    const cancelled: Cancelled = { ok: false, kind: "CANCELLED", cause, endedAt };
-
-    return cancelled;
+    return endedWith("CANCELLED", cause, "the task run was cancelled", endedAt, "WAIT", ledger);
   }
 
   if (end.outcome === "DEADLINE_PASSED") {
-    const cause: DeadlineCause =
-      end.cause.kind === "deadline" ? end.cause.cause : "DEADLINE_PASSED_BEFORE_ATTEMPT";
+    const cause = end.cause.kind === "deadline" ? end.cause.cause : "DEADLINE_PASSED_BEFORE_ATTEMPT";
 
-    const dl: DeadlinePassed = { ok: false, kind: "DEADLINE_PASSED", cause, endedAt };
-
-    return dl;
+    return endedWith("DEADLINE_PASSED", cause, "the deadline of the task run passed", endedAt, "WAIT", ledger);
   }
 
   if (end.errorData !== null && end.errorData.kind === "erased") {
-    return makeValueErased("WAIT");
+    return notReadErased("WAIT", ledger);
   }
 
-  const dataBytes =
-    end.errorData !== null && end.errorData.kind === "decoded" ? end.errorData.value : null;
+  const dataBytes = end.errorData !== null && end.errorData.kind === "decoded" ? end.errorData.value : null;
 
   if (end.cause.kind === "declared_error") {
-    return decodeDeclaredOrSystemErrorOutcome(
-      end.cause.error.code,
-      end.errorMessage,
-      dataBytes,
-      declaredErrors,
-      endedAt,
-      isUntyped,
-    );
+    return decodeDeclaredOrSystemErrorOutcome(end.cause.error.code, end.errorMessage, dataBytes, declaredErrors, endedAt, isUntyped, "WAIT", ledger);
   }
 
   if (end.cause.kind === "built_in") {
-    const failure: SystemFailure = {
-      ok: false,
-      kind: "SYSTEM_FAILURE",
-      code: end.cause.code,
-      detail: end.errorMessage ?? "",
-      endedAt,
-    };
-
-    return failure;
+    return endedWith("SYSTEM_FAILURE", end.cause.code, end.errorMessage ?? "", endedAt, "WAIT", ledger);
   }
 
-  return decodeDeclaredOrSystemErrorOutcome(
-    end.errorCode ?? "UNHANDLED_EXCEPTION",
-    end.errorMessage,
-    dataBytes,
-    declaredErrors,
-    endedAt,
-    isUntyped,
-  );
+  return decodeDeclaredOrSystemErrorOutcome(end.errorCode ?? "UNHANDLED_EXCEPTION", end.errorMessage, dataBytes, declaredErrors, endedAt, isUntyped, "WAIT", ledger);
 }
 
 function decodeWorkflowWaitEnd(
@@ -1390,109 +1398,68 @@ function decodeWorkflowWaitEnd(
   outputSchema: Schema<unknown> | undefined,
   declaredErrors: readonly AnyErrorDefinition[],
   isUntyped: boolean,
+  ledger: LedgerSlot,
 ): unknown {
-  const endedAtFallback = detail.run.endedAt !== null ? microsToDate(detail.run.endedAt) : new Date(0);
   const end = detail.end;
 
   if (end === null) {
-    const failure: SystemFailure = {
-      ok: false,
-      kind: "SYSTEM_FAILURE",
-      code: "UNHANDLED_EXCEPTION",
-      detail: "workflow ended without end payload",
-      endedAt: endedAtFallback,
-    };
-
-    return failure;
+    throw new HorsiesDefect("app.wait", "the core answered a workflow run end with no end payload");
   }
 
   switch (end.kind) {
     case "completed": {
       if (end.value !== null && end.value.kind === "erased") {
-        return makeValueErased("WAIT");
+        return notReadErased("WAIT", ledger);
       }
 
-      const raw =
-        end.value !== null && end.value.kind === "decoded"
-          ? end.value.value
-          : UTF8_ENCODER.encode("null");
+      const raw = end.value !== null && end.value.kind === "decoded" ? end.value.value : UTF8_ENCODER.encode("null");
 
       if (isUntyped || outputSchema === undefined) {
-        return ok(makeEncodedValueV9(raw));
+        return completed(makeEncodedValueV9(raw));
       }
 
-      return ok(decodeSchemaBytes(outputSchema, raw));
+      return completed(decodeSchemaBytes(outputSchema, raw));
     }
 
     case "failed": {
       if (end.data !== null && end.data.kind === "erased") {
-        return makeValueErased("WAIT");
+        return notReadErased("WAIT", ledger);
       }
 
-      const dataBytes =
-        end.data !== null && end.data.kind === "decoded" ? end.data.value : null;
+      const dataBytes = end.data !== null && end.data.kind === "decoded" ? end.data.value : null;
 
-      return decodeDeclaredOrSystemErrorOutcome(
-        end.code,
-        end.message,
-        dataBytes,
-        declaredErrors,
-        microsToDate(end.endedAt),
-        isUntyped,
-      );
+      return decodeDeclaredOrSystemErrorOutcome(end.code, end.message, dataBytes, declaredErrors, microsToDate(end.endedAt), isUntyped, "WAIT", ledger);
     }
 
     case "system_failure": {
-      const code: BuiltInCode | WorkflowFailureCause =
-        end.code.kind === "built_in" ? end.code.code : end.code.cause;
+      const code: BuiltInCode | WorkflowFailureCause = end.code.kind === "built_in" ? end.code.code : end.code.cause;
 
-      const failure: SystemFailure = {
-        ok: false,
-        kind: "SYSTEM_FAILURE",
-        code,
-        detail: end.message ?? "",
-        endedAt: microsToDate(end.endedAt),
-      };
-
-      return failure;
+      return endedWith("SYSTEM_FAILURE", code, end.message ?? "", microsToDate(end.endedAt), "WAIT", ledger);
     }
 
-    case "cancelled": {
-      const cancelled: Cancelled = {
-        ok: false,
-        kind: "CANCELLED",
-        cause: end.cause,
-        endedAt: microsToDate(end.endedAt),
-      };
+    case "cancelled":
+      return endedWith("CANCELLED", end.cause, "the workflow run was cancelled", microsToDate(end.endedAt), "WAIT", ledger);
 
-      return cancelled;
-    }
+    case "deadline_passed":
+      return endedWith("DEADLINE_PASSED", end.cause, "the deadline of the workflow run passed", microsToDate(end.endedAt), "WAIT", ledger);
 
-    case "deadline_passed": {
-      const dl: DeadlinePassed = {
-        ok: false,
-        kind: "DEADLINE_PASSED",
-        cause: end.cause,
-        endedAt: microsToDate(end.endedAt),
-      };
-
-      return dl;
-    }
-
-    case "end_join_not_met": {
-      const ej: EndJoinNotMet = {
-        ok: false,
-        kind: "END_JOIN_NOT_MET",
-        notCompleted: end.notCompleted,
-        total: end.total,
-        endedAt: microsToDate(end.endedAt),
-      };
-
-      return ej;
-    }
+    case "end_join_not_met":
+      return notCompleted(
+        {
+          kind: "END_JOIN_NOT_MET" as const,
+          code: "END_JOIN_NOT_MET" as const,
+          retry: "NEVER" as const,
+          subject: { call: "WAIT" as const },
+          detail: "every node ended and the completion join did not hold",
+          notCompleted: end.notCompleted,
+          total: end.total,
+          endedAt: microsToDate(end.endedAt),
+        },
+        ledger,
+      );
 
     case "end_join_not_met_erased":
-      return makeValueErased("WAIT");
+      return notReadErased("WAIT", ledger);
   }
 }
 
@@ -1507,39 +1474,20 @@ function decodeAttemptEnd(
   }
 
   if (cause.kind === "declared_error") {
-    const rawData =
-      item.errorData !== null && item.errorData.kind === "decoded" ? item.errorData.value : null;
+    const rawData = item.errorData !== null && item.errorData.kind === "decoded" ? item.errorData.value : null;
 
-    return {
-      kind: "ATTEMPT_FAILED",
-      error: makeEncodedErrorV9(cause.error.code, rawData),
-      endedAt,
-    };
+    return { kind: "ATTEMPT_FAILED", error: makeEncodedErrorV9(cause.error.code, rawData), endedAt };
   }
 
   if (cause.kind === "cancel" || cause.kind === "stopped_at_stop_request") {
-    const cancelCause =
-      cause.kind === "cancel" ? cause.cause : ("TASK_RUN_CANCELLED_BY_OPERATOR" as const);
+    const cancelCause = cause.kind === "cancel" ? cause.cause : ("TASK_RUN_CANCELLED_BY_OPERATOR" as const);
 
-    return {
-      kind: "ATTEMPT_CANCELLED",
-      cause: cancelCause,
-      endedAt,
-      ...(item.endedHow !== null ? { endedHow: item.endedHow } : {}),
-      ...(item.exitKind !== null ? { exitKind: item.exitKind } : {}),
-      ...(item.exitValue !== null ? { exitValue: item.exitValue } : {}),
-    };
+    return { kind: "ATTEMPT_CANCELLED", cause: cancelCause, endedAt };
   }
 
-  const code: BuiltInCode =
-    cause.kind === "built_in" ? cause.code : "UNHANDLED_EXCEPTION";
+  const code: BuiltInCode = cause.kind === "built_in" ? cause.code : "UNHANDLED_EXCEPTION";
 
-  return {
-    kind: "ATTEMPT_ENDED_BY_HORSIES",
-    code,
-    endedBy: item.endedBy === "RECOVERY" ? "RECOVERY" : "WORKER",
-    endedAt,
-  };
+  return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: item.endedBy === "RECOVERY" ? "RECOVERY" : "WORKER", endedAt };
 }
 
 function decodeStepFacts(item: ReadStepsAnsItemsItem | ReadStepAns): StepFacts {
@@ -1569,6 +1517,7 @@ function decodeStepOutcome(
   endedAt: Date,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
+  call: CallName,
 ): { readonly erased: true } | { readonly erased: false; readonly outcome: unknown } {
   if (out === null) {
     return { erased: false, outcome: undefined };
@@ -1580,7 +1529,7 @@ function decodeStepOutcome(
         return { erased: true };
       }
 
-      return { erased: false, outcome: ok(decodeSchemaBytes(outputSchema, out.value.value)) };
+      return { erased: false, outcome: completed(decodeSchemaBytes(outputSchema, out.value.value)) };
     case "failed": {
       if (out.data !== null && out.data.kind === "erased") {
         return { erased: true };
@@ -1590,14 +1539,7 @@ function decodeStepOutcome(
 
       return {
         erased: false,
-        outcome: decodeDeclaredOrSystemErrorOutcome(
-          out.code,
-          out.message,
-          dataBytes,
-          declaredErrors,
-          endedAt,
-          false,
-        ),
+        outcome: decodeDeclaredOrSystemErrorOutcome(out.code, out.message, dataBytes, declaredErrors, endedAt, false, call, undefined),
       };
     }
 
@@ -1606,81 +1548,75 @@ function decodeStepOutcome(
         return { erased: true };
       }
 
-      const raw =
-        out.payload !== null && out.payload.kind === "decoded"
-          ? out.payload.value
-          : UTF8_ENCODER.encode("null");
+      const raw = out.payload !== null && out.payload.kind === "decoded" ? out.payload.value : UTF8_ENCODER.encode("null");
 
-      return { erased: false, outcome: ok(decodeSchemaBytes(outputSchema, raw)) };
+      return { erased: false, outcome: completed(decodeSchemaBytes(outputSchema, raw)) };
     }
 
     case "system_failure": {
-      const code: BuiltInCode | WorkflowFailureCause =
-        out.code.kind === "built_in" ? out.code.code : out.code.cause;
+      const code: BuiltInCode | WorkflowFailureCause = out.code.kind === "built_in" ? out.code.code : out.code.cause;
 
-      const failure: SystemFailure = {
-        ok: false,
-        kind: "SYSTEM_FAILURE",
-        code,
-        detail: out.message ?? "",
-        endedAt,
-      };
-
-      return { erased: false, outcome: failure };
+      return { erased: false, outcome: endedWith("SYSTEM_FAILURE", code, out.message ?? "", endedAt, call, undefined) };
     }
 
-    case "cancelled": {
-      const cancelled: Cancelled = {
-        ok: false,
-        kind: "CANCELLED",
-        cause: out.cause,
-        endedAt,
+    case "cancelled":
+      return { erased: false, outcome: endedWith("CANCELLED", out.cause, "the step was cancelled", endedAt, call, undefined) };
+
+    case "deadline_passed":
+      return { erased: false, outcome: endedWith("DEADLINE_PASSED", out.cause, "the deadline of the step passed", endedAt, call, undefined) };
+
+    case "end_join_not_met":
+      return {
+        erased: false,
+        outcome: notCompleted(
+          {
+            kind: "END_JOIN_NOT_MET" as const,
+            code: "END_JOIN_NOT_MET" as const,
+            retry: "NEVER" as const,
+            subject: { call },
+            detail: "every node ended and the completion join did not hold",
+            notCompleted: out.notCompleted,
+            total: out.total,
+            endedAt,
+          },
+          undefined,
+        ),
       };
-
-      return { erased: false, outcome: cancelled };
-    }
-
-    case "deadline_passed": {
-      const dl: DeadlinePassed = {
-        ok: false,
-        kind: "DEADLINE_PASSED",
-        cause: out.cause,
-        endedAt,
-      };
-
-      return { erased: false, outcome: dl };
-    }
-
-    case "end_join_not_met": {
-      const ej: EndJoinNotMet = {
-        ok: false,
-        kind: "END_JOIN_NOT_MET",
-        notCompleted: out.notCompleted,
-        total: out.total,
-        endedAt,
-      };
-
-      return { erased: false, outcome: ej };
-    }
 
     case "end_join_not_met_erased":
       return { erased: true };
-    case "node_skipped": {
-      const skipped: NodeSkipped = { ok: false, kind: "NODE_SKIPPED", node: out.node };
-
-      return { erased: false, outcome: skipped };
-    }
-
-    case "child_step_released": {
-      const released: ChildStepReleased = {
-        ok: false,
-        kind: "CHILD_STEP_RELEASED",
-        child: makeWorkflowRunIdFromUuid(out.child),
-        releasedAt: microsToDate(out.releasedAt),
+    case "node_skipped":
+      return {
+        erased: false,
+        outcome: notCompleted(
+          {
+            kind: "NODE_SKIPPED" as const,
+            code: "NODE_SKIPPED" as const,
+            retry: "NEVER" as const,
+            subject: { call },
+            detail: "the join of the node can no longer hold",
+            node: out.node,
+          },
+          undefined,
+        ),
       };
 
-      return { erased: false, outcome: released };
-    }
+    case "child_step_released":
+      return {
+        erased: false,
+        outcome: notCompleted(
+          {
+            kind: "CHILD_STEP_RELEASED" as const,
+            code: "CHILD_STEP_RELEASED" as const,
+            retry: "NEVER" as const,
+            subject: { call },
+            detail: "the parent run ended and released the child run",
+            child: makeWorkflowRunIdFromUuid(out.child),
+            releasedAt: microsToDate(out.releasedAt),
+          },
+          undefined,
+        ),
+      };
   }
 }
 
@@ -2275,6 +2211,8 @@ export function createHorsiesApp(
   client: NativeCoreClient,
   definitions: Definitions,
   options: {
+    /** The ledger of the body that owns this app (`attempt.app`, the workflow context); absent: an app outside a body. */
+    readonly ledger?: LedgerSlot | undefined;
     readonly valueCodec?: ValueCodec | undefined;
     /** The ledger of the body whose calls these are (`attempt.app`); absent for the app of a process. */
     readonly ledger?: OutcomeLedger | undefined;
@@ -2283,6 +2221,7 @@ export function createHorsiesApp(
       | undefined;
   },
 ): HorsiesApp {
+  const ledger: LedgerSlot = options.ledger;
   const noticeHandlers = new Map<string, (event: FeedEvent) => void>();
   const schedules = createSchedules(client, { valueCodec: options.valueCodec });
   const queues = createQueues(client);
@@ -2937,63 +2876,35 @@ export function createHorsiesApp(
       definition: TaskDefinition<I, O, E> | WorkflowDefinition<I, O, E>,
       key: string,
     ): Promise<never> {
-      if (definition.kind === "TASK") {
-        const call = encodeTaskRunForKey({ task: definition.name, key });
+      const isTask = definition.kind === "TASK";
+      const call = isTask
+        ? encodeTaskRunForKey({ task: definition.name, key })
+        : encodeWorkflowRunForKey({ workflow: definition.name, key });
 
-        const reply = await unwrapAsync("app.runForKey", () =>
-          client.runWire(call.meta, call.values),
-        );
-
-        if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
-        }
-
-        const ans = decodeTaskRunForKeyAnswer(reply.meta, reply.values);
-
-        if (ans.kind === "no_key_row") {
-          const none: NoKeyRow = { ok: false, kind: "NO_KEY_ROW" };
-
-          // SAFETY: runtime check and wire contract guarantee this narrowed type.
-          return none as never;
-        }
-
-        const keyed: KeyedRun<TaskRunRef<I, O, E>> = {
-          run: definition.ref(makeTaskRunIdFromUuid(ans.run)),
-          ...(ans.end !== null ? { end: ans.end } : {}),
-        };
-
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return ok(keyed) as never;
-      }
-
-      const call = encodeWorkflowRunForKey({ workflow: definition.name, key });
-
-      const reply = await unwrapAsync("app.runForKey", () =>
-        client.runWire(call.meta, call.values),
-      );
+      const reply = await unwrapAsync("app.runForKey", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfRefusal(reply.meta, "app.runForKey", ledger) as never;
       }
 
-      const ans = decodeWorkflowRunForKeyAnswer(reply.meta, reply.values);
+      const ans = isTask
+        ? decodeTaskRunForKeyAnswer(reply.meta, reply.values)
+        : decodeWorkflowRunForKeyAnswer(reply.meta, reply.values);
 
       if (ans.kind === "no_key_row") {
-        const none: NoKeyRow = { ok: false, kind: "NO_KEY_ROW" };
-
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return none as never;
+        // SAFETY: the answer is `NO_RUN_FOR_KEY` of the overload.
+        return makeOutcome("NO_RUN_FOR_KEY", {}, ledger, "app.runForKey") as never;
       }
 
-      const keyed: KeyedRun<WorkflowRunRef<I, O, E>> = {
-        run: definition.ref(makeWorkflowRunIdFromUuid(ans.run)),
-        ...(ans.end !== null ? { end: ans.end } : {}),
-      };
+      const run =
+        definition.kind === "TASK"
+          ? definition.ref(makeTaskRunIdFromUuid(ans.run))
+          : definition.ref(makeWorkflowRunIdFromUuid(ans.run));
+      const keyed: KeyedRun<unknown> = { run, ...(ans.end !== null ? { end: ans.end } : {}) };
 
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return ok(keyed) as never;
+      // SAFETY: the answer is `FOUND` of the overload.
+      return makeOutcome("FOUND", { value: keyed }, undefined, "app.runForKey") as never;
     },
 
     transaction(connection: CallerConnection, txOptions?: { readonly database: string }): never {
@@ -3052,9 +2963,10 @@ export function createHorsiesApp(
     },
 
     async wait<I, O, E>(
-      run: TaskRunRef<I, O, E> | WorkflowRunRef<I, O, E>,
+      run: TaskRunRef<I, O, E> | DurableRunRef<I, O, E> | GraphRunRef<I, O>,
       waitOptions: { readonly maxWait: Duration },
     ): Promise<never> {
+      // `maxWait` of zero reads the current answer once (core package C4 gives that answer; the client sends it as it is).
       const maxWaitUs = durationToMicros(waitOptions.maxWait);
 
       if (isTaskRunRefValue(run)) {
@@ -3069,30 +2981,19 @@ export function createHorsiesApp(
         const reply = await unwrapAsync("app.wait", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
+          // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+          return notReadOfRefusal(reply.meta, "app.wait", ledger) as never;
         }
 
         const ans = decodeWaitTaskRunAnswer(reply.meta, reply.values);
 
         if (ans.kind === "timed_out") {
-          const to: WaitTimedOut<TaskRunStateCode> = {
-            ok: false,
-            kind: "WAIT_TIMED_OUT",
-            state: ans.lastState,
-          };
-
-          // SAFETY: runtime check and wire contract guarantee this narrowed type.
-          return to as never;
+          // SAFETY: the answer is `STILL_OPEN` of the overload.
+          return stillOpen(ans.lastState, "app.wait", ledger) as never;
         }
 
-        // SAFETY: declared/system error union matches the validated error payload.
-        return decodeTaskWaitEnd(
-          ans.end,
-          meta.outputSchema,
-          meta.declaredErrors,
-          meta.isUntyped,
-        ) as never;
+        // SAFETY: the end is one outcome of the overload.
+        return decodeTaskWaitEnd(ans.end, meta.outputSchema, meta.declaredErrors, meta.isUntyped, ledger) as never;
       }
 
       const meta = getWorkflowRefMeta(run);
@@ -3106,261 +3007,129 @@ export function createHorsiesApp(
       const reply = await unwrapAsync("app.wait", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfRefusal(reply.meta, "app.wait", ledger) as never;
       }
 
       const ans = decodeWaitWorkflowRunAnswer(reply.meta, reply.values);
 
       if (ans.kind === "timed_out") {
-        const to: WaitTimedOut<WorkflowRunStateCode> = {
-          ok: false,
-          kind: "WAIT_TIMED_OUT",
-          state: ans.state,
-        };
-
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return to as never;
+        // SAFETY: the answer is `STILL_OPEN` of the overload.
+        return stillOpen(ans.state, "app.wait", ledger) as never;
       }
 
-      // SAFETY: declared/system error union matches the validated error payload.
-      return decodeWorkflowWaitEnd(
-        ans.detail,
-        meta.outputSchema,
-        meta.declaredErrors,
-        meta.isUntyped,
-      ) as never;
+      // SAFETY: the end is one outcome of the overload.
+      return decodeWorkflowWaitEnd(ans.detail, meta.outputSchema, meta.declaredErrors, meta.isUntyped, ledger) as never;
     },
 
     async waitChange(
-      run: WorkflowRunRef<unknown, unknown, unknown>,
+      run: AnyWorkflowRunRef,
       changeOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
       const maxWaitUs = durationToMicros(changeOptions.maxWait);
 
-      if (changeOptions.after === undefined) {
-        const call = encodeWaitChange({
-          run: workflowRunIdToUuid(run.id),
-          expected: meta.expected,
-          maxWait: maxWaitUs,
-        });
+      const call =
+        changeOptions.after === undefined
+          ? encodeWaitChange({ run: workflowRunIdToUuid(run.id), expected: meta.expected, maxWait: maxWaitUs })
+          : encodeWaitChangeAfter({
+              run: workflowRunIdToUuid(run.id),
+              expected: meta.expected,
+              after: changeOptions.after.toText(),
+              maxWait: maxWaitUs,
+            });
 
-        const reply = await unwrapAsync("app.waitChange", () =>
-          client.runWire(call.meta, call.values),
-        );
+      const reply = await unwrapAsync("app.waitChange", () => client.runWire(call.meta, call.values));
 
-        if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
-        }
+      if (!reply.answered) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfRefusal(reply.meta, "app.waitChange", ledger) as never;
+      }
 
-        const ans = decodeWaitChangeAnswer(reply.meta, reply.values);
+      const ans =
+        changeOptions.after === undefined
+          ? decodeWaitChangeAnswer(reply.meta, reply.values)
+          : decodeWaitChangeAfterAnswer(reply.meta, reply.values);
 
-        if (ans.kind === "timed_out") {
-          const to: WaitTimedOut<WorkflowRunStateCode> = {
-            ok: false,
-            kind: "WAIT_TIMED_OUT",
-            state: ans.state,
-          };
+      if (ans.kind === "timed_out") {
+        // SAFETY: the answer is `NO_CHANGE_YET` of the overload.
+        return makeOutcome("NO_CHANGE_YET", { state: ans.state }, ledger, "app.waitChange") as never;
+      }
 
-          // SAFETY: runtime check and wire contract guarantee this narrowed type.
-          return to as never;
-        }
-
-        const seen: Seen<WorkflowRunState> = {
+      // SAFETY: the answer is `SEEN` of the overload.
+      return makeOutcome(
+        "SEEN",
+        {
           value: decodeWorkflowStateAnswerRecord(ans.value, "WAIT_CHANGE"),
           token: makeChangeToken(ans.token),
           skipped: ans.skipped,
-        };
-
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return ok(seen) as never;
-      }
-
-      const call = encodeWaitChangeAfter({
-        run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
-        after: changeOptions.after.toText(),
-        maxWait: maxWaitUs,
-      });
-
-      const reply = await unwrapAsync("app.waitChange", () =>
-        client.runWire(call.meta, call.values),
-      );
-
-      if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
-      }
-
-      const ans = decodeWaitChangeAfterAnswer(reply.meta, reply.values);
-
-      if (ans.kind === "timed_out") {
-        const to: WaitTimedOut<WorkflowRunStateCode> = {
-          ok: false,
-          kind: "WAIT_TIMED_OUT",
-          state: ans.state,
-        };
-
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return to as never;
-      }
-
-      const seen: Seen<WorkflowRunState> = {
-        value: decodeWorkflowStateAnswerRecord(ans.value, "WAIT_CHANGE"),
-        token: makeChangeToken(ans.token),
-        skipped: ans.skipped,
-      };
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return ok(seen) as never;
+        },
+        undefined,
+        "app.waitChange",
+      ) as never;
     },
 
     async waitPublished<V>(
-      run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
+      run: AnyRunRef,
       published: PublishedValue<V>,
       pubOptions: { readonly after?: ChangeToken | undefined; readonly maxWait: Duration },
     ): Promise<never> {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      // SAFETY: the value was declared by this package with its schema.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
       const maxWaitUs = durationToMicros(pubOptions.maxWait);
+      const after = pubOptions.after;
+
+      const seen = (value: Uint8Array, token: string, skipped: number): never =>
+        // SAFETY: the answer is `SEEN` of the overload.
+        makeOutcome(
+          "SEEN",
+          { value: decodeSchemaBytes(pubInternal._schema, value), token: makeChangeToken(token), skipped },
+          undefined,
+          "app.waitPublished",
+        ) as never;
+      // SAFETY: the answer is `NO_NEW_VALUE_YET` of the overload.
+      const noNewValue = (state: TaskRunStateCode | WorkflowRunStateCode): never =>
+        makeOutcome("NO_NEW_VALUE_YET", { state }, ledger, "app.waitPublished") as never;
+      // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+      const refused = (meta: Uint8Array): never => notReadOfRefusal(meta, "app.waitPublished", ledger) as never;
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
-
-        if (pubOptions.after === undefined) {
-          const call = encodeWaitTaskPublished({
-            run: taskRunIdToUuid(run.id),
-            expected: meta.expected,
-            value: published.name,
-            maxWait: maxWaitUs,
-          });
-
-          const reply = await unwrapAsync("app.waitPublished", () =>
-            client.runWire(call.meta, call.values),
-          );
-
-          if (!reply.answered) {
-            // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-            return decodeWireRefusal(reply.meta) as never;
-          }
-
-          const ans = decodeWaitTaskPublishedAnswer(reply.meta, reply.values);
-
-          if (ans.kind === "timed_out") {
-            // SAFETY: runtime check and wire contract guarantee this narrowed type.
-            return { ok: false, kind: "WAIT_TIMED_OUT", state: ans.lastState } as never;
-          }
-
-          // SAFETY: public branded handle was constructed by this package with its internal metadata.
-          return ok<Seen<V>>({
-            value: decodeSchemaBytes(pubInternal._schema, ans.value),
-            token: makeChangeToken(ans.token),
-            skipped: ans.skipped,
-          }) as never;
-        }
-
-        const call = encodeWaitTaskPublishedAfter({
-          run: taskRunIdToUuid(run.id),
-          expected: meta.expected,
-          value: published.name,
-          after: pubOptions.after.toText(),
-          maxWait: maxWaitUs,
-        });
-
-        const reply = await unwrapAsync("app.waitPublished", () =>
-          client.runWire(call.meta, call.values),
-        );
+        const base = { run: taskRunIdToUuid(run.id), expected: meta.expected, value: published.name, maxWait: maxWaitUs };
+        const call = after === undefined ? encodeWaitTaskPublished(base) : encodeWaitTaskPublishedAfter({ ...base, after: after.toText() });
+        const reply = await unwrapAsync("app.waitPublished", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
+          return refused(reply.meta);
         }
 
-        const ans = decodeWaitTaskPublishedAfterAnswer(reply.meta, reply.values);
+        const ans =
+          after === undefined
+            ? decodeWaitTaskPublishedAnswer(reply.meta, reply.values)
+            : decodeWaitTaskPublishedAfterAnswer(reply.meta, reply.values);
 
-        if (ans.kind === "timed_out") {
-          // SAFETY: runtime check and wire contract guarantee this narrowed type.
-          return { ok: false, kind: "WAIT_TIMED_OUT", state: ans.lastState } as never;
-        }
-
-        // SAFETY: public branded handle was constructed by this package with its internal metadata.
-        return ok<Seen<V>>({
-          value: decodeSchemaBytes(pubInternal._schema, ans.value),
-          token: makeChangeToken(ans.token),
-          skipped: ans.skipped,
-        }) as never;
+        return ans.kind === "timed_out" ? noNewValue(ans.lastState) : seen(ans.value, ans.token, ans.skipped);
       }
 
       const meta = getWorkflowRefMeta(run);
-
-      if (pubOptions.after === undefined) {
-        const call = encodeWaitWorkflowPublished({
-          run: workflowRunIdToUuid(run.id),
-          expected: meta.expected,
-          value: published.name,
-          maxWait: maxWaitUs,
-        });
-
-        const reply = await unwrapAsync("app.waitPublished", () =>
-          client.runWire(call.meta, call.values),
-        );
-
-        if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
-        }
-
-        const ans = decodeWaitWorkflowPublishedAnswer(reply.meta, reply.values);
-
-        if (ans.kind === "timed_out") {
-          // SAFETY: runtime check and wire contract guarantee this narrowed type.
-          return { ok: false, kind: "WAIT_TIMED_OUT", state: ans.state } as never;
-        }
-
-        // SAFETY: public branded handle was constructed by this package with its internal metadata.
-        return ok<Seen<V>>({
-          value: decodeSchemaBytes(pubInternal._schema, ans.value),
-          token: makeChangeToken(ans.token),
-          skipped: ans.skipped,
-        }) as never;
-      }
-
-      const call = encodeWaitWorkflowPublishedAfter({
-        run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
-        value: published.name,
-        after: pubOptions.after.toText(),
-        maxWait: maxWaitUs,
-      });
-
-      const reply = await unwrapAsync("app.waitPublished", () =>
-        client.runWire(call.meta, call.values),
-      );
+      const base = { run: workflowRunIdToUuid(run.id), expected: meta.expected, value: published.name, maxWait: maxWaitUs };
+      const call = after === undefined ? encodeWaitWorkflowPublished(base) : encodeWaitWorkflowPublishedAfter({ ...base, after: after.toText() });
+      const reply = await unwrapAsync("app.waitPublished", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        return refused(reply.meta);
       }
 
-      const ans = decodeWaitWorkflowPublishedAfterAnswer(reply.meta, reply.values);
+      const ans =
+        after === undefined
+          ? decodeWaitWorkflowPublishedAnswer(reply.meta, reply.values)
+          : decodeWaitWorkflowPublishedAfterAnswer(reply.meta, reply.values);
 
-      if (ans.kind === "timed_out") {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return { ok: false, kind: "WAIT_TIMED_OUT", state: ans.state } as never;
-      }
-
-      // SAFETY: public branded handle was constructed by this package with its internal metadata.
-      return ok<Seen<V>>({
-        value: decodeSchemaBytes(pubInternal._schema, ans.value),
-        token: makeChangeToken(ans.token),
-        skipped: ans.skipped,
-      }) as never;
+      return ans.kind === "timed_out" ? noNewValue(ans.state) : seen(ans.value, ans.token, ans.skipped);
     },
 
-    async waitReply<R>(sent: SignalAwaitingReply<R>, replyOptions: { readonly maxWait: Duration }) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+    async waitReply<R>(sent: SignalAwaitingReply<R>, replyOptions: { readonly maxWait: Duration }): Promise<never> {
+      // SAFETY: the value was made by this package with its internal metadata.
       const internal = sent as unknown as SignalAwaitingReplyInternal<R>;
 
       const call = encodeWaitReply({
@@ -3374,46 +3143,35 @@ export function createHorsiesApp(
         maxWait: durationToMicros(replyOptions.maxWait),
       });
 
-      const reply = await unwrapAsync("app.waitReply", () =>
-        client.runWire(call.meta, call.values),
-      );
+      const reply = await unwrapAsync("app.waitReply", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfRefusal(reply.meta, "app.waitReply", ledger) as never;
       }
 
       const ans = decodeWaitReplyAnswer(reply.meta, reply.values);
 
       if (ans.kind === "replied") {
-        if (internal._replySchema !== undefined) {
-          return ok(decodeSchemaBytes(internal._replySchema, ans.value));
-        }
+        const value =
+          internal._replySchema !== undefined
+            ? decodeSchemaBytes(internal._replySchema, ans.value)
+            : makeEncodedValueV9(ans.value);
 
-        return ok(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValueV9(ans.value) as unknown as R);
+        // SAFETY: the answer is `REPLIED` of the call.
+        return makeOutcome("REPLIED", { value }, undefined, "app.waitReply") as never;
       }
 
       if (ans.kind === "not_coming") {
-        const notComing: ReplyNotComing = {
-          ok: false,
-          kind: "REPLY_NOT_COMING",
-          cause: ans.cause,
-          receiverEnd: ans.receiverEnd,
-        };
-
-        return notComing;
+        // SAFETY: the answer is `REPLY_NOT_COMING` of the call.
+        return makeOutcome("REPLY_NOT_COMING", { cause: ans.cause, receiverEnd: ans.receiverEnd }, undefined, "app.waitReply") as never;
       }
 
-      const timedOut: WaitTimedOut<WorkflowRunStateCode> = {
-        ok: false,
-        kind: "WAIT_TIMED_OUT",
-        state: ans.receiverState,
-      };
-
-      return timedOut;
+      // SAFETY: the answer is `STILL_OPEN` of the call.
+      return stillOpen(ans.receiverState, "app.waitReply", ledger) as never;
     },
 
-    async waitOutput(run, outputOptions) {
+    async waitOutput(run: AnyTaskRunRef, outputOptions: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration }): Promise<never> {
       const meta = getTaskRefMeta(run);
 
       const call = encodeWaitOutput({
@@ -3426,42 +3184,31 @@ export function createHorsiesApp(
         maxWait: durationToMicros(outputOptions.maxWait),
       });
 
-      const reply = await unwrapAsync("app.waitOutput", () =>
-        client.runWire(call.meta, call.values),
-      );
+      const reply = await unwrapAsync("app.waitOutput", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfRefusal(reply.meta, "app.waitOutput", ledger) as never;
       }
 
       const ans = decodeWaitOutputAnswer(reply.meta, reply.values);
 
       if (ans.kind === "timed_out") {
-        const timedOut: WaitTimedOut<TaskRunStateCode> = {
-          ok: false,
-          kind: "WAIT_TIMED_OUT",
-          state: ans.lastState,
-        };
-
-        return timedOut;
+        // SAFETY: the answer is `NO_OUTPUT_YET` of the call.
+        return makeOutcome("NO_OUTPUT_YET", { state: ans.lastState }, undefined, "app.waitOutput") as never;
       }
 
       if (ans.kind === "done") {
-        const done: OutputDone = {
-          ok: false,
-          kind: "OUTPUT_DONE",
-          end: ans.end.outcome,
-        };
-
-        return done;
+        // SAFETY: the answer is `OUTPUT_DONE` of the call.
+        return makeOutcome("OUTPUT_DONE", { end: ans.end.outcome }, undefined, "app.waitOutput") as never;
       }
 
       const chunks: OutputChunk[] = [];
 
       for (const item of ans.chunks) {
         if (item.data.kind === "erased") {
-          return makeValueErased("WAIT_OUTPUT");
+          // SAFETY: the answer is the `NOT_READ` outcome of the call.
+          return notReadErased("WAIT_OUTPUT", ledger) as never;
         }
 
         if (item.data.kind === "decoded") {
@@ -3469,18 +3216,16 @@ export function createHorsiesApp(
         }
       }
 
-      const read: OutputRead = {
-        attempt: ans.attempt,
-        chunks,
-        ...(ans.endMarker !== null ? { endMarker: ans.endMarker } : {}),
-      };
-
-      return ok(read);
+      // SAFETY: the answer is `OUTPUT_READ` of the call.
+      return makeOutcome(
+        "OUTPUT_READ",
+        { attempt: ans.attempt, chunks, ...(ans.endMarker !== null ? { endMarker: ans.endMarker } : {}) },
+        undefined,
+        "app.waitOutput",
+      ) as never;
     },
 
-    async state(
-      run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-    ): Promise<never> {
+    async state(run: AnyRunRef): Promise<never> {
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
 
@@ -3492,14 +3237,14 @@ export function createHorsiesApp(
         const reply = await unwrapAsync("app.state", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
+          // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+          return notReadOfRefusal(reply.meta, "app.state", ledger) as never;
         }
 
         const ans = decodeReadTaskStateAnswer(reply.meta, reply.values);
 
-        // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-        return ok(decodeTaskStateAnswerRecord(ans)) as never;
+        // SAFETY: the answer is `FOUND` of the overload.
+        return makeOutcome("FOUND", { value: decodeTaskStateAnswerRecord(ans) }, undefined, "app.state") as never;
       }
 
       const meta = getWorkflowRefMeta(run);
@@ -3512,129 +3257,109 @@ export function createHorsiesApp(
       const reply = await unwrapAsync("app.state", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfRefusal(reply.meta, "app.state", ledger) as never;
       }
 
       const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
 
-      // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-      return ok(decodeWorkflowStateAnswerRecord(ans, "STATE")) as never;
+      // SAFETY: the answer is `FOUND` of the overload.
+      return makeOutcome("FOUND", { value: decodeWorkflowStateAnswerRecord(ans, "STATE") }, undefined, "app.state") as never;
     },
 
-    async input<I>(run: TaskRunRef<I, unknown, unknown> | WorkflowRunRef<I, unknown, unknown>) {
+    async workflowRun(id: WorkflowRunId): Promise<never> {
+      const call = encodeReadWorkflowState({ run: workflowRunIdToUuid(id), expected: null });
+      const reply = await unwrapAsync("app.workflowRun", () => client.runWire(call.meta, call.values));
+
+      if (!reply.answered) {
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfRefusal(reply.meta, "app.workflowRun", ledger) as never;
+      }
+
+      const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
+      const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true, ans.run.form);
+
+      // SAFETY: the answer is `FOUND` of the call.
+      return makeOutcome("FOUND", { value: ref }, undefined, "app.workflowRun") as never;
+    },
+
+    async input<I>(run: AnyRunRef): Promise<never> {
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
-
-        const call = encodeReadTaskInput({
-          run: taskRunIdToUuid(run.id),
-          expected: meta.expected,
-        });
-
+        const call = encodeReadTaskInput({ run: taskRunIdToUuid(run.id), expected: meta.expected });
         const reply = await unwrapAsync("app.input", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
+          // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+          return notReadOfRefusal(reply.meta, "app.input", ledger) as never;
         }
 
         const raw = decodeReadTaskInputAnswer(reply.meta, reply.values);
+        const value =
+          meta.isUntyped || meta.inputSchema === undefined
+            ? makeEncodedValueV9(raw)
+            : decodeSchemaBytes(meta.inputSchema, raw);
 
-        if (meta.isUntyped || meta.inputSchema === undefined) {
-          return ok(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValueV9(raw) as unknown as I);
-        }
-
-        return ok(decodeSchemaBytes(/* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ meta.inputSchema as Schema<I>, raw));
+        // SAFETY: the answer is `FOUND` of the call.
+        return makeOutcome("FOUND", { value }, undefined, "app.input") as never;
       }
 
       const meta = getWorkflowRefMeta(run);
-
-      const call = encodeReadWorkflowInput({
-        run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
-      });
-
+      const call = encodeReadWorkflowInput({ run: workflowRunIdToUuid(run.id), expected: meta.expected });
       const reply = await unwrapAsync("app.input", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfRefusal(reply.meta, "app.input", ledger) as never;
       }
 
       const raw = decodeReadWorkflowInputAnswer(reply.meta, reply.values);
+      const value =
+        meta.isUntyped || meta.inputSchema === undefined
+          ? makeEncodedValueV9(raw)
+          : decodeSchemaBytes(meta.inputSchema, raw);
 
-      if (meta.isUntyped || meta.inputSchema === undefined) {
-        return ok(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ makeEncodedValueV9(raw) as unknown as I);
-      }
-
-      return ok(decodeSchemaBytes(/* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ meta.inputSchema as Schema<I>, raw));
+      // SAFETY: the answer is `FOUND` of the call.
+      return makeOutcome("FOUND", { value }, undefined, "app.input") as never;
     },
 
-    async published<V>(
-      run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-      published: PublishedValue<V>,
-    ) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+    async published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<never> {
+      // SAFETY: the value was declared by this package with its schema.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
+
+      const finish = (ans: { readonly kind: string; readonly value?: Uint8Array }): never =>
+        ans.kind === "not_published_yet" || ans.value === undefined
+          ? // SAFETY: the answer is `NOT_PUBLISHED_YET` of the call.
+            (makeOutcome("NOT_PUBLISHED_YET", {}, undefined, "app.published") as never)
+          : // SAFETY: the answer is `PUBLISHED` of the call.
+            (makeOutcome("PUBLISHED", { value: decodeSchemaBytes(pubInternal._schema, ans.value) }, undefined, "app.published") as never);
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
-
-        const call = encodeReadTaskPublished({
-          run: taskRunIdToUuid(run.id),
-          expected: meta.expected,
-          value: published.name,
-        });
-
-        const reply = await unwrapAsync("app.published", () =>
-          client.runWire(call.meta, call.values),
-        );
+        const call = encodeReadTaskPublished({ run: taskRunIdToUuid(run.id), expected: meta.expected, value: published.name });
+        const reply = await unwrapAsync("app.published", () => client.runWire(call.meta, call.values));
 
         if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
+          // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+          return notReadOfRefusal(reply.meta, "app.published", ledger) as never;
         }
 
-        const ans = decodeReadTaskPublishedAnswer(reply.meta, reply.values);
-
-        if (ans.kind === "not_published_yet") {
-          const notPub: NotPublishedYet = { ok: false, kind: "NOT_PUBLISHED_YET" };
-
-          return notPub;
-        }
-
-        return ok(decodeSchemaBytes(pubInternal._schema, ans.value));
+        return finish(decodeReadTaskPublishedAnswer(reply.meta, reply.values));
       }
 
       const meta = getWorkflowRefMeta(run);
-
-      const call = encodeReadWorkflowPublished({
-        run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
-        value: published.name,
-      });
-
-      const reply = await unwrapAsync("app.published", () =>
-        client.runWire(call.meta, call.values),
-      );
+      const call = encodeReadWorkflowPublished({ run: workflowRunIdToUuid(run.id), expected: meta.expected, value: published.name });
+      const reply = await unwrapAsync("app.published", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfRefusal(reply.meta, "app.published", ledger) as never;
       }
 
-      const ans = decodeReadWorkflowPublishedAnswer(reply.meta, reply.values);
-
-      if (ans.kind === "not_published_yet") {
-        const notPub: NotPublishedYet = { ok: false, kind: "NOT_PUBLISHED_YET" };
-
-        return notPub;
-      }
-
-      return ok(decodeSchemaBytes(pubInternal._schema, ans.value));
+      return finish(decodeReadWorkflowPublishedAnswer(reply.meta, reply.values));
     },
 
-    async attempts(run) {
+    async attempts(run: AnyTaskRunRef): Promise<never> {
       const meta = getTaskRefMeta(run);
 
       const call = encodeReadAttempts({
@@ -3642,22 +3367,17 @@ export function createHorsiesApp(
         expected: meta.expected,
       });
 
-      const reply = await unwrapAsync("app.attempts", () =>
-        client.runWire(call.meta, call.values),
-      );
+      const reply = await unwrapAsync("app.attempts", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfRefusal(reply.meta, "app.attempts", ledger) as never;
       }
 
       const ans = decodeReadAttemptsAnswer(reply.meta, reply.values);
 
       const list: AttemptFacts[] = ans.attempts.map((item): AttemptFacts => {
-        const end =
-          item.endedAt !== null && item.status.kind !== "live"
-            ? decodeAttemptEnd(item)
-            : undefined;
+        const end = item.endedAt !== null && item.status.kind !== "live" ? decodeAttemptEnd(item) : undefined;
 
         return {
           number: item.attempt,
@@ -3672,10 +3392,11 @@ export function createHorsiesApp(
         };
       });
 
-      return ok(list);
+      // SAFETY: the answer is `FOUND` of the call.
+      return makeOutcome("FOUND", { value: list }, undefined, "app.attempts") as never;
     },
 
-    async steps(run, pageOptions) {
+    async steps(run: AnyWorkflowRunRef, pageOptions: PageOptions): Promise<never> {
       const meta = getWorkflowRefMeta(run);
 
       const call = encodeReadSteps({
@@ -3690,8 +3411,8 @@ export function createHorsiesApp(
       const reply = await unwrapAsync("app.steps", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfRefusal(reply.meta, "app.steps", ledger) as never;
       }
 
       const ans = decodeReadStepsAnswer(reply.meta, reply.values);
@@ -3701,11 +3422,12 @@ export function createHorsiesApp(
         ...(ans.next !== null ? { nextPage: makePageCursor(ans.next) } : {}),
       };
 
-      return ok(page);
+      // SAFETY: the answer is `FOUND` of the overload.
+      return makeOutcome("FOUND", { value: page }, undefined, "app.steps") as never;
     },
 
     async step<I, O, E>(
-      run: WorkflowRunRef<unknown, unknown, unknown>,
+      run: AnyWorkflowRunRef,
       stepId: string | number,
       definition:
         | TaskDefinition<I, O, E>
@@ -3714,10 +3436,9 @@ export function createHorsiesApp(
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
 
-      const isWorkflow =
-        definition.kind === "DURABLE_FUNCTION" || definition.kind === "GRAPH";
+      const isWorkflow = definition.kind === "DURABLE_FUNCTION" || definition.kind === "GRAPH";
 
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
+      // SAFETY: the definition was made by this package with its internal metadata.
       const defInternal = definition as unknown as
         | TaskDefinitionInternal<I, O, E>
         | DatabaseStepTaskDefinitionInternal<I, O, E>
@@ -3727,10 +3448,7 @@ export function createHorsiesApp(
       const call = encodeReadStep({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
-        step:
-          typeof stepId === "string"
-            ? { kind: "node", node: stepId }
-            : { kind: "number", number: stepId },
+        step: typeof stepId === "string" ? { kind: "node", node: stepId } : { kind: "number", number: stepId },
         definition: {
           kind: isWorkflow ? "workflow" : "task",
           name: definition.name,
@@ -3740,8 +3458,8 @@ export function createHorsiesApp(
       const reply = await unwrapAsync("app.step", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfRefusal(reply.meta, "app.step", ledger) as never;
       }
 
       const ans = decodeReadStepAnswer(reply.meta, reply.values);
@@ -3753,104 +3471,67 @@ export function createHorsiesApp(
         endedAt,
         defInternal._signature.output,
         defInternal._signature.errors ?? [],
+        "STEP",
       );
 
       if (decoded.erased) {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return makeValueErased("STEP") as never;
+        // SAFETY: the answer is the `NOT_READ` outcome of the overload.
+        return notReadErased("STEP", ledger) as never;
       }
 
       const state: StepState<O, E> = {
         facts,
-        ...(decoded.outcome !== undefined
-          ? { outcome: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ decoded.outcome as StepState<O, E>["outcome"] }
-          : {}),
+        // SAFETY: the decoded outcome is one outcome of the step of this definition.
+        ...(decoded.outcome !== undefined ? { outcome: decoded.outcome as StepState<O, E>["outcome"] } : {}),
       };
 
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return ok(state) as never;
+      // SAFETY: the answer is `FOUND` of the overload.
+      return makeOutcome("FOUND", { value: state }, undefined, "app.step") as never;
     },
 
     async endHooks(
-      run: WorkflowRunRef<unknown, unknown, unknown>,
-      hookOptions?: { readonly step?: string | number | undefined },
+      run: AnyWorkflowRunRef,
+      hookOptions?: { readonly step?: number | undefined; readonly node?: string | undefined },
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
+      const target =
+        hookOptions?.step !== undefined
+          ? ({ kind: "number", number: hookOptions.step } as const)
+          : hookOptions?.node !== undefined
+            ? ({ kind: "node", node: hookOptions.node } as const)
+            : undefined;
 
-      if (hookOptions?.step === undefined) {
-        const call = encodeReadRunEndHooks({
-          run: workflowRunIdToUuid(run.id),
-          expected: meta.expected,
-        });
+      const call =
+        target === undefined
+          ? encodeReadRunEndHooks({ run: workflowRunIdToUuid(run.id), expected: meta.expected })
+          : encodeReadStepEndHooks({ run: workflowRunIdToUuid(run.id), expected: meta.expected, step: target });
 
-        const reply = await unwrapAsync("app.endHooks", () =>
-          client.runWire(call.meta, call.values),
-        );
-
-        if (!reply.answered) {
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(reply.meta) as never;
-        }
-
-        const ans = decodeReadRunEndHooksAnswer(reply.meta, reply.values);
-
-        if (ans.kind === "subject_not_ended") {
-          const notEnded: SubjectNotEnded = { ok: false, kind: "SUBJECT_NOT_ENDED" };
-
-          // SAFETY: runtime check and wire contract guarantee this narrowed type.
-          return notEnded as never;
-        }
-
-        const started: EndHooksStarted = {
-          runs: ans.runs.map((r) =>
-            r.kind === "task" ? makeTaskRunIdFromUuid(r.id) : makeWorkflowRunIdFromUuid(r.id),
-          ),
-        };
-
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return ok(started) as never;
-      }
-
-      const stepVal = hookOptions.step;
-
-      const call = encodeReadStepEndHooks({
-        run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
-        step:
-          typeof stepVal === "string"
-            ? { kind: "node", node: stepVal }
-            : { kind: "number", number: stepVal },
-      });
-
-      const reply = await unwrapAsync("app.endHooks", () =>
-        client.runWire(call.meta, call.values),
-      );
+      const reply = await unwrapAsync("app.endHooks", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
+        return notReadOfRefusal(reply.meta, "app.endHooks", ledger) as never;
       }
 
-      const ans = decodeReadStepEndHooksAnswer(reply.meta, reply.values);
+      const ans =
+        target === undefined
+          ? decodeReadRunEndHooksAnswer(reply.meta, reply.values)
+          : decodeReadStepEndHooksAnswer(reply.meta, reply.values);
 
       if (ans.kind === "subject_not_ended") {
-        const notEnded: SubjectNotEnded = { ok: false, kind: "SUBJECT_NOT_ENDED" };
-
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return notEnded as never;
+        // SAFETY: the answer is `SUBJECT_NOT_ENDED` of the overload.
+        return makeOutcome("SUBJECT_NOT_ENDED", {}, undefined, "app.endHooks") as never;
       }
 
       const started: EndHooksStarted = {
-        runs: ans.runs.map((r) =>
-          r.kind === "task" ? makeTaskRunIdFromUuid(r.id) : makeWorkflowRunIdFromUuid(r.id),
-        ),
+        runs: ans.runs.map((r) => (r.kind === "task" ? makeTaskRunIdFromUuid(r.id) : makeWorkflowRunIdFromUuid(r.id))),
       };
 
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return ok(started) as never;
+      // SAFETY: the answer is `FOUND` of the overload.
+      return makeOutcome("FOUND", { value: started }, undefined, "app.endHooks") as never;
     },
 
-    async history(run, pageOptions) {
+    async history(run: AnyWorkflowRunRef, pageOptions: PageOptions): Promise<never> {
       const meta = getWorkflowRefMeta(run);
 
       const call = encodeReadHistory({
@@ -3862,30 +3543,27 @@ export function createHorsiesApp(
         },
       });
 
-      const reply = await unwrapAsync("app.history", () =>
-        client.runWire(call.meta, call.values),
-      );
+      const reply = await unwrapAsync("app.history", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        return decodeWireRefusal(reply.meta) as never;
+        // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
+        return notReadOfRefusal(reply.meta, "app.history", ledger) as never;
       }
 
       const ans = decodeReadHistoryAnswer(reply.meta, reply.values);
 
-      const items: { readonly at: Date; readonly event: WorkflowRunEvent }[] = ans.items.map(
-        (it) => ({
-          at: microsToDate(it.at),
-          event: decodeWorkflowRunEventRaw(it.notice),
-        }),
-      );
+      const items: { readonly at: Date; readonly event: WorkflowRunEvent }[] = ans.items.map((it) => ({
+        at: microsToDate(it.at),
+        event: decodeWorkflowRunEventRaw(it.notice),
+      }));
 
       const page: Page<{ readonly at: Date; readonly event: WorkflowRunEvent }> = {
         items,
         ...(ans.next !== null ? { nextPage: makePageCursor(ans.next) } : {}),
       };
 
-      return ok(page);
+      // SAFETY: the answer is `FOUND` of the call.
+      return makeOutcome("FOUND", { value: page }, undefined, "app.history") as never;
     },
 
     async cancel(
