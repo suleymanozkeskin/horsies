@@ -12,30 +12,30 @@ import {
 import { brand } from "./types.ts";
 import type {
   ChangeToken as ChangeTokenType,
-  ChangeTokenValueType,
+  ChangeTokenApi,
   DeferredCall as DeferredCallType,
-  DeferredCallValueType,
+  DeferredCallApi,
   EncodedError,
   EncodedValue,
   FeedPosition as FeedPositionType,
-  FeedPositionValueType,
+  FeedPositionApi,
   InvalidCall,
   InvalidCallCode,
   Ok,
   OutcomeUnknown,
   PageCursor as PageCursorType,
-  PageCursorValueType,
+  PageCursorApi,
   QuarantineId as QuarantineIdType,
-  QuarantineIdValueType,
+  QuarantineIdApi,
   Refusal,
   TaskRunId as TaskRunIdType,
-  TaskRunIdValueType,
+  TaskRunIdApi,
   TaskRunRef as TaskRunRefType,
-  TaskRunRefNamespace,
+  TaskRunRefApi,
   WorkerId as WorkerIdType,
-  WorkerIdValueType,
+  WorkerIdApi,
   WorkflowRunId as WorkflowRunIdType,
-  WorkflowRunIdValueType,
+  WorkflowRunIdApi,
   WorkflowRunRef as WorkflowRunRefType,
   WorkflowRunRefNamespace,
 } from "./types.ts";
@@ -343,7 +343,7 @@ function invalidTextCall(code: string | null | undefined, detail: string | null 
   );
 }
 
-export const TaskRunId: TaskRunIdValueType = Object.freeze({
+export const TaskRunId: TaskRunIdApi = Object.freeze({
   parse(text: string): Ok<TaskRunIdType> | InvalidCall {
     const res = unwrapSync("parseTaskRunId", () => getAddon().parseTaskRunId(text));
 
@@ -355,7 +355,7 @@ export const TaskRunId: TaskRunIdValueType = Object.freeze({
   },
 });
 
-export const WorkflowRunId: WorkflowRunIdValueType = Object.freeze({
+export const WorkflowRunId: WorkflowRunIdApi = Object.freeze({
   parse(text: string): Ok<WorkflowRunIdType> | InvalidCall {
     const res = unwrapSync("parseWorkflowRunId", () => getAddon().parseWorkflowRunId(text));
 
@@ -367,7 +367,7 @@ export const WorkflowRunId: WorkflowRunIdValueType = Object.freeze({
   },
 });
 
-export const QuarantineId: QuarantineIdValueType = Object.freeze({
+export const QuarantineId: QuarantineIdApi = Object.freeze({
   parse(text: string): Ok<QuarantineIdType> | InvalidCall {
     const res = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(text));
 
@@ -379,7 +379,7 @@ export const QuarantineId: QuarantineIdValueType = Object.freeze({
   },
 });
 
-export const WorkerId: WorkerIdValueType = Object.freeze({
+export const WorkerId: WorkerIdApi = Object.freeze({
   parse(text: string): Ok<WorkerIdType> | InvalidCall {
     const res = unwrapSync("parseWorkerId", () => getAddon().parseWorkerId(text));
 
@@ -391,7 +391,7 @@ export const WorkerId: WorkerIdValueType = Object.freeze({
   },
 });
 
-export const FeedPosition: FeedPositionValueType = Object.freeze({
+export const FeedPosition: FeedPositionApi = Object.freeze({
   parse(text: string): Ok<FeedPositionType> | InvalidCall {
     const res = unwrapSync("parseFeedPosition", () => getAddon().parseFeedPosition(text));
 
@@ -403,7 +403,7 @@ export const FeedPosition: FeedPositionValueType = Object.freeze({
   },
 });
 
-export const ChangeToken: ChangeTokenValueType = Object.freeze({
+export const ChangeToken: ChangeTokenApi = Object.freeze({
   parse(text: string): Ok<ChangeTokenType> | InvalidCall {
     const res = unwrapSync("parseChangeToken", () => getAddon().parseChangeToken(text));
 
@@ -415,7 +415,7 @@ export const ChangeToken: ChangeTokenValueType = Object.freeze({
   },
 });
 
-export const PageCursor: PageCursorValueType = Object.freeze({
+export const PageCursor: PageCursorApi = Object.freeze({
   parse(text: string): Ok<PageCursorType> | InvalidCall {
     const res = unwrapSync("parsePageCursor", () => getAddon().parsePageCursor(text));
 
@@ -427,7 +427,7 @@ export const PageCursor: PageCursorValueType = Object.freeze({
   },
 });
 
-export const TaskRunRef: TaskRunRefNamespace = Object.freeze({
+export const TaskRunRef: TaskRunRefApi = Object.freeze({
   ofId(id: TaskRunIdType): TaskRunRefType<EncodedValue, EncodedValue, EncodedError> {
     return makeTaskRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true);
   },
@@ -439,7 +439,7 @@ export const WorkflowRunRef: WorkflowRunRefNamespace = Object.freeze({
   },
 });
 
-export const DeferredCall: DeferredCallValueType = Object.freeze({
+export const DeferredCall: DeferredCallApi = Object.freeze({
   parse(text: string): Ok<DeferredCallType<EncodedValue, Refusal>> | InvalidCall {
     const res = unwrapSync("parseDeferredCall", () => getAddon().parseDeferredCall(text));
 

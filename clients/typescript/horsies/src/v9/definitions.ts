@@ -17,18 +17,18 @@ import type {
   BuiltInCode,
   CallerTransaction,
   Cap as CapType,
-  CapNamespace,
+  CapApi,
   DatabaseStepTaskDeclaration,
   DatabaseStepTaskDefinition,
   Deadline as DeadlineType,
-  DeadlineNamespace,
+  DeadlineApi,
   Definitions as DefinitionsType,
   DurableFunctionDeclaration,
   DurableFunctionDefinition,
   Duration,
   EndHook as EndHookType,
-  EndHookNamespace,
-  EndRequestNamespace,
+  EndHookApi,
+  EndRequestApi,
   ErrorDefinition,
   ErrorOf,
   Execution as ExecutionType,
@@ -44,21 +44,21 @@ import type {
   Ok,
   OnStopRequest,
   Once as OnceType,
-  OnceNamespace,
+  OnceApi,
   OutcomeUnknown,
   Patch as PatchType,
   PublishedValue,
   Queue as QueueType,
   Retention as RetentionType,
-  RetentionNamespace,
+  RetentionApi,
   Retry as RetryType,
-  RetryNamespace,
+  RetryApi,
   RunEndHookInput,
   RunLimit as RunLimitType,
   RunLimitFull,
   Schedule as ScheduleType,
   SchedulePattern as SchedulePatternType,
-  SchedulePatternNamespace,
+  SchedulePatternApi,
   Schema,
   Sent,
   SignalDefinition,
@@ -269,7 +269,7 @@ export interface DefinitionsInternal extends DefinitionsType {
 
 const UNLIMITED_CAP: CapInternal = Object.freeze({ [brand]: "Cap" as const, _limit: null });
 
-export const Cap: CapNamespace = Object.freeze({
+export const Cap: CapApi = Object.freeze({
   UNLIMITED: UNLIMITED_CAP,
   atMost(limit: number): CapType {
     const cap: CapInternal = { [brand]: "Cap", _limit: limit };
@@ -295,7 +295,7 @@ export function Queue(
   return Object.freeze(q);
 }
 
-export const Retention: RetentionNamespace = Object.freeze({
+export const Retention: RetentionApi = Object.freeze({
   forever(): RetentionType {
     const ret: RetentionInternal = { [brand]: "Retention", _kind: "FOREVER" };
 
@@ -483,7 +483,7 @@ function retryExponential<X extends AnyErrorDefinition = never>(options: {
   return Object.freeze(r);
 }
 
-export const Retry: RetryNamespace = Object.freeze({
+export const Retry: RetryApi = Object.freeze({
   none(): RetryType<never> {
     const r: RetryInternal<never> = {
       [brand]: "Retry",
@@ -511,7 +511,7 @@ function makeDeadline(
   return Object.freeze(d);
 }
 
-export const Deadline: DeadlineNamespace = Object.freeze({
+export const Deadline: DeadlineApi = Object.freeze({
   firstAttempt(options: { readonly startBy: Duration | Date }): DeadlineType {
     return makeDeadline(options.startBy, "BEFORE_FIRST_ATTEMPT");
   },
@@ -531,7 +531,7 @@ function onceFn(key: string, options: { readonly keep: Duration }): OnceType {
   return Object.freeze(o);
 }
 
-export const Once: OnceNamespace = Object.freeze(
+export const Once: OnceApi = Object.freeze(
   Object.assign(onceFn, {
     forever(key: string): OnceType {
       const o: OnceInternal = { [brand]: "Once", _key: key, _windowKind: "FOREVER" };
@@ -649,13 +649,13 @@ export function defineSignal<const N extends string, P, R = never>(declaration: 
   return Object.freeze(sig);
 }
 
-export const EndRequest: EndRequestNamespace = Object.freeze({
+export const EndRequest: EndRequestApi = Object.freeze({
   arrival() {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     return Object.freeze({
       [brand]: "SignalArrival" as const,
       _waitKind: "END_REQUEST" as const,
-    }) as unknown as ReturnType<EndRequestNamespace["arrival"]>;
+    }) as unknown as ReturnType<EndRequestApi["arrival"]>;
   },
 });
 
@@ -663,7 +663,7 @@ export function Patch(name: string): PatchType {
   return Object.freeze({ [brand]: "Patch" as const, name });
 }
 
-export const EndHook: EndHookNamespace = Object.freeze({
+export const EndHook: EndHookApi = Object.freeze({
   task<H>(
     task: TaskDefinition<H, unknown, unknown>,
     options?: { readonly deadline?: Duration | null | undefined },
@@ -972,7 +972,7 @@ function makeSchedulePattern(
   return Object.freeze(pat);
 }
 
-export const SchedulePattern: SchedulePatternNamespace = Object.freeze({
+export const SchedulePattern: SchedulePatternApi = Object.freeze({
   interval(every: Duration): SchedulePatternType {
     const ms = durationToMs(every);
     const seconds = Math.trunc(ms / 1_000);

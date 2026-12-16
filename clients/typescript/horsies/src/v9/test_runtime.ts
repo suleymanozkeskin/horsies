@@ -57,7 +57,7 @@ import type {
   TaskResult,
   TestClock,
   TestRuntime as TestRuntimeType,
-  TestRuntimeNamespace,
+  TestRuntimeApi,
   TransientError,
 } from "./types.ts";
 
@@ -317,7 +317,7 @@ function buildTestRuntimeInstance(
   };
 }
 
-export const TestRuntime: TestRuntimeNamespace = Object.freeze({
+export const TestRuntime: TestRuntimeApi = Object.freeze({
   async create(
     definitions: Definitions,
     options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },

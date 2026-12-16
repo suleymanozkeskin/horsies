@@ -1,0 +1,141 @@
+// The run-time form of an outcome of API v10: one object with a `kind`, the mark of its type, and the
+// "looked at" tracking of a body.
+//
+// An outcome made for a call inside a body (an attempt, a durable context, a transaction of a database step) is
+// registered in the `OutcomeLedger` of that body. Reading `kind` is "looking at" the outcome. When the body ends, the
+// ledger lists the failed outcomes that nobody looked at; the run ends failed with `UNHANDLED_FAILED_OUTCOME`.
+// An outcome made outside a body (an HTTP handler) has no ledger; the ESLint rule `horsies/no-dropped-result` is the
+// check for that code.
+
+import type { Err, Ok, Reason } from "./types.ts";
+
+/** The outcome kinds that are failures of a call (fact `err`, `ended`, `not_read`, `not` or `maybe` of the model). A
+ * failed outcome that a body never looked at ends the body as failed. */
+export const FAILED_OUTCOME_KINDS: ReadonlySet<string> = new Set([
+  "ERR",
+  "NOT_SENT",
+  "MAYBE_SENT",
+  "MAYBE_BATCH_SENT",
+  "NOT_STARTED",
+  "MAYBE_STARTED",
+  "MAYBE_BATCH_STARTED",
+  "NOT_SIGNALED",
+  "MAYBE_SIGNALED",
+  "NOT_SIGNALED_OR_STARTED",
+  "MAYBE_SIGNALED_OR_STARTED",
+  "NOT_RERUN",
+  "MAYBE_RERUN",
+  "NOT_APPLIED",
+  "MAYBE_APPLIED",
+  "NOT_CREATED",
+  "MAYBE_CREATED",
+  "NOT_FIRED",
+  "MAYBE_FIRED",
+  "NOT_REGISTERED",
+  "MAYBE_REGISTERED",
+  "NOT_REMOVED",
+  "MAYBE_REMOVED",
+  "MAYBE_READ",
+  "NOT_COMPLETED",
+  "NOT_READ",
+  "NOT_TESTED",
+  "NOT_CHECKED",
+  "NOT_COMMITTED",
+  "MAYBE_COMMITTED",
+]);
+
+/** An outcome that a body made and has not looked at yet. */
+export interface UnlookedOutcome {
+  readonly kind: string;
+  readonly subject: string;
+}
+
+/**
+ * The failed outcomes that the calls of one body made, with their "looked at" mark. One ledger per attempt or
+ * per segment of a durable body. It holds no outcome that is not failed.
+ */
+export class OutcomeLedger {
+  readonly #open = new Map<object, { readonly kind: string; readonly subject: string }>();
+
+  /** Registers `outcome` when its kind is a failure. A success is not registered. */
+  register(outcome: object, kind: string, subject: string): void {
+    if (FAILED_OUTCOME_KINDS.has(kind)) {
+      this.#open.set(outcome, { kind, subject });
+    }
+  }
+
+  /** Marks `outcome` as looked at. */
+  looked(outcome: object): void {
+    this.#open.delete(outcome);
+  }
+
+  /** The failed outcomes that nobody looked at, in the order that their calls were made. */
+  unlooked(): readonly UnlookedOutcome[] {
+    return [...this.#open.values()];
+  }
+}
+
+/** The ledger of the body of a call, or `undefined` for a call outside a body. */
+export type LedgerSlot = OutcomeLedger | undefined;
+
+const MARK_KEYS = new Set<string>(["kind"]);
+
+/**
+ * Makes an outcome: an object whose `kind` is a getter. Reading `kind` marks the outcome as looked at in `ledger`.
+ * `fields` are the data of the outcome (never `kind`). `subject` names the call, for the failure text of an
+ * unlooked outcome. Pure apart from the registration.
+ */
+export function makeOutcome<K extends string, F extends object>(
+  kind: K,
+  fields: F,
+  ledger: LedgerSlot,
+  subject: string,
+): { readonly kind: K } & F {
+  for (const key of Object.keys(fields)) {
+    if (MARK_KEYS.has(key)) {
+      throw new TypeError(`an outcome field is named ${key}`);
+    }
+  }
+
+  const outcome: object = { ...fields };
+
+  Object.defineProperty(outcome, "kind", {
+    enumerable: true,
+    configurable: false,
+    get(): K {
+      ledger?.looked(outcome);
+
+      return kind;
+    },
+  });
+  ledger?.register(outcome, kind, subject);
+
+  // SAFETY: the object holds `fields` and the `kind` accessor that the return type names.
+  return outcome as { readonly kind: K } & F;
+}
+
+/** `Ok`: the call worked. */
+export function makeOk<T>(value: T): Ok<T> {
+  // SAFETY: `ok` is true and `kind` is "OK" by construction; the mark is a type-only optional key.
+  return makeOutcome("OK", { ok: true as const, value }, undefined, "ok") as Ok<T>;
+}
+
+/** `Err`: the call failed with `error`. Registered in `ledger` when the call ran in a body. */
+export function makeErr<E>(error: E, ledger: LedgerSlot, subject: string): Err<E> {
+  // SAFETY: `ok` is false and `kind` is "ERR" by construction.
+  return makeOutcome("ERR", { ok: false as const, error }, ledger, subject) as Err<E>;
+}
+
+/** The reason of a failed engine call: the engine refusal without its `ok` flag. */
+export function reasonOf<R extends Reason>(refusal: { readonly ok: false } & object): R {
+  const { ok: _ok, ...reason } = refusal as { readonly ok: false } & Record<string, unknown>;
+
+  // SAFETY: an engine refusal has the fields of a reason; only `ok` is removed.
+  return reason as unknown as R;
+}
+
+/** Marks that the code looked at `outcome` and drops it. A value with no `kind` is dropped as it is. */
+export function ignoreOutcome(outcome: { readonly kind: string }): void {
+  // Reading `kind` runs the getter that marks the outcome.
+  void outcome.kind;
+}

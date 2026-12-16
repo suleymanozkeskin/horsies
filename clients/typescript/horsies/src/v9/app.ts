@@ -238,7 +238,7 @@ import type {
   EndRequestRecorded,
   FeedEvent,
   Horsies as HorsiesApp,
-  HorsiesNamespace,
+  HorsiesApi,
   InvalidCall,
   InvalidConfig,
   KeyedRun,
@@ -3890,7 +3890,7 @@ export function createHorsiesApp(
 // Horsies namespace
 // =============================================================================
 
-export const Horsies: HorsiesNamespace = Object.freeze({
+export const Horsies: HorsiesApi = Object.freeze({
   create(
     definitions: Definitions,
     config: {

@@ -28,7 +28,7 @@ import type {
   ValueCodec,
   WorkflowDefinition,
   WorkflowFailureCause,
-  hNamespace,
+  hApi,
 } from "./types.ts";
 
 const CODEC_HEADER_PLAIN = 0x00;
@@ -833,7 +833,7 @@ function stepEndHookInputSchema(target: unknown): Schema<unknown> {
   });
 }
 
-export const h: hNamespace = Object.freeze({
+export const h: hApi = Object.freeze({
   string(): Schema<string> {
     return makeSchema<string>({ tag: "string" });
   },

@@ -166,7 +166,7 @@ import type {
   CancelRefusedTaskRunning,
   ChildStepReleased,
   CancelScope,
-  ChangeOfNamespace,
+  ChangeOfApi,
   ChangeToken,
   ChildAtParentEnd,
   CommandApplied,
@@ -1798,7 +1798,7 @@ function makeChangeOfEnd(
 }
 
 /** Wait members on another run; each answers as the matching app wait. */
-export const ChangeOf: ChangeOfNamespace = Object.freeze({
+export const ChangeOf: ChangeOfApi = Object.freeze({
   end: makeChangeOfEnd,
   state(
     run: WorkflowRunRef<unknown, unknown, unknown>,

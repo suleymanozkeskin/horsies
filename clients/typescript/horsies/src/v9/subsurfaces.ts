@@ -168,7 +168,7 @@ import type {
   ReplayReport,
   RunEndKind,
   RunFilter as RunFilterType,
-  RunFilterNamespace,
+  RunFilterApi,
   RunLimitFull,
   RunLimitState,
   RunPage,
@@ -856,7 +856,7 @@ function toWorkflowTarget(
   return { kind: "one_version", name: workflow.name, version: workflow.version };
 }
 
-export const RunFilter: RunFilterNamespace = Object.freeze({
+export const RunFilter: RunFilterApi = Object.freeze({
   taskRuns(options?: {
     readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
     readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined;
