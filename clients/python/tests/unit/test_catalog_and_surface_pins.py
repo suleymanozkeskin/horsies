@@ -83,6 +83,7 @@ _IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
     # The v10 model removes these codes; the core catalog still holds them until the check contracts package merges.
     'CheckProblemCode': {
         'APP_CALL_INSIDE_WORKER_CHILD_PROCESS',
+        'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND',
         'BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS',
         'INLINE_STEP_HAS_DEADLINE',
         'INLINE_STEP_HAS_PRIORITY',

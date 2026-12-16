@@ -295,7 +295,11 @@ def resolve_execution(
             kind = ExecutionKind.SHARED_ASYNC if inspect.iscoroutinefunction(body) else ExecutionKind.SHARED_THREAD
         case Execution.ISOLATED:
             kind = ExecutionKind.ISOLATED
-    return ResolvedExecution(queue, kind, cancel_grace=cancel_grace, on_stop_request=on_stop_request)
+    # A thread seat cannot be cancelled: its task keeps no grace unless the author wrote one (that is a check problem).
+    resolved_grace = cancel_grace
+    if resolved_grace is None and kind is not ExecutionKind.SHARED_THREAD:
+        resolved_grace = DEFAULT_CANCEL_GRACE
+    return ResolvedExecution(queue, kind, cancel_grace=resolved_grace, on_stop_request=on_stop_request)
 
 
 @final
@@ -1065,7 +1069,7 @@ def task(
         timeout=timeout,
         retry=retry if retry is not None else Retry.none(),
         retention=retention,
-        cancel_grace=cancel_grace if cancel_grace is not None else DEFAULT_CANCEL_GRACE,
+        cancel_grace=cancel_grace,
         on_stop_request=on_stop_request,
         published=published,
         run_limit=run_limit,

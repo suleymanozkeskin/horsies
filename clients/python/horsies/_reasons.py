@@ -128,6 +128,11 @@ class DeployCode(StrEnum):
     APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED = 'APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED'
     LISTENER_SUBSCRIPTION_LIMIT_REACHED = 'LISTENER_SUBSCRIPTION_LIMIT_REACHED'
 
+class CallerTransactionCode(StrEnum):
+    """The causes of `CallerTransactionFailed` that are neither a transient nor a deployment code."""
+    TRANSACTION_ALREADY_ABORTED = 'TRANSACTION_ALREADY_ABORTED'
+    "The caller's transaction was aborted before this call (SQLSTATE 25P02): a statement or a call before it failed."
+
 class InvalidCallCode(StrEnum):
     """The codes of `InvalidCall`: an argument failed the check at the boundary."""
     INPUT_REFUSED = 'INPUT_REFUSED'
@@ -405,7 +410,7 @@ class ReasonSubject:
     call: CallName
     target: TaskRunId | WorkflowRunId | NamedTarget | SchemaVersions | None
 
-type AnyCode = TransientCode | DeployCode | InvalidCallCode | ReasonCode | BuiltInCode | WorkflowFailureCause | CancelCause | DeadlineCause
+type AnyCode = TransientCode | DeployCode | CallerTransactionCode | InvalidCallCode | ReasonCode | BuiltInCode | WorkflowFailureCause | CancelCause | DeadlineCause
 
 'The code of any reason. Each reason class narrows it to its own closed list.'
 
@@ -614,8 +619,11 @@ type MaybeReason = LostReply | OutcomeUnknowable
 'The reasons of a `Maybe...` outcome.'
 
 @final
-class CallerTransactionFailed[C: TransientCode | DeployCode = TransientCode | DeployCode](_RetryAfterCallerTransactionRestart):
-    """A statement failed on the caller connection; the caller transaction can only roll back. `cause` names why."""
+class CallerTransactionFailed[C: TransientCode | DeployCode | CallerTransactionCode = TransientCode | DeployCode | CallerTransactionCode](_RetryAfterCallerTransactionRestart):
+    """A statement failed on the caller connection, or the caller's transaction was aborted before the call
+    (`TRANSACTION_ALREADY_ABORTED`); the caller transaction can only roll back. `cause` names why: a transient or a
+    deployment fault on the caller connection is a cause here, never a `TransientError` of the call (the same call
+    in the same transaction cannot work)."""
 
     __slots__ = ('_cause',)
     def __init__(self, *, cause: C, subject: ReasonSubject, detail: str) -> None:
@@ -1513,7 +1521,6 @@ class CheckProblemCode(StrEnum):
     RETRY_POLICY_HAS_NO_CODES = 'RETRY_POLICY_HAS_NO_CODES'
     DEFINITION_NOT_LISTED = 'DEFINITION_NOT_LISTED'
     IMPLEMENTATION_NOT_LISTED = 'IMPLEMENTATION_NOT_LISTED'
-    BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND = 'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND'
     INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT'
     INLINE_STEP_OF_LIMITED_TASK = 'INLINE_STEP_OF_LIMITED_TASK'
     DURABLE_BODY_READS_ENVIRONMENT = 'DURABLE_BODY_READS_ENVIRONMENT'

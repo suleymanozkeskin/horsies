@@ -44,6 +44,7 @@ from horsies._runs import (
     TaskRunRef,
     WorkflowRunStateCode,
 )
+from horsies.core.checks import client_only_findings
 from horsies.core.compile import (
     compile_check_inputs,
     decode_invalid_config,
@@ -557,18 +558,39 @@ class CheckPassed:
 
 def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     """The checks of `horsies check`, with no worker and no database: the definitions, the graphs of the check inputs,
-    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). Pure."""
+    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). Pure.
+
+    The findings of the codes that the core catalog does not hold yet (`client_only_findings`) are added after the
+    answer of the core. WAITS FOR the check-contracts core package: these codes then go to the core as host problems.
+    """
     inputs = compile_check_inputs(definitions)
     raw = _core.check_definitions(inputs)
+    client_only = [_config_problem(item) for item in client_only_findings(definitions)]
     if raw.get('ok'):
+        client_problems = [item for item in client_only if item.severity == 'PROBLEM']
+        if client_problems:
+            client_findings = [item for item in client_only if item.severity != 'PROBLEM']
+            return Err(
+                InvalidConfig(problems=(client_problems[0], *client_problems[1:], *client_findings), call=CallName.CHECK)
+            )
         return Ok(
             CheckPassed(
                 definitions=int(cast('int', raw['definitions'])),
                 builders_run=int(cast('int', raw['builders_run'])),
-                findings=(),
+                findings=tuple(client_only),
             )
         )
-    return Err(decode_invalid_config(raw.get('problems', []), CallName.CHECK))
+    core_failure = decode_invalid_config(raw.get('problems', []), CallName.CHECK)
+    return Err(InvalidConfig(problems=(*core_failure.problems, *client_only), call=CallName.CHECK))
+
+
+def _config_problem(item: dict[str, str]) -> ConfigProblem:
+    return ConfigProblem(
+        code=CheckProblemCode(item['code']),
+        severity='PROBLEM' if item['severity'] == 'PROBLEM' else 'FINDING',
+        subject=CheckSubject(text=item['subject']),
+        detail=item['detail'],
+    )
 
 
 # --- Caller transactions and outbox

@@ -100,19 +100,80 @@ def _dotted_name(node: ast.AST) -> str | None:
     return None
 
 
-def _parse_fn_ast(fn: Callable[..., Any]) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+BODY_SCAN_SOURCE_MAXIMUM_BYTES: Final[int] = 1_048_576
+"""The largest body source that one scan reads (the memory and time of one scan)."""
+
+BODY_SCAN_DEPTH_MAXIMUM: Final[int] = 256
+"""The deepest nesting of the syntax tree that one scan walks."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class BodyParsed:
+    """The source of a body was read and parsed."""
+
+    tree: ast.FunctionDef | ast.AsyncFunctionDef
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class BodySourceNotAvailable:
+    """The source of a body cannot be read (no `.py` file, a built-in, a body made at run time) or does not parse."""
+
+    cause: str
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class BodyScanBoundReached:
+    """The source of a body is above `BODY_SCAN_SOURCE_MAXIMUM_BYTES`, or its tree is deeper than `BODY_SCAN_DEPTH_MAXIMUM`."""
+
+    bound: str
+    detail: str
+
+
+type BodyRead = BodyParsed | BodySourceNotAvailable | BodyScanBoundReached
+
+
+def _tree_depth_above(tree: ast.AST, limit: int) -> bool:
+    """True when the tree is deeper than `limit`. The walk is iterative and stops at the first node above the limit."""
+    pending: list[tuple[ast.AST, int]] = [(tree, 1)]
+    while pending:
+        node, depth = pending.pop()
+        if depth > limit:
+            return True
+        pending.extend((child, depth + 1) for child in ast.iter_child_nodes(node))
+    return False
+
+
+def read_body(fn: Callable[..., Any]) -> BodyRead:
+    """Reads the source of `fn` and parses it. Does not scan it. Pure."""
     try:
         src = inspect.getsource(fn)
-    except (OSError, TypeError):
-        return None
+    except (OSError, TypeError) as exc:
+        return BodySourceNotAvailable(cause=f'{type(exc).__name__}: {exc}')
+    size = len(src.encode('utf-8'))
+    if size > BODY_SCAN_SOURCE_MAXIMUM_BYTES:
+        return BodyScanBoundReached(
+            bound='BODY_SCAN_SOURCE_MAXIMUM_BYTES', detail=f'the source is {size} bytes; the maximum is {BODY_SCAN_SOURCE_MAXIMUM_BYTES}'
+        )
     try:
         tree = ast.parse(textwrap.dedent(src))
-    except SyntaxError:
-        return None
+    except SyntaxError as exc:
+        return BodySourceNotAvailable(cause=f'SyntaxError: {exc}')
+    if _tree_depth_above(tree, BODY_SCAN_DEPTH_MAXIMUM):
+        return BodyScanBoundReached(
+            bound='BODY_SCAN_DEPTH_MAXIMUM', detail=f'the syntax tree is deeper than {BODY_SCAN_DEPTH_MAXIMUM}'
+        )
     for stmt in tree.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return stmt
-    return None
+            return BodyParsed(tree=stmt)
+    return BodySourceNotAvailable(cause='the source holds no function definition')
+
+
+def _parse_fn_ast(fn: Callable[..., Any]) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    match read_body(fn):
+        case BodyParsed(tree=tree):
+            return tree
+        case BodySourceNotAvailable() | BodyScanBoundReached():
+            return None
 
 
 def _resolve_name(name: str, fn: Callable[..., Any]) -> object:
@@ -513,6 +574,10 @@ def check_graph_workflow(
             )
 
     for idx, check_in in enumerate(wf._check_inputs):
+        try:
+            _ = encode_value(check_in)
+        except (HorsiesDefect, CodecError):
+            continue  # reported by `scan_graph_check_inputs_encode` as GRAPH_CHECK_INPUT_DOES_NOT_ENCODE
         state = GraphBuildState()
         builder = GraphBuilder(state)
         try:
@@ -804,3 +869,115 @@ def _check_schedule_host(sched: Schedule, problems: list[dict[str, str]]) -> Non
                 f'schedule input does not fit target {sched._target.name!r}: {err}',
             )
         )
+
+
+# --- Findings that the core does not know yet (the check-contracts package adds the codes)
+
+
+def _client_only_problem(code_name: str, severity: str, subject: str, detail: str) -> dict[str, str]:
+    from horsies._reasons import CheckProblemCode as PublicCheckProblemCode
+
+    return {'code': PublicCheckProblemCode[code_name].value, 'severity': severity, 'subject': subject, 'detail': detail}
+
+
+def scan_body_readable(function: Callable[..., Any], subject: str) -> list[dict[str, str]]:
+    """`BODY_SOURCE_NOT_AVAILABLE` and `BODY_SCAN_BOUND_REACHED`: a body (or a graph builder) that the check cannot
+    read is a finding (the stubs: a finding never refuses `create`); the check says what it did not scan."""
+    match read_body(function):
+        case BodyParsed():
+            return []
+        case BodySourceNotAvailable(cause=cause):
+            return [_client_only_problem('BODY_SOURCE_NOT_AVAILABLE', 'FINDING', subject, f'the body cannot be read: {cause}')]
+        case BodyScanBoundReached(bound=bound, detail=detail):
+            return [_client_only_problem('BODY_SCAN_BOUND_REACHED', 'FINDING', subject, f'{bound}: {detail}')]
+
+
+def scan_declared_errors_final(
+    error_map: Mapping[str, type], subject: str
+) -> list[dict[str, str]]:
+    """`DECLARED_ERROR_IS_FINAL`: a declared error class marked `@final`. horsies gives the body an instance of a
+    hidden subclass, to see whether the code looked at it; a final class has no subclass."""
+    return [
+        _client_only_problem(
+            'DECLARED_ERROR_IS_FINAL',
+            'PROBLEM',
+            subject,
+            f'declared error {error_class.__name__} (code {code}) is marked final; remove `@final`',
+        )
+        for code, error_class in sorted(error_map.items())
+        if getattr(error_class, '__final__', False) is True
+    ]
+
+
+def scan_cancel_grace_on_blocking_shared_task(task: Task[Any, Any, Any]) -> list[dict[str, str]]:
+    """`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`: a shared task with a `def` body takes no `cancel_grace`: a thread seat
+    cannot be cancelled."""
+    from horsies._definitions import ExecutionKind
+
+    execution = task._execution
+    if execution.kind is ExecutionKind.SHARED_THREAD and execution._cancel_grace is not None:
+        return [
+            _client_only_problem(
+                'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK',
+                'PROBLEM',
+                f'task:{task.name}',
+                'a shared task with a `def` body runs on a thread seat that cannot be cancelled; remove `cancel_grace`',
+            )
+        ]
+    return []
+
+
+def scan_graph_check_inputs_encode(graph: Graph[Any, Any]) -> list[dict[str, str]]:
+    """`GRAPH_CHECK_INPUT_DOES_NOT_ENCODE`: a check input that is not a wire value. Its own code: it is not a builder
+    that raised."""
+    subject = f'workflow:{graph.name}:v{graph.version}'
+    findings: list[dict[str, str]] = []
+    for index, check_input in enumerate(graph._check_inputs):
+        try:
+            _ = encode_value(check_input)
+        except (HorsiesDefect, CodecError) as exc:
+            cause = exc.cause if isinstance(exc, HorsiesDefect) else str(exc)
+            findings.append(
+                _client_only_problem(
+                    'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE', 'PROBLEM', f'{subject}:check_input[{index}]', cause
+                )
+            )
+    return findings
+
+
+def client_only_findings(definitions: Definitions) -> list[dict[str, str]]:
+    """The findings of the codes that only the client knows until the core catalog has them: `check` adds them after
+    the answer of the core.
+
+    WAITS FOR the check-contracts core package: it adds `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `DECLARED_ERROR_IS_FINAL`
+    and `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK` as client codes (a client may then pass these as host problems to the
+    core, and this function goes into `check_definitions_host`). `BODY_SOURCE_NOT_AVAILABLE`,
+    `BODY_SCAN_BOUND_REACHED` and `GRAPH_CHECK_INPUT_DOES_NOT_ENCODE` come with the same package (they are on its branch).
+    """
+    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+
+    findings: list[dict[str, str]] = []
+    for task in definitions._tasks:
+        if isinstance(task, Task):
+            typed_task = cast('Task[Any, Any, Any]', task)
+            subject = f'task:{typed_task.name}'
+            findings.extend(scan_discarded_outcomes(typed_task._body, subject))
+            findings.extend(scan_declared_errors_final(typed_task._error_map, subject))
+            findings.extend(scan_cancel_grace_on_blocking_shared_task(typed_task))
+        elif isinstance(task, DatabaseStepTask):
+            typed_step = cast('DatabaseStepTask[Any, Any, Any]', task)
+            subject = f'task:{typed_step.name}'
+            findings.extend(scan_discarded_outcomes(typed_step._body, subject))
+            findings.extend(scan_declared_errors_final(typed_step._error_map, subject))
+    for workflow in definitions._workflows:
+        subject = f'workflow:{workflow.name}:v{workflow.version}'
+        if isinstance(workflow, DurableFunction):
+            durable = cast('DurableFunction[Any, Any, Any]', workflow)
+            findings.extend(scan_declared_errors_final(durable._error_map, subject))
+            findings.extend(scan_body_readable(durable._body, subject))
+            findings.extend(scan_discarded_outcomes(durable._body, subject))
+        elif isinstance(workflow, Graph):
+            graph = cast('Graph[Any, Any]', workflow)
+            findings.extend(scan_body_readable(graph._builder, subject))
+            findings.extend(scan_graph_check_inputs_encode(graph))
+    return findings
