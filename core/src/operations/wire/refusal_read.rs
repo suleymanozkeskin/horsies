@@ -32,7 +32,7 @@ use crate::operations::{CallName, LostCallRecord, LostCallText};
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
     CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalDetail,
-    RefusalKind, RefusalSubject, RegisteredName, RunId, RunKey, RunStateCode, RunsToReconcile,
+    RefusalKind, RefusalSubject, RegisteredName, RunId, RunStateCode, RunsToReconcile,
     SchemaVersions, SubjectTarget, WorkflowRunId,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
@@ -244,9 +244,6 @@ fn value_payload_kind(
             end: RunEndKind::read(&record.member("end")?)?,
             ended_at: instant_of(record, "ended_at")?,
         },
-        "SignalRefusedWorkflowRunEnded" => RefusalKind::SignalRefusedWorkflowRunEnded {
-            run_key: run_key_of(&record.member("run_key")?)?,
-        },
         "RunLimitFull" => RefusalKind::RunLimitFull {
             limit: name_of(record, "limit")?,
             max_open: count_of(&record.member("max_open")?)?,
@@ -280,18 +277,6 @@ fn value_payload_kind(
         },
         _ => return Ok(None),
     }))
-}
-
-fn run_key_of(from: &Reader<'_>) -> Result<RunKey, ReadFailure> {
-    let kind = from.member("kind")?;
-    match kind.text()? {
-        "keyed" => KeyText::new(from.member("key")?.text()?.to_owned())
-            .map(RunKey::Keyed)
-            .map_err(|error| broken(from, &error.to_string())),
-        "unkeyed" => Ok(RunKey::Unkeyed),
-        "erased" => Ok(RunKey::Erased),
-        _ => Err(kind.shape(ShapeCause::VariantUnknown)),
-    }
 }
 
 fn feed_position_of(from: &Reader<'_>) -> Result<FeedPositionText, ReadFailure> {

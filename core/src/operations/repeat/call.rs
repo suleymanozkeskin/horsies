@@ -533,7 +533,6 @@ pub(super) const REPEAT_REFUSALS: &[RefusalCode] = crate::refusal_set![
         RefusalCode::RunNotFoundMayStillCommit,
         RefusalCode::RunOfAnotherDefinition,
         RefusalCode::SignalRefusedWorkflowRunEnding,
-        RefusalCode::SignalRefusedWorkflowRunEnded,
         RefusalCode::SignalBufferFull,
         RefusalCode::SignalDedupKeyConflict,
         RefusalCode::KeyRunEnding,

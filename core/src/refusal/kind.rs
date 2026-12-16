@@ -36,15 +36,6 @@ pub enum RunStateCode {
     Workflow(WorkflowRunStateCode),
 }
 
-/// The idempotency key of a run.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RunKey {
-    Keyed(KeyText),
-    Unkeyed,
-    /// The run has a key, and the key of its run tree is erased.
-    Erased,
-}
-
 /// The quarantine that a run holds now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CurrentQuarantine {
@@ -116,8 +107,6 @@ pub enum RefusalKind {
     },
     /// The workflow run is ending and reads no signal.
     SignalRefusedWorkflowRunEnding,
-    /// The workflow run ended; `run_key` is its idempotency key.
-    SignalRefusedWorkflowRunEnded { run_key: RunKey },
     /// The attempt no longer holds its task run.
     AttemptLostClaim,
     /// The output of the attempt is past its limit.
@@ -243,9 +232,6 @@ impl RefusalKind {
             Self::RunDroppedByRetention => RefusalCode::RunDroppedByRetention,
             Self::RunAlreadyEnded { .. } => RefusalCode::RunAlreadyEnded,
             Self::SignalRefusedWorkflowRunEnding => RefusalCode::SignalRefusedWorkflowRunEnding,
-            Self::SignalRefusedWorkflowRunEnded { .. } => {
-                RefusalCode::SignalRefusedWorkflowRunEnded
-            }
             Self::AttemptLostClaim => RefusalCode::AttemptLostClaim,
             Self::OutputAfterLimit => RefusalCode::OutputAfterLimit,
             Self::InlineStepHasNoOutput => RefusalCode::InlineStepHasNoOutput,
@@ -330,7 +316,6 @@ impl RefusalKind {
             | Self::RunDroppedByRetention
             | Self::RunAlreadyEnded { .. }
             | Self::SignalRefusedWorkflowRunEnding
-            | Self::SignalRefusedWorkflowRunEnded { .. }
             | Self::AttemptLostClaim
             | Self::OutputAfterLimit
             | Self::InlineStepHasNoOutput

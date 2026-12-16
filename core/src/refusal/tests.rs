@@ -122,12 +122,6 @@ fn domain_classes_1() -> Vec<ClassSample> {
             "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
             RefusalKind::SignalRefusedWorkflowRunEnding,
         ),
-        (
-            "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-            RefusalKind::SignalRefusedWorkflowRunEnded {
-                run_key: RunKey::Unkeyed,
-            },
-        ),
         ("ATTEMPT_LOST_CLAIM", RefusalKind::AttemptLostClaim),
         ("OUTPUT_AFTER_LIMIT", RefusalKind::OutputAfterLimit),
         (

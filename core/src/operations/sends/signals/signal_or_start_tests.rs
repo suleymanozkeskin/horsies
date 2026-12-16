@@ -134,7 +134,7 @@ fn the_refusals_of_the_call_are_the_v9_signal_or_start_union() {
         assert!(codes.contains(&code), "{code:?} is in the union");
     }
     assert!(!codes.contains(&RefusalCode::RunNotFound));
-    assert!(!codes.contains(&RefusalCode::SignalRefusedWorkflowRunEnded));
+    assert!(!codes.contains(&RefusalCode::RunAlreadyEnded));
 }
 
 #[tokio::test]

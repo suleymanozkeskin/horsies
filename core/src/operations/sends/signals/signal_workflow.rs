@@ -157,7 +157,7 @@ impl CoreOperation for SignalWorkflow {
             RefusalCode::RunNotFoundMayStillCommit,
             RefusalCode::RunOfAnotherDefinition,
             RefusalCode::SignalRefusedWorkflowRunEnding,
-            RefusalCode::SignalRefusedWorkflowRunEnded,
+            RefusalCode::RunAlreadyEnded,
             RefusalCode::SignalBufferFull,
             RefusalCode::SignalDedupKeyConflict,
             RefusalCode::OutcomeUnknown,
@@ -219,15 +219,16 @@ async fn send(
     match sent {
         Ok(answer) => Ok(answer),
         Err(SignalSendError::Refused(SignalRefusal::RunEnded)) => {
-            let facts = read_refused_run_facts(pools.main(), log, codec, prepared.target())
+            let facts = read_refused_run_facts(pools.main(), log, prepared.target())
                 .await
                 .map_err(SignalWorkflowError::RefusedRunUnread)?;
-            Err(SignalWorkflowError::RunEnded {
-                run_key: facts.run_key,
-            })
+            match facts.run_end() {
+                Some((end, ended_at)) => Err(SignalWorkflowError::RunEnded { end, ended_at }),
+                None => Err(SignalWorkflowError::RunEndedButStoredNotEnded { state: facts.state }),
+            }
         }
         Err(SignalSendError::Refused(SignalRefusal::RunOfAnotherDefinition)) => {
-            let facts = read_refused_run_facts(pools.main(), log, codec, prepared.target())
+            let facts = read_refused_run_facts(pools.main(), log, prepared.target())
                 .await
                 .map_err(SignalWorkflowError::RefusedRunUnread)?;
             let found = RegisteredName::new(facts.workflow_name)

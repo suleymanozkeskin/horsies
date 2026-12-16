@@ -27,7 +27,7 @@ use crate::operations::wire::scalars::*;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
     ApplyRefusedCause, BatchItemCause, CallerStatementCause, CurrentQuarantine, NameKind, Refusal,
-    RefusalKind, RunKey, RunStateCode, RunsToReconcile, SubjectTarget,
+    RefusalKind, RunStateCode, RunsToReconcile, SubjectTarget,
 };
 
 /// The name of the class of `kind`: its variant name.
@@ -46,7 +46,6 @@ pub fn class_name(kind: &RefusalKind) -> &'static str {
         RefusalKind::RunDroppedByRetention => "RunDroppedByRetention",
         RefusalKind::RunAlreadyEnded { .. } => "RunAlreadyEnded",
         RefusalKind::SignalRefusedWorkflowRunEnding => "SignalRefusedWorkflowRunEnding",
-        RefusalKind::SignalRefusedWorkflowRunEnded { .. } => "SignalRefusedWorkflowRunEnded",
         RefusalKind::AttemptLostClaim => "AttemptLostClaim",
         RefusalKind::OutputAfterLimit => "OutputAfterLimit",
         RefusalKind::InlineStepHasNoOutput => "InlineStepHasNoOutput",
@@ -219,14 +218,6 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
             ("end", json!(end.as_str())),
             ("ended_at", instant_json(ended_at)),
         ],
-        RefusalKind::SignalRefusedWorkflowRunEnded { run_key } => vec![(
-            "run_key",
-            match run_key {
-                RunKey::Keyed(key) => json!({"kind": "keyed", "key": key.as_str()}),
-                RunKey::Unkeyed => json!({"kind": "unkeyed"}),
-                RunKey::Erased => json!({"kind": "erased"}),
-            },
-        )],
         RefusalKind::RunLimitFull { limit, max_open } => {
             vec![
                 ("limit", json!(limit.as_str())),

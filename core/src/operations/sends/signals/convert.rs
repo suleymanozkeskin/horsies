@@ -14,7 +14,8 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefusedAtApply};
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode, WorkflowRunState};
+use chrono::{DateTime, Utc};
 use crate::core::value_codec::{ValueCodec, ValueCodecError};
 use crate::db::CorePool;
 use crate::operations::sends::signals::refused_run::{
@@ -24,7 +25,7 @@ use crate::operations::{CallSite, LostReplyRepair};
 use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, Failure, NameKind, NamedTarget,
-    RefusalKind, RefusalOf, RegisteredName, RunKey, StoredWhat, WorkflowRunId,
+    RefusalKind, RefusalOf, RegisteredName, StoredWhat, WorkflowRunId,
 };
 use crate::workflow_engine::signals::{SignalRefusal, SignalSendError, SignalValidationError};
 
@@ -37,9 +38,16 @@ pub enum SignalWorkflowError {
     /// [`SignalWorkflowError::RunOfAnotherDefinition`].
     #[error(transparent)]
     Send(SignalSendError),
-    /// The run has ended; `run_key` is its idempotency key.
-    #[error("the workflow run has ended")]
-    RunEnded { run_key: RunKey },
+    /// The run ended with `end` at `ended_at`.
+    #[error("the workflow run ended as {end:?} at {ended_at}")]
+    RunEnded {
+        end: RunEndKind,
+        ended_at: DateTime<Utc>,
+    },
+    /// The send was refused because the run ended, and the read that names how
+    /// it ended found the run not ended: a stored state that cannot be.
+    #[error("the workflow run was refused as ended but is stored as {state:?}")]
+    RunEndedButStoredNotEnded { state: WorkflowRunState },
     /// The run belongs to the workflow `found`, not to the one of the ref.
     #[error("the workflow run belongs to another workflow: {found:?}")]
     RunOfAnotherDefinition { found: RegisteredName },
@@ -138,8 +146,7 @@ impl RefusalOf for RefusedRunReadError {
             RefusedRunReadError::RunGone { .. } => {
                 Failure::refused(RefusalKind::RunDroppedByRetention, &detail)
             }
-            RefusedRunReadError::KeyTextUndecodable { cause, .. } => codec_failure(&cause, &detail),
-            RefusedRunReadError::KeyTextInvalid { .. } => defect(
+            RefusedRunReadError::StateUnknown { .. } => defect(
                 DefectCause::StoredValueCorrupt {
                     what: StoredWhat::RowShape,
                 },
@@ -154,9 +161,14 @@ impl RefusalOf for SignalWorkflowError {
         let detail = self.to_string();
         match self {
             SignalWorkflowError::Send(error) => send_failure(error, site),
-            SignalWorkflowError::RunEnded { run_key } => Failure::refused(
-                RefusalKind::SignalRefusedWorkflowRunEnded { run_key },
-                &detail,
+            SignalWorkflowError::RunEnded { end, ended_at } => {
+                Failure::refused(RefusalKind::RunAlreadyEnded { end, ended_at }, &detail)
+            }
+            SignalWorkflowError::RunEndedButStoredNotEnded { .. } => defect(
+                DefectCause::StoredValueCorrupt {
+                    what: StoredWhat::RowShape,
+                },
+                CoreComponent::Conversion,
             ),
             SignalWorkflowError::RunOfAnotherDefinition { found } => Failure::refused(
                 RefusalKind::RunOfAnotherDefinition {
@@ -232,7 +244,6 @@ impl RefusalOf for HeldSignalCallError {
 pub(crate) async fn signal_refusal_kind_of_stored(
     pool: &CorePool,
     log: StatementLog,
-    codec: Option<&dyn ValueCodec>,
     refusal: &SignalRefusedAtApply,
     receiving: &DeferredRunEntry,
     site: &CallSite,
@@ -243,12 +254,18 @@ pub(crate) async fn signal_refusal_kind_of_stored(
             let location = location_of_refused_run(pool, log, receiving, *workflow_run_id)
                 .await
                 .map_err(|error| error.failure(site))?;
-            let facts = read_refused_run_facts(pool, log, codec, location)
+            let facts = read_refused_run_facts(pool, log, location)
                 .await
                 .map_err(|error| error.failure(site))?;
-            Ok(RefusalKind::SignalRefusedWorkflowRunEnded {
-                run_key: facts.run_key,
-            })
+            match facts.run_end() {
+                Some((end, ended_at)) => Ok(RefusalKind::RunAlreadyEnded { end, ended_at }),
+                None => Err(defect(
+                    DefectCause::StoredValueCorrupt {
+                        what: StoredWhat::RowShape,
+                    },
+                    CoreComponent::Conversion,
+                )),
+            }
         }
         SignalRefusedAtApply::BufferFull { buffer_limit, .. } => {
             Ok(RefusalKind::SignalBufferFull {

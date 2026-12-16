@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const V9_REFUSAL_CODES: [&str; 175] = [
+pub(crate) const V9_REFUSAL_CODES: [&str; 174] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -142,7 +142,6 @@ pub(crate) const V9_REFUSAL_CODES: [&str; 175] = [
     "RUN_DROPPED_BY_RETENTION",
     "RUN_ALREADY_ENDED",
     "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
-    "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
     "ATTEMPT_LOST_CLAIM",
     "OUTPUT_AFTER_LIMIT",
     "INLINE_STEP_HAS_NO_OUTPUT",
@@ -408,7 +407,7 @@ pub(crate) const V9_RETRY_CONDITIONS: [&str; 9] = [
 ];
 
 /// The domain and recovery classes of v9: the code and the retry condition of each class, in the order of the `RefusalCode` stub.
-pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 57] = [
+pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 56] = [
     ("KEY_CONFLICT", "AFTER_CALL_CHANGE"),
     ("RUN_LIMIT_FULL", "AFTER_TARGET_STATE_CHANGE"),
     ("RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"),
@@ -420,7 +419,6 @@ pub(crate) const V9_DOMAIN_CLASSES: [(&str, &str); 57] = [
     ("RUN_DROPPED_BY_RETENTION", "NEVER"),
     ("RUN_ALREADY_ENDED", "NEVER"),
     ("SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"),
-    ("SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", "NEVER"),
     ("ATTEMPT_LOST_CLAIM", "NEVER"),
     ("OUTPUT_AFTER_LIMIT", "NEVER"),
     ("INLINE_STEP_HAS_NO_OUTPUT", "NEVER"),

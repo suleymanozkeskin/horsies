@@ -31,7 +31,6 @@ use crate::broker::outbox::{
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::{
@@ -226,7 +225,6 @@ async fn limit_full(
 async fn another_definition(
     pool: &CorePool,
     log: StatementLog,
-    codec: Option<&dyn ValueCodec>,
     call: &DeferredCallRecord,
     run: Uuid,
 ) -> Result<RefusalKind, Failure> {
@@ -239,7 +237,7 @@ async fn another_definition(
     let location = location_of_refused_run(pool, log, entry, run)
         .await
         .map_err(|error| error.failure(&stored_answer_site()))?;
-    let facts = read_refused_run_facts(pool, log, codec, location)
+    let facts = read_refused_run_facts(pool, log, location)
         .await
         .map_err(|error| error.failure(&stored_answer_site()))?;
     let name = RegisteredName::new(facts.workflow_name)
@@ -348,7 +346,6 @@ fn classify(kind: CallerCommandKind, refusal: CallRefusedAtApply) -> Stored {
 pub(crate) async fn stored_refusal_kind(
     pool: &CorePool,
     log: StatementLog,
-    codec: Option<&dyn ValueCodec>,
     call: &DeferredCallRecord,
     refusal: CallRefusedAtApply,
 ) -> Result<RefusalKind, Failure> {
@@ -359,7 +356,7 @@ pub(crate) async fn stored_refusal_kind(
             run_limit_id,
         } => limit_full(pool, log, call.kind, item_index, run_limit_id).await,
         Stored::OtherDefinition { target_id } => {
-            another_definition(pool, log, codec, call, target_id).await
+            another_definition(pool, log, call, target_id).await
         }
         Stored::Signal(refusal) => {
             let receiving = call
@@ -369,7 +366,6 @@ pub(crate) async fn stored_refusal_kind(
             signal_refusal_kind_of_stored(
                 pool,
                 log,
-                codec,
                 &refusal,
                 receiving,
                 &stored_answer_site(),
@@ -397,7 +393,6 @@ fn run_ids_of(call: &DeferredCallRecord) -> Result<NonEmptyRunIds, Failure> {
 async fn state_of(
     pool: &CorePool,
     log: StatementLog,
-    codec: Option<&dyn ValueCodec>,
     call: &DeferredCallRecord,
     outcome: CallAnswerOutcome,
 ) -> Result<CallAnswerState, Failure> {
@@ -407,7 +402,7 @@ async fn state_of(
         CallAnswerOutcome::NotCommittedYet => Ok(CallAnswerState::NotCommittedYet),
         CallAnswerOutcome::NotCommitted => Ok(CallAnswerState::NotCommitted),
         CallAnswerOutcome::RefusedAtApply(refusal) => {
-            let kind = stored_refusal_kind(pool, log, codec, call, refusal).await?;
+            let kind = stored_refusal_kind(pool, log, call, refusal).await?;
             Err(Failure::refused(
                 kind,
                 "the apply of the deferred call refused it",
@@ -436,7 +431,7 @@ impl CoreOperation for CallAnswer {
             RefusalCode::RunDroppedByRetention,
             RefusalCode::RunOfAnotherDefinition,
             RefusalCode::SignalRefusedWorkflowRunEnding,
-            RefusalCode::SignalRefusedWorkflowRunEnded,
+            RefusalCode::RunAlreadyEnded,
             RefusalCode::SignalBufferFull,
             RefusalCode::SignalDedupKeyConflict,
             RefusalCode::KeyRunEnding,
@@ -487,7 +482,6 @@ impl CoreOperation for CallAnswer {
             state_of(
                 pools.main(),
                 log,
-                Some(on.codec().as_ref()),
                 &self.call,
                 outcome,
             )
