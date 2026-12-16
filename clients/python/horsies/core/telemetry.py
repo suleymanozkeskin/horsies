@@ -7,27 +7,49 @@ import time
 from typing import Any
 
 from horsies._catalog import producer_metrics as pm
-from horsies._reasons import DeployError, InvalidCall, RunLimitFull, TransientError
-from horsies._outcomes import KeyConflict, Ok
-# TODO(v10): removed names OutcomeUnknown
+from horsies._outcomes import (
+    BatchSent,
+    BatchSentOnCommit,
+    BatchStarted,
+    KeyConflict,
+    MaybeBatchSent,
+    MaybeBatchStarted,
+    MaybeSent,
+    MaybeStarted,
+    NotSent,
+    NotStarted,
+    Sent,
+    SentOnCommit,
+    Started,
+)
+from horsies._reasons import BatchItemRunLimitFull, DeployError, RunLimitFull, TransientError
 
 
 def _result_label(outcome: object) -> str:
-    if isinstance(outcome, Ok):
-        return pm.SEND_OK_RESULT
-    if isinstance(outcome, KeyConflict):
-        return 'KEY_CONFLICT'
-    if isinstance(outcome, RunLimitFull):
-        return 'RUN_LIMIT_FULL'
-    if isinstance(outcome, OutcomeUnknown):
-        return 'OUTCOME_UNKNOWN'
-    if isinstance(outcome, InvalidCall):
-        return 'INVALID_CALL'
-    if isinstance(outcome, DeployError):
-        return 'DEPLOY_ERROR'
-    if isinstance(outcome, TransientError):
-        return 'TRANSIENT_ERROR'
-    return 'INVALID_CALL'
+    """The metric label of the outcome of a send, a start or a batch."""
+    match outcome:
+        case Sent() | Started() | BatchSent() | BatchStarted() | SentOnCommit() | BatchSentOnCommit():
+            return pm.SEND_OK_RESULT
+        case KeyConflict():
+            return 'KEY_CONFLICT'
+        case MaybeSent() | MaybeStarted() | MaybeBatchSent() | MaybeBatchStarted():
+            return 'OUTCOME_UNKNOWN'
+        case NotSent(reason=reason) | NotStarted(reason=reason):
+            return _reason_label(reason)
+        case _:
+            return 'INVALID_CALL'
+
+
+def _reason_label(reason: object) -> str:
+    match reason:
+        case RunLimitFull() | BatchItemRunLimitFull():
+            return 'RUN_LIMIT_FULL'
+        case DeployError():
+            return 'DEPLOY_ERROR'
+        case TransientError():
+            return 'TRANSIENT_ERROR'
+        case _:
+            return 'INVALID_CALL'
 
 
 class ProducerMetrics:

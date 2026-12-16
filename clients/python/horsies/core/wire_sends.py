@@ -683,7 +683,7 @@ def decode_run_for_key_reply(
 # --- Caller transactions and DeferredCall / call_answer
 
 
-def _make_deferred(text: str, decoder: Callable[[object], Any] | None) -> DeferredCall[Any]:
+def make_deferred(text: str, decoder: Callable[[object], Any] | None) -> DeferredCall[Any]:
     from horsies._outcomes import DeferredCall
 
     return DeferredCall(text, decoder)

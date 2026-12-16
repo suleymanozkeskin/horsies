@@ -266,7 +266,7 @@ def main(argv: list[str]) -> int:
     codes = render_module(stubs / '_codes.pyi', header, codes_imports)
     reasons_imports = (
         'from __future__ import annotations\n\nfrom dataclasses import dataclass\n'
-        'from enum import Enum, StrEnum\nfrom typing import TYPE_CHECKING, Any, Literal, cast, final\n'
+        'from enum import Enum, StrEnum\nfrom typing import TYPE_CHECKING, Literal, cast, final\n'
     )
     reasons = render_module(stubs / '_reasons.pyi', header, reasons_imports)
     reasons += '\n\n' + render_enum_of(stubs / '_app.pyi', 'CheckProblemCode') + '\n'

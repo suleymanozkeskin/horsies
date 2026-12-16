@@ -12,7 +12,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import horsies._core as _core
-from horsies._catalog.catalog import BuiltInCode, CheckProblemCode
+from horsies._reasons import BuiltInCode, CheckProblemCode
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.checks import check_definitions_host

@@ -26,9 +26,7 @@ from horsies._reasons import (
     HorsiesDefect,
     InvalidCall,
     InvalidCallCode,
-    LostReply,
     ReasonSubject,
-    RetryCondition,
 )
 from horsies._runs import (
     DurableRunRef,
@@ -80,7 +78,7 @@ def _to_epoch_micros(dt: datetime) -> int | None:
     return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
-def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> Err[InvalidCall[ParseLostInvalid]]:
+def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> Err[InvalidCall[ParseLostInvalid]]:  # pyright: ignore[reportUnusedFunction]
     try:
         code = InvalidCallCode(code_text)
     except ValueError:
@@ -90,6 +88,21 @@ def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> E
             code=cast('ParseLostInvalid', code),
             field=field,
             subject=ReasonSubject(call=call, target=None),
+            detail=detail,
+        )
+    )
+
+
+def _invalid_fire_times(code_text: str, field: str, detail: str) -> Err[InvalidCall[FireTimesInvalid]]:
+    try:
+        code = InvalidCallCode(code_text)
+    except ValueError:
+        code = InvalidCallCode.TEXT_FORM_MALFORMED
+    return Err(
+        InvalidCall(
+            code=cast('FireTimesInvalid', code),
+            field=field,
+            subject=ReasonSubject(call=CallName.PARSE, target=None),
             detail=detail,
         )
     )
@@ -1084,7 +1097,7 @@ class DurableFunctionDecorator:
     _execution_word: Execution
     _queue: Queue
     _deadline: timedelta | None
-    _retention: Retention
+    _retention: Retention | None
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
     _end_hooks: tuple[EndHook, ...]
@@ -1098,7 +1111,8 @@ class DurableFunctionDecorator:
         name: str,
         *,
         version: int,
-        execution: WorkflowExecution[B],
+        execution: Execution,
+        queue: Queue,
         deadline: timedelta | None,
         retention: Retention | None,
         signals: tuple[type[AnySignal], ...],
@@ -1286,9 +1300,10 @@ class GraphDecorator[In]:
     )
     _name: str
     _version: int
-    _execution: WorkflowExecution[Any]
+    _execution_word: Execution
+    _queue: Queue
     _deadline: timedelta | None
-    _retention: Retention
+    _retention: Retention | None
     _check_inputs: tuple[In, ...]
     _signals: tuple[type[Signal[Never]], ...]
     _published: tuple[AnyPublishedValue, ...]
@@ -1433,23 +1448,19 @@ class SchedulePattern:
 
     def fire_times(
         self, timezone: ZoneInfo, start: datetime, end: datetime, limit: int
-    ) -> Ok[list[datetime]] | InvalidCall:
+    ) -> Ok[list[datetime]] | Err[InvalidCall[FireTimesInvalid]]:
         """Fire times in `[start, end)`, at most `limit` (1 to 10,000). Pure."""
         start_us = _to_epoch_micros(start)
         if start_us is None:
-            return _invalid_parse(
-                RefusalCode.TIME_ZONE_MISSING.value, 'start', CallName.PARSE, 'start datetime must be timezone-aware'
-            )
+            return _invalid_fire_times(InvalidCallCode.TIME_ZONE_MISSING.value, 'start', 'start datetime must be timezone-aware')
         end_us = _to_epoch_micros(end)
         if end_us is None:
-            return _invalid_parse(
-                RefusalCode.TIME_ZONE_MISSING.value, 'end', CallName.PARSE, 'end datetime must be timezone-aware'
-            )
+            return _invalid_fire_times(InvalidCallCode.TIME_ZONE_MISSING.value, 'end', 'end datetime must be timezone-aware')
         try:
             times_us = _core.schedule_fire_times(self._text_for_core, timezone.key, start_us, end_us, limit)
         except ValueError as err:
             code_text, _, detail = str(err).partition('|')
-            return _invalid_parse(code_text, 'pattern', CallName.PARSE, detail or str(err))
+            return _invalid_fire_times(code_text, 'pattern', detail or str(err))
         from datetime import timezone as _tz
 
         utc_epoch = datetime(1970, 1, 1, tzinfo=_tz.utc)
@@ -1472,7 +1483,7 @@ class Schedule:
         '_deadline_after',
     )
     _name: str
-    _target: Task[Any, Any, Any] | Workflow[Any, Any, Any]
+    _target: Task[Any, Any, Any] | WorkflowDefinition
     _input: object
     _pattern: SchedulePattern
     _timezone: ZoneInfo
@@ -1500,7 +1511,20 @@ class Schedule:
     def __init__[In, T, E](
         self,
         name: str,
-        target: Workflow[In, T, E],
+        target: DurableFunction[In, T, E],
+        input: In,
+        *,
+        pattern: SchedulePattern,
+        timezone: ZoneInfo,
+        catch_up: int,
+        retention: Retention | None = None,
+    ) -> None: ...
+
+    @overload
+    def __init__[In, T](
+        self,
+        name: str,
+        target: Graph[In, T],
         input: In,
         *,
         pattern: SchedulePattern,
@@ -1512,7 +1536,7 @@ class Schedule:
     def __init__(
         self,
         name: str,
-        target: Task[Any, Any, Any] | Workflow[Any, Any, Any],
+        target: Task[Any, Any, Any] | WorkflowDefinition,
         input: object,
         *,
         pattern: SchedulePattern,

@@ -96,7 +96,7 @@ class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=Faile
     reason: M
     run: R
     _text: str = field(default='', repr=False, compare=False)
-    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
     def to_text(self) -> str:
         return self._text
 
@@ -122,7 +122,7 @@ class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=
     reason: M
     runs: tuple[R, ...]
     _text: str = field(default='', repr=False, compare=False)
-    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
     def to_text(self) -> str:
         return self._text
 
@@ -149,7 +149,7 @@ class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclas
     reason: M
     run: R
     _text: str = field(default='', repr=False, compare=False)
-    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
     def to_text(self) -> str:
         return self._text
 
@@ -168,7 +168,7 @@ class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](met
     reason: M
     runs: tuple[R, ...]
     _text: str = field(default='', repr=False, compare=False)
-    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
     def to_text(self) -> str:
         return self._text
 
@@ -193,7 +193,7 @@ class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=Fail
     __match_args__ = ('reason',)
     reason: M
     _text: str = field(default='', repr=False, compare=False)
-    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
     def to_text(self) -> str:
         return self._text
     def _sent_type(self) -> S:
@@ -255,7 +255,7 @@ class MaybeRerun[R = AnyRunRef, M: MaybeReason = MaybeReason]:
     reason: M
     run: R
     _text: str = field(default='', repr=False, compare=False)
-    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
     def to_text(self) -> str:
         return self._text
 
@@ -287,9 +287,9 @@ class DeferredCall[A = object]:
 
     __slots__ = ('_text', '_decoder')
     _text: str
-    _decoder: Callable[[object], Any] | None
+    _decoder: Callable[[object, bool], Any] | None
 
-    def __init__(self, text: str, decoder: Callable[[object], Any] | None = None) -> None:
+    def __init__(self, text: str, decoder: Callable[[object, bool], Any] | None = None) -> None:
         self._text = text
         self._decoder = decoder
 

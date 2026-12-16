@@ -111,7 +111,7 @@ class LostWriteWire:
     retry: Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]
     subject: ReasonSubject
     detail: str
-    decoder: Callable[[object], Any] | None
+    decoder: Callable[[object, bool], Any] | None
 
 
 @dataclass(frozen=True)
@@ -175,7 +175,7 @@ _NO_V10_REASON_CLASSES: Final[frozenset[str]] = frozenset(
 def decode_refusal(
     meta: bytes,
     *,
-    lost_decoder: Callable[[object], Any] | None = None,
+    lost_decoder: Callable[[object, bool], Any] | None = None,
 ) -> WireRefusal:
     """Decode a wire refusal metadata record into a v10 reason, or into the wire answer that is an outcome in v10."""
     try:
@@ -195,7 +195,7 @@ def _code_of[C: (TransientCode, DeployCode, InvalidCallCode)](catalog: type[C], 
 def decode_refusal_from_record(
     rec: RefusalRecord,
     *,
-    lost_decoder: Callable[[object], Any] | None = None,
+    lost_decoder: Callable[[object, bool], Any] | None = None,
 ) -> WireRefusal:
     """Convert a parsed `RefusalRecord` into the exact v10 reason object or wire answer."""
     subject = _decode_subject(rec.call, rec.target)
@@ -238,7 +238,7 @@ def _decode_payload_refusal(
     subject: ReasonSubject,
     detail: str,
     *,
-    lost_decoder: Callable[[object], Any] | None,
+    lost_decoder: Callable[[object, bool], Any] | None,
 ) -> WireRefusal:
     if cls_name == 'KeyConflict':
         return KeyConflictWire(existing=_parse_run_id(payload['existing']), subject=subject, detail=detail)
@@ -424,7 +424,7 @@ def _decode_outcome_unknown(
     subject: ReasonSubject,
     detail: str,
     *,
-    lost_decoder: Callable[[object], Any] | None,
+    lost_decoder: Callable[[object, bool], Any] | None,
 ) -> LostWriteWire:
     d = _req_dict(raw)
     runs_raw = d.get('new_runs')

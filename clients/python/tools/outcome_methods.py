@@ -4,7 +4,7 @@ from __future__ import annotations
 
 EXTRA_FIELDS_OF_A_LOST_WRITE: tuple[str, ...] = (
     "_text: str = field(default='', repr=False, compare=False)",
-    '_decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)',
+    '_decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)',
 )
 
 TO_TEXT = """\
@@ -88,9 +88,9 @@ class DeferredCall[A = object]:
 
     __slots__ = ('_text', '_decoder')
     _text: str
-    _decoder: Callable[[object], Any] | None
+    _decoder: Callable[[object, bool], Any] | None
 
-    def __init__(self, text: str, decoder: Callable[[object], Any] | None = None) -> None:
+    def __init__(self, text: str, decoder: Callable[[object, bool], Any] | None = None) -> None:
         self._text = text
         self._decoder = decoder
 

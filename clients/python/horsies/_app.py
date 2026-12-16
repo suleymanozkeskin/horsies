@@ -30,6 +30,9 @@ from horsies._reasons import (
     DeployError,
     InvalidCall,
     QuarantineReason,
+    ReasonCode,
+    ReasonSubject,
+    _RetryAfterCallChange,
     TransientError,
 )
 from horsies._runs import (
@@ -508,11 +511,29 @@ class ConfigProblem:
 
 
 @final
-@dataclass(frozen=True)
-class InvalidConfig:
-    """`create` or `check` found configuration or definition problems."""
+class InvalidConfig(_RetryAfterCallChange):
+    """`create` or `check` found problems in the configuration or the definitions (all at once, with no I/O).
+    `problems` lists each one. A finding (for example `BODY_SOURCE_NOT_AVAILABLE`) never refuses `create`."""
 
-    problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]]
+    __slots__ = ('_problems',)
+
+    def __init__(self, *, problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]]) -> None:
+        first = problems[0]
+        # The CallName catalog has no entry for `create` or `check`; PARSE is the nearest pure call.
+        super().__init__(
+            code=ReasonCode.INVALID_CONFIG,
+            subject=ReasonSubject(call=CallName.PARSE, target=None),
+            detail=f'{len(problems)} problem(s) in the configuration or the definitions; the first: {first.detail}',
+        )
+        self._problems = problems
+
+    @property
+    def code(self) -> Literal[ReasonCode.INVALID_CONFIG]:
+        return ReasonCode.INVALID_CONFIG
+
+    @property
+    def problems(self) -> tuple[ConfigProblem, *tuple[ConfigProblem, ...]]:
+        return self._problems
 
 
 @final
