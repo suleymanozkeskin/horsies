@@ -704,6 +704,7 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
         CallName::CancelRun,
         BoundedRunIds::new(vec![]).expect("empty run ids"),
         LostCallText::new("{}".to_owned()).expect("lost call text"),
+        crate::operations::LostCallKeying::Unkeyed,
     );
     let cases = [
         (
