@@ -64,6 +64,7 @@ pub(crate) fn record() -> LostCallRecord {
         CallName::Send,
         BoundedRunIds::new(vec![run_id()]).expect("one id"),
         LostCallText::new("lost-call-text".to_owned()).expect("a short text"),
+        crate::operations::LostCallKeying::Unkeyed,
     )
 }
 
