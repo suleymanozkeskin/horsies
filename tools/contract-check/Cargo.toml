@@ -18,7 +18,7 @@ path = "src/main.rs"
 horsies-core = { path = "../../core" }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "time", "net", "io-util"] }
-tokio-postgres = "=0.7.18"
+tokio-postgres = "=0.7.19"
 
 [lints]
 workspace = true
