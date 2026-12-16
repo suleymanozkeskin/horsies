@@ -421,7 +421,7 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     });
   }
 
-  return makeErr(invalidConfig(convertNativeProblems(outcome.problems), "SERVE"), undefined, "check");
+  return makeErr(invalidConfig(convertNativeProblems(outcome.problems), "CHECK"), undefined, "check");
 }
 
 // =============================================================================
@@ -3857,7 +3857,7 @@ export const Horsies: HorsiesApi = Object.freeze({
               detail: "giveUpAfter must be longer than zero",
             },
           ],
-          "SERVE",
+          "CREATE",
         ),
         undefined,
         "Horsies.create",
@@ -3893,7 +3893,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     );
 
     if (!outcome.ok || outcome.client === null || outcome.client === undefined) {
-      return makeErr(invalidConfig(convertNativeProblems(outcome.problems), "SERVE"), undefined, "Horsies.create");
+      return makeErr(invalidConfig(convertNativeProblems(outcome.problems), "CREATE"), undefined, "Horsies.create");
     }
 
     return makeOk(

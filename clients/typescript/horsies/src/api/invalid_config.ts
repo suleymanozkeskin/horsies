@@ -9,12 +9,12 @@ export function checkSubject(text: string): CheckSubject {
 
 /**
  * The reason that `Horsies.create`, `check` and `TestRuntime.create` give when the configuration or the definitions
- * have problems. `call`: the name of the call that found them (`"SERVE"` for the start of an app, `"TEST_RUNTIME"` for
+ * have problems. `call`: the name of the call that found them (`"CREATE"` for `Horsies.create`, `"CHECK"` for `check`, `"TEST_RUNTIME"` for
  * a test runtime).
  */
 export function invalidConfig(
   problems: readonly [ConfigProblem, ...ConfigProblem[]],
-  call: "SERVE" | "TEST_RUNTIME",
+  call: "CREATE" | "CHECK" | "TEST_RUNTIME",
 ): InvalidConfig {
   return {
     kind: "INVALID_CONFIG",
