@@ -121,7 +121,7 @@ export const QuorumOf: T.QuorumOfApi = engine_QuorumOf;
 export const outcomesOf: T.outcomesOfApi = engine_outcomesOf;
 export const valuesOf: T.valuesOfApi = engine_valuesOf;
 export const check: T.checkApi = engine_check as unknown as T.checkApi;
-export const RunFilter: T.RunFilterApi = engine_RunFilter as unknown as T.RunFilterApi;
+export const RunFilter: T.RunFilterApi = engine_RunFilter;
 export const Horsies: T.HorsiesApi = engine_Horsies as unknown as T.HorsiesApi;
 export const TestRuntime: T.TestRuntimeApi = engine_TestRuntime as unknown as T.TestRuntimeApi;
 
