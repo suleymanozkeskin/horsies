@@ -71,7 +71,7 @@ fn state_with_one_try(url: &str) -> WebState {
         AppDatabasesManifest::try_from(std::collections::BTreeMap::new())
             .expect("no app database is a valid set"),
         crate::client::FaultSeam::Production,
-        crate::client::GiveUpAfter::from_millis(0),
+        crate::client::GiveUpAfter::from_micros(0),
     );
     WebState {
         client: Arc::new(client),

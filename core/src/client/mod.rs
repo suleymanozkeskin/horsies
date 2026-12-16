@@ -69,7 +69,7 @@ pub use connected::{Connected, RegisteredNameCache, RegistryId, Remembered};
 pub(crate) use connected::{ConnectedScope, ListenerAccess};
 pub use creating::{run_creation_of, RunCreation};
 pub use defaults::{
-    ClientDefaults, ClusterDefaults, DatabaseDefaults, SchedulerDefaults, WorkerDefaults,
+    CallDefaults, ClientDefaults, ClusterDefaults, DatabaseDefaults, SchedulerDefaults, WorkerDefaults,
     WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
 };
 pub use faults::{
@@ -78,7 +78,6 @@ pub use faults::{
 };
 pub use give_up::{
     GiveUpAfter, GiveUpAfterRefused, RepairCounts, RepairCountsSnapshot, RepairEvent,
-    DEFAULT_GIVE_UP_AFTER_MILLISECONDS,
 };
 pub use guards::{check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread};
 pub use serve::{ServeStopped, WorkerStopCause};

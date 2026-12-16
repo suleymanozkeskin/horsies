@@ -1273,7 +1273,7 @@ async fn a_transient_refusal_of_the_lazy_connect_is_retried_until_give_up_after_
         SendsAndStarts::Allowed,
         CheckedWorker::NoWorker,
         empty_definitions(),
-        crate::client::GiveUpAfter::from_millis(400),
+        crate::client::GiveUpAfter::from_micros(400_000),
     ));
     let refused = client
         .run(ProbeWait, CallForm::Async)
