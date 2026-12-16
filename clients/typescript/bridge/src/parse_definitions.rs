@@ -4,9 +4,9 @@
 
 use std::time::Duration;
 
-use horsies_core::catalog::{BuiltInCode, CodeEnum};
+use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity, DurableBodyScan,
+    BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckProblem, DurableBodyScan,
     RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
@@ -46,7 +46,7 @@ pub struct ParsedDefinitionsBundle {
     pub task_checks: Vec<TaskCheckDeclaration>,
     pub body_scans: Vec<DurableBodyScan>,
     pub blueprints: Vec<BuiltBlueprint>,
-    pub host_problems: Vec<CheckProblem>,
+    pub host_problems: Vec<ClientCheckProblem>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,11 +263,23 @@ pub struct BlueprintDto {
     pub blueprint_json: String,
 }
 
+/// The typed subject of a host problem, as the wire carries it.
 #[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum CheckSubjectDto {
+    Task { name: String },
+    WorkflowVersion { name: String, version: i16 },
+    CheckInput { name: String, version: i16, index: u16 },
+    Schedule { name: String },
+    AppModule { name: String },
+    Program,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostProblemDto {
     pub code: String,
-    pub severity: String,
-    pub subject: String,
+    pub subject: CheckSubjectDto,
     pub detail: String,
 }
 
@@ -762,18 +774,28 @@ fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
     })
 }
 
-fn convert_host_problem(dto: HostProblemDto) -> Result<CheckProblem, String> {
-    let code = <CheckProblemCode as CodeEnum>::VARIANTS
-        .iter()
-        .copied()
-        .find(|c| c.wire_value() == dto.code)
-        .ok_or_else(|| format!("unknown CheckProblemCode {:?}", dto.code))?;
-    let severity = match dto.severity.as_str() {
-        "PROBLEM" => CheckSeverity::Problem,
-        "FINDING" => CheckSeverity::Finding,
-        other => return Err(format!("unknown severity {other:?}")),
+fn convert_host_problem(dto: HostProblemDto) -> Result<ClientCheckProblem, String> {
+    let code = ClientCheckCode::from_wire_text(&dto.code)
+        .map_err(|refused| format!("host problem: {refused}"))?;
+    let subject = match dto.subject {
+        CheckSubjectDto::Task { name } => CheckSubject::Task { name },
+        CheckSubjectDto::WorkflowVersion { name, version } => {
+            CheckSubject::WorkflowVersion { name, version }
+        }
+        CheckSubjectDto::CheckInput {
+            name,
+            version,
+            index,
+        } => CheckSubject::CheckInput {
+            name,
+            version,
+            index,
+        },
+        CheckSubjectDto::Schedule { name } => CheckSubject::Schedule { name },
+        CheckSubjectDto::AppModule { name } => CheckSubject::AppModule { name },
+        CheckSubjectDto::Program => CheckSubject::Program,
     };
-    Ok(CheckProblem::new(code, severity, &dto.subject, &dto.detail))
+    Ok(ClientCheckProblem::new(code, subject, &dto.detail))
 }
 
 #[cfg(test)]
