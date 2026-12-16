@@ -166,7 +166,7 @@ pub async fn sends(app: &Client, order: Order) {
             Err(horsies::RepeatError::Refused(refused)) => refusals!(refused, RepeatRefusal::{
                 KeyConflict, KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, RunLimitFull, BatchItemRefused,
                 BatchItemRunLimitFull, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding,
-                SignalRefusedWorkflowRunEnded, RunAlreadyEnded, CommandOnOwnRun, CancelRefusedTaskRunning,
+                RunAlreadyEnded, CommandOnOwnRun, CancelRefusedTaskRunning,
                 TaskRunIsStepOfWorkflowRun, CommandNotAllowedInState, NotQuarantined, QuarantineNotCurrent,
                 GraphRunRefusesEndRequest, VersionMoveOfGraphRun, VersionMoveChangesRunLimit,
                 VersionMoveDropsBufferedSignal, ScheduleNameTaken, ScheduleOwnedByCode, ScheduleWasRemoved,
@@ -287,7 +287,7 @@ pub async fn signals(app: &Client, run: WorkflowRunRef<Order, Receipt, OrderErro
         }
         Err(refusal) => refusals!(refusal, SignalError::{
             RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition,
-            SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded, SignalBufferFull, SignalDedupKeyConflict,
+            SignalRefusedWorkflowRunEnding, RunAlreadyEnded, SignalBufferFull, SignalDedupKeyConflict,
             OutcomeUnknown, InvalidCall, DeployError, TransientError
         }),
     }
@@ -426,7 +426,7 @@ pub async fn caller_transaction(
         Ok(CallAnswer::NotCommitted) => {}
         Err(CallAnswerError::Refused(refused)) => refusals!(refused, CallApplyRefusal::{
             KeyConflict, RunLimitFull, RunNotFound, RunDroppedByRetention, RunOfAnotherDefinition,
-            SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded, SignalBufferFull, SignalDedupKeyConflict,
+            SignalRefusedWorkflowRunEnding, RunAlreadyEnded, SignalBufferFull, SignalDedupKeyConflict,
             KeyRunEnding, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, BatchItemRefused, BatchItemRunLimitFull,
             RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, IdRangeClosed, InvalidCall,
             RunNotFoundMayStillCommit, ValueErased

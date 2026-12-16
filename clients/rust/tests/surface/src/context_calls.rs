@@ -113,7 +113,7 @@ pub async fn no_wait_calls(
         Ok(sent) => {}
         Err(refusal) => refusals!(refusal, SignalError::{
             RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition,
-            SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded, SignalBufferFull, SignalDedupKeyConflict,
+            SignalRefusedWorkflowRunEnding, RunAlreadyEnded, SignalBufferFull, SignalDedupKeyConflict,
             OutcomeUnknown, InvalidCall, DeployError, TransientError
         }),
     }
@@ -339,7 +339,7 @@ pub async fn workflow_calls(
         Err(refusal) => {
             refusals!(refusal, RecordedSignalError::{
                 RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition,
-                SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded, SignalBufferFull,
+                SignalRefusedWorkflowRunEnding, RunAlreadyEnded, SignalBufferFull,
                 SignalDedupKeyConflict, InvalidCall
             });
             return WorkflowResult::Failed(OrderError::Rejected("signal".to_string()));

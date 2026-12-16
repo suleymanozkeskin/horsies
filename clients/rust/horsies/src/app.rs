@@ -246,7 +246,6 @@ pub enum RepeatRefusal {
     SignalBufferFull(SignalBufferFull),
     SignalDedupKeyConflict(SignalDedupKeyConflict),
     SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
-    SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded),
     RunAlreadyEnded(RunAlreadyEnded),
     CommandOnOwnRun(CommandOnOwnRun),
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
@@ -282,7 +281,6 @@ refusal_enum!(RepeatRefusal {
     SignalBufferFull,
     SignalDedupKeyConflict,
     SignalRefusedWorkflowRunEnding,
-    SignalRefusedWorkflowRunEnded,
     RunAlreadyEnded,
     CommandOnOwnRun,
     CancelRefusedTaskRunning,
@@ -328,7 +326,7 @@ pub enum SignalError<S> {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
-    SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded),
+    RunAlreadyEnded(RunAlreadyEnded),
     SignalBufferFull(SignalBufferFull),
     SignalDedupKeyConflict(SignalDedupKeyConflict),
     OutcomeUnknown(OutcomeUnknown<S>),
@@ -339,7 +337,7 @@ pub enum SignalError<S> {
 
 refusal_enum!(SignalError<S> {
     RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit, RunOfAnotherDefinition,
-    SignalRefusedWorkflowRunEnding, SignalRefusedWorkflowRunEnded, SignalBufferFull, SignalDedupKeyConflict,
+    SignalRefusedWorkflowRunEnding, RunAlreadyEnded, SignalBufferFull, SignalDedupKeyConflict,
     OutcomeUnknown, InvalidCall, DeployError, TransientError
 });
 
@@ -426,7 +424,7 @@ pub enum CallApplyRefusal {
     RunDroppedByRetention(RunDroppedByRetention),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
-    SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded),
+    RunAlreadyEnded(RunAlreadyEnded),
     SignalBufferFull(SignalBufferFull),
     SignalDedupKeyConflict(SignalDedupKeyConflict),
     KeyRunEnding(KeyRunEnding),
@@ -450,7 +448,7 @@ refusal_enum!(CallApplyRefusal {
     RunDroppedByRetention,
     RunOfAnotherDefinition,
     SignalRefusedWorkflowRunEnding,
-    SignalRefusedWorkflowRunEnded,
+    RunAlreadyEnded,
     SignalBufferFull,
     SignalDedupKeyConflict,
     KeyRunEnding,

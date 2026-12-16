@@ -21,9 +21,9 @@ use crate::results::{
     refusal_enum, AttemptLostClaim, CommandNotAllowedInState, DeployError, InlineStepHasNoOutput,
     InvalidCall, KeyConflict, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
     NewSegmentWithOpenSteps, OutcomeUnknown, OutcomeUnknownCallAgain, OutputAfterLimit,
-    RunDroppedByRetention, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit,
+    RunAlreadyEnded, RunDroppedByRetention, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit,
     RunOfAnotherDefinition, SignalAlreadyReplied, SignalBufferFull, SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded, SignalRefusedWorkflowRunEnding, TokenOfAnotherRun,
+    SignalRefusedWorkflowRunEnding, TokenOfAnotherRun,
     TransientError, ValueErased, WaitTargetRunsInsideWakeUp,
 };
 use crate::runs::{
@@ -1378,7 +1378,7 @@ pub enum RecordedSignalError {
     RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
     RunOfAnotherDefinition(RunOfAnotherDefinition),
     SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
-    SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded),
+    RunAlreadyEnded(RunAlreadyEnded),
     SignalBufferFull(SignalBufferFull),
     SignalDedupKeyConflict(SignalDedupKeyConflict),
     InvalidCall(InvalidCall),
@@ -1390,7 +1390,7 @@ refusal_enum!(RecordedSignalError {
     RunNotFoundMayStillCommit,
     RunOfAnotherDefinition,
     SignalRefusedWorkflowRunEnding,
-    SignalRefusedWorkflowRunEnded,
+    RunAlreadyEnded,
     SignalBufferFull,
     SignalDedupKeyConflict,
     InvalidCall

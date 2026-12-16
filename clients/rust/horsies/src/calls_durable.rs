@@ -15,7 +15,7 @@ use horsies_core::host::{
     ChangeAnswer, ChangeMemberRefusal, ChildAtParentEnd as CoreChildAtParentEnd, CommandAnswer,
     CommandRefusal, ContextAnswer, ContextReply, DatabaseStepCall as CoreDatabaseStepCall,
     DatabaseStepConfig, DurableBodyError, DurableBodyResult, DurableChildRequest,
-    DurableContextHandle, DurableHandle, DurablePublishOutcome, DurableSleepRequest,
+    DurableContextHandle, DurableHandle, DurableSleepRequest,
     DurableStepOutcome, DurableTaskRequest, EndRequestAnswer,
     EndRequestRefusal as CoreEndRequestRefusal, EndRequested as CoreEndRequested, FailureMessage,
     GraphTimerTarget, InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall,
@@ -81,7 +81,7 @@ use crate::results::{
     NotQuarantined, QuarantineNotCurrent, RefusalSubject, RefusalTarget, RunAlreadyEnded,
     RunDroppedByRetention, RunId, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit,
     RunOfAnotherDefinition, RunStateCode, SignalAlreadyReplied, SignalBufferFull,
-    SignalDedupKeyConflict, SignalRefusedWorkflowRunEnded, SignalRefusedWorkflowRunEnding,
+    SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding,
     TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, ValueErased, VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal, VersionMoveOfGraphRun, WaitTargetRunsInsideWakeUp,
 };
@@ -256,6 +256,9 @@ fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> Invalid
             crate::mirror::invalid_call_code_of_core(*code),
             format!("{field:?}"),
         ),
+        InvalidDurableCall::PublishedValueTooLarge { .. } => {
+            (InvalidCallCode::ValueTooLarge, "current".to_owned())
+        }
         InvalidDurableCall::PublishedValueNotDeclared { .. } => (
             InvalidCallCode::PublishedValueNotDeclared,
             "value".to_owned(),
@@ -323,6 +326,8 @@ fn built_in_code_from_str(code: &str) -> Option<BuiltInCode> {
         "RUN_LIMIT_FULL" => Some(BuiltInCode::RunLimitFull),
         "CHILD_DEPTH_LIMIT_REACHED" => Some(BuiltInCode::ChildDepthLimitReached),
         "SIGNAL_WAIT_TIMED_OUT" => Some(BuiltInCode::SignalWaitTimedOut),
+        "UNHANDLED_FAILED_OUTCOME" => Some(BuiltInCode::UnhandledFailedOutcome),
+        "FAILED_OUTCOME_RETURNED" => Some(BuiltInCode::FailedOutcomeReturned),
         _ => None,
     }
 }
@@ -1686,9 +1691,10 @@ fn recorded_signal_refusal_of(
                 detail: "target workflow run is ending".to_owned(),
             })
         }
-        RecordedSignalRefusal::Signal(CoreSignalRefusal::RunEnded) => {
-            RecordedSignalError::SignalRefusedWorkflowRunEnded(SignalRefusedWorkflowRunEnded {
-                run_key: None,
+        RecordedSignalRefusal::Signal(CoreSignalRefusal::RunEnded { end, ended_at }) => {
+            RecordedSignalError::RunAlreadyEnded(RunAlreadyEnded {
+                end: crate::mirror::run_end_kind_of_core(end),
+                ended_at,
                 subject,
                 detail: "target workflow run has ended".to_owned(),
             })
@@ -2096,22 +2102,9 @@ pub(crate) async fn publish<V: Value>(
             err.to_string(),
         )
     })?;
-    let outcome = match inner.handle.publish(value.name().to_owned(), plain).await {
-        Ok(outcome) => outcome,
-        Err(err) => inner.handle_body_error(call, err).await?,
-    };
-    match outcome {
-        DurablePublishOutcome::Published { .. } => Ok(()),
-        DurablePublishOutcome::ValueTooLarge {
-            stored_bytes,
-            limit_bytes,
-            ..
-        } => Err(crate::wire::invalid_call(
-            call,
-            InvalidCallCode::ValueTooLarge,
-            "current",
-            format!("published value {stored_bytes} bytes exceeds limit {limit_bytes}"),
-        )),
+    match inner.handle.publish(value.name().to_owned(), plain).await {
+        Ok(()) => Ok(()),
+        Err(err) => inner.handle_body_error(call, err).await,
     }
 }
 
@@ -3213,7 +3206,11 @@ fn decode_change_task_end_with<T, E>(
                         "core contract broken: a failed task end carries no failure".to_owned(),
                     )
                 };
-                if let Some(stored) = stored_result {
+                let horsies_core::host::TaskEndFailure {
+                    failure,
+                    stored_error_data,
+                } = failure;
+                if let Some(stored) = stored_error_data {
                     let ctx = CoreCodecContext {
                         root: CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(id)),
                         role: CoreCodecRole::ErrorData,
@@ -4232,14 +4229,48 @@ mod ended_fact_tests {
     }
 
     fn failed_task_end_answer(failure: horsies_core::host::EndFailure) -> ChangeAnswer {
+        failed_task_end_answer_with_data(failure, None)
+    }
+
+    fn failed_task_end_answer_with_data(
+        failure: horsies_core::host::EndFailure,
+        stored_error_data: Option<Vec<u8>>,
+    ) -> ChangeAnswer {
         ChangeAnswer::Observed(ObservedFact::TaskEnded {
             outcome: TaskEndOutcome::Failed,
             ended_at: ended_at(),
             cancel_cause: None,
             deadline_cause: None,
-            failure: Some(failure),
+            failure: Some(horsies_core::host::TaskEndFailure {
+                failure,
+                stored_error_data,
+            }),
             stored_result: None,
         })
+    }
+
+    #[test]
+    fn a_change_of_a_failed_task_end_with_error_data_gives_the_declared_error() {
+        let mut stored = vec![0x00];
+        stored.extend_from_slice(br#"{"reason":"declined"}"#);
+        let answer = failed_task_end_answer_with_data(
+            horsies_core::host::EndFailure {
+                code: "MY_ERROR".to_owned(),
+                message: FailureMessage::NotGiven,
+            },
+            Some(stored),
+        );
+        let decoded = decode_change_task_end_encoded(
+            Uuid::nil(),
+            0,
+            None,
+            answer,
+            &NoValueCodec,
+        );
+        assert!(
+            matches!(decoded, Ok(Err(StepError::Failed(_)))),
+            "a declared error with its data: {decoded:?}"
+        );
     }
 
     #[test]
