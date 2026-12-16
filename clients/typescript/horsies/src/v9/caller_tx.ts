@@ -97,7 +97,7 @@ import type {
   TaskRunRef,
   TransactionOutcome,
   TransientError,
-  TxSendTransient,
+  TxBeginCommitTransient,
   ValueCodec,
   WorkflowDefinition,
   WorkflowRunId,
@@ -1531,7 +1531,7 @@ export function createDatabaseStepCallerTransaction(
 
 /** What the driver told about a failed statement, as a transient cause of v10, or `undefined` when the failure is not
  * a passing fault of the database. */
-function transientCodeOfDriverError(err: unknown): TxSendTransient | undefined {
+function transientCodeOfDriverError(err: unknown): TxBeginCommitTransient | undefined {
   const info = extractPgDriverError(err);
 
   if (info.lostConnection) {
@@ -1563,8 +1563,8 @@ function transientCodeOfDriverError(err: unknown): TxSendTransient | undefined {
 
 const TRANSACTION_CALL: CallName = "SEND";
 
-function notCommitted(code: TxSendTransient, detail: string, ledger: LedgerSlot): NotCommitted {
-  const reason: TransientError<TxSendTransient> = {
+function notCommitted(code: TxBeginCommitTransient, detail: string, ledger: LedgerSlot): NotCommitted {
+  const reason: TransientError<TxBeginCommitTransient> = {
     kind: "TRANSIENT_ERROR",
     code,
     retry: "LATER",
