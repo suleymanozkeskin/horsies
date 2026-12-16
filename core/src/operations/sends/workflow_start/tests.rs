@@ -21,7 +21,7 @@ use super::fixture::{
 use super::*;
 use crate::broker::repeat::{OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch};
 use crate::broker::workflow_reads::WorkflowAbsenceReason;
-use crate::catalog::WorkflowRunState;
+use crate::catalog::{RetryCondition, WorkflowRunState};
 use crate::client::FaultSeam;
 use crate::core::history::rerun::{
     RerunKey, WorkflowRerunAnswer, WorkflowRerunError, WorkflowRerunRefusal,
@@ -584,6 +584,23 @@ fn a_start_that_fails_its_boundary_check_is_refused_with_the_call_as_subject() {
         .expect_err("an empty batch is refused");
     assert_eq!(refusal.code(), RefusalCode::CountOutOfRange);
     assert_eq!(refusal.subject.call, CallName::StartBatch);
+}
+
+#[test]
+fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start_only_as_a_repeat() {
+    let config = PrepareWorkflowStartConfig::default();
+    let unkeyed = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
+    let mut keyed = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
+    keyed.once = Some(crate::core::SendOnce::new("start-retry", 60).expect("a key"));
+    let retry_of = |item: &WorkflowStartItem| {
+        let start = StartWorkflow::prepare(item, &config).expect("a start");
+        let LostReplyRepair::Repeat(record) = start.lost_reply() else {
+            panic!("a start is repaired by a repeat");
+        };
+        RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+    };
+    assert_eq!(retry_of(&keyed), RetryCondition::SameCallAgain);
+    assert_eq!(retry_of(&unkeyed), RetryCondition::OnlyAsRepeat);
 }
 
 #[test]

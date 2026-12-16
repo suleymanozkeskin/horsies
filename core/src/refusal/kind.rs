@@ -344,7 +344,7 @@ impl RefusalKind {
             | Self::GraphNotBuiltYet
             | Self::FeedReaderNotRegistered => RetryCondition::AfterTargetStateChange,
             Self::ApplyRefused { .. } => RetryCondition::AfterDeploymentChange,
-            Self::OutcomeUnknown { .. } => RetryCondition::OnlyAsRepeat,
+            Self::OutcomeUnknown { lost_call } => lost_call.keying().retry(),
             Self::OutcomeUnknownCallAgain => RetryCondition::SameCallAgain,
             Self::OutcomeUnknowable { .. } => RetryCondition::ReconcileByIds,
             Self::CallerTransactionFailed { .. } => RetryCondition::AfterCallerTransactionRestart,

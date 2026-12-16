@@ -11,7 +11,9 @@ use crate::broker::outbox::{DeferredRunEntry, HeldSignalCallError, SignalRefused
 use crate::broker::registries::WorkflowForm;
 use crate::broker::repeat_signal::repeat_signal;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
-use crate::catalog::{DeployCode, EndingTaskPolicy, InvalidCallCode, RunEndKind, TransientCode};
+use crate::catalog::{
+    DeployCode, EndingTaskPolicy, InvalidCallCode, RetryCondition, RunEndKind, TransientCode,
+};
 use crate::client::{Connected, FaultSeam};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::value_codec::ValueCodecError;
@@ -431,6 +433,38 @@ fn the_bounds_of_a_signal_request_refuse_it_at_prepare_with_the_subject_of_the_c
 }
 
 #[test]
+fn the_lost_reply_of_a_signal_with_a_dedup_key_repeats_the_same_call_and_without_one_only_as_a_repeat()
+{
+    let retry_of = |dedup: SignalDedup| {
+        let request = SignalSendRequest {
+            target: WorkflowRunLocation {
+                workflow_run_id: Uuid::from_u128(1),
+                retention_class_id: 1,
+            },
+            expected_workflow_name: "dur.sig".to_owned(),
+            signal_name: "approval".to_owned(),
+            payload: b"1".to_vec(),
+            match_key: SignalMatchKey::NoKey,
+            dedup,
+            request_id: mint_workflow_id().expect("id"),
+        };
+        let op = SignalWorkflow::prepare(request).expect("valid");
+        let LostReplyRepair::Repeat(record) = op.lost_reply() else {
+            panic!("a signal repairs by repeat");
+        };
+        RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+    };
+    assert_eq!(
+        retry_of(SignalDedup::ByKey("once".to_owned())),
+        RetryCondition::SameCallAgain
+    );
+    assert_eq!(
+        retry_of(SignalDedup::ByRequestId),
+        RetryCondition::OnlyAsRepeat
+    );
+}
+
+#[test]
 fn the_lost_reply_of_a_signal_is_a_repeat_record_with_no_new_run_and_its_text_form() {
     let location = WorkflowRunLocation {
         workflow_run_id: Uuid::from_u128(1),
@@ -484,6 +518,7 @@ fn write_site() -> CallSite {
         CallName::Signal,
         crate::refusal::BoundedRunIds::new(Vec::new()).expect("none"),
         crate::operations::LostCallText::new("text".to_owned()).expect("short"),
+        crate::operations::LostCallKeying::Unkeyed,
     );
     CallSite {
         call: CallName::Signal,

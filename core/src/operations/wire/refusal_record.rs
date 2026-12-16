@@ -236,6 +236,7 @@ fn payload(kind: &RefusalKind) -> Map<String, Value> {
                 "call": lost_call.call().wire_value(),
                 "new_runs": runs_json(lost_call.new_runs().ids()),
                 "text": lost_call.text().as_str(),
+                "keying": lost_call.keying().as_str(),
             }),
         )],
         RefusalKind::OutcomeUnknowable { run_ids } => vec![(

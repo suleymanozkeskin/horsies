@@ -24,7 +24,7 @@ use crate::broker::enqueue_task::{
 use crate::broker::partition_maintenance::close_eligible_ranges;
 use crate::broker::pools::open_pools_for_test_url;
 use crate::broker::repeat::{OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch};
-use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode};
 use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::history::commands::CloseOptions;
 use crate::core::history::enqueue::{
@@ -256,6 +256,45 @@ async fn a_send_hands_its_text_form_to_a_lost_reply_and_the_text_parses_back() {
     assert_eq!(record.new_runs().ids(), &[RunId::Task(op.task_run_id())]);
     let parsed = OutcomeUnknownTaskSend::parse(record.text().as_str()).expect("the text parses");
     assert_eq!(&parsed.send, op.prepared());
+}
+
+/// The retry condition that the lost reply of `repair` answers.
+fn retry_of_lost_reply(repair: LostReplyRepair) -> RetryCondition {
+    let LostReplyRepair::Repeat(record) = repair else {
+        panic!("the call is repaired by a repeat");
+    };
+    RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+}
+
+#[tokio::test]
+async fn the_lost_reply_of_a_keyed_send_repeats_the_same_call_and_of_an_unkeyed_send_only_as_a_repeat()
+{
+    let fixture = TaskSendFixture::new().await;
+    let unkeyed = item(&fixture, "plain_task", b"{}");
+    let mut keyed = item(&fixture, "plain_task", b"{}");
+    keyed.once = Some(SendOnce::new("k-retry", 60).expect("a key"));
+    let send = |item: &TaskSendItem| SendTask::prepare(item, &config()).expect("prepares");
+    assert_eq!(
+        retry_of_lost_reply(send(&keyed).lost_reply()),
+        RetryCondition::SameCallAgain
+    );
+    assert_eq!(
+        retry_of_lost_reply(send(&unkeyed).lost_reply()),
+        RetryCondition::OnlyAsRepeat
+    );
+    let batch = |items: Vec<TaskSendItem>| {
+        SendTaskBatch::prepare(&TaskSendBatch::new(items), &config()).expect("prepares")
+    };
+    assert_eq!(
+        retry_of_lost_reply(batch(vec![keyed.clone()]).lost_reply()),
+        RetryCondition::SameCallAgain,
+        "a batch of keyed items"
+    );
+    assert_eq!(
+        retry_of_lost_reply(batch(vec![keyed, unkeyed]).lost_reply()),
+        RetryCondition::OnlyAsRepeat,
+        "one item without a key is enough for a repeat only"
+    );
 }
 
 #[tokio::test]

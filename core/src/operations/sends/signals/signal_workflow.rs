@@ -18,8 +18,8 @@ use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIEN
 use crate::operations::sends::signals::convert::SignalWorkflowError;
 use crate::operations::sends::signals::refused_run::read_refused_run_facts;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText,
-    LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
+    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying,
+    LostCallRecord, LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf,
@@ -28,8 +28,8 @@ use crate::refusal::{
 use crate::refusal_set;
 use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::workflow_engine::signals::{
-    prepare_signal, PreparedSignal, SignalRefusal, SignalSendAnswer, SignalSendError,
-    SignalSendRequest, SignalSender,
+    prepare_signal, PreparedSignal, SignalDedupOrigin, SignalRefusal, SignalSendAnswer,
+    SignalSendError, SignalSendRequest, SignalSender,
 };
 
 /// One signal to one workflow run (v9 `signal`; Python `app.signal`,
@@ -140,7 +140,16 @@ pub(crate) fn lost_call_of(prepared: &PreparedSignal) -> Result<LostCallRecord, 
     let text = LostCallText::new(text).map_err(|error| too_large(&error.to_string()))?;
     let no_new_runs =
         BoundedRunIds::new(Vec::new()).map_err(|error| too_large(&error.to_string()))?;
-    Ok(LostCallRecord::new(CallName::Signal, no_new_runs, text))
+    let keying = match prepared.dedup_origin() {
+        SignalDedupOrigin::CallerKey => LostCallKeying::Keyed,
+        SignalDedupOrigin::RequestId => LostCallKeying::Unkeyed,
+    };
+    Ok(LostCallRecord::new(
+        CallName::Signal,
+        no_new_runs,
+        text,
+        keying,
+    ))
 }
 
 impl sealed::Sealed for SignalWorkflow {}

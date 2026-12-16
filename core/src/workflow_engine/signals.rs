@@ -139,6 +139,13 @@ pub enum SignalDedup {
     ByKey(String),
 }
 
+/// What made the dedup digest of a prepared signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignalDedupOrigin {
+    RequestId,
+    CallerKey,
+}
+
 /// Who sent a signal: a caller, a durable function run by a recorded call, or
 /// a task run whose attempt called signal-or-start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +251,16 @@ impl PreparedSignal {
 
     pub fn dedup_digest(&self) -> Uuid {
         self.dedup_digest
+    }
+
+    /// What made the dedup digest: the request id (a call made again mints a
+    /// new one) or the caller's dedup key (a call made again finds the first
+    /// signal). Pure.
+    pub fn dedup_origin(&self) -> SignalDedupOrigin {
+        match self.dedup_digest == request_id_digest(self.request_id) {
+            true => SignalDedupOrigin::RequestId,
+            false => SignalDedupOrigin::CallerKey,
+        }
     }
 
     /// The signal as a reply wait names it.

@@ -31,8 +31,8 @@ use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::sends::task_send::convert::repeated_answer;
 use crate::operations::sends::task_send::refusals::{SEND_BATCH_REFUSALS, SEND_REFUSALS};
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
-    LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
+    sealed, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallKeying,
+    LostCallRecord, LostCallText, LostReplyRepair, NoWaitOperation, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
     BoundedRunIds, CallField, Failure, Refusal, RefusalCode, RefusalKind, RefusalOf, RunId,
@@ -72,6 +72,7 @@ pub(crate) fn lost_call_record(
     run_ids: Vec<RunId>,
     text: Result<String, TextFormError>,
     field: CallField,
+    keying: LostCallKeying,
 ) -> Result<LostCallRecord, Failure> {
     let too_large = |detail: &str| {
         Failure::refused(
@@ -85,7 +86,7 @@ pub(crate) fn lost_call_record(
     let text = text.map_err(|error| too_large(&error.to_string()))?;
     let text = LostCallText::new(text).map_err(|error| too_large(&error.to_string()))?;
     let ids = BoundedRunIds::new(run_ids).map_err(|error| too_large(&error.to_string()))?;
-    Ok(LostCallRecord::new(call, ids, text))
+    Ok(LostCallRecord::new(call, ids, text, keying))
 }
 
 /// One task send (v9 `send` and `send_keyed`, call `SEND`).
@@ -131,6 +132,7 @@ impl SendTask {
             vec![RunId::Task(TaskRunId::new(prepared.task_run_id))],
             text,
             CallField::Input,
+            LostCallKeying::of_once_keys([&prepared.once]),
         )
         .map_err(|failure| refusal_at_prepare(CallName::Send, target, failure, SEND_REFUSALS))?;
         Ok(Self { prepared, lost })
@@ -303,8 +305,9 @@ impl SendTaskBatch {
             batch: prepared.clone(),
         }
         .to_text();
-        let lost =
-            lost_call_record(CallName::SendBatch, ids, text, CallField::Items).map_err(refuse)?;
+        let keying = LostCallKeying::of_once_keys(prepared.items.iter().map(|item| &item.once));
+        let lost = lost_call_record(CallName::SendBatch, ids, text, CallField::Items, keying)
+            .map_err(refuse)?;
         Ok(Self { prepared, lost })
     }
 

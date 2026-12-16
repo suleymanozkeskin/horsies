@@ -35,8 +35,8 @@ use crate::operations::sends::workflow_start::{
     CopyOutcome, RerunWorkflowRun, StartWorkflow, StartWorkflowBatch,
 };
 use crate::operations::{
-    CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallRecord,
-    LostCallText, LostReplyRepair, OperationFuture, StatementAccess,
+    CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostCallKeying,
+    LostCallRecord, LostCallText, LostReplyRepair, OperationFuture, StatementAccess,
 };
 use crate::refusal::convert::RefusalOf;
 use crate::refusal::{
@@ -486,7 +486,7 @@ impl RepeatedCall {
             }
         })?;
         Ok(Self::CommandWithoutRequest {
-            record: LostCallRecord::new(op.call_name(), no_runs, kept),
+            record: LostCallRecord::new(op.call_name(), no_runs, kept, LostCallKeying::Unkeyed),
         })
     }
 

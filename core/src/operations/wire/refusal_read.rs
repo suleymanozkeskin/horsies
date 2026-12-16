@@ -28,7 +28,7 @@ use crate::catalog::{
 use crate::operations::wire::read::{
     ReadFailure, ReadWire, Reader, ShapeCause, ShapeRefused, ValueArea,
 };
-use crate::operations::{CallName, LostCallRecord, LostCallText};
+use crate::operations::{CallName, LostCallKeying, LostCallRecord, LostCallText};
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
     CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalDetail,
@@ -217,7 +217,10 @@ fn lost_call_of(from: &Reader<'_>) -> Result<LostCallRecord, ReadFailure> {
         .map_err(|error| broken(from, &error.to_string()))?;
     let text = LostCallText::new(from.member("text")?.text()?.to_owned())
         .map_err(|error| broken(from, &error.to_string()))?;
-    Ok(LostCallRecord::new(call, runs, text))
+    let keying_member = from.member("keying")?;
+    let keying = LostCallKeying::from_wire_text(keying_member.text()?)
+        .ok_or_else(|| keying_member.shape(ShapeCause::VariantUnknown))?;
+    Ok(LostCallRecord::new(call, runs, text, keying))
 }
 
 fn runs_to_reconcile_of(from: &Reader<'_>) -> Result<RunsToReconcile, ReadFailure> {

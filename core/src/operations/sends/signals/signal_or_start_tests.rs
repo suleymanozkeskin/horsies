@@ -404,6 +404,7 @@ fn a_lost_commit_reply_answers_outcome_unknown_with_the_record_of_the_call() {
         CallName::SignalOrStart,
         BoundedRunIds::new(Vec::new()).expect("no ids"),
         LostCallText::new("ou_x".to_owned()).expect("text"),
+        crate::operations::LostCallKeying::Unkeyed,
     );
     let site = CallSite {
         call: CallName::SignalOrStart,

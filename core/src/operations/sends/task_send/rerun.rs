@@ -28,7 +28,8 @@ use crate::operations::sends::task_send::convert::rerun_refusal_failure;
 use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
 use crate::operations::sends::task_send::send::lost_call_record;
 use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallRecord, LostReplyRepair,
+    sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
+    LostReplyRepair,
     OperationFuture, StatementAccess,
 };
 use crate::refusal::{
@@ -80,6 +81,7 @@ impl RerunTaskRun {
             vec![RunId::Task(new_run)],
             text,
             CallField::Reason,
+            LostCallKeying::Unkeyed,
         )
         .map_err(refuse)?;
         Ok(Self {

@@ -58,6 +58,7 @@ fn lost_record() -> LostCallRecord {
         CallName::Send,
         BoundedRunIds::new(vec![task_run()]).expect("one id"),
         LostCallText::new("text".to_owned()).expect("a short text"),
+        crate::operations::LostCallKeying::Unkeyed,
     )
 }
 
@@ -716,4 +717,28 @@ fn raising_a_defect_panics_with_the_defect_as_the_payload() {
     let caught =
         std::panic::catch_unwind(|| raised.clone().raise()).expect_err("raise never returns");
     assert_eq!(defect_of_panic(caught, subject()), raised);
+}
+
+#[test]
+fn an_outcome_unknown_retries_by_the_keying_of_its_lost_call() {
+    use crate::operations::LostCallKeying;
+    let record = |keying| {
+        LostCallRecord::new(
+            CallName::Send,
+            BoundedRunIds::new(vec![task_run()]).expect("one id"),
+            LostCallText::new("text".to_owned()).expect("a short text"),
+            keying,
+        )
+    };
+    let kind = |keying| RefusalKind::OutcomeUnknown {
+        lost_call: record(keying),
+    };
+    assert_eq!(
+        kind(LostCallKeying::Keyed).retry(),
+        RetryCondition::SameCallAgain
+    );
+    assert_eq!(
+        kind(LostCallKeying::Unkeyed).retry(),
+        RetryCondition::OnlyAsRepeat
+    );
 }
