@@ -20,7 +20,6 @@ import {
   fromWireJsonValue,
   SchemaValidationError,
   toWireJsonValue,
-  unwrapStoredValueBytes,
 } from "../../horsies/src/v9/schema.ts";
 
 const SAMPLE_WF_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";

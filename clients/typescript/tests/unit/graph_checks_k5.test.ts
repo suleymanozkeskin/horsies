@@ -72,6 +72,7 @@ function mistakeOf(run: () => unknown): GraphBuildMistake {
 describe("builder identity", () => {
   it("a node of an earlier run of the builder in waitsFor is NODE_OF_ANOTHER_BUILDER", () => {
     let kept: Node | undefined;
+
     const body = bodyOf((g) => {
         const own = g.task("a", stepTask, { id: "a", upstream: undefined });
 
@@ -90,6 +91,7 @@ describe("builder identity", () => {
 
   it("a node of an earlier run in a join is NODE_OF_ANOTHER_BUILDER", () => {
     let kept: Node | undefined;
+
     const body = bodyOf((g) => {
         const own = g.task("a", stepTask, { id: "a", upstream: undefined });
 
@@ -104,6 +106,7 @@ describe("builder identity", () => {
 
   it("a value of an earlier run bound to an input is NODE_OF_ANOTHER_BUILDER", () => {
     let kept: number | undefined;
+
     const body = bodyOf((g) => {
         const own = g.task("a", stepTask, { id: "a", upstream: undefined });
 
@@ -160,6 +163,7 @@ describe("check reports the builder mistakes and the nesting", () => {
   it("check names NODE_OF_ANOTHER_BUILDER with the check input as subject", () => {
     const graph = graphDefinition("k5_identity_graph");
     let kept: Node | undefined;
+
     const result = check(
       Definitions({
         tasks: [stepImpl],
@@ -191,6 +195,7 @@ describe("check reports the builder mistakes and the nesting", () => {
   it("check names CHILD_NESTING_CANNOT_END for two graphs that start each other with no wait", () => {
     const left = graphDefinition("k5_left_graph");
     const right = graphDefinition("k5_right_graph");
+
     const result = check(
       Definitions({
         tasks: [stepImpl],
@@ -225,6 +230,7 @@ describe("check reports the builder mistakes and the nesting", () => {
   it("check names no nesting problem for a child that has an end", () => {
     const parent = graphDefinition("k5_parent_graph");
     const leaf = graphDefinition("k5_leaf_graph");
+
     const result = check(
       Definitions({
         tasks: [stepImpl],

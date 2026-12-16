@@ -790,6 +790,7 @@ function hookOutcomeAsNodeOutcome(obj: Record<string, unknown>): Record<string, 
             `end hook input: outcome NONE with end_cause ${String(endCause["kind"])} gives no ended outcome`,
           );
       }
+
     default:
       throw new SchemaValidationError(`end hook input: unknown outcome kind ${String(storedOutcome["kind"])}`);
   }
@@ -843,6 +844,7 @@ function reviveStepEndHookInput(
 
   if (obj["step_state"] === "RELEASED") {
     const work = obj["work"];
+
     const childId =
       work !== null && typeof work === "object" && !Array.isArray(work)
         ? String((/* SAFETY: runtime check above. */ work as Record<string, unknown>)["id"] ?? "")

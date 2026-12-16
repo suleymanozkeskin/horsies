@@ -343,18 +343,12 @@ function optionalDateFromMicrosField(obj: WireJsonObject, ...keys: string[]): Da
   return undefined;
 }
 
+const RUN_END_KINDS: readonly RunEndKind[] = ["COMPLETED", "FAILED", "CANCELLED", "DEADLINE_PASSED"];
+
 function optionalRunEndKind(obj: WireJsonObject, key: string): RunEndKind | undefined {
   const raw = obj[key];
 
-  switch (raw) {
-    case "COMPLETED":
-    case "FAILED":
-    case "CANCELLED":
-    case "DEADLINE_PASSED":
-      return raw;
-    default:
-      return undefined;
-  }
+  return RUN_END_KINDS.find((kind) => kind === raw);
 }
 
 function parseNamedTarget(raw: WireJson | null | undefined): NamedTarget | undefined {
@@ -446,18 +440,6 @@ function decodeSubject(record: RefusalRecord): ReasonSubject {
   const call = record.call as CallName;
 
   return target !== undefined ? { call, target } : { call };
-}
-
-function parseRunEndKind(raw: string): RunEndKind {
-  switch (raw) {
-    case "COMPLETED":
-    case "FAILED":
-    case "CANCELLED":
-    case "DEADLINE_PASSED":
-      return raw;
-    default:
-      return "FAILED";
-  }
 }
 
 /** Decode wire refusal JSON metadata bytes into a `WireRefusal`. */

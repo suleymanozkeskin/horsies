@@ -32,6 +32,7 @@ import {
   defineTask,
   err,
   h,
+  ignore,
   implement,
   ok,
 } from "horsies";
@@ -588,6 +589,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
   test("durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error", async () => {
     await withTempDatabase("durable_seg_patch_endreq", async (dbUrl) => {
       let firstOpenStepsRefusal: string | undefined;
+
       const tinyTask = defineTask({
         name: "tiny_seg_task",
         input: h.object({ n: h.int() }),
@@ -654,7 +656,7 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
           const refusalKind = firstOpenStepsRefusal;
 
           // A run that ends with an open step is quarantined; wait for the step first.
-          await ctx.waitAll([openStep]);
+          ignore((await ctx.waitAll([openStep]))[0]);
 
           return ok({
             finalCount: input.count,

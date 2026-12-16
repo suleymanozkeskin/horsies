@@ -994,6 +994,7 @@ function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplement
       { kind: "SENT_BY_CALLER" },
       { kind: "SENT_BY_CALLER" },
     );
+
     // SAFETY: the blueprint is the JSON text that `buildGraphBlueprintJson` wrote.
     const parsed = JSON.parse(blueprint) as {
       readonly nodes: readonly {
@@ -1008,6 +1009,7 @@ function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplement
         };
       }[];
     };
+
     const starts: NestedGraphRun[] = [];
 
     for (const node of parsed.nodes) {
