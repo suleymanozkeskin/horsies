@@ -3310,6 +3310,40 @@ export interface EndRequested extends Outcome<"END_REQUESTED"> {
 export interface TimeReached extends Outcome<"TIME_REACHED"> {
   readonly reachedAt: Date;
 }
+
+// v10 decision (lead, 2026-12-16): the answers of `ctx.waitFirst` name their member by position.
+/** Member 1 of the wait came first; `value` is its answer. */
+export interface First<A> extends Outcome<"FIRST"> {
+  readonly value: A;
+}
+/** Member 2 of the wait came first; `value` is its answer. */
+export interface Second<A> extends Outcome<"SECOND"> {
+  readonly value: A;
+}
+/** Member 3 of the wait came first; `value` is its answer. */
+export interface Third<A> extends Outcome<"THIRD"> {
+  readonly value: A;
+}
+/** Member 4 of the wait came first; `value` is its answer. */
+export interface Fourth<A> extends Outcome<"FOURTH"> {
+  readonly value: A;
+}
+/** Member 5 of the wait came first; `value` is its answer. */
+export interface Fifth<A> extends Outcome<"FIFTH"> {
+  readonly value: A;
+}
+/** Member 6 of the wait came first; `value` is its answer. */
+export interface Sixth<A> extends Outcome<"SIXTH"> {
+  readonly value: A;
+}
+/** Member 7 of the wait came first; `value` is its answer. */
+export interface Seventh<A> extends Outcome<"SEVENTH"> {
+  readonly value: A;
+}
+/** Member 8 of the wait came first; `value` is its answer. */
+export interface Eighth<A> extends Outcome<"EIGHTH"> {
+  readonly value: A;
+}
 /** The return value that goes on with the run in a fresh segment with the same run id. Only `ctx.newSegment` makes
  * it. */
 export interface NewSegment {
@@ -3839,12 +3873,41 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
   /** Replies to a signal that a wait took. A second reply to one signal is a defect (`HorsiesDefect`). */
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;
-  /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members. A wait never stops the other
-   * members. */
-  waitFirst<const M extends readonly WaitMember<unknown>[]>(
-    members: M & { readonly length: WaitMemberCount },
+  /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members; one overload per number of
+   * members. The answer names its member by position (`First` to `Eighth`) and holds that member's answer in `value`.
+   * A wait never stops the other members. v10 decision (lead, 2026-12-16): `waitFirst` answers name their member. */
+  waitFirst<A1>(
+    members: readonly [WaitMember<A1>],
     options: { readonly until: Duration | Date },
-  ): Promise<AnswerOf<M[number]> | TimeReached>;
+  ): Promise<First<A1> | TimeReached>;
+  waitFirst<A1, A2>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A1> | Second<A2> | TimeReached>;
+  waitFirst<A1, A2, A3>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A1> | Second<A2> | Third<A3> | TimeReached>;
+  waitFirst<A1, A2, A3, A4>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | TimeReached>;
+  waitFirst<A1, A2, A3, A4, A5>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>, WaitMember<A5>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | TimeReached>;
+  waitFirst<A1, A2, A3, A4, A5, A6>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>, WaitMember<A5>, WaitMember<A6>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | TimeReached>;
+  waitFirst<A1, A2, A3, A4, A5, A6, A7>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>, WaitMember<A5>, WaitMember<A6>, WaitMember<A7>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | TimeReached>;
+  waitFirst<A1, A2, A3, A4, A5, A6, A7, A8>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>, WaitMember<A5>, WaitMember<A6>, WaitMember<A7>, WaitMember<A8>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | Eighth<A8> | TimeReached>;
   /** Waits for every pending step and child (1 to 8 members); the answers keep their order. */
   waitAll<const M extends readonly Pending<unknown>[]>(
     members: M & { readonly length: WaitMemberCount },
@@ -5003,8 +5066,8 @@ export type TestRuntimeApi = {
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "CREATED"
-  | "EARLIER_END_REQUEST_KEPT" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "END_RUN_CANCELLED" | "ERR" | "FEED_EMPTY"
-  | "FEED_WINDOW" | "FIRED" | "FOUND" | "KEY_CONFLICT" | "LIVE_CHECK_FOUND_PROBLEMS" | "LIVE_CHECK_PASSED"
+  | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "END_RUN_CANCELLED" | "ERR" | "FEED_EMPTY"
+  | "FEED_WINDOW" | "FIFTH" | "FIRST" | "FIRED" | "FOURTH" | "FOUND" | "KEY_CONFLICT" | "LIVE_CHECK_FOUND_PROBLEMS" | "LIVE_CHECK_PASSED"
   | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED" | "MAYBE_COMMITTED"
   | "MAYBE_CREATED" | "MAYBE_FIRED" | "MAYBE_READ" | "MAYBE_REGISTERED" | "MAYBE_REMOVED" | "MAYBE_RERUN" | "MAYBE_SENT"
   | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NEW_SEGMENT" | "NOT_APPLIED" | "NOT_CHECKED"
@@ -5014,10 +5077,10 @@ export type OutcomeKind =
   | "NO_STOP_REQUEST" | "OK" | "OUTPUT_DONE" | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
-  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
-  | "SENT_ON_COMMIT" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD" | "SIGNAL_RECEIVED"
+  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
+  | "SENT_ON_COMMIT" | "SEVENTH" | "SIXTH" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD" | "SIGNAL_RECEIVED"
   | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN" | "STOP_REQUESTED"
-  | "SUBJECT_NOT_ENDED" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
+  | "SUBJECT_NOT_ENDED" | "THIRD" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
 
 // =====================================================================================================================
 // The exact code sets of each call (`gen_code_sets.py` writes them from the profiles of `model/catalog.toml`).
