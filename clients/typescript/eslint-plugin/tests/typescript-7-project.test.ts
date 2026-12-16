@@ -75,7 +75,7 @@ describe("a TypeScript 7 project", () => {
 
     const expected = LINTED_FIXTURES.flatMap(expectedReports);
 
-    assert.equal(expected.length, 4);
+    assert.equal(expected.length, 5);
     assert.deepEqual(reports, expected);
   });
 });
