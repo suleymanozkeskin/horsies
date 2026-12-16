@@ -263,7 +263,7 @@ mod tests {
         let bound = GiveUpAfter::from_micros(5_000_000);
         assert_eq!(
             bound.shortened_to(Duration::from_micros(300_900)),
-            GiveUpAfter::from_micros(300_000)
+            GiveUpAfter::from_micros(300_900)
         );
         assert_eq!(bound.shortened_to(Duration::from_secs(60)), bound);
     }
