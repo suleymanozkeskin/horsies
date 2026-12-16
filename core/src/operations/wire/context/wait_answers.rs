@@ -25,7 +25,9 @@ use crate::operations::wire::context::members::{
 use crate::operations::wire::context::scalars::{Count, Int32, Small};
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::scalars::{Decimal, Items, RawBytes, Text};
-use crate::workflow_engine::change_waiters::{EndFailure, FailureMessage, ObservedFact};
+use crate::workflow_engine::change_waiters::{
+    EndFailure, FailureMessage, ObservedFact, TaskEndFailure,
+};
 use crate::workflow_engine::durable::recorded_calls::{
     RecordedEndRequest, RecordedRead, RecordedTaskRunCancel, RecordedWorkflowCommand,
 };
@@ -353,7 +355,7 @@ context_union! {
             ended_at: DateTime<Utc>,
             cancel_cause: Option<Code<CancelCause>>,
             deadline_cause: Option<Code<DeadlineCause>>,
-            failure: Option<EndFailureWire>,
+            failure: Option<TaskEndFailureWire>,
             stored_result: Option<StoredBytes>,
         },
         TaskPublished = "task_published" { publish_count: Int32, stored_value: StoredBytes },
@@ -373,6 +375,30 @@ context_record! {
     pub struct EndFailureWire {
         error_code: ErrorCodeText,
         message: FailureMessageWire,
+    }
+}
+
+context_record! {
+    /// Why a task run ended FAILED: its code, its message, and its declared
+    /// error data in the stored form (absent when the run stored none).
+    pub struct TaskEndFailureWire {
+        error_code: ErrorCodeText,
+        message: FailureMessageWire,
+        stored_error_data: Option<StoredBytes>,
+    }
+}
+
+impl From<TaskEndFailure> for TaskEndFailureWire {
+    fn from(failure: TaskEndFailure) -> Self {
+        let EndFailureWire {
+            error_code,
+            message,
+        } = failure.failure.into();
+        Self {
+            error_code,
+            message,
+            stored_error_data: failure.stored_error_data.map(RawBytes),
+        }
     }
 }
 
