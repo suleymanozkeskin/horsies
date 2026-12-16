@@ -258,7 +258,7 @@ function buildTestRuntimeInstance(
 
     const wrapped = wrapNativeCallback<NativeTaskInvocation, NativeTaskAnswer>(async (inv) => {
       const ledger = new OutcomeLedger();
-      const attempt = createAttempt(inv.attempt, { ledger });
+      const attempt = createAttempt(inv.attempt, { ledger, definitions });
 
       try {
         const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);

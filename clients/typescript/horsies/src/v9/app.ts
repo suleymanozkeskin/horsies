@@ -110,7 +110,7 @@ import type {
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
 import { failureTextOf, judgeBodyEnd } from "./body_end.ts";
-import { createAttempt } from "./attempt.ts";
+import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
   NativeCheckProblem,
@@ -725,7 +725,7 @@ export function createHostCallbacks(
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
           const ledger = new OutcomeLedger();
-          const attempt = createAttempt(inv.attempt, { valueCodec, ledger });
+          const attempt = createAttempt(inv.attempt, { valueCodec, ledger, definitions });
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -2226,6 +2226,15 @@ const ENCODED_WRITE_REFS: WriteRefs = {
 // =============================================================================
 // createHorsiesApp
 // =============================================================================
+
+// `attempt.app`: the write calls and commands over the wire of the attempt, with the ledger of the body.
+registerNoWaitAppFactory((transport, ledger, context) => {
+  // SAFETY: the transport of an attempt has the `runWire` that the write calls and commands use; its other members
+  // (caller-transaction wire, serve, close) are never called on `attempt.app`.
+  const client = transport as unknown as NativeCoreClient;
+
+  return createHorsiesApp(client, context.definitions, { valueCodec: context.valueCodec, ledger });
+});
 
 /** Construct a full `Horsies` client app bound to a `NativeCoreClient`. */
 export function createHorsiesApp(
