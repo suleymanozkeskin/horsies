@@ -1083,6 +1083,7 @@ export function createSchedules(
       try {
         inputBytes = encodeSchemaBytes(target._signature.input, declaration.input);
       } catch (err) {
+        // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
         "NOT_CREATED",
           {
@@ -1156,6 +1157,7 @@ export function createSchedules(
       try {
         inputBytes = encodeSchemaBytes(target._signature.input, declaration.input);
       } catch (err) {
+        // SAFETY: the outcome is the one that the call names in the public type.
         return makeOutcome(
         "NOT_APPLIED",
           {

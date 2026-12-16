@@ -91,10 +91,12 @@ interface Frame {
 
 /** A named field of a node, or undefined. */
 function field(node: AstNode, name: string): unknown {
+  // SAFETY: an ESTree node is a plain object; `field` reads one named member of it and the caller narrows the result.
   return (node as unknown as Readonly<Record<string, unknown>>)[name];
 }
 
 function isNode(value: unknown): value is AstNode {
+  // SAFETY: the value is a non-null object, checked first; its `type` member is read as unknown and then tested.
   return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string";
 }
 
@@ -129,6 +131,7 @@ function pathOf(node: AstNode): string | undefined {
 
       const head = pathOf(object);
 
+      // SAFETY: the member is a string literal key; the `Literal` type and the string type of its value are tested first.
       const tail =
         field(node, "computed") === true
           ? property.type === "Literal" && typeof field(property, "value") === "string"

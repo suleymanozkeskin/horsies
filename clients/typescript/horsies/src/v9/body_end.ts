@@ -41,6 +41,7 @@ function returnedFailedOutcome(result: unknown): { readonly kind: string; readon
     return undefined;
   }
 
+  // SAFETY: the value is a non-null object, checked first; its members are read as unknown and tested one by one.
   const record = result as Record<string, unknown>;
   const kind = record["kind"];
 

@@ -490,6 +490,7 @@ export function buildGraphBlueprintJson<I, O>(
     },
 
     // The three overloads of `child` (a task-free durable function, a graph) share this implementation.
+    // SAFETY: `child` takes the options of `GraphBuilder['child']` and adds the internal end-hook field; the public type is the contract.
     child: (function child<CI, CO, CE>(
       nodeId: string,
       workflow: WorkflowDefinition<CI, CO, CE>,

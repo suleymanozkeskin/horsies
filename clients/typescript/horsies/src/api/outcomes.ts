@@ -128,6 +128,7 @@ export function makeErr<E>(error: E, ledger: LedgerSlot, subject: string): Err<E
 
 /** The reason of a failed engine call: the engine refusal without its `ok` flag. */
 export function reasonOf<R extends Reason>(refusal: { readonly ok: false } & object): R {
+  // SAFETY: an engine refusal is an object with the field `ok: false`; the rest is the reason, so the destructuring reads a record.
   const { ok: _ok, ...reason } = refusal as { readonly ok: false } & Record<string, unknown>;
 
   // SAFETY: an engine refusal has the fields of a reason; only `ok` is removed.

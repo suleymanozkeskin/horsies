@@ -2662,17 +2662,17 @@ export function createHorsiesApp(
       task: (id) => {
         const taskId = taskIdOf(id);
 
+        // SAFETY: the ref of a typed run names its definition, which makes `TaskRunRef<I, O, E>` of its own types.
         return taskMeta?.definition !== undefined
-          ? // SAFETY: the ref of a typed run names its definition.
-            (taskMeta.definition.ref(taskId) as TaskRunRef<I, O, E>)
+          ?             (taskMeta.definition.ref(taskId) as TaskRunRef<I, O, E>)
           : TaskRunRefValue.ofId(taskId);
       },
       workflow: (id) => {
         const workflowId = workflowIdOf(id);
 
+        // SAFETY: the ref of a typed run names its definition, which makes a ref of the form that the definition has.
         return workflowMeta?.definition !== undefined
-          ? // SAFETY: the ref of a typed run names its definition.
-            (workflowMeta.definition.ref(workflowId) as AnyWorkflowRunRef)
+          ?             (workflowMeta.definition.ref(workflowId) as AnyWorkflowRunRef)
           : !isTask && source.form === "GRAPH"
             ? GraphRunRefValue.ofId(workflowId)
             : DurableRunRefValue.ofId(workflowId);
@@ -2844,6 +2844,7 @@ export function createHorsiesApp(
       sigOptions?: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined },
     ): Promise<object> => writeSignal(run, signalDef, payload, sigOptions)) as unknown as Horsies["signal"],
 
+    // SAFETY: the implementation covers the overloads of `signalOrStart` in the public type.
     signalOrStart: (async (
       workflow: WorkflowDefinition<unknown, unknown, unknown>,
       input: unknown,
@@ -2870,6 +2871,7 @@ export function createHorsiesApp(
 
     async repeat<O>(maybe: Repeatable<O>): Promise<O> {
       const subject = "app.repeat";
+      // SAFETY: a parsed lost call is a `MAYBE_` outcome; only its `kind` is read here.
       const plan = repeatPlanOf(maybe) ?? parsedRepeatPlan(maybe as unknown as { readonly kind: string }, ledger);
       const text = maybe.toText();
       const call = encodeRepeat({ lost: UTF8_ENCODER.encode(text) });
@@ -2923,6 +2925,7 @@ export function createHorsiesApp(
       return makeOutcome("FOUND", { value: keyed }, undefined, "app.runForKey") as never;
     },
 
+    // SAFETY: `createInTransaction` builds the overloaded `inTransaction` of the public type.
     inTransaction: createInTransaction(client, definitions, { valueCodec: options.valueCodec }) as never,
 
     async callAnswer<A>(callRef: DeferredCall<A>): Promise<A | CallAnswerPending> {
@@ -2963,6 +2966,7 @@ export function createHorsiesApp(
       }
 
       // A held call of the caller transaction names its definition: its answer holds refs typed by it.
+      // SAFETY: a deferred call keeps the definition of its target as an internal field.
       const target = (callRef as unknown as { readonly _targetDef?: unknown })._targetDef as
         | { readonly kind?: string; ref?(id: TaskRunId | WorkflowRunId): unknown }
         | undefined;
@@ -2971,11 +2975,14 @@ export function createHorsiesApp(
         const typedRef = target.ref.bind(target);
 
         const typed: WriteRefs = {
+          // SAFETY: the ref is the typed ref of the target definition when the target is a task, else the encoded ref.
           task: (id) => (target.kind === "TASK" ? typedRef(id) : ENCODED_WRITE_REFS.task(id)) as ReturnType<WriteRefs["task"]>,
           workflow: (id) =>
+            // SAFETY: the ref is the typed ref of the target definition when the target is a workflow, else the encoded ref.
             (target.kind === "TASK" ? ENCODED_WRITE_REFS.workflow(id) : typedRef(id)) as ReturnType<WriteRefs["workflow"]>,
         };
 
+        // SAFETY: the held outcome is decoded with the refs of the deferred call, so its type is the answer `A` of that call.
         return decodeAppliedHeldOutcome(ans.outcome, typed) as A;
       }
 
@@ -3352,12 +3359,11 @@ export function createHorsiesApp(
       // SAFETY: the value was declared by this package with its schema.
       const pubInternal = published as unknown as PublishedValueInternal<V>;
 
+      // SAFETY: each branch makes `NOT_PUBLISHED_YET` or `PUBLISHED`, outcomes that `published` gives.
       const finish = (ans: { readonly kind: string; readonly value?: Uint8Array }): never =>
         ans.kind === "not_published_yet" || ans.value === undefined
-          ? // SAFETY: the answer is `NOT_PUBLISHED_YET` of the call.
-            (makeOutcome("NOT_PUBLISHED_YET", {}, undefined, "app.published") as never)
-          : // SAFETY: the answer is `PUBLISHED` of the call.
-            (makeOutcome("PUBLISHED", { value: decodeSchemaBytes(pubInternal._schema, ans.value) }, undefined, "app.published") as never);
+          ?             (makeOutcome("NOT_PUBLISHED_YET", {}, undefined, "app.published") as never)
+          :             (makeOutcome("PUBLISHED", { value: decodeSchemaBytes(pubInternal._schema, ans.value) }, undefined, "app.published") as never);
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);

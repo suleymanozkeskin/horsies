@@ -12,7 +12,7 @@ const TSC_BIN = path.join(TS_ROOT, "tests/node_modules/.bin/tsc");
 const HORSIES_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
 const NODE_TYPES_ROOT = path.join(TS_ROOT, "node_modules/@types");
 const V10_ROOT = path.resolve(TS_ROOT, "../../../../roadmap/durable-execution/redesign/api/v10");
-const SHAPE_DIR = path.join(V10_ROOT, "tests/typescript/shape");
+const NEGATIVE_CASE_DIR = path.join(V10_ROOT, "tests/typescript/shape");
 const PG_DECLARATIONS = path.join(V10_ROOT, "typescript/pg.d.ts");
 
 interface Diagnostic {
@@ -22,7 +22,7 @@ interface Diagnostic {
 }
 
 /** Runs tsc on one shape file against the real client. */
-function runShape(file: string): { readonly status: number | null; readonly diagnostics: Diagnostic[]; readonly output: string } {
+function runNegativeCase(file: string): { readonly status: number | null; readonly diagnostics: Diagnostic[]; readonly output: string } {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-shape-"));
 
   try {
@@ -48,7 +48,7 @@ function runShape(file: string): { readonly status: number | null; readonly diag
         typeRoots: [NODE_TYPES_ROOT],
         types: ["node"],
       },
-      files: [path.join(SHAPE_DIR, file)],
+      files: [path.join(NEGATIVE_CASE_DIR, file)],
     };
 
     const configPath = path.join(tmp, "tsconfig.json");
@@ -77,7 +77,7 @@ function runShape(file: string): { readonly status: number | null; readonly diag
 function expectedOf(file: string): Map<number, readonly string[]> {
   const expected = new Map<number, readonly string[]>();
 
-  readFileSync(path.join(SHAPE_DIR, file), "utf8")
+  readFileSync(path.join(NEGATIVE_CASE_DIR, file), "utf8")
     .split("\n")
     .forEach((text, index) => {
       const match = /\/\/ expect: ((?:TS\d+|ANY)(?: (?:TS\d+|ANY))*)/.exec(text);
@@ -102,20 +102,20 @@ const NEGATIVE: readonly string[] = [
 
 describe("v10 shape tests against the real client", () => {
   it("the control is accepted", () => {
-    const res = runShape("fixture.ts");
+    const res = runNegativeCase("fixture.ts");
 
     assert.equal(res.status, 0, res.output);
   });
 
   it("n3 (a dropped outcome) is accepted by tsc; the lint rule refuses it", () => {
-    const res = runShape("n3-dropped-outcome.ts");
+    const res = runNegativeCase("n3-dropped-outcome.ts");
 
     assert.equal(res.status, 0, res.output);
   });
 
   for (const file of NEGATIVE) {
     it(`${file} is refused on exactly the marked lines with the marked codes`, () => {
-      const res = runShape(file);
+      const res = runNegativeCase(file);
       const expected = expectedOf(file);
 
       assert.notEqual(res.status, 0, "tsc accepted the file");

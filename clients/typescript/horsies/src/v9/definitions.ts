@@ -658,7 +658,7 @@ export const EndHook: EndHookApi = Object.freeze({
 });
 
 /** The `MAYBE_...` outcome kind and the run field of each lost-call operation of the core. */
-const LOST_CALL_SHAPES = {
+const LOST_CALL_OUTCOMES = {
   TASK_SEND: { kind: "MAYBE_SENT", runField: "run" },
   TASK_SEND_BATCH: { kind: "MAYBE_BATCH_SENT", runField: "runs" },
   WORKFLOW_START: { kind: "MAYBE_STARTED", runField: "run" },
@@ -669,10 +669,10 @@ const LOST_CALL_SHAPES = {
   WORKFLOW_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
 } as const;
 
-type LostCallSubtag = keyof typeof LOST_CALL_SHAPES;
+type LostCallSubtag = keyof typeof LOST_CALL_OUTCOMES;
 
 function isLostCallSubtag(subtag: string): subtag is LostCallSubtag {
-  return Object.hasOwn(LOST_CALL_SHAPES, subtag);
+  return Object.hasOwn(LOST_CALL_OUTCOMES, subtag);
 }
 
 /**
@@ -696,14 +696,14 @@ export function parseLostWrite(
     throw new HorsiesDefect("parseLostCall", `the core named the lost call operation ${subtag}, which this client does not know`);
   }
 
-  const shape = LOST_CALL_SHAPES[subtag];
-  const outcome = makeOutcome(shape.kind, { reason, toText: (): string => lostCallText(reason) }, undefined, "parseLost");
+  const lostCall = LOST_CALL_OUTCOMES[subtag];
+  const outcome = makeOutcome(lostCall.kind, { reason, toText: (): string => lostCallText(reason) }, undefined, "parseLost");
 
-  if (shape.runField !== "none") {
-    Object.defineProperty(outcome, shape.runField, {
+  if (lostCall.runField !== "none") {
+    Object.defineProperty(outcome, lostCall.runField, {
       enumerable: false,
       get(): never {
-        throw new HorsiesDefect(`${shape.kind}.${shape.runField}`, "a parsed lost call has no run id: the text form of this build holds none that the client can read");
+        throw new HorsiesDefect(`${lostCall.kind}.${lostCall.runField}`, "a parsed lost call has no run id: the text form of this build holds none that the client can read");
       },
     });
   }
@@ -763,6 +763,7 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
   return Object.freeze(def);
 }
 
+// SAFETY: `defineTaskImpl` takes the same declaration as `defineTaskApi` with the internal form of the execution; the public type is the contract.
 export const defineTask: defineTaskApi = defineTaskImpl as unknown as defineTaskApi;
 
 export const defineDatabaseStepTask: defineDatabaseStepTaskApi = function defineDatabaseStepTask<
@@ -789,6 +790,7 @@ export const defineDatabaseStepTask: defineDatabaseStepTaskApi = function define
   return Object.freeze(def);
 };
 
+// SAFETY: the implementation takes the d.ts declaration and builds the internal definition that `defineDurableFunctionApi` names.
 export const defineDurableFunction: defineDurableFunctionApi = function defineDurableFunction<
   I,
   O,
@@ -829,6 +831,7 @@ export const defineDurableFunction: defineDurableFunctionApi = function defineDu
   return Object.freeze(def);
 } as unknown as defineDurableFunctionApi;
 
+// SAFETY: the implementation takes the d.ts declaration and builds the internal definition that `defineGraphApi` names.
 export const defineGraph: defineGraphApi = function defineGraph<I, O>(
   declaration: Parameters<defineGraphApi>[0] & { readonly input: Schema<I>; readonly output: Schema<O> },
 ): GraphDefinition<I, O> {
@@ -916,6 +919,7 @@ function implementImpl(
 }
 
 /** Gives a definition its body. The type of the body follows the definition (`implementApi`); the check is made at the call. */
+// SAFETY: `implementImpl` accepts every body form of `implementApi`; the overloads of the public type pick the form.
 export const implement: implementApi = implementImpl as implementApi;
 
 function formatTwoDigits(value: number): string {

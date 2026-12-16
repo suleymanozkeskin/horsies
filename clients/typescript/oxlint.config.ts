@@ -27,6 +27,13 @@ export default defineConfig({
   },
   overrides: [
     {
+      // A test builds fixtures and reads outcomes through casts; the assertion that follows checks each one.
+      files: ["tests/**"],
+      rules: {
+        "anti-slop/require-safety-comment-for-type-assertion": "off",
+      },
+    },
+    {
       // The generated decoders and wire codecs parse unvalidated wire JSON values
       // and tell members of `WireJson` apart by their runtime type.
       files: ["horsies/src/_catalog/events.ts", "horsies/src/_catalog/wire_common.ts"],
@@ -54,6 +61,13 @@ export default defineConfig({
         "horsies/src/v9/context.ts",
         "horsies/src/v9/subsurfaces.ts",
         "horsies/src/tools/bin.ts",
+        // The end-of-body judge reads the unparsed return value of a user body; the body scan reads the nodes of an
+        // injected parser; the write outcomes read the plan of a repaired call. Each narrows at its own boundary.
+        "horsies/src/v9/body_end.ts",
+        "horsies/src/check/body_scan.ts",
+        "horsies/src/api/write_outcomes.ts",
+        // Tests narrow the outcomes and the caught values that the code under test gives.
+        "tests/**",
       ],
       rules: {
         "anti-slop/no-runtime-typeof": "off",

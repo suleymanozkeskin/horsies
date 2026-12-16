@@ -192,5 +192,6 @@ export function isReservedKind(code: string): boolean {
   void outcomeKindsAreComplete;
   void reasonKindsAreComplete;
 
+  // SAFETY: the kind lists are string literal unions; widening them to `string` only lets `includes` take any text.
   return (OUTCOME_KINDS as readonly string[]).includes(code) || (REASON_KINDS as readonly string[]).includes(code);
 }
