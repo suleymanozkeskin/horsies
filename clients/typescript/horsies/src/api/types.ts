@@ -2637,6 +2637,16 @@ export type GraphWaitOutcome<O> =
   | NotRead<WaitReason>;
 export type WaitReplyOutcome<V> = Replied<V> | ReplyNotComing | StillOpen<WorkflowRunStateCode> | NotRead<WaitReplyReason>;
 export type StateOutcome<S> = Found<S> | NotRead<StateReason>;
+/** (`workflowRun`) The codes of a read of a run by its id alone (profile `read_by_id` of the model): the database
+ * causes of a state read, with no value decode cause and no argument check. */
+export type ReadByIdTransient = ReadStateTransient;
+export type ReadByIdDeploy = Exclude<ReadStateDeploy, "RUN_VALUE_UNREADABLE" | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED">;
+export type ReadByIdFaults = TransientError<ReadByIdTransient> | DeployError<ReadByIdDeploy>;
+export type WorkflowRunReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
+/** (`workflowRun`) The ref of the run in the form that it has. */
+export type WorkflowRunOutcome =
+  | Found<DurableRunRef<EncodedValue, EncodedValue, EncodedError> | GraphRunRef<EncodedValue, EncodedValue>>
+  | NotRead<WorkflowRunReason>;
 export type PublishedOutcome<V> = Published<V> | NotPublishedYet | NotRead<PublishedReason>;
 export type RecordedPublishedOutcome<V> = Published<V> | NotPublishedYet | NotRead<RecordedPublishedReason>;
 
@@ -3605,6 +3615,9 @@ export interface WriteCalls {
   state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunState>>;
   /** One read of the latest value that another run published under this name. */
   published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedOutcome<V>>;
+  /** v10 decision (lead): the ref of the form that the run has, from its id alone (a durable-function ref or a graph
+   * ref, with its values left encoded). One read; the model entry RD-18. */
+  workflowRun(id: WorkflowRunId): Promise<WorkflowRunOutcome>;
   /** Repairs a lost write that had no key (`LostReply<"ONLY_AS_REPEAT">`): it gives the first call if it committed,
    * else it applies the same request now, with the same run id. A lost write with a key is repaired by the same call
    * again, so the type refuses it here. */
