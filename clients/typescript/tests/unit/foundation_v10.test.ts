@@ -315,6 +315,24 @@ describe("run ends", () => {
     assert.deepEqual(step, { kind: "OUT_OF_STOCK" });
   });
 
+  it("a declared error that a body got is unlooked until its kind is read, like a built-in failed kind", () => {
+    const declared = defineError("OUT_OF_STOCK");
+    const ledger = new OutcomeLedger();
+    const step = reviveFailedStep("test", "OUT_OF_STOCK", "", undefined, [declared], facts, ledger);
+
+    assert.equal(ledger.unlooked().length, 1);
+    assert.equal(ledger.unlooked()[0]?.kind, "OUT_OF_STOCK");
+    assert.equal((step as { readonly kind: string }).kind, "OUT_OF_STOCK");
+    assert.equal(ledger.unlooked().length, 0);
+  });
+
+  it("a declared error outside a body is a plain frozen object with no ledger", () => {
+    const declared = defineError("OUT_OF_STOCK");
+    const step = reviveFailedStep("test", "OUT_OF_STOCK", "", undefined, [declared], facts);
+
+    assert.equal(Object.isFrozen(step), true);
+  });
+
   it("a failed step with an undeclared code and no end time is a defect", () => {
     assert.throws(
       () => reviveFailedStep("test", "TASK_TIMEOUT", "late", undefined, [], { ...facts, endedAt: undefined }),

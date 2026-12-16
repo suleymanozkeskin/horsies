@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { ignoreOutcome, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
+import { ignoreOutcome, makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { failureTextOf, judgeBodyEnd } from "../../horsies/src/v9/body_end.ts";
 
 const REASON = {
@@ -30,6 +30,24 @@ describe("end of body", () => {
 
     assert.equal(verdict.kind, "UNLOOKED_FAILED_OUTCOME");
     assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" }>), /^UNHANDLED_FAILED_OUTCOME: NOT_SENT of app\.send/);
+  });
+
+  it("a declared error that nobody looked at is UNHANDLED_FAILED_OUTCOME, like an unlooked NOT_COMPLETED", () => {
+    const ledger = new OutcomeLedger();
+
+    makeDeclaredError("OUT_OF_STOCK", {}, ledger, "STEP (declared error OUT_OF_STOCK)");
+    const verdict = judgeBodyEnd({ ok: true, kind: "OK", value: 1 }, ledger);
+
+    assert.equal(verdict.kind, "UNLOOKED_FAILED_OUTCOME");
+    assert.match(failureTextOf(verdict as Exclude<typeof verdict, { kind: "CLEAN" }>), /^UNHANDLED_FAILED_OUTCOME: OUT_OF_STOCK of STEP/);
+  });
+
+  it("a declared error that the body looked at is clean", () => {
+    const ledger = new OutcomeLedger();
+    const error = makeDeclaredError("OUT_OF_STOCK", { sku: "a" }, ledger, "STEP");
+
+    assert.equal(error.kind, "OUT_OF_STOCK");
+    assert.deepEqual(judgeBodyEnd({ ok: true, kind: "OK", value: 1 }, ledger), { kind: "CLEAN" });
   });
 
   it("reading kind counts as looking at the outcome", () => {

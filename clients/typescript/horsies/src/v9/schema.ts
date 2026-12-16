@@ -1,7 +1,7 @@
 // Runtime `h.*` schema system: validation, canonical JSON serialization/deserialization,
 // stored-value codec header handling (0x00 plain / 0x01 encoded), and StoredValueTypeCheck.
 
-import { makeOutcome } from "../api/outcomes.ts";
+import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
 import { makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
 import { HorsiesDefect } from "./results.ts";
@@ -451,16 +451,17 @@ export function reviveDeclaredOrSystemError(
   for (const errDef of declaredErrors) {
     if (errDef.code === code) {
       const schema = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })._dataSchema;
+      const subject = `${call} (declared error ${code})`;
 
       if (schema !== undefined && rawData !== undefined && rawData !== null) {
         const revived = fromWireJsonValue(schema, rawData);
 
         if (revived !== null && typeof revived === "object" && !Array.isArray(revived)) {
-          return Object.freeze({ kind: code, ...(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived as Record<string, unknown>) });
+          return makeDeclaredError(code, /* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived as Record<string, unknown>, ledger, subject);
         }
       }
 
-      return Object.freeze({ kind: code });
+      return makeDeclaredError(code, {}, ledger, subject);
     }
   }
 

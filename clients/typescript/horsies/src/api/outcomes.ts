@@ -64,6 +64,12 @@ export class OutcomeLedger {
     }
   }
 
+  /** Registers `outcome`, a declared error of a call: every declared error is a failure of the body that gets it,
+   * whatever its code. */
+  registerDeclaredError(outcome: object, kind: string, subject: string): void {
+    this.#open.set(outcome, { kind, subject });
+  }
+
   /** Marks `outcome` as looked at. */
   looked(outcome: object): void {
     this.#open.delete(outcome);
@@ -112,6 +118,38 @@ export function makeOutcome<K extends string, F extends object>(
 
   // SAFETY: the object holds `fields` and the `kind` accessor that the return type names.
   return outcome as { readonly kind: K } & F;
+}
+
+/**
+ * A declared error that a call of a body got: an object whose `kind` is the code of the error and a getter, like any
+ * failed outcome. Reading `kind` marks it as looked at in `ledger`; one that nobody looked at when the body ends
+ * ends the run as an unlooked failed outcome. Outside a body (`ledger` is `undefined`) it is a frozen plain object.
+ */
+export function makeDeclaredError(
+  code: string,
+  data: Readonly<Record<string, unknown>>,
+  ledger: LedgerSlot,
+  subject: string,
+): { readonly kind: string } {
+  if (ledger === undefined) {
+    return Object.freeze({ ...data, kind: code });
+  }
+
+  const error: object = { ...data };
+
+  Object.defineProperty(error, "kind", {
+    enumerable: true,
+    configurable: false,
+    get(): string {
+      ledger.looked(error);
+
+      return code;
+    },
+  });
+  ledger.registerDeclaredError(error, code, subject);
+
+  // SAFETY: the object holds `data` and the `kind` accessor that the return type names.
+  return Object.freeze(error) as { readonly kind: string };
 }
 
 /** `Ok`: the call worked. */
