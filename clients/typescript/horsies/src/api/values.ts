@@ -160,7 +160,6 @@ import { ignoreOutcome } from "./outcomes.ts";
 
 export const h: T.hApi = engine_h;
 
-// eslint-disable-next-line @typescript-eslint/no-namespace
 export declare namespace h {
   type infer<S> = T.h.infer<S>;
 }
