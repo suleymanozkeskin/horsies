@@ -329,6 +329,19 @@ def resolve_workflow_execution(word: Execution, body: Callable[..., Any], queue:
     return ResolvedWorkflowExecution(queue, resolved.kind)
 
 
+def resolve_graph_execution(word: Execution, queue: Queue) -> ResolvedWorkflowExecution:
+    """The seat kind of a graph: `SHARED` is `SHARED_ASYNC`, `ISOLATED` is `ISOLATED`.
+
+    A graph builder is always a plain `def` that only builds the graph (it does not block or call out), so the
+    `def` rule of `resolve_execution` (a thread seat) does not apply: a worker with async seats only serves it.
+    """
+    match word:
+        case Execution.SHARED:
+            return ResolvedWorkflowExecution(queue, ExecutionKind.SHARED_ASYNC)
+        case Execution.ISOLATED:
+            return ResolvedWorkflowExecution(queue, ExecutionKind.ISOLATED)
+
+
 @final
 class Retry:
     """Retry policy: which failures start a new attempt, max attempts (2 to 32,767), and retry delay (>= 1 s floor)."""
@@ -1343,7 +1356,7 @@ class GraphDecorator[In]:
             name=self._name,
             version=self._version,
             builder=builder,
-            execution=resolve_workflow_execution(self._execution_word, builder, self._queue),
+            execution=resolve_graph_execution(self._execution_word, self._queue),
             deadline=self._deadline,
             retention=self._retention,
             check_inputs=self._check_inputs,

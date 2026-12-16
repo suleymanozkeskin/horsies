@@ -357,3 +357,30 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     assert len(res.error.problems) >= 1
+
+
+@pytest.mark.parametrize(
+    ('word', 'expected_kind'),
+    [
+        pytest.param(Execution.SHARED, horsies.ExecutionKind.SHARED_ASYNC, id='shared_is_an_async_seat'),
+        pytest.param(Execution.ISOLATED, horsies.ExecutionKind.ISOLATED, id='isolated_is_isolated'),
+    ],
+)
+def test_graph_builder_def_body_runs_on_the_seat_kind_that_a_worker_with_async_seats_serves(
+    word: Execution, expected_kind: horsies.ExecutionKind
+) -> None:
+    """A graph builder is a plain `def`; `SHARED` must not resolve to a thread seat, or a worker with async seats never claims the wake-up of the run."""
+
+    @horsies.graph(
+        'g_seat_kind',
+        version=1,
+        execution=word,
+        deadline=timedelta(minutes=5),
+        queue=_Q,
+        check_inputs=(_StepIn(label='a', value=1),),
+    )
+    def g_seat_kind(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        node = g.task('only', _g_step, data)
+        return g.end(output=node, completes_when=AllOf(node))
+
+    assert g_seat_kind._execution.kind is expected_kind

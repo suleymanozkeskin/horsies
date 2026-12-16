@@ -307,7 +307,6 @@ async def test_live_worker_durable_order_and_operator_repair(
         drop_temp_database(admin2, name2)
 
 
-@pytest.mark.skip(reason='waits for a core fix (found by the live run, no package named yet): on a live worker a started graph run never wakes up, so no node task run is created and the run stays ACTIVE; the same graph completes on `TestRuntime`')
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_live_worker_graph_fanout(db_url: str) -> None:
@@ -381,7 +380,6 @@ async def test_live_worker_acme_billing_invoice_lifecycle(db_url: str) -> None:
         drop_temp_database(admin2, name2)
 
 
-@pytest.mark.skip(reason='waits for a core fix (found by the live run, no package named yet): on a live worker a started graph run never wakes up, so no node task run is created and the run stays ACTIVE; the same graph completes on `TestRuntime`')
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_live_worker_acme_billing_nightly_reconcile_graph(db_url: str) -> None:
@@ -439,7 +437,6 @@ async def test_live_worker_shared_async_and_contextvars(db_url: str) -> None:
             assert len(pids) == 1
 
 
-@pytest.mark.skip(reason='waits for a core fix (found by the live run, no package named yet): a `def` body on a live SHARED_THREAD seat ends `WORKER_SERIALIZATION_ERROR` (the stored options of the run are empty, so the thread route finds no timeout), and the end write is refused because that code is not registered in `horsies_error_codes`; the run stays RUNNING. The same body completes on `TestRuntime`')
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_live_worker_shared_thread_and_gil(db_url: str) -> None:
