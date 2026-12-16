@@ -157,6 +157,12 @@ describe("body scan: a body that cannot be read is a finding, never a pass", () 
     }
   });
 
+  it("names the missing source for native code, apart from a parse failure", () => {
+    const outcome = durable("function () { [native code] }");
+
+    assert.match(outcome.kind === "UNREADABLE" ? outcome.reason.detail : "", /no source text/);
+  });
+
   it("BODY_SCAN_BOUND_REACHED: the source above the byte bound", () => {
     const outcome = durable(`async (ctx) => { const x = '${"a".repeat(1_048_576)}'; }`);
 
