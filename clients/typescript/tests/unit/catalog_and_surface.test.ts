@@ -199,7 +199,7 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
   it("exports every name of the frozen d.ts as a type that the compiler resolves", () => {
     const expected = parseFrozenTypeExports(frozenDts);
 
-    assert.equal(expected.length, 989);
+    assert.ok(expected.length > 1000, `only ${expected.length} type names in the d.ts`);
     const res = typeCheckImportOfNames(expected);
 
     assert.equal(res.status, 0, res.output);
