@@ -9,7 +9,6 @@ import {
   defineTask,
   Duration,
   err,
-  Execution,
   h,
   Horsies,
   HorsiesDefect,
@@ -21,9 +20,8 @@ import {
   RunFilter,
   TaskRunId,
   TaskRunRef,
-  WorkflowExecution,
   WorkflowRunId,
-  WorkflowRunRef,
+  DurableRunRef,
 } from "../../horsies/src/index.ts";
 import type { SignalAwaitingReply } from "../../horsies/src/index.ts";
 import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
@@ -41,8 +39,8 @@ const statusPub = definePublishedValue({ name: "status", value: h.string() });
 
 const sampleTask = defineTask({
   name: "sample_task",
-  signature: { input: h.string(), output: h.string() },
-  execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+  input: h.string(), output: h.string(),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -52,8 +50,8 @@ const sampleTask = defineTask({
 const sampleWorkflow = defineDurableFunction({
   name: "sample_wf",
   version: 1,
-  signature: { input: h.string(), output: h.string() },
-  execution: WorkflowExecution.sharedAsync(defaultQueue),
+  input: h.string(), output: h.string(),
+  execution: "SHARED_ASYNC", queue: defaultQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
   published: [statusPub],
@@ -111,7 +109,7 @@ describe("Horsies.create pure configuration validation", () => {
       refuseSendsAndStarts: false,
     });
 
-    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.problems));
+    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.error.problems));
     await res.value.close();
   });
 
@@ -196,7 +194,7 @@ describe("Horsies.create pure configuration validation", () => {
       },
     });
 
-    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.problems));
+    assert.equal(res.ok, true, res.ok ? "" : JSON.stringify(res.error.problems));
     await res.value.close();
   });
 
@@ -204,12 +202,12 @@ describe("Horsies.create pure configuration validation", () => {
     const emptyRes = Horsies.create(taskOnlyDefs, { database: { url: "" } });
 
     assert.equal(emptyRes.ok, false);
-    assert.ok(emptyRes.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
+    assert.ok(emptyRes.error.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
 
     const badRes = Horsies.create(taskOnlyDefs, { database: { url: "not-a-postgres-url" } });
 
     assert.equal(badRes.ok, false);
-    assert.ok(badRes.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
+    assert.ok(badRes.error.problems.some((p) => p.code === "DATABASE_URL_MALFORMED"));
   });
 
   it("rejects poolerSessionUrl equal to database url", () => {
@@ -218,7 +216,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "POOLER_SESSION_URL_EQUALS_DATABASE_URL"));
+    assert.ok(res.error.problems.some((p) => p.code === "POOLER_SESSION_URL_EQUALS_DATABASE_URL"));
   });
 
   it("rejects out-of-range database tcpUserTimeout and worker sharedAsync.count", () => {
@@ -227,7 +225,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(hugeTcpTimeout.ok, false);
-    assert.ok(hugeTcpTimeout.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+    assert.ok(hugeTcpTimeout.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
 
     const zeroChildCount = Horsies.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL },
@@ -242,7 +240,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(zeroChildCount.ok, false);
-    assert.ok(zeroChildCount.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+    assert.ok(zeroChildCount.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
   });
 
   it("rejects worker with no child processes (WORKER_HAS_NO_CHILD_PROCESSES)", () => {
@@ -252,7 +250,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "WORKER_HAS_NO_CHILD_PROCESSES"));
+    assert.ok(res.error.problems.some((p) => p.code === "WORKER_HAS_NO_CHILD_PROCESSES"));
   });
 
   it("rejects worker with workflows in definitions but missing workflows policy", () => {
@@ -265,7 +263,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "WORKFLOW_POLICY_MISSING"));
+    assert.ok(res.error.problems.some((p) => p.code === "WORKFLOW_POLICY_MISSING"));
   });
 
   it("rejects clusterCap combined with non-zero prefetchBuffer (CLUSTER_CAP_WITH_PREFETCH)", () => {
@@ -280,7 +278,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "CLUSTER_CAP_WITH_PREFETCH"));
+    assert.ok(res.error.problems.some((p) => p.code === "CLUSTER_CAP_WITH_PREFETCH"));
   });
 
   it("rejects invalid clusterCap limit", () => {
@@ -294,7 +292,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(res.ok, false);
-    assert.ok(res.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
+    assert.ok(res.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND"));
   });
 
   it("rejects selfStopAfter <= beatInterval and wakeUpTimeSlice + linger >= wakeUpTimeLimit", () => {
@@ -309,7 +307,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(resBeat.ok, false);
-    assert.ok(resBeat.problems.some((p) => p.code === "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"));
+    assert.ok(resBeat.error.problems.some((p) => p.code === "SELF_STOP_NOT_ABOVE_BEAT_INTERVAL"));
 
     const resWake = Horsies.create(fullDefs, {
       database: { url: VALID_DB_URL },
@@ -327,7 +325,7 @@ describe("Horsies.create pure configuration validation", () => {
 
     assert.equal(resWake.ok, false);
     assert.ok(
-      resWake.problems.some((p) => p.code === "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"),
+      resWake.error.problems.some((p) => p.code === "WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT"),
     );
   });
 });
@@ -335,7 +333,7 @@ describe("Horsies.create pure configuration validation", () => {
 describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", () => {
   it("constructs ok, err, and HorsiesDefect with subject, cause, message, and Error prototype", () => {
     assert.deepEqual(ok(123), { ok: true, kind: "OK", value: 123 });
-    assert.deepEqual(err("BAD"), { ok: false, error: "BAD" });
+    assert.deepEqual(err("BAD"), { ok: false, kind: "ERR", error: "BAD" });
 
     const defect = new HorsiesDefect("TestSurface", "CONTRACT_BROKEN");
 
@@ -401,10 +399,9 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     );
 
     assert.equal(keyConflict.kind, "KEY_CONFLICT");
-    assert.equal(keyConflict.retry, "AFTER_CALL_CHANGE");
 
     if (keyConflict.kind === "KEY_CONFLICT") {
-      assert.equal(keyConflict.existing.toText(), taskIdText);
+      assert.equal(keyConflict.run.toText(), taskIdText);
     }
 
     const otherDef = refusalFromRecord(
@@ -432,8 +429,8 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const graphEndReq = refusalFromRecord(makeRecord("Domain", "GRAPH_RUN_REFUSES_END_REQUEST"));
-    assert.equal(graphEndReq.kind, "GRAPH_RUN_REFUSES_END_REQUEST");
-    assert.equal(graphEndReq.retry, "AFTER_CALL_CHANGE");
+    assert.equal(graphEndReq.kind, "DEFECT");
+    assert.equal(graphEndReq.kind === "DEFECT" ? graphEndReq.wireCode : "", "GRAPH_RUN_REFUSES_END_REQUEST");
 
     const sigDedup = refusalFromRecord(
       makeRecord("Domain", "SIGNAL_DEDUP_KEY_CONFLICT", { first_sent_at_us: tsUs }),
@@ -448,7 +445,6 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
     const schedTaken = refusalFromRecord(makeRecord("Domain", "SCHEDULE_NAME_TAKEN"));
     assert.equal(schedTaken.kind, "SCHEDULE_NAME_TAKEN");
-    assert.equal(schedTaken.retry, "AFTER_CALL_CHANGE");
 
     const stepLimit = refusalFromRecord(makeRecord("Domain", "STEP_LIMIT_REACHED", { steps: 1000 }));
     assert.equal(stepLimit.kind, "STEP_LIMIT_REACHED");
@@ -504,11 +500,11 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       }),
     );
 
-    assert.equal(batchItemKeyConflict.kind, "BATCH_ITEM_REFUSED");
+    // v10: a key conflict of one batch item has its own reason.
+    assert.equal(batchItemKeyConflict.kind, "BATCH_ITEM_KEY_CONFLICT");
 
-    if (batchItemKeyConflict.kind === "BATCH_ITEM_REFUSED") {
+    if (batchItemKeyConflict.kind === "BATCH_ITEM_KEY_CONFLICT") {
       assert.equal(batchItemKeyConflict.item, 2);
-      assert.equal(batchItemKeyConflict.cause.kind, "KEY_CONFLICT");
     }
 
     const batchItemInvalid = refusalFromRecord(
@@ -537,47 +533,22 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(alreadyEnded.endedAt.getTime(), Math.trunc(tsUs / 1_000));
     }
 
-    const sigEndedKeyed = refusalFromRecord(
+    const sigEnded = refusalFromRecord(
       makeRecord("Domain", "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", {
         run_key: { kind: "keyed", key: "k-1" },
       }),
     );
 
-    assert.equal(sigEndedKeyed.kind, "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED");
-
-    if (sigEndedKeyed.kind === "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED") {
-      assert.equal(sigEndedKeyed.runKey, "k-1");
-    }
-
-    const sigEndedErased = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED", {
-        run_key: { kind: "erased" },
-      }),
-    );
-
-    assert.equal(sigEndedErased.kind, "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED");
-
-    if (sigEndedErased.kind === "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED") {
-      assert.deepEqual(sigEndedErased.runKey, {
-        ok: false,
-        kind: "VALUE_ERASED",
-        code: "VALUE_ERASED",
-        retry: "NEVER",
-        subject: { call: "SEND" },
-        detail: "detail for SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-      });
-    }
+    // v10: a signal to an ended run is RUN_ALREADY_ENDED (the end kind and time wait for the core).
+    assert.equal(sigEnded.kind, "RUN_ALREADY_ENDED");
 
     const sigReplied = refusalFromRecord(
       makeRecord("Domain", "SIGNAL_ALREADY_REPLIED", { replied_at_us: tsUs }),
     );
 
-    assert.equal(sigReplied.kind, "SIGNAL_ALREADY_REPLIED");
-    assert.equal(sigReplied.retry, "NEVER");
-
-    if (sigReplied.kind === "SIGNAL_ALREADY_REPLIED") {
-      assert.equal(sigReplied.repliedAt.getTime(), Math.trunc(tsUs / 1_000));
-    }
+    // v10: a second reply is a defect of the code, not a reason.
+    assert.equal(sigReplied.kind, "DEFECT");
+    assert.equal(sigReplied.kind === "DEFECT" ? sigReplied.wireCode : "", "SIGNAL_ALREADY_REPLIED");
 
     const qNotCurrent = refusalFromRecord(
       makeRecord("Domain", "QUARANTINE_NOT_CURRENT", { current: qidText }),
@@ -720,17 +691,12 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       }),
     );
 
-    assert.equal(outcomeUnknown.kind, "OUTCOME_UNKNOWN");
-    assert.equal(outcomeUnknown.retry, "ONLY_AS_REPEAT");
-
-    if (outcomeUnknown.kind === "OUTCOME_UNKNOWN") {
-      assert.equal(outcomeUnknown.toText(), "ou_test");
-      assert.equal(outcomeUnknown.newRuns.length, 1);
-    }
+    assert.equal(outcomeUnknown.kind, "LOST_REPLY");
+    assert.equal(outcomeUnknown.kind === "LOST_REPLY" ? outcomeUnknown.retry : "", "ONLY_AS_REPEAT");
 
     const outcomeAgain = refusalFromRecord(makeRecord("Domain", "OUTCOME_UNKNOWN_CALL_AGAIN"));
-    assert.equal(outcomeAgain.kind, "OUTCOME_UNKNOWN_CALL_AGAIN");
-    assert.equal(outcomeAgain.retry, "SAME_CALL_AGAIN");
+    assert.equal(outcomeAgain.kind, "LOST_REPLY");
+    assert.equal(outcomeAgain.kind === "LOST_REPLY" ? outcomeAgain.retry : "", "SAME_CALL_AGAIN");
 
     const outcomeUnknowable = refusalFromRecord(
       makeRecord("Domain", "OUTCOME_UNKNOWABLE", {
@@ -762,16 +728,12 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       ["TOKEN_OF_ANOTHER_RUN", "AFTER_CALL_CHANGE"],
       ["WAIT_TARGET_RUNS_INSIDE_WAKE_UP", "AFTER_CALL_CHANGE"],
       ["COMMAND_ON_OWN_RUN", "AFTER_CALL_CHANGE"],
-      ["VERSION_MOVE_OF_GRAPH_RUN", "AFTER_CALL_CHANGE"],
       ["VERSION_MOVE_CHANGES_RUN_LIMIT", "AFTER_CALL_CHANGE"],
       ["FEED_POSITION_AHEAD_OF_READER", "AFTER_CALL_CHANGE"],
       ["SCHEDULE_OWNED_BY_CODE", "AFTER_CALL_CHANGE"],
       ["RUN_NOT_FOUND", "NEVER"],
       ["RUN_DROPPED_BY_RETENTION", "NEVER"],
       ["SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"],
-      ["ATTEMPT_LOST_CLAIM", "NEVER"],
-      ["OUTPUT_AFTER_LIMIT", "NEVER"],
-      ["INLINE_STEP_HAS_NO_OUTPUT", "NEVER"],
       ["SCHEDULE_WAS_REMOVED", "NEVER"],
       ["REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED", "NEVER"],
       ["NOT_QUARANTINED", "NEVER"],
@@ -791,9 +753,19 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     for (const [code, expectedRetry] of simpleCases) {
       const refusal = refusalFromRecord(makeRecord("Domain", code));
 
-      assert.equal(refusal.kind, code);
-      assert.equal(refusal.code, code);
-      assert.equal(refusal.retry, expectedRetry);
+      // SAFETY: every code of this table decodes to a `Reason`, which has `code` and `retry`.
+      const reason = refusal as unknown as { readonly kind: string; readonly code: string; readonly retry: string };
+
+      assert.equal(reason.kind, code);
+      assert.equal(reason.code, code);
+      assert.equal(reason.retry, expectedRetry);
+    }
+
+    for (const wireCode of ["ATTEMPT_LOST_CLAIM", "OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT", "VERSION_MOVE_OF_GRAPH_RUN"]) {
+      const defect = refusalFromRecord(makeRecord("Domain", wireCode));
+
+      assert.equal(defect.kind, "DEFECT");
+      assert.equal(defect.kind === "DEFECT" ? defect.wireCode : "", wireCode);
     }
 
     assert.throws(
@@ -820,7 +792,7 @@ describe("RunFilter (9 builders) and ChangeOf (5 builders)", () => {
   const taskRef = sampleTask.ref(parsedTaskId.value);
   const wfRef = sampleWorkflow.ref(parsedWfId.value);
   const untypedTaskRef = TaskRunRef.ofId(parsedTaskId.value);
-  const untypedWfRef = WorkflowRunRef.ofId(parsedWfId.value);
+  const untypedWfRef = DurableRunRef.ofId(parsedWfId.value);
 
   it("constructs all 9 RunFilter builders cleanly", () => {
     const before = new Date("2026-07-01T00:00:00.000Z");

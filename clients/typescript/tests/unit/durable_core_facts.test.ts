@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDurableFunction, Duration, h, HorsiesDefect, Queue, Retention, WorkflowExecution } from "../../horsies/src/index.ts";
+import { defineDurableFunction, Duration, h, HorsiesDefect, Queue, Retention } from "../../horsies/src/index.ts";
 import {
   createWorkflowContext,
   decodeStepOutcome,
@@ -23,11 +23,15 @@ describe("the facts that the core gives a durable body", () => {
       undefined,
     );
 
-    // SAFETY: the released answer decodes to the ChildStepReleased record; the test reads two of its fields.
-    const released = outcome as unknown as { readonly kind: string; readonly releasedAt: Date };
+    // SAFETY: the released answer decodes to NOT_COMPLETED whose reason is the ChildStepReleased record.
+    const released = outcome as unknown as {
+      readonly kind: string;
+      readonly reason: { readonly kind: string; readonly releasedAt: Date };
+    };
 
-    assert.equal(released.kind, "CHILD_STEP_RELEASED");
-    assert.equal(released.releasedAt.getTime(), Math.floor(RELEASED_AT_MICROS / 1000));
+    assert.equal(released.kind, "NOT_COMPLETED");
+    assert.equal(released.reason.kind, "CHILD_STEP_RELEASED");
+    assert.equal(released.reason.releasedAt.getTime(), Math.floor(RELEASED_AT_MICROS / 1000));
   });
 
   it("a failure with a given message gives its text", () => {
@@ -59,8 +63,8 @@ describe("the facts that the core gives a durable body", () => {
     const other = defineDurableFunction({
       name: "orders.refund",
       version: 1,
-      signature: { input: h.object({ orderId: h.string() }), output: h.string() },
-      execution: WorkflowExecution.sharedAsync(queue),
+      input: h.object({ orderId: h.string() }), output: h.string(),
+      execution: "SHARED_ASYNC", queue: queue,
       deadline: Duration.minutes(10),
       retention: Retention.days(7),
     });
