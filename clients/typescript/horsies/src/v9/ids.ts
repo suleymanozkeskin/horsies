@@ -5,6 +5,7 @@ import type { ParsedLostCall } from "./results.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import {
   err,
+  HorsiesDefect,
   makeInvalidCall,
   makeLostReply,
   ok,
