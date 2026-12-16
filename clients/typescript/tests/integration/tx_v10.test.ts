@@ -24,6 +24,7 @@ import {
 } from "../../horsies/src/index.ts";
 import { taskRunIdToUuid } from "../../horsies/src/v9/ids.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { assertDone } from "../support/outcomes.ts";
 
 const DAY_KEY_WINDOW = Duration.hours(1);
 
@@ -176,7 +177,7 @@ describe("app.inTransaction (v10)", () => {
   test("ROLLED_BACK: a failed call of the body rolls the transaction back, and the value of the body is kept", async () => {
     await withRuntime("txv10_failed_call", async (rt, pg) => {
       const outcome: TransactionOutcome<string> = await rt.app.inTransaction(pg, async (tx) => {
-        await tx.send(WORK, { label: "kept-out" });
+        assertDone(await tx.send(WORK, { label: "kept-out" }));
         // The input has the wrong type on purpose: the call fails with INPUT_REFUSED, nothing is written for it.
         const failed = await tx.send(WORK, { label: 5 } as unknown as { label: string });
 
@@ -194,7 +195,7 @@ describe("app.inTransaction (v10)", () => {
   test("ROLLED_BACK: a failed statement of the body turns the COMMIT into a rollback", async () => {
     await withRuntime("txv10_failed_sql", async (rt, pg) => {
       const outcome = await rt.app.inTransaction(pg, async (tx) => {
-        await tx.send(WORK, { label: "kept-out" });
+        assertDone(await tx.send(WORK, { label: "kept-out" }));
 
         try {
           await pg.query("SELECT * FROM table_that_does_not_exist");
@@ -216,7 +217,7 @@ describe("app.inTransaction (v10)", () => {
 
       await assert.rejects(
         rt.app.inTransaction(pg, async (tx) => {
-          await tx.send(WORK, { label: "kept-out" });
+          assertDone(await tx.send(WORK, { label: "kept-out" }));
 
           throw boom;
         }),
@@ -239,7 +240,7 @@ describe("app.inTransaction (v10)", () => {
       const conflictAtCommit = await rt.app.inTransaction(
         failingConnection(pg, { sql: "COMMIT", error: driverError("40001") }),
         async (tx) => {
-          await tx.send(WORK, { label: "kept-out" });
+          assertDone(await tx.send(WORK, { label: "kept-out" }));
 
           return "ran";
         },

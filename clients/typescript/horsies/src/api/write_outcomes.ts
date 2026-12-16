@@ -5,7 +5,7 @@
 // (`MAYBE_SENT`). The engine gives a reply (an answer) or a wire refusal; this module turns them into the outcome
 // of the verb. A lost reply keeps the facts that `app.repeat` needs: the run ids and the text form of the lost call.
 
-import { HorsiesDefect, lostCallOf, lostCallText, makeLostReply } from "../v9/results.ts";
+import { HorsiesDefect, isWireReason, lostCallOf, lostCallText, makeLostReply } from "../v9/results.ts";
 import type { WireRefusal } from "../v9/results.ts";
 import { makeOutcome } from "./outcomes.ts";
 import type { LedgerSlot } from "./outcomes.ts";
@@ -62,15 +62,16 @@ function isUnknowable(wire: WireRefusal): wire is OutcomeUnknowable {
 
 /** `wire` as a reason of a `NOT_...` outcome. A wire fact that is not a reason of a write is a defect. */
 function notWrittenReason(wire: WireRefusal, subject: string): Reason {
+  if (isWireReason(wire)) {
+    return wire;
+  }
+
   switch (wire.kind) {
     case "KEY_CONFLICT":
     case "SCHEDULE_NAME_TAKEN":
       throw new HorsiesDefect(subject, `the core answered ${wire.kind} to a call that has no such outcome: ${wire.detail}`);
     case "DEFECT":
       throw new HorsiesDefect(subject, `${wire.wireCode}: ${wire.detail}`);
-    default:
-      // SAFETY: every other wire refusal is a v10 reason (the type of `WireRefusal` joins them).
-      return wire as Reason;
   }
 }
 

@@ -98,3 +98,8 @@ export function requireQuarantine(
 
   return quarantine;
 }
+
+/** Asserts that `outcome` is a success and drops its value: for a call that the test makes only for its effect. */
+export function assertDone(outcome: { readonly kind: string }): void {
+  assertOk(outcome);
+}

@@ -26,7 +26,7 @@ import {
 } from "horsies";
 import type { WorkerId } from "horsies";
 
-import { assertOk } from "../support/outcomes.ts";
+import { assertOk, assertDone } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const HORSIES_INDEX_URL = pathToFileURL(
@@ -781,7 +781,7 @@ process.exit(0);
 
         assert.deepEqual(isoWfOut, { upper: "WORKFLOW" });
 
-        assertOk(await client.ops.drainWorker(workerId, { reason: "e2e_isolated_done" }));
+        assertDone(await client.ops.drainWorker(workerId, { reason: "e2e_isolated_done" }));
         const exitCode = await handle.waitForExit();
         assert.equal(exitCode, 0, `isolated worker exited with ${String(exitCode)}; stderr=${handle.getStderr()}`);
 

@@ -31,7 +31,7 @@ import {
 } from "horsies";
 import type { DeferredStart, SentOnCommit, TaskRunRef } from "horsies";
 
-import { assertKind, assertOk, quarantineOf } from "../support/outcomes.ts";
+import { assertKind, assertOk, quarantineOf, assertDone } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("sub_work", { priority: 50 });
@@ -633,10 +633,10 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         assert.equal(changed.kind, "APPLIED");
 
-        assertOk(await rt.app.schedules.pause("dyn_hourly", { reason: "pause_sched" }));
+        assertDone(await rt.app.schedules.pause("dyn_hourly", { reason: "pause_sched" }));
         assert.equal(assertOk(await rt.app.schedules.state("dyn_hourly")).state, "PAUSED");
 
-        assertOk(await rt.app.schedules.resume("dyn_hourly", { reason: "resume_sched" }));
+        assertDone(await rt.app.schedules.resume("dyn_hourly", { reason: "resume_sched" }));
         const stResumed = assertOk(await rt.app.schedules.state("dyn_hourly"));
         assert.equal(stResumed.state, "FIRING");
         assert.ok(stResumed.nextFireAt !== undefined);
@@ -654,13 +654,13 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const firesPage = assertOk(await rt.app.schedules.fires("dyn_hourly", { pageSize: 10 }));
         assert.ok(firesPage.items.length >= 1);
 
-        assertOk(await rt.app.schedules.remove("dyn_hourly", { reason: "cleanup_sched" }));
+        assertDone(await rt.app.schedules.remove("dyn_hourly", { reason: "cleanup_sched" }));
         const afterRemove = await rt.app.schedules.state("dyn_hourly");
         assert.equal(afterRemove.kind, "NOT_READ");
         assert.equal(afterRemove.kind === "NOT_READ" ? afterRemove.reason.kind : undefined, "SCHEDULE_WAS_REMOVED");
 
         // --- 3. Queues pause / state / resume ---
-        assertOk(await rt.app.queues.pause("sub_pausable", { reason: "hold_for_limits" }));
+        assertDone(await rt.app.queues.pause("sub_pausable", { reason: "hold_for_limits" }));
         const qPaused = assertOk(await rt.app.queues.state("sub_pausable"));
         assert.equal(qPaused.state, "PAUSED");
 
@@ -681,8 +681,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(changedLim.maxOpen, 1);
 
         // Send 2 whole-limited runs while PAUSABLE_QUEUE is paused -> 1 holds place, 1 waits
-        assertOk(await rt.app.send(wholeLimitedTask, { id: "w1" }));
-        assertOk(await rt.app.send(wholeLimitedTask, { id: "w2" }));
+        assertDone(await rt.app.send(wholeLimitedTask, { id: "w1" }));
+        assertDone(await rt.app.send(wholeLimitedTask, { id: "w2" }));
 
         const wholeHolding = assertOk(
           await rt.app.limits.listRuns("sub_whole_lim", { pageSize: 10, role: "HOLDS_PLACE" }),
@@ -697,8 +697,8 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(wholeWaiting.items.length, 1);
 
         // perKey limit
-        assertOk(await rt.app.send(keyedLimitedTask, { tenant: "acme" }));
-        assertOk(await rt.app.send(keyedLimitedTask, { tenant: "globex" }));
+        assertDone(await rt.app.send(keyedLimitedTask, { tenant: "acme" }));
+        assertDone(await rt.app.send(keyedLimitedTask, { tenant: "globex" }));
 
         const acmeRuns = assertOk(
           await rt.app.limits.listRuns("sub_key_lim", { pageSize: 10, key: "acme" }),
@@ -707,7 +707,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(acmeRuns.items.length, 1);
 
         // perCreatingRun limit: external caller (CREATED_BY_NO_RUN) + workflow parent
-        assertOk(await rt.app.send(creatorLimitedTask, { label: "top_level" }));
+        assertDone(await rt.app.send(creatorLimitedTask, { label: "top_level" }));
         const parentStarted = assertOk(await rt.app.start(creatorParentWf, { label: "from_wf" }));
         await runIdle(rt);
 
@@ -730,7 +730,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(wfCreator.items.length, 1);
 
         // Resume queue and let everything drain cleanly
-        assertOk(await rt.app.queues.resume("sub_pausable", { reason: "resume_all" }));
+        assertDone(await rt.app.queues.resume("sub_pausable", { reason: "resume_all" }));
         assert.equal(assertOk(await rt.app.queues.state("sub_pausable")).state, "CLAIMING");
         await runIdle(rt);
         assert.deepEqual(assertOk(await rt.app.wait(heldTask.run, { maxWait: Duration.seconds(5) })), {
@@ -973,7 +973,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.equal(batchTasks.answers.length, 2);
         const batch0 = batchTasks.answers[0];
         assert.ok(batch0 !== undefined);
-        assertOk(
+        assertDone(
           await rt.app.cancel(batch0.run, {
             scope: "ONLY_IF_NOT_RUNNING",
             reason: "cancel_before_run",
@@ -1001,13 +1001,13 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         await runIdle(rt);
 
         // pause -> resume -> signal -> complete -> steps / step / endHooks / history
-        assertOk(await rt.app.pause(parentStarted.run, { reason: "operator_pause" }));
+        assertDone(await rt.app.pause(parentStarted.run, { reason: "operator_pause" }));
         assert.equal(assertOk(await rt.app.state(parentStarted.run)).state, "PAUSED");
 
-        assertOk(await rt.app.resume(parentStarted.run, { reason: "operator_resume" }));
+        assertDone(await rt.app.resume(parentStarted.run, { reason: "operator_resume" }));
         assert.equal(assertOk(await rt.app.state(parentStarted.run)).state, "ACTIVE");
 
-        assertOk(await rt.app.signal(parentStarted.run, ResumeSig, { note: "go" }));
+        assertDone(await rt.app.signal(parentStarted.run, ResumeSig, { note: "go" }));
         await runIdle(rt);
 
         const parentOut = assertOk(
@@ -1028,7 +1028,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         // fail + rerun workflow
         const toFailWf = assertOk(await rt.app.start(parentWf, { label: "to_fail" }));
         await runIdle(rt);
-        assertOk(
+        assertDone(
           await rt.app.fail(toFailWf.run, {
             runningSteps: "STOP_RUNNING_STEPS",
             reason: "operator_fail",
@@ -1042,7 +1042,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         await runIdle(rt);
 
         // cancel workflow
-        assertOk(
+        assertDone(
           await rt.app.cancel(wfRerun.run, {
             runningSteps: "STOP_RUNNING_STEPS",
             reason: "cancel_rerun_wf",
@@ -1062,7 +1062,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         );
 
         assert.equal(moved.version, 2);
-        assertOk(await rt.app.signal(v1Run.run, ResumeSig, { note: "after_move" }));
+        assertDone(await rt.app.signal(v1Run.run, ResumeSig, { note: "after_move" }));
         await runIdle(rt);
         const v2Ref = versionedWfV2.ref(v1Run.run.id);
         const v2Out = assertOk(await rt.app.wait(v2Ref, { maxWait: Duration.seconds(5) }));
@@ -1154,7 +1154,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         // Now unblock quarantined workflow and verify recovery
         quarantineShouldThrow = false;
-        assertOk(
+        assertDone(
           await rt.app.unblock(qRun.run, {
             quarantine: qQuarantine.id,
             reason: "bug_fixed",
@@ -1184,7 +1184,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         assert.ok(replayReport.tested >= 1);
 
         // Complete the open workflow before WebUi check
-        assertOk(await rt.app.signal(openForReplay.run, ResumeSig, { note: "done" }));
+        assertDone(await rt.app.signal(openForReplay.run, ResumeSig, { note: "done" }));
         await runIdle(rt);
 
         // --- 5. ops.webUi({ allowCommands: false }) via standalone client handling real HTTP GET ---

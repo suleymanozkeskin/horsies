@@ -189,7 +189,7 @@ import {
   specWithPlan,
 } from "../api/write_outcomes.ts";
 import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
-import { HorsiesDefect, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
+import { HorsiesDefect, isWireReason, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
 import {
   checkSchemaBytes,
   completed,
@@ -297,7 +297,6 @@ import type {
   WorkflowRunState,
   WorkflowRunStateCode,
   AnyDurableRunRef,
-  CallAnswerPending,
   CancelScope,
   CommandOptions,
   DeferredCall,
@@ -1268,14 +1267,11 @@ function decodeWorkflowStateAnswerRecord(
 function notReadOfRefusal(meta: Uint8Array, call: string, ledger: LedgerSlot): NotRead {
   const refusal = refusalFromWireMeta(meta);
 
-  switch (refusal.kind) {
-    case "KEY_CONFLICT":
-    case "SCHEDULE_NAME_TAKEN":
-    case "DEFECT":
-      throw new HorsiesDefect(call, `the core refused a read with ${refusal.kind}: ${refusal.detail}`);
-    default:
-      return makeOutcome("NOT_READ", { reason: refusal }, ledger, call);
+  if (!isWireReason(refusal)) {
+    throw new HorsiesDefect(call, `the core refused a read with ${refusal.kind}: ${refusal.detail}`);
   }
+
+  return makeOutcome("NOT_READ", { reason: refusal }, ledger, call);
 }
 
 /** `NOT_READ` with the reason `VALUE_ERASED`: the stored value was erased by its codec. */
@@ -2184,7 +2180,24 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
       );
     }
 
-    default:
+    case "cancel_task_run":
+    case "cancel_workflow_run":
+    case "change_schedule":
+    case "create_schedule":
+    case "drain_worker":
+    case "fail_workflow_run":
+    case "fire_schedule":
+    case "move_workflow_to_version":
+    case "pause_queue":
+    case "pause_schedule":
+    case "pause_workflow_run":
+    case "remove_schedule":
+    case "request_workflow_end":
+    case "resume_queue":
+    case "resume_schedule":
+    case "resume_workflow_run":
+    case "set_max_open":
+    case "unblock_workflow_run":
       throw new HorsiesDefect("app.repeat", `the repeat of ${repaired.call} is not a write that app.repeat takes`);
   }
 }
@@ -2958,13 +2971,18 @@ export function createHorsiesApp(
 
       const ans = decodeCallAnswerAnswer(reply.meta, reply.values);
 
+      // SAFETY: the three pending answers belong to every verb's answer type; the overloads of `callAnswer` give each
+      // verb its own, so the implementation returns them through `never`.
+      const pending = (kind: "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "CALL_NOT_COMMITTED"): never =>
+        makeOutcome(kind, {}, ledger, subject) as never;
+
       switch (ans.kind) {
         case "not_committed_yet":
-          return makeOutcome("CALL_NOT_COMMITTED_YET", {}, ledger, subject) as never;
+          return pending("CALL_NOT_COMMITTED_YET");
         case "not_yet_applied":
-          return makeOutcome("CALL_NOT_YET_APPLIED", {}, ledger, subject) as never;
+          return pending("CALL_NOT_YET_APPLIED");
         case "not_committed":
-          return makeOutcome("CALL_NOT_COMMITTED", {}, ledger, subject) as never;
+          return pending("CALL_NOT_COMMITTED");
         case "applied":
           break;
       }

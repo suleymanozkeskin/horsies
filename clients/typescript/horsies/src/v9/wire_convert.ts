@@ -711,6 +711,7 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
   const run = ans.run;
   const state = ans.state.kind === "live" ? ans.state.facts.stateCode : "ENDED";
   const end = ans.state.kind === "ended" ? ans.state.end.outcome : undefined;
+
   const idempotencyKey =
     run.idempotencyKey === null
       ? undefined

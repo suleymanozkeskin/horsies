@@ -37,7 +37,7 @@ import {
 } from "horsies";
 import type { CodecContext, ValueCodec, WorkerId } from "horsies";
 
-import { assertKind, assertOk } from "../support/outcomes.ts";
+import { assertKind, assertOk, assertDone } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("dg_work", { priority: 50 });
@@ -1767,7 +1767,7 @@ process.exit(0);
         assert.ok(decodeEvents.length > 0);
 
         // Drain worker cleanly
-        assertOk(await client.ops.drainWorker(liveWorkerId, { reason: "codec_test_done" }));
+        assertDone(await client.ops.drainWorker(liveWorkerId, { reason: "codec_test_done" }));
 
         const exitCode = await new Promise<number | null>((resolve) => {
           child.once("exit", (code) => resolve(code));
@@ -1895,9 +1895,9 @@ process.exit(0);
         });
 
         // 5) step() one-by-one + runUntilIdle({ maxSteps: 1 }) returning STEP_LIMIT_REACHED
-        assertOk(await rt.app.send(workTask, { n: 1 }));
-        assertOk(await rt.app.send(workTask, { n: 2 }));
-        assertOk(await rt.app.send(workTask, { n: 3 }));
+        assertDone(await rt.app.send(workTask, { n: 1 }));
+        assertDone(await rt.app.send(workTask, { n: 2 }));
+        assertDone(await rt.app.send(workTask, { n: 3 }));
 
         const limitRes = await rt.runUntilIdle({ maxSteps: 1 });
         assert.equal(limitRes.kind, "ERR");

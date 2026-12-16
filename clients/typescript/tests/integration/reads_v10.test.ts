@@ -1,6 +1,7 @@
 // The read and wait calls of `app` give the v10 outcomes of `api/v10/typescript/horsies.d.ts`.
 // Needs Postgres (HORSIES_TEST_DATABASE_URL) and the addon (HORSIES_NATIVE_ADDON_PATH).
 
+import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
@@ -62,7 +63,7 @@ const flow = defineDurableFunction({
 });
 
 const flowBody = implement(flow, async (ctx, input) => {
-  await ctx.runStep(worker, { mode: "OK", n: input.n });
+  ignoreOutcome(await ctx.runStep(worker, { mode: "OK", n: input.n }));
 
   return ok({ n: input.n });
 });

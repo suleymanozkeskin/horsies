@@ -31,18 +31,23 @@ function tsFilesUnder(dir: string): string[] {
   return out;
 }
 
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 function readdirSyncSafe(dir: string): string[] {
   return readdirSync(dir);
 }
 
 describe("horsies/no-dropped-result on the real client types", () => {
-  it("reports the three dropped outcomes of shape test N3 and nothing else", async () => {
+  it("reports the lines that shape test N3 marks `// expect:` and nothing else", async () => {
     const file = path.join(V10_ROOT, "tests/typescript/shape/n3-dropped-outcome.ts");
     const reports = await lintFiles([file, path.join(V10_ROOT, "tests/typescript/shape/fixture.ts")]);
 
-    assert.deepEqual(reports.map((r) => r.line), [23, 27, 34]);
+    const marked = readFileSync(file, "utf8")
+      .split("\n")
+      .flatMap((text, index) => (text.includes("// expect:") ? [index + 1] : []));
+
+    assert.equal(marked.length > 0, true, "the N3 file marks no line");
+    assert.deepEqual(reports.map((r) => r.line), marked);
   });
 
   it("reports nothing on the v10 programs and held-out programs", async () => {

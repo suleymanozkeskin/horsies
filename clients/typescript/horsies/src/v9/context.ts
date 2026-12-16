@@ -2610,7 +2610,9 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         return this.#outcome("FOUND", { value: decodeWorkflowRunState(typedAns.state) }, "ctx.state");
       case "task_state":
         return this.#outcome("FOUND", { value: decodeTaskRunState(typedAns.state) }, "ctx.state");
-      default:
+      case "not_published":
+      case "task_published":
+      case "workflow_published":
         throw new HorsiesDefect("ctx.state", `unexpected state read answer kind ${typedAns.kind}`);
     }
   }

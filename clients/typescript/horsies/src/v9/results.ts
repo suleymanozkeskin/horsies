@@ -170,6 +170,14 @@ export interface WireDefect {
 /** What `refusalFromWireMeta` decodes: a v10 `Reason`, or one of three wire facts that no v10 reason has. */
 export type WireRefusal = Reason | WireKeyConflict | WireScheduleNameTaken | WireDefect;
 
+/** The wire facts that are not a reason of a call: a key conflict, a taken schedule name, a defect of the core. */
+export type WireFact = WireKeyConflict | WireScheduleNameTaken | WireDefect;
+
+/** True when `wire` is a reason (not one of the wire facts). */
+export function isWireReason(wire: WireRefusal): wire is Reason {
+  return wire.kind !== "KEY_CONFLICT" && wire.kind !== "SCHEDULE_NAME_TAKEN" && wire.kind !== "DEFECT";
+}
+
 // Wired lazily to `bridge.lostCallSubtag` via `registerLostCallParser` to avoid a circular import between
 // results.ts and ids.ts.
 /** A stored lost call text, read for its operation: the subtag of the core (`TASK_SEND`, `WORKFLOW_START`, ...). */

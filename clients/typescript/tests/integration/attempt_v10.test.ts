@@ -13,6 +13,7 @@ import { Duration } from "../../horsies/src/v9/units.ts";
 import { ignoreOutcome } from "../../horsies/src/api/outcomes.ts";
 import type { TaskResult } from "../../horsies/src/v9/types.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { assertDone } from "../support/outcomes.ts";
 
 requireDevAddon();
 
@@ -36,6 +37,7 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
     case "clean":
       return ok(1);
     case "unlooked":
+      // eslint-disable-next-line horsies/no-dropped-result -- the test drops the outcome on purpose
       await failed();
 
       return ok(2);
@@ -165,7 +167,7 @@ describe("TestRuntime outcomes", () => {
         const advanced = await rt.clock.advance(Duration.seconds(1));
 
         assert.equal(advanced.kind, "OK");
-        await rt.app.send(Work, { mode: "clean" });
+        assertDone(await rt.app.send(Work, { mode: "clean" }));
         const limited = await rt.runUntilIdle({ maxSteps: 1 });
 
         assert.equal(limited.kind, "ERR");

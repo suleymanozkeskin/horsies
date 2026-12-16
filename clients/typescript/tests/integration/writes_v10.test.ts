@@ -24,6 +24,7 @@ import {
 } from "../../horsies/src/index.ts";
 import type { Horsies as HorsiesApp } from "../../horsies/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
+import { assertDone } from "../support/outcomes.ts";
 
 const QUEUE = Queue("writes_q", { priority: 50 });
 const ONE_AT_A_TIME = RunLimit("writes_one", { initialMaxOpen: 1, whenFull: "REFUSE" });
@@ -293,7 +294,7 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
 
       assert.equal(signaled.kind, "SIGNALED");
 
-      await rt.runUntilIdle({ maxSteps: 200 });
+      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
 
       const late = await app.signal(started.run, nudge, { note: "y" });
 
@@ -330,7 +331,7 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
 
       assert.equal(early.kind, "NOT_RERUN");
 
-      await rt.runUntilIdle({ maxSteps: 200 });
+      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
 
       const rerun = await app.rerun(sent.run, { reason: "again" });
 
@@ -371,7 +372,7 @@ describe("start, signal, signalOrStart, rerun and commands", () => {
 
       assert.equal(cancelled.kind, "APPLIED");
 
-      await rt.runUntilIdle({ maxSteps: 200 });
+      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
 
       const afterEnd = await app.pause(started.run, { reason: "p" });
 

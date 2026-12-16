@@ -1539,6 +1539,8 @@ function transientCodeOfDriverError(err: unknown): TxSendTransient | undefined {
   }
 
   switch (info.sqlstate) {
+    case null:
+      return undefined;
     case "40001":
     case "40P01":
       return "DATABASE_TRANSACTION_CONFLICT";

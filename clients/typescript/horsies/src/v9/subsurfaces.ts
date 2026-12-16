@@ -113,7 +113,7 @@ import {
 } from "./ids.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
-import { HorsiesDefect, makeInvalidCall, makeLostReply, refusalFromWireMeta } from "./results.ts";
+import { HorsiesDefect, isWireReason, makeInvalidCall, makeLostReply, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { durationToMicros } from "./units.ts";
@@ -821,28 +821,30 @@ export function failedOutcome(
   ledger: LedgerSlot,
   subject: string,
 ): never {
-  switch (refusal.kind) {
-    case "LOST_REPLY": {
-      if (maybeKind === undefined) {
-        throw new HorsiesDefect(subject, "the core lost the reply of a call that writes nothing");
-      }
+  if (!isWireReason(refusal)) {
+    switch (refusal.kind) {
+      case "SCHEDULE_NAME_TAKEN":
+        // SAFETY: only `schedules.create` lists `SCHEDULE_NAME_TAKEN`.
+        return makeOutcome("SCHEDULE_NAME_TAKEN", {}, ledger, subject) as never;
+      case "KEY_CONFLICT":
+      case "DEFECT":
+        throw new HorsiesDefect(subject, `the core answered ${refusal.kind}, which this call has no outcome for`);
+    }
+  }
 
-      const reason = makeLostReply(refusal.subject, refusal.detail, { keyed: true });
-
-      // SAFETY: the kind and the reason field are those of the `MAYBE_...` outcome of this call.
-      return makeOutcome(maybeKind, { reason }, ledger, subject) as never;
+  if (refusal.kind === "LOST_REPLY") {
+    if (maybeKind === undefined) {
+      throw new HorsiesDefect(subject, "the core lost the reply of a call that writes nothing");
     }
 
-    case "SCHEDULE_NAME_TAKEN":
-      // SAFETY: only `schedules.create` lists `SCHEDULE_NAME_TAKEN`.
-      return makeOutcome("SCHEDULE_NAME_TAKEN", {}, ledger, subject) as never;
-    case "KEY_CONFLICT":
-    case "DEFECT":
-      throw new HorsiesDefect(subject, `the core answered ${refusal.kind}, which this call has no outcome for`);
-    default:
-      // SAFETY: the remaining wire refusals are v10 reasons of the call.
-      return makeOutcome(notKind, { reason: refusal }, ledger, subject) as never;
+    const reason = makeLostReply(refusal.subject, refusal.detail, { keyed: true });
+
+    // SAFETY: the kind and the reason field are those of the `MAYBE_...` outcome of this call.
+    return makeOutcome(maybeKind, { reason }, ledger, subject) as never;
   }
+
+  // SAFETY: the remaining wire refusals are v10 reasons of the call.
+  return makeOutcome(notKind, { reason: refusal }, ledger, subject) as never;
 }
 
 /** The command outcome of a core answer, for the commands of `app.ts` that still build their result themselves. */
