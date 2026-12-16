@@ -17,7 +17,6 @@ import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot, OutcomeLedger } from "../api/outcomes.ts";
 import { unwrapAsync, unwrapSync } from "./bridge.ts";
 import type { NativeCoreAttempt } from "./bridge.ts";
-import type { Definitions } from "./types.ts";
 import type { PublishedValueInternal } from "./definitions.ts";
 import { makeTaskRunIdFromWire, makeWorkerId, taskRunIdToUuid } from "./ids.ts";
 import { HorsiesDefect, refusalFromRecord } from "./results.ts";
