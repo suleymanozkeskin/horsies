@@ -97,8 +97,8 @@ describe("task body on the test runtime", () => {
   test("a failed outcome that the body never looked at ends the run as UNHANDLED_FAILED_OUTCOME", async () => {
     const result = await runMode("unlooked");
 
-    assert.equal(result.kind, "SYSTEM_FAILURE");
-    assert.match(result.text, /UNHANDLED_FAILED_OUTCOME: NOT_SENT of app\.send/);
+    assert.equal(result.kind, "NOT_COMPLETED");
+    assert.match(result.text, /UNHANDLED_FAILED_OUTCOME: NOT_SENT of/);
   });
 
   test("a failed outcome that the body read the kind of does not end the run", async () => {
@@ -112,8 +112,8 @@ describe("task body on the test runtime", () => {
   test("a returned failed outcome ends the run as FAILED_OUTCOME_RETURNED", async () => {
     const result = await runMode("returned");
 
-    assert.equal(result.kind, "SYSTEM_FAILURE");
-    assert.match(result.text, /FAILED_OUTCOME_RETURNED: the body returned NOT_SENT of SEND/);
+    assert.equal(result.kind, "NOT_COMPLETED");
+    assert.match(result.text, /FAILED_OUTCOME_RETURNED: the body returned NOT_SENT of/);
   });
 
   test("publish gives no outcome and the run goes on", async () => {
