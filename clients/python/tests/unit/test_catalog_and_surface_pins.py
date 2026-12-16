@@ -1,4 +1,4 @@
-"""Pin tests for frozen v9 public surface, catalog enums, defaults, stub surface, and packaging."""
+"""Pin tests for frozen v10 public surface, catalog enums, defaults, stub surface, and packaging."""
 
 from __future__ import annotations
 
@@ -24,14 +24,14 @@ from horsies.core import refusals as refusal_mod
 from tests.conftest import _admin_url_and_prefix  # pyright: ignore[reportPrivateUsage]
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
-_V9_STUB_DIR = pathlib.Path(
-    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v9/python/horsies'
+_V10_STUB_DIR = pathlib.Path(
+    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10/python/horsies'
 )
 
 
-def _extract_v9_exported_names() -> set[str]:
+def _extract_v10_exported_names() -> set[str]:
     names: set[str] = set()
-    for pyi in sorted(_V9_STUB_DIR.glob('*.pyi')):
+    for pyi in sorted(_V10_STUB_DIR.glob('*.pyi')):
         tree = ast.parse(pyi.read_text(encoding='utf-8'))
         for node in tree.body:
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -63,12 +63,40 @@ def _catalog_enum_classes() -> list[type[enum.Enum]]:
 
 _CATALOG_ENUMS = _catalog_enum_classes()
 
+_IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
+    # WAITS FOR the core package of the end codes (the end of a body that left a failed outcome unlooked at or returned it).
+    'BuiltInCode': {'FAILED_OUTCOME_RETURNED', 'UNHANDLED_FAILED_OUTCOME'},
+    # WAITS FOR the core package of the check contracts (the client check producers give these codes).
+    'CheckProblemCode': {
+        'BODY_SCAN_BOUND_REACHED',
+        'BODY_SOURCE_NOT_AVAILABLE',
+        'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK',
+        'DECLARED_ERROR_IS_FINAL',
+        'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE',
+        'OUTCOME_DISCARDED_WITHOUT_IGNORE',
+    },
+}
+"""Names that the v10 public enum has and the generated core catalog has not yet. The test fails when a core package adds one."""
+_IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
+    # The v10 model removes these codes; the core catalog still holds them until the check contracts package merges.
+    'CheckProblemCode': {
+        'APP_CALL_INSIDE_WORKER_CHILD_PROCESS',
+        'BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS',
+        'INLINE_STEP_HAS_DEADLINE',
+        'INLINE_STEP_HAS_PRIORITY',
+        'NODE_INPUT_TYPE_MISMATCH',
+        'SIGNAL_PAYLOAD_IS_END_REQUEST',
+        'SIGNAL_REPLY_ON_GRAPH',
+    },
+}
+"""Names that the generated core catalog has and the v10 public enum has not. The test fails when a core package removes one."""
 
-def test_v9_public_surface_exact_match() -> None:
-    """Every frozen v9 name is exported by `horsies`, with zero missing and zero extra names."""
+
+def test_v10_public_surface_exact_match() -> None:
+    """Every public name of the v10 stubs is exported by `horsies`, with zero missing and zero extra names."""
     assert horsies.__version__ == '0.9.0'
-    expected = _extract_v9_exported_names()
-    assert len(expected) == 373
+    expected = _extract_v10_exported_names()
+    assert len(expected) > 800
     actual = set(horsies.__all__) - {'__version__'}
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
     assert actual - expected == set(), f'extra names: {sorted(actual - expected)}'
@@ -106,7 +134,12 @@ def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.E
             # core uses ENDING_BY_RUN_LIMIT_REFUSAL_AT_ARRIVAL while v9 uses REFUSED_BY_RUN_LIMIT.
             assert 'REFUSED_BY_RUN_LIMIT' in pub_cls.__members__
         else:
-            assert pub_cls is enum_cls
+            # The public enum of the v10 client is its own class; the catalog enum is the internal form of the wire.
+            public = {m.name: m.value for m in pub_cls}
+            wire = {m.name: m.value for m in enum_cls}
+            assert {k: v for k, v in public.items() if k in wire} == {k: v for k, v in wire.items() if k in public}
+            assert set(public) - set(wire) == _IN_V10_NOT_IN_CORE.get(enum_cls.__name__, set())
+            assert set(wire) - set(public) == _IN_CORE_NOT_IN_V10.get(enum_cls.__name__, set())
 
 
 def test_core_stub_names_match_built_extension() -> None:
