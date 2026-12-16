@@ -1,68 +1,93 @@
-//! horsies Rust client.
+//! horsies API v10, the Rust client: the full public surface, as types and signatures.
 //!
-//! The shape of the Rust client:
-//! - A definition is a type that implements [`Task`], [`BlockingTask`], [`DatabaseStepTask`],
-//!   [`BlockingDatabaseStepTask`], [`DurableFunction`], [`BlockingDurableFunction`] or [`Graph`]. Its declared errors are an enum with `#[derive(HorsiesError)]`.
-//! - A call is a value (`SendEmail::call(input)`) with its options as builder methods (`.deadline(..)`, `.delay(..)`);
-//!   a keyed call is its own method (`send_keyed(call, Once::new(key, keep))`). Its result is `Result<T, E>` with a
-//!   closed enum `E`. A refusal enum lists only the refusals that its call can give, flat; a wait puts the run ends
-//!   first and groups its read refusals in one `Refused(..)` variant (a run end is not a refusal).
-//! - Every refusal struct states its retry condition as the constant `RETRY`; the [`Refusal`] trait gives `code()`,
-//!   `retry()`, `subject()` and `detail()` on every refusal and on every all-refusal enum.
-//! - The async client is [`Client`]. The blocking client is [`blocking::Client`]: the same calls and results without
-//!   `.await`. A blocking body takes [`blocking::Attempt`] or [`blocking::WorkflowContext`].
-//! - Units: `std::time::Duration`; instants `chrono::DateTime<chrono::Utc>`; time zones `chrono_tz::Tz`.
-//! - A programmer defect is a panic whose payload is [`HorsiesDefect`]; it is never a refusal.
+//! Every body is `unimplemented!()`: only `cargo check` runs on this crate. The language-neutral model
+//! (`api/v10/model/`) is the master; this crate is its Rust projection.
+//!
+//! The shape:
+//! - No call panics. A call gives its outcome as a value. An answer is on the `Ok` side; a failure is on the `Err`
+//!   side. `?` passes a failure on and never an answer.
+//! - One set of names per verb. A write has three facts: it happened (`Ok`), it did not happen (`Not…(reason)`), it
+//!   may have happened (`Maybe…`). `Maybe…` is never a kind of `Not…`: they are two variants with two payload types.
+//! - A call with more than one answer gives a `#[must_use]` answer enum on `Ok` (for example
+//!   [`KeyedSent`]: `Sent` or `KeyConflict`).
+//! - Each call has one `Err` enum for its exact set of failed facts. A call with one failed fact gives the reason set
+//!   itself on `Err`.
+//! - Every reason implements [`Reason`]: `code()`, `retry()`, `subject()`, `detail()`. An outcome enum does not, so
+//!   no general arm joins an answer and a failure.
+//! - `publish` and `output.write` give no outcome: horsies records a failure there, and the run goes on.
+//! - A durable body returns `Result<T, RunStop<E>>`, so `?` works on a step with no declared error.
+//! - Every failure enum implements `Display` and `std::error::Error`. No outcome or reason enum is
+//!   `#[non_exhaustive]`: a new variant fails every `match` that has no wildcard.
+//! - A programmer defect panics with [`HorsiesDefect`]; it is never an outcome.
+//! - Units: `std::time::Duration`; instants `chrono::DateTime<chrono::Utc>` ([`Timestamp`]); time zones
+//!   `chrono_tz::Tz`.
+//!
+//! The lints that the docs tell a program to set: `unused_must_use = "deny"` and `unused_variables = "deny"` in
+//! `[lints.rust]`, and `clippy::unused_result_ok` in CI. `let _ = ..` is the documented deliberate discard.
 
 #![allow(unused_variables, dead_code)]
-#![allow(
-    clippy::result_large_err,
-    clippy::type_complexity,
-    clippy::needless_pass_by_value,
-    reason = "the refusal enums and the signatures (calls, definitions and configs by value) of the frozen v9 surface are large and nested; the client does not change them"
-)]
 
-#[cfg(feature = "tokio-postgres")]
-mod adapters;
-#[cfg(feature = "sqlx")]
-mod adapters_sqlx;
-mod app;
-pub mod blocking;
-mod bodies;
-mod calls;
-mod calls_caller;
-mod calls_commands;
-mod calls_durable;
-mod calls_ops;
-mod calls_reads;
-mod calls_schedules;
-mod calls_workflow;
-mod checks;
-mod child;
-mod compile;
-mod config_data;
+/// `text()` (the stable code text, `"DATABASE_UNREACHABLE"`) and `Display` for a closed code enum.
+macro_rules! code_text {
+    ($($name:ident),* $(,)?) => {$(
+        impl $name {
+            /// The stable code text (`"DATABASE_UNREACHABLE"`).
+            pub fn text(self) -> &'static str {
+                unimplemented!("API v10 design crate")
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.text())
+            }
+        }
+    )*};
+}
+
+mod blocking_forms;
+mod client;
+pub mod code_sets;
 mod context;
-mod convert;
 mod definitions;
-mod error_codec;
-mod events_map;
-mod graph_build;
-mod link;
-mod mirror;
-mod refusal_map;
-mod registry;
-mod repair;
-mod results;
+mod graph;
+mod outcomes;
+mod reasons;
 mod runs;
-mod step_connection;
 mod testing;
-mod wire;
 
-pub use app::*;
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+
+/// The blocking forms: the blocking client, its caller transactions and the contexts of blocking bodies.
+pub mod blocking {
+    pub use crate::blocking_forms::*;
+}
+
+pub use client::*;
 pub use context::*;
 pub use definitions::*;
-pub use horsies_derive::HorsiesError;
-pub use results::*;
+pub use graph::*;
+pub use horsies_derive::{HorsiesError, workflow};
+pub use outcomes::*;
+pub use reasons::*;
 pub use runs::*;
-pub use step_connection::StepConnection;
 pub use testing::*;
+
+/// The panic payload of a programmer defect or a catastrophic failure. It is never returned. Examples: a second
+/// `ctx.reply` to one signal, a call of the outer client inside a worker child process, a node value used outside a
+/// node input, a corrupt stored byte, an unrecognized PostgreSQL SQLSTATE.
+#[derive(Debug, Clone)]
+pub struct HorsiesDefect {
+    /// The call, definition or component where the defect occurred.
+    pub subject: String,
+    /// What went wrong.
+    pub cause: String,
+}
+
+impl std::fmt::Display for HorsiesDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.subject, self.cause)
+    }
+}
