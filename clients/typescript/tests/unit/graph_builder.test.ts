@@ -12,7 +12,6 @@ import {
   defineTask,
   Duration,
   EndHook,
-  Execution,
   h,
   outcomesOf,
   Queue,
@@ -21,11 +20,10 @@ import {
   Retry,
   RunLimit,
   valuesOf,
-  WorkflowExecution,
 } from "../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/v9/bridge.ts";
 import { buildGraphBlueprintJson } from "../../horsies/src/v9/graph.ts";
-import type { ErrorOf, Origin, WorkNode } from "../../horsies/src/index.ts";
+import type { Origin, WorkNode } from "../../horsies/src/index.ts";
 
 interface BlueprintJson {
   readonly data_version: number;
@@ -55,12 +53,10 @@ const tenantLimit = RunLimit("tenant_limit", { initialMaxOpen: 5, whenFull: "WAI
 
 const fetchTask = defineTask({
   name: "fetch_item",
-  signature: {
-    input: h.object({ tenantId: h.string(), id: h.string() }),
+  input: h.object({ tenantId: h.string(), id: h.string() }),
     output: h.int(),
     errors: [StepFailed] as const,
-  },
-  execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
   timeout: Duration.seconds(30),
   retry: Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(1), on: [StepFailed] }),
   retention: Retention.days(7),
@@ -73,8 +69,7 @@ const fetchTask = defineTask({
 
 const summarizeTask = defineTask({
   name: "summarize",
-  signature: {
-    input: h.object({
+  input: h.object({
       first: h.int(),
       allValues: h.array(h.int()),
       allOutcomes: h.array(h.nodeOutcome(fetchTask)),
@@ -83,8 +78,7 @@ const summarizeTask = defineTask({
       label: h.string(),
     }),
     output: h.string(),
-  },
-  execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
   timeout: Duration.seconds(30),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -92,11 +86,9 @@ const summarizeTask = defineTask({
 
 const directBindingTask = defineTask({
   name: "direct_binding",
-  signature: {
-    input: h.int(),
+  input: h.int(),
     output: h.int(),
-  },
-  execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
   timeout: Duration.seconds(10),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -104,14 +96,12 @@ const directBindingTask = defineTask({
 
 const emptyFaninTask = defineTask({
   name: "empty_fanin",
-  signature: {
-    input: h.object({
+  input: h.object({
       vals: h.array(h.int()),
       outs: h.array(h.nodeOutcome(fetchTask)),
     }),
     output: h.string(),
-  },
-  execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
   timeout: Duration.seconds(10),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -119,11 +109,9 @@ const emptyFaninTask = defineTask({
 
 const stepHookTask = defineTask({
   name: "step_hook",
-  signature: {
-    input: h.stepEndHookInput(fetchTask),
+  input: h.stepEndHookInput(fetchTask),
     output: h.none(),
-  },
-  execution: Execution.sharedAsync(defaultQueue, { cancelGrace: Duration.seconds(5) }),
+  execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), queue: defaultQueue,
   timeout: Duration.seconds(10),
   retry: Retry.none(),
   retention: Retention.days(7),
@@ -132,11 +120,9 @@ const stepHookTask = defineTask({
 const childWf = defineDurableFunction({
   name: "child_wf",
   version: 2,
-  signature: {
-    input: h.object({ key: h.string() }),
+  input: h.object({ key: h.string() }),
     output: h.int(),
-  },
-  execution: WorkflowExecution.sharedAsync(defaultQueue),
+  execution: "SHARED_ASYNC", queue: defaultQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
 });
@@ -144,11 +130,9 @@ const childWf = defineDurableFunction({
 const childHookWf = defineDurableFunction({
   name: "child_hook_wf",
   version: 1,
-  signature: {
-    input: h.stepEndHookInput(childWf),
+  input: h.stepEndHookInput(childWf),
     output: h.none(),
-  },
-  execution: WorkflowExecution.sharedAsync(defaultQueue),
+  execution: "SHARED_ASYNC", queue: defaultQueue,
   deadline: Duration.minutes(5),
   retention: Retention.days(7),
 });
@@ -316,7 +300,7 @@ describe("buildGraphBlueprintJson v2 blueprint encoding", () => {
   });
 
   it("emits static empty arrays for empty outcomesOf([]) and valuesOf([]) instead of empty bindings", () => {
-    const emptyNodes: readonly WorkNode<number, ErrorOf<typeof StepFailed>>[] = [];
+    const emptyNodes: readonly WorkNode<number, h.infer<typeof StepFailed>>[] = [];
     const emptyVals = valuesOf(emptyNodes);
     const emptyOuts = outcomesOf(emptyNodes);
 
