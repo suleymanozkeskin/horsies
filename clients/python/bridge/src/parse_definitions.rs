@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use horsies_core::catalog::{BuiltInCode, CodeEnum};
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity, DurableBodyScan,
+    BodyKind, BuiltBlueprint, CheckProblem, CheckSeverity, CheckSubject, ClientCheckCode,
+    ClientCheckProblem, DurableBodyScan,
     RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
@@ -161,25 +162,52 @@ pub fn parse_blueprints(list: &Bound<'_, PyList>) -> PyResult<Vec<BuiltBlueprint
     Ok(out)
 }
 
-/// Parse host-produced `CheckProblem` list.
-pub fn parse_host_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<CheckProblem>> {
+/// Parse the host-produced `ClientCheckProblem` list. A code that is not a
+/// client check code is refused.
+pub fn parse_host_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<ClientCheckProblem>> {
     let mut out = Vec::with_capacity(list.len());
     for item in list.iter() {
         let d = item
             .cast::<PyDict>()
             .map_err(|_| PyValueError::new_err("host_problem entry must be dict"))?;
-        let code_text = req_str(d, "code")?;
-        let code = parse_check_problem_code(&code_text)?;
-        let severity = match req_str(d, "severity")?.as_str() {
-            "PROBLEM" => CheckSeverity::Problem,
-            "FINDING" => CheckSeverity::Finding,
-            other => return Err(PyValueError::new_err(format!("unknown severity {other:?}"))),
-        };
-        let subject = req_str(d, "subject")?;
+        let code = ClientCheckCode::from_wire_text(&req_str(d, "code")?)
+            .map_err(|refused| PyValueError::new_err(format!("host problem: {refused}")))?;
+        let subject = parse_check_subject(&req_dict(d, "subject")?)?;
         let detail = req_str(d, "detail")?;
-        out.push(CheckProblem::new(code, severity, &subject, &detail));
+        out.push(ClientCheckProblem::new(code, subject, &detail));
     }
     Ok(out)
+}
+
+/// Parse the typed subject of a host problem: a dict with `kind` and the
+/// fields of that kind.
+fn parse_check_subject(dict: &Bound<'_, PyDict>) -> PyResult<CheckSubject> {
+    let kind = req_str(dict, "kind")?;
+    match kind.as_str() {
+        "TASK" => Ok(CheckSubject::Task {
+            name: req_str(dict, "name")?,
+        }),
+        "WORKFLOW_VERSION" => Ok(CheckSubject::WorkflowVersion {
+            name: req_str(dict, "name")?,
+            version: req_i16(dict, "version")?,
+        }),
+        "CHECK_INPUT" => Ok(CheckSubject::CheckInput {
+            name: req_str(dict, "name")?,
+            version: req_i16(dict, "version")?,
+            index: u16::try_from(req_u32(dict, "index")?)
+                .map_err(|_| PyValueError::new_err("subject index is above 65535"))?,
+        }),
+        "SCHEDULE" => Ok(CheckSubject::Schedule {
+            name: req_str(dict, "name")?,
+        }),
+        "APP_MODULE" => Ok(CheckSubject::AppModule {
+            name: req_str(dict, "name")?,
+        }),
+        "PROGRAM" => Ok(CheckSubject::Program),
+        other => Err(PyValueError::new_err(format!(
+            "unknown subject kind {other:?}"
+        ))),
+    }
 }
 
 /// Serialize a slice of `CheckProblem` to Python dicts.
@@ -201,14 +229,6 @@ pub fn check_problems_to_py<'py>(
         list.append(d)?;
     }
     Ok(list)
-}
-
-fn parse_check_problem_code(text: &str) -> PyResult<CheckProblemCode> {
-    <CheckProblemCode as CodeEnum>::VARIANTS
-        .iter()
-        .copied()
-        .find(|code| code.wire_value() == text)
-        .ok_or_else(|| PyValueError::new_err(format!("unknown CheckProblemCode {text:?}")))
 }
 
 fn parse_retry_code_decl(dict: &Bound<'_, PyDict>) -> PyResult<RetryCodeDeclaration> {
