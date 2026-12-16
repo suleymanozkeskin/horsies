@@ -60,7 +60,7 @@ from horsies._runs import (
 )
 from horsies.core.codec import NodeBindingPlaceholder
 from horsies.core.durable import retention_of_ref
-from horsies.core.graph import GraphBuildState
+from horsies.core.graph import GraphBuildMistake, GraphBuildMistakeCode, GraphBuildState
 
 _ANSWER_BY_POSITION: tuple[type[Any], ...] = (First, Second, Third, Fourth, Fifth, Sixth, Seventh, Eighth)
 """The wait_first answer class of each member position (0 to 7)."""
@@ -570,7 +570,9 @@ def outcomes_of[T, E](nodes: Sequence[WorkNode[T, E]]) -> tuple[NodeOutcome[T, E
     builder_id = nodes[0]._builder_id if nodes else 0
     for n in nodes:
         if n._builder_id != builder_id:
-            raise HorsiesDefect('outcomes_of', 'NODE_OF_ANOTHER_BUILDER: nodes come from different GraphBuilders')
+            raise GraphBuildMistake(
+                'outcomes_of', GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER, 'nodes come from different GraphBuilders'
+            )
     return cast(
         'tuple[NodeOutcome[T, E], ...]',
         NodeBindingPlaceholder(
@@ -586,7 +588,9 @@ def values_of[T](nodes: Sequence[WorkNode[T, object]]) -> tuple[T, ...]:
     builder_id = nodes[0]._builder_id if nodes else 0
     for n in nodes:
         if n._builder_id != builder_id:
-            raise HorsiesDefect('values_of', 'NODE_OF_ANOTHER_BUILDER: nodes come from different GraphBuilders')
+            raise GraphBuildMistake(
+                'values_of', GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER, 'nodes come from different GraphBuilders'
+            )
     return cast(
         'tuple[T, ...]',
         NodeBindingPlaceholder(

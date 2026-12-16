@@ -7,6 +7,7 @@ import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
@@ -19,6 +20,26 @@ from horsies.core.codec import (
     encode_value,
     to_json_native,
 )
+
+class GraphBuildMistakeCode(StrEnum):
+    """The mistakes of a graph builder that `horsies check` names with a code of its own."""
+
+    NODE_OF_ANOTHER_BUILDER = 'NODE_OF_ANOTHER_BUILDER'
+    NODE_VALUE_USED_OUTSIDE_INPUT = 'NODE_VALUE_USED_OUTSIDE_INPUT'
+
+
+class GraphBuildMistake(HorsiesDefect):
+    """A mistake of a graph builder, with its code. A defect when it happens in a run; a check problem when it happens
+    on a check input (the check reads `code`, never the text)."""
+
+    code: GraphBuildMistakeCode
+    detail: str
+
+    def __init__(self, subject: str, code: GraphBuildMistakeCode, detail: str) -> None:
+        self.code = code
+        self.detail = detail
+        super().__init__(subject, f'{code.value}: {detail}')
+
 
 if TYPE_CHECKING:
     from horsies._context import GraphChildNode, GraphEnd, Join, Node, WorkNode
@@ -153,9 +174,10 @@ class GraphBuildState:
 
     def _check_node_owner(self, node: Node) -> int:
         if node._builder_id != self.builder_id:
-            raise HorsiesDefect(
+            raise GraphBuildMistake(
                 'GraphBuilder',
-                f'NODE_OF_ANOTHER_BUILDER: node {node.id!r} belongs to another GraphBuilder',
+                GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER,
+                f'node {node.id!r} belongs to another GraphBuilder',
             )
         return node._step_seq
 
@@ -211,9 +233,10 @@ class GraphBuildState:
             )
         else:
             if isinstance(input_val, NodeBindingPlaceholder):
-                raise HorsiesDefect(
+                raise GraphBuildMistake(
                     'GraphBuilder',
-                    'NODE_VALUE_USED_OUTSIDE_INPUT: node placeholder must be placed in a field of a structured input',
+                    GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
+                    'node placeholder must be placed in a field of a structured input',
                 )
             static_json = encode_value(input_val).decode('utf-8')
 
@@ -228,9 +251,10 @@ class GraphBuildState:
 
     def _compile_placeholder(self, field: str, ph: NodeBindingPlaceholder) -> dict[str, object]:
         if ph.builder_id != self.builder_id:
-            raise HorsiesDefect(
+            raise GraphBuildMistake(
                 'GraphBuilder',
-                f'NODE_OF_ANOTHER_BUILDER: binding for field {field!r} references another GraphBuilder',
+                GraphBuildMistakeCode.NODE_OF_ANOTHER_BUILDER,
+                f'binding for field {field!r} references another GraphBuilder',
             )
         if ph.kind == 'NODE_VALUE':
             seq = self.step_by_node_id[ph.node_id or '']

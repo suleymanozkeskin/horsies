@@ -9,7 +9,7 @@ import os
 import sys
 from collections.abc import Callable
 from datetime import timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import horsies._core as _core
 from horsies._outcome_support import (
@@ -24,7 +24,13 @@ from horsies._outcome_support import (
 from horsies._reasons import BuiltInCode, CallName, CheckProblemCode
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
-from horsies.core.checks import check_definitions_host
+from horsies.core.client_checks import (
+    HOST_FINDING_CODES,
+    CheckSubject as HostCheckSubject,
+    ClientOnlyProblem,
+    client_only_problems,
+    run_client_checks,
+)
 from horsies.core.codec import (
     ERROR_CODE_ATTR,
     SIGNAL_BUFFER_LIMIT_ATTR,
@@ -682,6 +688,7 @@ def compile_client_config(
     app_databases: tuple[AppDatabase, ...],
     telemetry: Telemetry,
     refuse_sends_and_starts: bool,
+    give_up_after: timedelta | None,
 ) -> dict[str, object]:
     app_dbs: dict[str, dict[str, object]] = {}
     for adb in app_databases:
@@ -765,6 +772,7 @@ def compile_client_config(
         'scheduler': sched_dict,
         'telemetry': tel_dict,
         'sends_and_starts_allowed': not refuse_sends_and_starts,
+        'give_up_after_ms': None if give_up_after is None else _td_ms(give_up_after),
     }
 
 
@@ -866,7 +874,8 @@ def _enrich_workflow_version_targets(
 
 def compile_check_inputs(definitions: Definitions) -> dict[str, object]:
     app_defs, task_checks = compile_app_definitions(definitions)
-    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    found = run_client_checks(definitions)
+    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions)
     return {
@@ -891,11 +900,10 @@ def compile_client_inputs(
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None,
 ) -> dict[str, object]:
-    # WAITS FOR the core package of the in-call repair: the wire inputs have no `give_up_after` yet.
-    _ = give_up_after
     cluster = worker._cluster if worker is not None else None
     app_defs, task_checks = compile_app_definitions(definitions, cluster=cluster)
-    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    found = run_client_checks(definitions)
+    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions, worker=worker, value_codec=value_codec)
     config = compile_client_config(
@@ -906,6 +914,7 @@ def compile_client_inputs(
         app_databases=app_databases,
         telemetry=telemetry,
         refuse_sends_and_starts=refuse_sends_and_starts,
+        give_up_after=give_up_after,
     )
     return {
         'config': config,
@@ -920,7 +929,8 @@ def compile_client_inputs(
 
 def compile_test_runtime_inputs(definitions: Definitions) -> dict[str, object]:
     app_defs, task_checks = compile_app_definitions(definitions)
-    blueprints, body_scans, host_problems = check_definitions_host(definitions)
+    found = run_client_checks(definitions)
+    blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)
     code = compile_app_code(definitions)
     return {
@@ -957,3 +967,89 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
             )
         )
     return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)
+
+
+def config_problem_of_client_only(problem: ClientOnlyProblem) -> ConfigProblem:
+    """The public problem of a client-only problem."""
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
+
+    return PublicConfigProblem(
+        code=CheckProblemCode(problem.code),
+        severity=problem.severity,
+        subject=PublicCheckSubject(text=str(problem.subject)),
+        detail=problem.detail,
+    )
+
+
+GIVE_UP_AFTER_MAXIMUM_MILLISECONDS: Final[int] = 4_294_967_295
+"""The most that the core stores for `give_up_after`: whole milliseconds that fit 32 bits (`GiveUpAfter::new`)."""
+
+
+def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | None:
+    """A `VALUE_OUT_OF_BOUND` problem when `give_up_after` is negative, has a part below a millisecond or is above
+    `GIVE_UP_AFTER_MAXIMUM_MILLISECONDS`. Zero is allowed: it means one try (the meaning of the core). `None` is the
+    default of the core. Pure."""
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
+
+    if give_up_after is None:
+        return None
+    microseconds = _td_us(give_up_after)
+    detail: str
+    if microseconds < 0:
+        detail = f'give_up_after is {give_up_after}; the least is 0 (one try)'
+    elif microseconds % 1_000 != 0:
+        detail = f'give_up_after is {give_up_after}; it takes whole milliseconds'
+    elif microseconds // 1_000 > GIVE_UP_AFTER_MAXIMUM_MILLISECONDS:
+        detail = f'give_up_after is {give_up_after}; the most is {GIVE_UP_AFTER_MAXIMUM_MILLISECONDS} milliseconds'
+    else:
+        return None
+    return PublicConfigProblem(
+        code=CheckProblemCode.VALUE_OUT_OF_BOUND,
+        severity='PROBLEM',
+        subject=PublicCheckSubject(text='give_up_after'),
+        detail=detail,
+    )
+
+
+def client_refusal(
+    definitions: Definitions, call: CallName, *, give_up_after: timedelta | None = None
+) -> InvalidConfig | None:
+    """`InvalidConfig` when `create` must refuse for a reason that the core does not see: a `give_up_after` out of
+    bound, or a `PROBLEM` of a client-only code (a code that the core catalog does not hold yet). `None` when there is
+    none. A client-only `FINDING` never refuses. Pure, no I/O.
+
+    CLIENT-SIDE until a later core package adds the three codes. The refusal also lists the problems that the core
+    finds in the definitions (not the ones of the config), so the definitions are refused all at once.
+    """
+    from horsies._app import InvalidConfig as PublicInvalidConfig
+
+    found = [config_problem_of_client_only(item) for item in client_only_problems(definitions)]
+    blocking = [item for item in found if item.severity == 'PROBLEM']
+    bound = give_up_after_problem(give_up_after)
+    if bound is not None:
+        blocking.insert(0, bound)
+    if not blocking:
+        return None
+    raw = _core.check_definitions(compile_check_inputs(definitions))
+    core_problems: tuple[ConfigProblem, ...] = ()
+    if not raw.get('ok'):
+        core_problems = decode_invalid_config(raw.get('problems', []), call).problems
+    problems = (*core_problems, *blocking, *(item for item in found if item.severity != 'PROBLEM'))
+    return PublicInvalidConfig(problems=(problems[0], *problems[1:]), call=call)
+
+
+def host_findings(host_problems: object) -> list[ConfigProblem]:
+    """The host problems that the core gives the severity `FINDING`, as public problems. The core answer of a passed
+    `check` does not list findings, so `check` picks them here (see `HOST_FINDING_CODES`)."""
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
+
+    return [
+        PublicConfigProblem(
+            code=CheckProblemCode(cast('str', item['code'])),
+            severity='FINDING',
+            subject=PublicCheckSubject(text=str(HostCheckSubject.of_wire(cast('dict[str, object]', item['subject'])))),
+            detail=cast('str', item['detail']),
+        )
+        for item in cast('list[dict[str, object]]', host_problems)
+        if item['code'] in HOST_FINDING_CODES
+    ]

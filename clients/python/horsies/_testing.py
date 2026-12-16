@@ -20,6 +20,7 @@ from horsies._outcomes import Err, Ok, TaskResult
 from horsies._reasons import CallName, DeployError, InvalidCall, StepLimitReached, TransientError
 from horsies.core.compile import (
     compile_test_runtime_inputs,
+    client_refusal,
     decode_invalid_config,
     wrap_database_step_body,
     wrap_task_body,
@@ -109,6 +110,9 @@ class TestRuntime:
     ) -> Ok[TestRuntime] | Err[
         InvalidConfig | InvalidCall[TestCreateInvalid] | DeployError[TestCreateDeploy] | TransientError[TestCreateTransient]
     ]:
+        refusal = client_refusal(definitions, CallName.CREATE)
+        if refusal is not None:
+            return Err(refusal)
         inputs = compile_test_runtime_inputs(definitions)
         raw = await _core.CoreTestRuntime.create_async(inputs, url, wake_up_crash_limit)
         if raw.get('ok'):

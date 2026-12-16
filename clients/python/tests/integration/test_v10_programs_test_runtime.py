@@ -201,10 +201,7 @@ async def test_program_6_acme_billing_on_test_runtime(db_url: str, monkeypatch: 
     from billing.shared import ReconcileInput  # type: ignore[import-not-found]
     from billing.workflows.nightly_reconcile import nightly_reconcile  # type: ignore[import-not-found]
 
-    # This test loses the reply of the start and expects the call to repair it inside itself (the core's in-call
-    # repair, `give_up_after`). WAITS FOR that core package: until then the call answers `MaybeStarted`.
-    waits_for_in_call_repair = {'test_high_value_invoice_expires_after_24h'}
-    names = [name for name in dir(acme_tests) if name.startswith('test_') and name not in waits_for_in_call_repair]
+    names = [name for name in dir(acme_tests) if name.startswith('test_')]
     databases = [create_temp_database() for _ in names]
     admin3, name3, url3 = create_temp_database()
     try:

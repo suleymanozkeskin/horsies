@@ -1327,8 +1327,11 @@ class AsyncHorsies(AsyncNoWaitApp):
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
         from horsies._app import _DEFAULT_TELEMETRY
         from horsies._outcomes import Err as _Err, Ok as _Ok
-        from horsies.core.compile import compile_client_inputs, decode_invalid_config
+        from horsies.core.compile import client_refusal, compile_client_inputs, decode_invalid_config
 
+        refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after)
+        if refusal is not None:
+            return _Err(refusal)
         inputs = compile_client_inputs(
             definitions,
             database=database,
