@@ -308,29 +308,29 @@ pub const FEED_PAGE_EVENTS_MAXIMUM: usize = 1_000;
 // Worker liveness, wake-up budgets & monitoring
 // ---------------------------------------------------------------------------
 
-/// Default interval between worker liveness beats in milliseconds (30 s).
-pub const DEFAULT_BEAT_INTERVAL_MS: u64 = 30_000;
+/// Default interval between worker liveness beats in microseconds (30 s).
+pub const DEFAULT_BEAT_INTERVAL_MICROS: u64 = 30_000_000;
 
-/// Default claim lease duration in milliseconds (60 s).
-pub const DEFAULT_CLAIM_LEASE_MS: u64 = 60_000;
+/// Default claim lease duration in microseconds (60 s).
+pub const DEFAULT_CLAIM_LEASE_MICROS: u64 = 60_000_000;
 
-/// Default silence duration after which a worker stops itself in milliseconds (120 s).
-pub const DEFAULT_SELF_STOP_AFTER_MS: u64 = 120_000;
+/// Default silence duration after which a worker stops itself in microseconds (120 s).
+pub const DEFAULT_SELF_STOP_AFTER_MICROS: u64 = 120_000_000;
 
-/// Default safety margin added to the worker death span in milliseconds (30 s).
-pub const DEFAULT_LIVENESS_MARGIN_MS: u64 = 30_000;
+/// Default safety margin added to the worker death span in microseconds (30 s).
+pub const DEFAULT_LIVENESS_MARGIN_MICROS: u64 = 30_000_000;
 
-/// Default shutdown drain wait limit in milliseconds (300 s).
-pub const DEFAULT_SHUTDOWN_WAIT_LIMIT_MS: u64 = 300_000;
+/// Default shutdown drain wait limit in microseconds (300 s).
+pub const DEFAULT_SHUTDOWN_WAIT_LIMIT_MICROS: u64 = 300_000_000;
 
-/// Default total time limit for one workflow wake-up in milliseconds (60 s).
-pub const DEFAULT_WAKE_UP_TIME_LIMIT_MS: u64 = 60_000;
+/// Default total time limit for one workflow wake-up in microseconds (60 s).
+pub const DEFAULT_WAKE_UP_TIME_LIMIT_MICROS: u64 = 60_000_000;
 
-/// Default time slice budget for one workflow wake-up turn in milliseconds (10 s).
-pub const DEFAULT_WAKE_UP_TIME_SLICE_MS: u64 = 10_000;
+/// Default time slice budget for one workflow wake-up turn in microseconds (10 s).
+pub const DEFAULT_WAKE_UP_TIME_SLICE_MICROS: u64 = 10_000_000;
 
-/// Default linger window after a wake-up slice in milliseconds (2 s).
-pub const DEFAULT_WAKE_UP_LINGER_MS: u64 = 2_000;
+/// Default linger window after a wake-up slice in microseconds (2 s).
+pub const DEFAULT_WAKE_UP_LINGER_MICROS: u64 = 2_000_000;
 
 /// Maximum number of elements in monitoring snapshot diagnostic arrays.
 pub const MONITORING_LIST_CAP: usize = 64;
@@ -338,15 +338,15 @@ pub const MONITORING_LIST_CAP: usize = 64;
 /// Maximum queue ids recorded in a single `horsies_worker_states` snapshot row.
 pub const WORKER_SNAPSHOT_QUEUES_MAXIMUM: usize = 100;
 
-/// Duration in milliseconds the worker parent waits for child exit after `SIGKILL`.
-pub const CHILD_KILL_WAIT_MS: u64 = 5_000;
+/// Duration in microseconds the worker parent waits for child exit after `SIGKILL`.
+pub const CHILD_KILL_WAIT_MICROS: u64 = 5_000_000;
 
 /// A worker is live while its latest state snapshot is at most this many seconds old.
-/// `RecoveryConfig::worker_state_snapshot_interval_ms` is capped at half this window.
+/// `RecoveryConfig::worker_state_snapshot_interval_micros` is capped at half this window.
 pub const WORKER_STATE_LIVE_WINDOW_SECONDS: u64 = 120;
 
-/// Maximum age in milliseconds of a claimed task whose lease is renewed before expiry.
-pub const MAX_CLAIM_RENEW_AGE_MS: u32 = 180_000;
+/// Maximum age in microseconds of a claimed task whose lease is renewed before expiry.
+pub const MAX_CLAIM_RENEW_AGE_MICROS: u64 = 180_000_000;
 
 // ---------------------------------------------------------------------------
 // Pre-decode text form byte caps (all 9 wire kinds)
@@ -459,10 +459,10 @@ mod tests {
     #[test]
     fn worker_timing_defaults_satisfy_ordering_invariants() {
         const {
-            assert!(DEFAULT_SELF_STOP_AFTER_MS > DEFAULT_BEAT_INTERVAL_MS);
+            assert!(DEFAULT_SELF_STOP_AFTER_MICROS > DEFAULT_BEAT_INTERVAL_MICROS);
             assert!(
-                DEFAULT_WAKE_UP_TIME_LIMIT_MS
-                    > DEFAULT_WAKE_UP_TIME_SLICE_MS + DEFAULT_WAKE_UP_LINGER_MS
+                DEFAULT_WAKE_UP_TIME_LIMIT_MICROS
+                    > DEFAULT_WAKE_UP_TIME_SLICE_MICROS + DEFAULT_WAKE_UP_LINGER_MICROS
             );
         }
     }

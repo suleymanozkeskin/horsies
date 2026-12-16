@@ -115,7 +115,7 @@ async fn the_deadline_starts_when_the_child_takes_the_task() {
         run = drop_bytes(ScriptCount::Known(run_frame_bytes(&claimed).len())),
         answer = answer_ok(&claimed),
     );
-    let deadline = IsolatedDeadline::After(TaskTimeoutMs::new(1_000).unwrap());
+    let deadline = IsolatedDeadline::After(TaskTimeoutMicros::new(1_000_000).unwrap());
     assert_eq!(
         end_of(&claimed, child_script("sleep 1.5;", &after_ready), deadline).await,
         ok_end()
@@ -126,7 +126,7 @@ async fn the_deadline_starts_when_the_child_takes_the_task() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_inside_the_deadline_is_the_end_of_the_task() {
     let claimed = task(ExecutionMode::Isolated, "{}");
-    let deadline = IsolatedDeadline::After(TaskTimeoutMs::new(10_000).unwrap());
+    let deadline = IsolatedDeadline::After(TaskTimeoutMicros::new(10_000_000).unwrap());
     assert_eq!(
         end_of(
             &claimed,

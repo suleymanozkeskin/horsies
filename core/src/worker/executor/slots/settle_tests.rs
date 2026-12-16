@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::outcome_tests::{make_claimed_task, seed_codes};
-use super::scripted::timeout_ms;
+use super::scripted::timeout_micros;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::RunEndKind;
@@ -19,7 +19,7 @@ use crate::events::AttemptStart;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, IsolatedWork, ResultEnvelopeText, SharedWork, StoredOptionsRefusal,
+    CancelGraceMicros, IsolatedWork, ResultEnvelopeText, SharedWork, StoredOptionsRefusal,
 };
 use crate::worker::retry::read_stored_options;
 
@@ -36,10 +36,10 @@ struct Unusable {
 fn unusable_shared_async_rows() -> Vec<Unusable> {
     vec![
         Unusable {
-            options: r#"{"cancel_grace_ms": 700}"#,
+            options: r#"{"cancel_grace_micros": 700000}"#,
             refusal: |refusal: &StoredOptionsRefusal| {
                 matches!(refusal, StoredOptionsRefusal::TimeoutValueInvalid(reason)
-                    if reason.as_str() == "stored timeout_ms is absent for execution SHARED_ASYNC")
+                    if reason.as_str() == "stored timeout_micros is absent for execution SHARED_ASYNC")
             },
         },
         Unusable {
@@ -49,31 +49,31 @@ fn unusable_shared_async_rows() -> Vec<Unusable> {
             },
         },
         Unusable {
-            options: r#"{"timeout_ms": 5, "cancel_grace_ms": 700}"#,
+            options: r#"{"timeout_micros": 5000, "cancel_grace_micros": 700000}"#,
             refusal: |refusal: &StoredOptionsRefusal| {
                 matches!(refusal, StoredOptionsRefusal::TimeoutValueInvalid(reason)
-                    if reason.as_str() == "stored timeout_ms is below 1000 ms")
+                    if reason.as_str() == "stored timeout_micros is below 1000000 microseconds")
             },
         },
         Unusable {
-            options: r#"{"timeout_ms": 2000, "cancel_grace_ms": 0}"#,
+            options: r#"{"timeout_micros": 2000000, "cancel_grace_micros": 0}"#,
             refusal: |refusal: &StoredOptionsRefusal| {
                 matches!(refusal, StoredOptionsRefusal::CancelGraceInvalid(reason)
-                    if reason.as_str() == "stored cancel_grace_ms is below 1 ms")
+                    if reason.as_str() == "stored cancel_grace_micros is below 1 microseconds")
             },
         },
         Unusable {
-            options: r#"{"timeout_ms": 2000, "cancel_grace_ms": "5"}"#,
+            options: r#"{"timeout_micros": 2000000, "cancel_grace_micros": "5"}"#,
             refusal: |refusal: &StoredOptionsRefusal| {
                 matches!(refusal, StoredOptionsRefusal::CancelGraceInvalid(reason)
-                    if reason.as_str() == "stored cancel_grace_ms is a JSON str, not an int")
+                    if reason.as_str() == "stored cancel_grace_micros is a JSON str, not an int")
             },
         },
         Unusable {
-            options: r#"{"timeout_ms": 2000}"#,
+            options: r#"{"timeout_micros": 2000000}"#,
             refusal: |refusal: &StoredOptionsRefusal| {
                 matches!(refusal, StoredOptionsRefusal::CancelGraceInvalid(reason)
-                    if reason.as_str() == "stored cancel_grace_ms is absent for execution SHARED_ASYNC")
+                    if reason.as_str() == "stored cancel_grace_micros is absent for execution SHARED_ASYNC")
             },
         },
     ]
@@ -180,11 +180,13 @@ fn a_shared_async_row_runs_on_a_seat_with_its_stored_grace() {
         dispatch_route(
             ExecutionMode::SharedAsync,
             ClaimPlan::for_children(1, 1, 0),
-            &read_stored_options(Some(r#"{"timeout_ms": 2000, "cancel_grace_ms": 700}"#)),
+            &read_stored_options(Some(
+                r#"{"timeout_micros": 2000000, "cancel_grace_micros": 700000}"#
+            )),
         ),
         Ok(DispatchRoute::SharedAsync(SharedWork::AsyncTask {
-            timeout_ms: timeout_ms(2_000),
-            cancel_grace_ms: CancelGraceMs::new(700).unwrap(),
+            timeout_micros: timeout_micros(2_000_000),
+            cancel_grace_micros: CancelGraceMicros::new(700_000).unwrap(),
         }))
     );
 }
@@ -195,11 +197,11 @@ fn a_shared_async_row_runs_on_a_seat_with_its_stored_grace() {
 #[test]
 fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
     let with_threads = ClaimPlan::for_children(1, 0, 1);
-    let timed = read_stored_options(Some(r#"{"timeout_ms": 2000}"#));
+    let timed = read_stored_options(Some(r#"{"timeout_micros": 2000000}"#));
     assert_eq!(
         dispatch_route(ExecutionMode::SharedThread, with_threads, &timed),
         Ok(DispatchRoute::SharedThread(SharedWork::ThreadTask {
-            timeout_ms: timeout_ms(2_000),
+            timeout_micros: timeout_micros(2_000_000),
         }))
     );
     for plan in [with_threads, ClaimPlan::for_children(0, 0, 1)] {
@@ -212,7 +214,7 @@ fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
                 StoredOptionsRefusal::TimeoutValueInvalid(reason),
             ))) => assert_eq!(
                 reason.as_str(),
-                "stored timeout_ms is absent for execution SHARED_THREAD"
+                "stored timeout_micros is absent for execution SHARED_THREAD"
             ),
             other => panic!("expected a refusal on a thread seat, got {other:?}"),
         }
@@ -225,7 +227,7 @@ fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(timeout_ms(2_000)),
+            deadline: IsolatedDeadline::After(timeout_micros(2_000_000)),
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
     );
@@ -245,11 +247,12 @@ fn a_shared_thread_row_runs_on_a_thread_seat_or_is_refused_there() {
 /// of bounds.
 #[test]
 fn a_seat_timeout_out_of_its_bounds_cannot_be_built() {
-    assert!(crate::worker::executor::protocol::TaskTimeoutMs::new(999).is_none());
-    assert!(crate::worker::executor::protocol::TaskTimeoutMs::new(1_000).is_some());
-    assert!(
-        crate::worker::executor::protocol::TaskTimeoutMs::new(u64::from(u32::MAX) + 1).is_none()
-    );
+    assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(999_999).is_none());
+    assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(1_000_000).is_some());
+    assert!(crate::worker::executor::protocol::TaskTimeoutMicros::new(
+        crate::worker::retry::MAX_TASK_TIMEOUT_MICROS + 1
+    )
+    .is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +338,7 @@ fn reported(envelope: ResultEnvelopeText) -> AttemptEnd {
 /// The stored options of a task whose policy retries `code` twice.
 fn retrying(code: &str) -> String {
     format!(
-        r#"{{"timeout_ms": 1000, "cancel_grace_ms": 500, "retry_policy": {{
+        r#"{{"timeout_micros": 1000000, "cancel_grace_micros": 500000, "retry_policy": {{
     "max_retries": 2, "intervals_micros": [5000000, 5000000], "backoff_strategy": "fixed", "jitter_percent": 0,
     "max_delay_micros": null, "retry_for": ["{code}"]}}}}"#
     )
@@ -422,7 +425,7 @@ async fn settle_a_begun_run(
 
 fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> AttemptEnd {
     AttemptEnd::TimedOut {
-        timeout: timeout_ms(1_000),
+        timeout: timeout_micros(1_000_000),
         retry,
         cancel,
         seen: TimeoutSeen::AtKill,

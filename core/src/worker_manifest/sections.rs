@@ -4,24 +4,25 @@
 //!
 //! Each field is given explicitly without defaults. An optional setting is a
 //! tagged choice enum with its own variant for unset. Cross-field ordering
-//! rules (such as `self_stop_after_ms > beat_interval_ms` or
-//! `wake_up_time_limit_ms > wake_up_time_slice_ms + wake_up_linger_ms`) remain
+//! rules (such as `self_stop_after_micros > beat_interval_micros` or
+//! `wake_up_time_limit_micros > wake_up_time_slice_micros + wake_up_linger_micros`) remain
 //! on the config types and run during config validation.
 
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::config::bounded::BoundedU32;
+use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::recovery::{
-    BEAT_INTERVAL_MAX_MS, BEAT_INTERVAL_MIN_MS, CHECK_INTERVAL_MAX_MS, CHECK_INTERVAL_MIN_MS,
-    CLAIM_LEASE_MAX_MS, CLAIM_LEASE_MIN_MS, LIVENESS_MARGIN_MAX_MS, LIVENESS_MARGIN_MIN_MS,
-    SELF_STOP_AFTER_MAX_MS, SELF_STOP_AFTER_MIN_MS, SHUTDOWN_WAIT_LIMIT_MAX_MS,
-    SHUTDOWN_WAIT_LIMIT_MIN_MS, SNAPSHOT_INTERVAL_MIN_MS, WAKE_UP_CRASH_LIMIT_MAX,
-    WAKE_UP_CRASH_LIMIT_MIN, WAKE_UP_LINGER_MAX_MS, WAKE_UP_LINGER_MIN_MS,
-    WAKE_UP_TIME_LIMIT_MAX_MS, WAKE_UP_TIME_LIMIT_MIN_MS, WAKE_UP_TIME_SLICE_MAX_MS,
-    WAKE_UP_TIME_SLICE_MIN_MS, WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS,
+    BEAT_INTERVAL_MAX_MICROS, BEAT_INTERVAL_MIN_MICROS, CHECK_INTERVAL_MAX_MICROS,
+    CHECK_INTERVAL_MIN_MICROS, CLAIM_LEASE_MAX_MICROS, CLAIM_LEASE_MIN_MICROS,
+    LIVENESS_MARGIN_MAX_MICROS, LIVENESS_MARGIN_MIN_MICROS, SELF_STOP_AFTER_MAX_MICROS,
+    SELF_STOP_AFTER_MIN_MICROS, SHUTDOWN_WAIT_LIMIT_MAX_MICROS, SHUTDOWN_WAIT_LIMIT_MIN_MICROS,
+    SNAPSHOT_INTERVAL_MIN_MICROS, WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN,
+    WAKE_UP_LINGER_MAX_MICROS, WAKE_UP_LINGER_MIN_MICROS, WAKE_UP_TIME_LIMIT_MAX_MICROS,
+    WAKE_UP_TIME_LIMIT_MIN_MICROS, WAKE_UP_TIME_SLICE_MAX_MICROS, WAKE_UP_TIME_SLICE_MIN_MICROS,
+    WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MICROS,
 };
 use crate::core::config::retention::CLUSTER_WINDOW_MIN_DAYS;
 use crate::core::config::{PayloadPolicy, RecoveryConfig, RetentionConfig};
@@ -29,43 +30,36 @@ use crate::core::defaults::CLUSTER_WINDOW_MAX_DAYS;
 use crate::core::history::periods::{MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
 
-/// The largest `worker_state_snapshot_interval_ms` as the bound of its
-/// manifest field. Half the live window fits a `u32`.
-const SNAPSHOT_INTERVAL_MAX_MS: u32 = {
-    assert!(WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS <= u32::MAX as u64);
-    WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS as u32
-};
-
 /// The largest payload threshold, in bytes.
 pub const MAX_PAYLOAD_BYTES: u64 = u64::MAX;
 
 bounded_count!(
-    /// Milliseconds between worker liveness beats.
-    BeatIntervalMs(BoundedU32<{ BEAT_INTERVAL_MIN_MS as u32 }, { BEAT_INTERVAL_MAX_MS as u32 }>)
-        as "BEAT_INTERVAL_MS"
+    /// Microseconds between worker liveness beats.
+    BeatIntervalMicros(BoundedU64<BEAT_INTERVAL_MIN_MICROS, BEAT_INTERVAL_MAX_MICROS>)
+        as "BEAT_INTERVAL_MICROS"
 );
 bounded_count!(
-    /// Silence duration in milliseconds after which a worker stops itself.
-    SelfStopAfterMs(
-        BoundedU32<{ SELF_STOP_AFTER_MIN_MS as u32 }, { SELF_STOP_AFTER_MAX_MS as u32 }>
-    ) as "SELF_STOP_AFTER_MS"
+    /// Silence duration in microseconds after which a worker stops itself.
+    SelfStopAfterMicros(
+        BoundedU64<SELF_STOP_AFTER_MIN_MICROS, SELF_STOP_AFTER_MAX_MICROS>
+    ) as "SELF_STOP_AFTER_MICROS"
 );
 bounded_count!(
-    /// Extra margin in milliseconds added to the worker death span.
-    LivenessMarginMs(
-        BoundedU32<{ LIVENESS_MARGIN_MIN_MS as u32 }, { LIVENESS_MARGIN_MAX_MS as u32 }>
-    ) as "LIVENESS_MARGIN_MS"
+    /// Extra margin in microseconds added to the worker death span.
+    LivenessMarginMicros(
+        BoundedU64<LIVENESS_MARGIN_MIN_MICROS, LIVENESS_MARGIN_MAX_MICROS>
+    ) as "LIVENESS_MARGIN_MICROS"
 );
 bounded_count!(
-    /// Claim lease duration in milliseconds.
-    ClaimLeaseMs(BoundedU32<{ CLAIM_LEASE_MIN_MS as u32 }, { CLAIM_LEASE_MAX_MS as u32 }>)
-        as "CLAIM_LEASE_MS"
+    /// Claim lease duration in microseconds.
+    ClaimLeaseMicros(BoundedU64<CLAIM_LEASE_MIN_MICROS, CLAIM_LEASE_MAX_MICROS>)
+        as "CLAIM_LEASE_MICROS"
 );
 bounded_count!(
-    /// Maximum milliseconds a stopping worker waits for active work to drain.
-    ShutdownWaitLimitMs(
-        BoundedU32<{ SHUTDOWN_WAIT_LIMIT_MIN_MS as u32 }, { SHUTDOWN_WAIT_LIMIT_MAX_MS as u32 }>
-    ) as "SHUTDOWN_WAIT_LIMIT_MS"
+    /// Maximum microseconds a stopping worker waits for active work to drain.
+    ShutdownWaitLimitMicros(
+        BoundedU64<SHUTDOWN_WAIT_LIMIT_MIN_MICROS, SHUTDOWN_WAIT_LIMIT_MAX_MICROS>
+    ) as "SHUTDOWN_WAIT_LIMIT_MICROS"
 );
 bounded_count!(
     /// Consecutive blamed wake-up crashes before a workflow run is quarantined.
@@ -73,33 +67,33 @@ bounded_count!(
         as "WAKE_UP_CRASH_LIMIT"
 );
 bounded_count!(
-    /// Total time limit in milliseconds for one workflow wake-up.
-    WakeUpTimeLimitMs(
-        BoundedU32<{ WAKE_UP_TIME_LIMIT_MIN_MS as u32 }, { WAKE_UP_TIME_LIMIT_MAX_MS as u32 }>
-    ) as "WAKE_UP_TIME_LIMIT_MS"
+    /// Total time limit in microseconds for one workflow wake-up.
+    WakeUpTimeLimitMicros(
+        BoundedU64<WAKE_UP_TIME_LIMIT_MIN_MICROS, WAKE_UP_TIME_LIMIT_MAX_MICROS>
+    ) as "WAKE_UP_TIME_LIMIT_MICROS"
 );
 bounded_count!(
-    /// Per-turn time slice budget in milliseconds for one workflow wake-up.
-    WakeUpTimeSliceMs(
-        BoundedU32<{ WAKE_UP_TIME_SLICE_MIN_MS as u32 }, { WAKE_UP_TIME_SLICE_MAX_MS as u32 }>
-    ) as "WAKE_UP_TIME_SLICE_MS"
+    /// Per-turn time slice budget in microseconds for one workflow wake-up.
+    WakeUpTimeSliceMicros(
+        BoundedU64<WAKE_UP_TIME_SLICE_MIN_MICROS, WAKE_UP_TIME_SLICE_MAX_MICROS>
+    ) as "WAKE_UP_TIME_SLICE_MICROS"
 );
 bounded_count!(
-    /// Linger duration in milliseconds after a wake-up slice completes.
-    WakeUpLingerMs(
-        BoundedU32<{ WAKE_UP_LINGER_MIN_MS as u32 }, { WAKE_UP_LINGER_MAX_MS as u32 }>
-    ) as "WAKE_UP_LINGER_MS"
+    /// Linger duration in microseconds after a wake-up slice completes.
+    WakeUpLingerMicros(
+        BoundedU64<WAKE_UP_LINGER_MIN_MICROS, WAKE_UP_LINGER_MAX_MICROS>
+    ) as "WAKE_UP_LINGER_MICROS"
 );
 bounded_count!(
-    /// Milliseconds between background recovery and maintenance checks.
-    CheckIntervalMs(
-        BoundedU32<{ CHECK_INTERVAL_MIN_MS as u32 }, { CHECK_INTERVAL_MAX_MS as u32 }>
-    ) as "CHECK_INTERVAL_MS"
+    /// Microseconds between background recovery and maintenance checks.
+    CheckIntervalMicros(
+        BoundedU64<CHECK_INTERVAL_MIN_MICROS, CHECK_INTERVAL_MAX_MICROS>
+    ) as "CHECK_INTERVAL_MICROS"
 );
 bounded_count!(
-    /// Milliseconds between two worker state snapshots: at most half the live window.
-    SnapshotIntervalMs(BoundedU32<{ SNAPSHOT_INTERVAL_MIN_MS as u32 }, SNAPSHOT_INTERVAL_MAX_MS>)
-        as "SNAPSHOT_INTERVAL_MS"
+    /// Microseconds between two worker state snapshots: at most half the live window.
+    SnapshotIntervalMicros(BoundedU64<SNAPSHOT_INTERVAL_MIN_MICROS, WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MICROS>)
+        as "SNAPSHOT_INTERVAL_MICROS"
 );
 bounded_count!(
     /// Operational retention window in whole days (1 to 1,825 days).
@@ -182,17 +176,17 @@ pub enum WakeUpCrashLimitChoice {
 )]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryManifest {
-    pub beat_interval_ms: BeatIntervalMs,
-    pub self_stop_after_ms: SelfStopAfterMs,
-    pub liveness_margin_ms: LivenessMarginMs,
-    pub claim_lease_ms: ClaimLeaseMs,
-    pub shutdown_wait_limit_ms: ShutdownWaitLimitMs,
+    pub beat_interval_micros: BeatIntervalMicros,
+    pub self_stop_after_micros: SelfStopAfterMicros,
+    pub liveness_margin_micros: LivenessMarginMicros,
+    pub claim_lease_micros: ClaimLeaseMicros,
+    pub shutdown_wait_limit_micros: ShutdownWaitLimitMicros,
     pub wake_up_crash_limit: WakeUpCrashLimitChoice,
-    pub wake_up_time_limit_ms: WakeUpTimeLimitMs,
-    pub wake_up_time_slice_ms: WakeUpTimeSliceMs,
-    pub wake_up_linger_ms: WakeUpLingerMs,
-    pub check_interval_ms: CheckIntervalMs,
-    pub worker_state_snapshot_interval_ms: SnapshotIntervalMs,
+    pub wake_up_time_limit_micros: WakeUpTimeLimitMicros,
+    pub wake_up_time_slice_micros: WakeUpTimeSliceMicros,
+    pub wake_up_linger_micros: WakeUpLingerMicros,
+    pub check_interval_micros: CheckIntervalMicros,
+    pub worker_state_snapshot_interval_micros: SnapshotIntervalMicros,
 }
 
 /// How long a task sent on a queue keeps its history record.
@@ -255,22 +249,20 @@ impl RecoveryManifest {
     /// Pure.
     pub fn to_config(&self) -> RecoveryConfig {
         RecoveryConfig {
-            beat_interval_ms: u64::from(self.beat_interval_ms.0.get()),
-            self_stop_after_ms: u64::from(self.self_stop_after_ms.0.get()),
-            liveness_margin_ms: u64::from(self.liveness_margin_ms.0.get()),
-            claim_lease_ms: u64::from(self.claim_lease_ms.0.get()),
-            shutdown_wait_limit_ms: u64::from(self.shutdown_wait_limit_ms.0.get()),
+            beat_interval_micros: self.beat_interval_micros.0.get(),
+            self_stop_after_micros: self.self_stop_after_micros.0.get(),
+            liveness_margin_micros: self.liveness_margin_micros.0.get(),
+            claim_lease_micros: self.claim_lease_micros.0.get(),
+            shutdown_wait_limit_micros: self.shutdown_wait_limit_micros.0.get(),
             wake_up_crash_limit: match self.wake_up_crash_limit {
                 WakeUpCrashLimitChoice::Limit { limit } => Some(limit.0.get()),
                 WakeUpCrashLimitChoice::NotSet => None,
             },
-            wake_up_time_limit_ms: u64::from(self.wake_up_time_limit_ms.0.get()),
-            wake_up_time_slice_ms: u64::from(self.wake_up_time_slice_ms.0.get()),
-            wake_up_linger_ms: u64::from(self.wake_up_linger_ms.0.get()),
-            check_interval_ms: u64::from(self.check_interval_ms.0.get()),
-            worker_state_snapshot_interval_ms: u64::from(
-                self.worker_state_snapshot_interval_ms.0.get(),
-            ),
+            wake_up_time_limit_micros: self.wake_up_time_limit_micros.0.get(),
+            wake_up_time_slice_micros: self.wake_up_time_slice_micros.0.get(),
+            wake_up_linger_micros: self.wake_up_linger_micros.0.get(),
+            check_interval_micros: self.check_interval_micros.0.get(),
+            worker_state_snapshot_interval_micros: self.worker_state_snapshot_interval_micros.0.get(),
         }
     }
 }
@@ -318,12 +310,8 @@ impl RetentionManifest {
                     (queue.clone(), period)
                 })
                 .collect::<HashMap<String, Option<chrono::Duration>>>(),
-            partition_maintenance_interval_seconds: u64::from(
-                self.partition_maintenance_interval_seconds.0.get(),
-            ),
-            retention_sweep_interval_seconds: u64::from(
-                self.retention_sweep_interval_seconds.0.get(),
-            ),
+            partition_maintenance_interval_seconds: self.partition_maintenance_interval_seconds.0.get(),
+            retention_sweep_interval_seconds: self.retention_sweep_interval_seconds.0.get(),
             retention_delete_batch_size: self.retention_delete_batch_size.0.get(),
         }
     }

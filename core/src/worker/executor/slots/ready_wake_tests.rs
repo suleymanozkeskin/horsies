@@ -36,7 +36,7 @@ async fn ready_wake(board: &PoolBoard, what: &str) {
 
 /// A run with a long deadline: no backstop comes due in the test.
 fn long_work() -> SharedWork {
-    async_work(60_000, 1_000)
+    async_work(60_000_000, 1_000_000)
 }
 
 /// Isolated: the first child and its replacement after a recycle each wake

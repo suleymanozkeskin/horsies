@@ -172,7 +172,7 @@ fn worker_pools(url: &str, connections: u32) -> Arc<OpenPools> {
 fn worker_pools_waiting(url: &str, connections: u32, checkout_wait_seconds: u32) -> Arc<OpenPools> {
     let mut config = crate::core::PostgresConfig::from_database_url(url);
     config.pool_size = connections;
-    config.pool_timeout = crate::manifest::WholeMilliseconds::from_secs(checkout_wait_seconds);
+    config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(checkout_wait_seconds);
     config.max_overflow = 0;
     CoreHandle::open_with_environment(
         &config,

@@ -275,7 +275,7 @@ impl SeatWakeUps {
             dispatch,
             answer,
             held: Some(held),
-            time_limit_at: sent_at + Duration::from_millis(frame.wake_up_time_limit_ms),
+            time_limit_at: sent_at + Duration::from_micros(frame.wake_up_time_limit_micros),
             report_by: sent_at + report_bound(&frame),
             on_seat: OnSeat::Running,
         });
@@ -409,8 +409,8 @@ impl SeatWakeUps {
 /// of its frame: its time limit, its cancel grace and
 /// [`WAKE_UP_REPORT_MARGIN`]. Pure.
 fn report_bound(frame: &WakeUpFrame) -> Duration {
-    Duration::from_millis(frame.wake_up_time_limit_ms)
-        .saturating_add(Duration::from_millis(frame.cancel_grace_ms))
+    Duration::from_micros(frame.wake_up_time_limit_micros)
+        .saturating_add(Duration::from_micros(frame.cancel_grace_micros))
         .saturating_add(WAKE_UP_REPORT_MARGIN)
 }
 
@@ -467,10 +467,10 @@ mod tests {
             worker_id: 5,
             claim_generation: 3,
             began_at: chrono::Utc::now(),
-            wake_up_time_limit_ms: 30_000,
-            wake_up_time_slice_ms: 10_000,
-            wake_up_linger_ms: 2_000,
-            cancel_grace_ms: 1_000,
+            wake_up_time_limit_micros: 30_000_000,
+            wake_up_time_slice_micros: 10_000_000,
+            wake_up_linger_micros: 2_000_000,
+            cancel_grace_micros: 1_000_000,
             wake_up_crash_limit: 3,
             trace: crate::events::RunTrace::NoCarrier,
         }

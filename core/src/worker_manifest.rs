@@ -22,8 +22,7 @@
 //!
 //! The JSON form of each choice is an object with a `kind` key whose value is
 //! the variant name in SCREAMING_SNAKE_CASE: `{"kind": "TASKS", "tasks": 100}`.
-//! A duration is a whole number of milliseconds, except where a field name
-//! gives another unit.
+//! A length of time is a whole number of microseconds.
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -33,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::config::OtlpEndpointText;
 use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::config::bounded::BoundedU32;
+use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{
@@ -52,7 +51,7 @@ use crate::core::PostgresConfig;
 use crate::events::EventTypeName;
 use crate::manifest::{
     parse_manifest, DatabaseUrl, ManifestRefused, PoolRecycle, SendManifest, SessionDatabase,
-    WholeMilliseconds,
+    WholeMicroseconds,
 };
 use crate::manifest_schema::{IntBound, ItemType, ManifestValue, ValueType};
 use crate::telemetry::listen::{ListenAddress, ListenHost, ListenPort};
@@ -62,11 +61,11 @@ use crate::worker::scheduler::service::{MAX_CHECK_INTERVAL_SECONDS, MIN_CHECK_IN
 /// The one worker manifest version this core reads.
 pub const WORKER_MANIFEST_VERSION: u32 = 1;
 
-/// The shortest drain timeout of the manifest, in milliseconds.
-pub const MIN_DRAIN_TIMEOUT_MS: u64 = 1;
+/// The shortest drain timeout of the manifest, in microseconds.
+pub const MIN_DRAIN_TIMEOUT_MICROS: u64 = 1;
 
-/// The longest drain timeout, in milliseconds: [`MAX_DRAIN_TIMEOUT`].
-pub const MAX_DRAIN_TIMEOUT_MS: u64 = MAX_DRAIN_TIMEOUT.as_millis() as u64;
+/// The longest drain timeout, in microseconds: [`MAX_DRAIN_TIMEOUT`].
+pub const MAX_DRAIN_TIMEOUT_MICROS: u64 = MAX_DRAIN_TIMEOUT.as_micros() as u64;
 
 /// The lowest priority of a custom queue (Python `CustomQueueConfig.priority`,
 /// 1 first and 100 last).
@@ -151,9 +150,8 @@ bounded_count!(
     QueuePriority(BoundedU32<1, MAX_QUEUE_PRIORITY>) as "QUEUE_PRIORITY"
 );
 bounded_count!(
-    /// A duration above zero in whole milliseconds that fits the core's
-    /// `u32` config fields.
-    Milliseconds(BoundedU32<1, { u32::MAX }>) as "MILLISECONDS"
+    /// A length above zero in whole microseconds.
+    Microseconds(BoundedU64<1, { u64::MAX }>) as "MICROSECONDS"
 );
 
 mod config_sections;
@@ -165,11 +163,11 @@ pub use config_sections::{
     ManifestBoundRefused, PayloadField, RecoveryField, RefusedValue, RetentionField,
 };
 pub use sections::{
-    BeatIntervalMs, CheckIntervalMs, ClaimLeaseMs, ClusterWindowDays, DeleteBatchSize,
-    LivenessMarginMs, MaintenanceIntervalSeconds, PayloadBytes, PayloadLimit, PayloadManifest,
-    QueueRetention, RecoveryManifest, RetentionManifest, RetentionPeriodDays, SelfStopAfterMs,
-    ShutdownWaitLimitMs, SnapshotIntervalMs, SweepIntervalSeconds, WakeUpCrashLimit,
-    WakeUpCrashLimitChoice, WakeUpLingerMs, WakeUpTimeLimitMs, WakeUpTimeSliceMs,
+    BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays, DeleteBatchSize,
+    LivenessMarginMicros, MaintenanceIntervalSeconds, PayloadBytes, PayloadLimit, PayloadManifest,
+    QueueRetention, RecoveryManifest, RetentionManifest, RetentionPeriodDays, SelfStopAfterMicros,
+    ShutdownWaitLimitMicros, SnapshotIntervalMicros, SweepIntervalSeconds, WakeUpCrashLimit,
+    WakeUpCrashLimitChoice, WakeUpLingerMicros, WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
     MAX_PAYLOAD_BYTES,
 };
 pub(crate) use settings::{WorkerManifestParts, WorkerSettingRefused};
@@ -217,55 +215,55 @@ impl ManifestValue for WorkerManifestVersion {
     });
 }
 
-/// How long a stopping worker waits for running tasks, in milliseconds:
-/// [`MIN_DRAIN_TIMEOUT_MS`] to [`MAX_DRAIN_TIMEOUT_MS`] (Python `WorkerProfile.drain_timeout`,
+/// How long a stopping worker waits for running tasks, in microseconds:
+/// [`MIN_DRAIN_TIMEOUT_MICROS`] to [`MAX_DRAIN_TIMEOUT_MICROS`] (Python `WorkerProfile.drain_timeout`,
 /// above 0 and at most 24 hours).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
-pub struct DrainTimeoutMs(u64);
+pub struct DrainTimeoutMicros(u64);
 
-impl DrainTimeoutMs {
+impl DrainTimeoutMicros {
     pub const fn get(self) -> u64 {
         self.0
     }
 
     /// The drain timeout of the config.
     pub fn drain_timeout(self) -> DrainTimeout {
-        match DrainTimeout::try_from(Duration::from_millis(self.0)) {
+        match DrainTimeout::try_from(Duration::from_micros(self.0)) {
             Ok(timeout) => timeout,
             Err(refused) => unreachable!(
-                "a parsed drain timeout of {} ms is above 0 and at most 24 hours: {refused}",
+                "a parsed drain timeout of {} microseconds is above 0 and at most 24 hours: {refused}",
                 self.0
             ),
         }
     }
 }
 
-impl TryFrom<u64> for DrainTimeoutMs {
+impl TryFrom<u64> for DrainTimeoutMicros {
     type Error = String;
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         match value {
-            MIN_DRAIN_TIMEOUT_MS..=MAX_DRAIN_TIMEOUT_MS => Ok(Self(value)),
+            MIN_DRAIN_TIMEOUT_MICROS..=MAX_DRAIN_TIMEOUT_MICROS => Ok(Self(value)),
             _ => Err(format!(
-                "a drain timeout must be from {MIN_DRAIN_TIMEOUT_MS} to {MAX_DRAIN_TIMEOUT_MS} \
-milliseconds"
+                "a drain timeout must be from {MIN_DRAIN_TIMEOUT_MICROS} to {MAX_DRAIN_TIMEOUT_MICROS} \
+microseconds"
             )),
         }
     }
 }
 
-impl From<DrainTimeoutMs> for u64 {
-    fn from(timeout: DrainTimeoutMs) -> Self {
+impl From<DrainTimeoutMicros> for u64 {
+    fn from(timeout: DrainTimeoutMicros) -> Self {
         timeout.0
     }
 }
 
-impl ManifestValue for DrainTimeoutMs {
+impl ManifestValue for DrainTimeoutMicros {
     const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "DRAIN_TIMEOUT_MS",
-        min: MIN_DRAIN_TIMEOUT_MS,
-        max: MAX_DRAIN_TIMEOUT_MS,
+        name: "DRAIN_TIMEOUT_MICROS",
+        min: MIN_DRAIN_TIMEOUT_MICROS,
+        max: MAX_DRAIN_TIMEOUT_MICROS,
     });
 }
 
@@ -547,8 +545,8 @@ pub struct WorkerDatabaseManifest {
     /// (`PostgresConfig.worker_pool_pre_ping`).
     pub worker_pool_pre_ping: bool,
     /// The longest a checkout waits for a free connection, in whole
-    /// milliseconds; 0 does not wait.
-    pub pool_timeout_ms: WholeMilliseconds,
+    /// microseconds; 0 does not wait.
+    pub pool_timeout_micros: WholeMicroseconds,
     pub pool_recycle: PoolRecycle,
     /// Log every statement through the log bridge.
     pub echo: bool,
@@ -673,17 +671,17 @@ pub enum Isolated {
     NoChildren,
 }
 
-/// Largest shared-child `max_drain_time_ms` accepted by the manifest.
-pub const MAX_DRAIN_TIME_MS: u64 = u64::MAX;
+/// Largest shared-child `max_drain_time_micros` accepted by the manifest.
+pub const MAX_DRAIN_TIME_MICROS: u64 = u64::MAX;
 
 /// The most time that a draining shared child runs before the worker kills
-/// it, in milliseconds: `1..=MAX_DRAIN_TIME_MS`. Required: it has no
+/// it, in microseconds: `1..=MAX_DRAIN_TIME_MICROS`. Required: it has no
 /// built-in value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
-pub struct MaxDrainTimeMs(NonZeroU64);
+pub struct MaxDrainTimeMicros(NonZeroU64);
 
-impl MaxDrainTimeMs {
+impl MaxDrainTimeMicros {
     pub const fn get(self) -> u64 {
         self.0.get()
     }
@@ -693,27 +691,27 @@ impl MaxDrainTimeMs {
     }
 }
 
-impl TryFrom<u64> for MaxDrainTimeMs {
+impl TryFrom<u64> for MaxDrainTimeMicros {
     type Error = String;
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         NonZeroU64::new(value)
             .map(Self)
-            .ok_or_else(|| "max_drain_time_ms must be at least 1 millisecond".to_owned())
+            .ok_or_else(|| "max_drain_time_micros must be at least 1 microsecond".to_owned())
     }
 }
 
-impl From<MaxDrainTimeMs> for u64 {
-    fn from(value: MaxDrainTimeMs) -> Self {
+impl From<MaxDrainTimeMicros> for u64 {
+    fn from(value: MaxDrainTimeMicros) -> Self {
         value.0.get()
     }
 }
 
-impl ManifestValue for MaxDrainTimeMs {
+impl ManifestValue for MaxDrainTimeMicros {
     const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "MAX_DRAIN_TIME_MS",
+        name: "MAX_DRAIN_TIME_MICROS",
         min: 1,
-        max: MAX_DRAIN_TIME_MS,
+        max: MAX_DRAIN_TIME_MICROS,
     });
 }
 
@@ -731,7 +729,7 @@ pub enum SharedAsync {
         recycle: SharedRecycleManifest,
         pool: SharedPoolManifest,
         executor: DefaultExecutor,
-        max_drain_time_ms: MaxDrainTimeMs,
+        max_drain_time_micros: MaxDrainTimeMicros,
         database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared async children.
@@ -751,7 +749,7 @@ pub enum SharedThread {
         seats: SharedThreadSeatCount,
         recycle: SharedRecycleManifest,
         pool: SharedPoolManifest,
-        max_drain_time_ms: MaxDrainTimeMs,
+        max_drain_time_micros: MaxDrainTimeMicros,
         database_step_connections: DatabaseStepConnections,
     },
     /// The profile starts no shared thread children.
@@ -805,8 +803,8 @@ pub struct WorkerProfileManifest {
     /// The connection pool of the worker process.
     pub pool: ParentPoolManifest,
     pub claim: ClaimLimitsManifest,
-    /// How long a stopping worker waits for running tasks, in milliseconds.
-    pub drain_timeout_ms: DrainTimeoutMs,
+    /// How long a stopping worker waits for running tasks, in microseconds.
+    pub drain_timeout_micros: DrainTimeoutMicros,
     pub preload: Preload,
     pub parent_cpu: ParentCpu,
 }
@@ -856,8 +854,8 @@ pub enum Queues {
 pub enum ClaimLease {
     /// The app sets no lease: the worker uses its default lease.
     WorkerDefault,
-    /// A lease of `ms` milliseconds.
-    Milliseconds { ms: Milliseconds },
+    /// A lease of `micros` microseconds.
+    Microseconds { micros: Microseconds },
 }
 
 /// The most RUNNING tasks of the cluster.
@@ -883,9 +881,9 @@ pub struct WorkerClaimManifest {
     /// 0 is the hard cap mode.
     pub prefetch_buffer: ClaimCount,
     pub claim_lease: ClaimLease,
-    /// The oldest CLAIMED task whose lease the worker renews, in milliseconds
-    /// (`AppConfig.max_claim_renew_age_ms`).
-    pub max_claim_renew_age_ms: Milliseconds,
+    /// The oldest CLAIMED task whose lease the worker renews, in microseconds
+    /// (`AppConfig.max_claim_renew_age_micros`).
+    pub max_claim_renew_age_micros: Microseconds,
     pub cluster_wide_cap: ClusterWideCap,
 }
 
@@ -968,44 +966,44 @@ pub struct ChildLaunchManifest {
     pub start_hook: ChildStartHookManifest,
 }
 
-/// Largest start hook time limit accepted by the manifest, in milliseconds:
+/// Largest start hook time limit accepted by the manifest, in microseconds:
 /// the `u64` of the init frame.
-pub const MAX_CHILD_START_HOOK_MS: u64 = u64::MAX;
+pub const MAX_CHILD_START_HOOK_MICROS: u64 = u64::MAX;
 
-/// The time limit of a child's start hook, in milliseconds:
-/// `1..=MAX_CHILD_START_HOOK_MS`. Required with a hook: it has no built-in
+/// The time limit of a child's start hook, in microseconds:
+/// `1..=MAX_CHILD_START_HOOK_MICROS`. Required with a hook: it has no built-in
 /// value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
-pub struct ChildStartHookMs(NonZeroU64);
+pub struct ChildStartHookMicros(NonZeroU64);
 
-impl ChildStartHookMs {
+impl ChildStartHookMicros {
     pub const fn non_zero(self) -> NonZeroU64 {
         self.0
     }
 }
 
-impl TryFrom<u64> for ChildStartHookMs {
+impl TryFrom<u64> for ChildStartHookMicros {
     type Error = String;
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         NonZeroU64::new(value)
             .map(Self)
-            .ok_or_else(|| "max_duration_ms must be at least 1 millisecond".to_owned())
+            .ok_or_else(|| "max_duration_micros must be at least 1 microsecond".to_owned())
     }
 }
 
-impl From<ChildStartHookMs> for u64 {
-    fn from(value: ChildStartHookMs) -> Self {
+impl From<ChildStartHookMicros> for u64 {
+    fn from(value: ChildStartHookMicros) -> Self {
         value.0.get()
     }
 }
 
-impl ManifestValue for ChildStartHookMs {
+impl ManifestValue for ChildStartHookMicros {
     const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "MAX_CHILD_START_HOOK_MS",
+        name: "MAX_CHILD_START_HOOK_MICROS",
         min: 1,
-        max: MAX_CHILD_START_HOOK_MS,
+        max: MAX_CHILD_START_HOOK_MICROS,
     });
 }
 
@@ -1015,8 +1013,10 @@ impl ManifestValue for ChildStartHookMs {
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum ChildStartHookManifest {
-    /// Each child runs the app's start hook, for at most `max_duration_ms`.
-    StartHook { max_duration_ms: ChildStartHookMs },
+    /// Each child runs the app's start hook, for at most `max_duration_micros`.
+    StartHook {
+        max_duration_micros: ChildStartHookMicros,
+    },
     /// The children run no start hook.
     #[serde(deserialize_with = "no_member_after_the_tag")]
     NoStartHook,
@@ -1113,7 +1113,7 @@ impl WorkerManifest {
             pool_size: selected.profile.resolved_parent_pool().get(),
             max_overflow: 0,
             retain_rerun_input_default: self.send.retain_rerun_input_default,
-            pool_timeout: database.pool_timeout_ms,
+            pool_timeout: database.pool_timeout_micros,
             pool_recycle: database.pool_recycle,
             echo: database.echo,
             tcp_keepalives: database.tcp_keepalives.into(),
@@ -1214,7 +1214,7 @@ impl SharedAsync {
                 recycle,
                 pool,
                 executor,
-                max_drain_time_ms,
+                max_drain_time_micros,
                 database_step_connections,
             } => SharedAsyncSetting::SharedAsyncChildren(SharedAsyncChildren {
                 count: count.0,
@@ -1222,7 +1222,7 @@ impl SharedAsync {
                 recycle: recycle.setting(),
                 pool: pool.setting(),
                 executor: executor.setting(),
-                max_drain_time_ms: max_drain_time_ms.non_zero(),
+                max_drain_time_micros: max_drain_time_micros.non_zero(),
                 database_step_connections: database_step_connections.0,
             }),
             Self::NoChildren => SharedAsyncSetting::NoSharedAsyncChildren {},
@@ -1238,14 +1238,14 @@ impl SharedThread {
                 seats,
                 recycle,
                 pool,
-                max_drain_time_ms,
+                max_drain_time_micros,
                 database_step_connections,
             } => SharedThreadSetting::SharedThreadChildren(SharedThreadChildren {
                 count: count.0,
                 seats: seats.0,
                 recycle: recycle.setting(),
                 pool: pool.setting(),
-                max_drain_time_ms: max_drain_time_ms.non_zero(),
+                max_drain_time_micros: max_drain_time_micros.non_zero(),
                 database_step_connections: database_step_connections.0,
             }),
             Self::NoChildren => SharedThreadSetting::NoSharedThreadChildren {},
@@ -1278,7 +1278,7 @@ impl WorkerProfileManifest {
                 per_queue_per_pass: self.claim.per_queue_per_pass.setting(),
                 claimed_per_worker: self.claim.claimed_per_worker.setting(),
             },
-            drain_timeout: self.drain_timeout_ms.drain_timeout(),
+            drain_timeout: self.drain_timeout_micros.drain_timeout(),
             preload: self.preload.setting(),
             parent_cpu: self.parent_cpu,
         }

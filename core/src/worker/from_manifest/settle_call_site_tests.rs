@@ -29,11 +29,11 @@ use crate::test_support::TestDatabase;
 use crate::worker::executor::slots::scripted::TestDir;
 
 /// The stored options of a task whose timeout is one second.
-const TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_ms": 1000}"#;
+const TIMEOUT_OF_ONE_SECOND: &str = r#"{"timeout_micros": 1000000}"#;
 
 /// The pause of a blocking task that outlives every bound of its test: only
 /// a kill of its child ends it.
-const BLOCKING_PAST_EVERY_BOUND_MS: u64 = 60_000;
+const BLOCKING_PAST_EVERY_BOUND_MICROS: u64 = 60_000_000;
 
 /// A blocking task that runs in an isolated child past its timeout cannot
 /// be stopped from inside: the worker kills the child at the deadline, the
@@ -61,7 +61,7 @@ async fn a_task_killed_at_its_deadline_has_its_span_offered_by_the_settlement_of
     let worker = RunningWorker::start(parsed(&document), definitions);
     let class = registered_class(&database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);
-    let input = json!({ "ms": BLOCKING_PAST_EVERY_BOUND_MS }).to_string();
+    let input = json!({ "micros": BLOCKING_PAST_EVERY_BOUND_MICROS }).to_string();
     let run = send_attempts_when_open(&pool, BLOCKING_TASK, class, input.as_bytes(), 1).await;
 
     let record = ended_run(&pool, run).await;

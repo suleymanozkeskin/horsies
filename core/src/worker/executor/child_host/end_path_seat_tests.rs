@@ -25,7 +25,7 @@ use super::body_scope::{BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodySpans};
 use super::cancel_tests::{
     async_task, async_work_with_grace, begun_attempt, blocking_task, context_with, dispatch,
     shared_probe, shared_run_frame, thread_work, until_the_frames_are_handled, ChildFrames,
-    FRAME_READ_PAUSE, LONG_GRACE_MS, SHORT_TIMEOUT_MS,
+    FRAME_READ_PAUSE, LONG_GRACE_MICROS, SHORT_TIMEOUT_MICROS,
 };
 use super::deadline_hold;
 use super::end_path::{EndPathEntry, EndPathStep};
@@ -275,25 +275,30 @@ impl SeatScript {
 
 /// Which serve loop a test drives.
 enum SeatKind {
-    Async { grace_ms: u64 },
+    Async { grace_micros: u64 },
     Thread,
 }
 
 /// Serve one run of `task` on a seat, run `script` against it, then stop the
 /// child. The database row is removed at the end.
-async fn with_seat<T, F, Fut>(task: RegisteredTask, kind: SeatKind, timeout_ms: u64, script: F) -> T
+async fn with_seat<T, F, Fut>(
+    task: RegisteredTask,
+    kind: SeatKind,
+    timeout_micros: u64,
+    script: F,
+) -> T
 where
     F: FnOnce(SeatScript) -> Fut,
     Fut: Future<Output = T>,
 {
-    with_seat_in_scope(task, kind, timeout_ms, BodyScope::NoScope, script).await
+    with_seat_in_scope(task, kind, timeout_micros, BodyScope::NoScope, script).await
 }
 
 /// [`with_seat`] with `scope` as the body scope of the child.
 async fn with_seat_in_scope<T, F, Fut>(
     task: RegisteredTask,
     kind: SeatKind,
-    timeout_ms: u64,
+    timeout_micros: u64,
     scope: BodyScope,
     script: F,
 ) -> T
@@ -304,7 +309,7 @@ where
     with_seat_prepared(
         task,
         kind,
-        timeout_ms,
+        timeout_micros,
         scope,
         |_task_id| (),
         |seat, ()| script(seat),
@@ -318,7 +323,7 @@ where
 async fn with_seat_prepared<T, P, G, F, Fut>(
     task: RegisteredTask,
     kind: SeatKind,
-    timeout_ms: u64,
+    timeout_micros: u64,
     scope: BodyScope,
     prepare: G,
     script: F,
@@ -338,8 +343,8 @@ where
         task_id,
     };
     let work = match &kind {
-        SeatKind::Async { grace_ms } => async_work_with_grace(timeout_ms, *grace_ms),
-        SeatKind::Thread => thread_work(timeout_ms),
+        SeatKind::Async { grace_micros } => async_work_with_grace(timeout_micros, *grace_micros),
+        SeatKind::Thread => thread_work(timeout_micros),
     };
     let prepared = prepare(task_id);
     let (parent, mut frames) = mpsc::channel(16);
@@ -438,9 +443,9 @@ async fn a_deadline_after_the_return_of_an_async_body_keeps_the_result() {
         release: release_receiver,
     });
     let kind = SeatKind::Async {
-        grace_ms: LONG_GRACE_MS,
+        grace_micros: LONG_GRACE_MICROS,
     };
-    with_seat(task, kind, SHORT_TIMEOUT_MS, |mut seat| async move {
+    with_seat(task, kind, SHORT_TIMEOUT_MICROS, |mut seat| async move {
         let first = work_of(seat.child.next().await, seat.run);
         grow.send(()).expect("the body waits for the release");
         let second = work_of(seat.child.next().await, seat.run);
@@ -466,7 +471,7 @@ async fn a_deadline_after_the_return_of_a_thread_body_keeps_the_result() {
     with_seat(
         task,
         SeatKind::Thread,
-        SHORT_TIMEOUT_MS,
+        SHORT_TIMEOUT_MICROS,
         |mut seat| async move {
             let first = work_of(seat.child.next().await, seat.run);
             grow.send(()).expect("the body waits for the release");
@@ -493,9 +498,9 @@ async fn an_async_body_that_the_deadline_beat_to_the_latch_does_not_encode() {
         release: release_receiver,
     });
     let kind = SeatKind::Async {
-        grace_ms: LONG_GRACE_MS,
+        grace_micros: LONG_GRACE_MICROS,
     };
-    with_seat(task, kind, SHORT_TIMEOUT_MS, |mut seat| async move {
+    with_seat(task, kind, SHORT_TIMEOUT_MICROS, |mut seat| async move {
         assert_eq!(seat.child.next().await, ChildFrame::DeadlineFired(seat.run));
         release.send(()).expect("the body waits for the release");
         ended_with(seat.child.next().await, seat.run, &SeatEnd::TimedOut);
@@ -521,10 +526,10 @@ async fn an_async_body_that_an_operator_cancel_beat_to_the_latch_does_not_encode
         release: release_receiver,
     });
     let kind = SeatKind::Async {
-        grace_ms: LONG_GRACE_MS,
+        grace_micros: LONG_GRACE_MICROS,
     };
     let started = Arc::clone(&log.started);
-    with_seat(task, kind, 600_000, |mut seat| async move {
+    with_seat(task, kind, 600_000_000, |mut seat| async move {
         started.notified().await;
         seat.cancel(CancelRunCause::Operator).await;
         assert_eq!(seat.child.next().await, ChildFrame::CancelFired(seat.run));
@@ -555,10 +560,10 @@ async fn an_async_body_that_a_lost_claim_beat_to_the_latch_does_not_encode() {
         release: release_receiver,
     });
     let kind = SeatKind::Async {
-        grace_ms: LONG_GRACE_MS,
+        grace_micros: LONG_GRACE_MICROS,
     };
     let started = Arc::clone(&log.started);
-    with_seat(task, kind, 600_000, |mut seat| async move {
+    with_seat(task, kind, 600_000_000, |mut seat| async move {
         started.notified().await;
         seat.cancel(CancelRunCause::ClaimLost).await;
         assert_eq!(seat.child.next().await, ChildFrame::CancelFired(seat.run));
@@ -592,7 +597,7 @@ async fn a_thread_body_that_the_deadline_beat_to_the_latch_does_not_encode() {
     with_seat(
         task,
         SeatKind::Thread,
-        SHORT_TIMEOUT_MS,
+        SHORT_TIMEOUT_MICROS,
         |mut seat| async move {
             assert_eq!(seat.child.next().await, ChildFrame::DeadlineFired(seat.run));
             release.send(()).expect("the body waits for the release");
@@ -632,7 +637,7 @@ async fn a_thread_run_whose_deadline_frame_is_not_queued_yet_ends_after_that_fra
     with_seat_prepared(
         task,
         SeatKind::Thread,
-        SHORT_TIMEOUT_MS,
+        SHORT_TIMEOUT_MICROS,
         scope,
         deadline_hold::install,
         |mut seat, hold| async move {
@@ -670,7 +675,7 @@ async fn a_thread_body_that_an_operator_cancel_beat_to_the_latch_does_not_encode
         release: release_receiver,
     });
     let started = Arc::clone(&log.started);
-    with_seat(task, SeatKind::Thread, 600_000, |mut seat| async move {
+    with_seat(task, SeatKind::Thread, 600_000_000, |mut seat| async move {
         started.notified().await;
         seat.cancel(CancelRunCause::Operator).await;
         assert_eq!(seat.child.next().await, ChildFrame::CancelFired(seat.run));
@@ -701,7 +706,7 @@ async fn a_thread_body_that_a_lost_claim_beat_to_the_latch_does_not_encode() {
         release: release_receiver,
     });
     let started = Arc::clone(&log.started);
-    with_seat(task, SeatKind::Thread, 600_000, |mut seat| async move {
+    with_seat(task, SeatKind::Thread, 600_000_000, |mut seat| async move {
         started.notified().await;
         seat.cancel(CancelRunCause::ClaimLost).await;
         assert_eq!(seat.child.next().await, ChildFrame::CancelFired(seat.run));
@@ -729,10 +734,10 @@ async fn an_operator_cancel_in_an_async_end_path_reports_at_once_and_stops_the_n
     let log = EndPathLog::default();
     let task = async_task(SeesTheStopInItsEndPath { log: log.clone() });
     let kind = SeatKind::Async {
-        grace_ms: LONG_GRACE_MS,
+        grace_micros: LONG_GRACE_MICROS,
     };
     let entered = Arc::clone(&log.entered);
-    with_seat(task, kind, 600_000, |mut seat| async move {
+    with_seat(task, kind, 600_000_000, |mut seat| async move {
         entered.notified().await;
         seat.cancel(CancelRunCause::Operator).await;
         assert_eq!(seat.child.next().await, ChildFrame::CancelFired(seat.run));
@@ -765,7 +770,7 @@ async fn a_lost_claim_in_a_thread_end_path_reports_after_the_end_path_stopped() 
         release: release_receiver,
     });
     let entered = Arc::clone(&log.entered);
-    with_seat(task, SeatKind::Thread, 600_000, |mut seat| async move {
+    with_seat(task, SeatKind::Thread, 600_000_000, |mut seat| async move {
         entered.notified().await;
         seat.cancel(CancelRunCause::ClaimLost).await;
         until_the_frames_are_handled(&seat.parent, shared_probe()).await;
@@ -837,7 +842,7 @@ async fn a_lost_claim_in_a_thread_end_path_ends_the_attempt_with_claim_lost() {
     with_seat_in_scope(
         task,
         SeatKind::Thread,
-        600_000,
+        600_000_000,
         scope,
         |mut seat| async move {
             entered.notified().await;

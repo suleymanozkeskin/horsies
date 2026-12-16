@@ -195,7 +195,7 @@ import {
   getLostAnswerDecoder,
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
-import { durationToMicros, durationToMs } from "./units.ts";
+import { durationToMicros } from "./units.ts";
 import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
@@ -1877,7 +1877,7 @@ function serializeAppConfigForBridge(
           ? { kind: "LISTEN_ON_DATABASE_URL" }
           : entry.relayWake.kind === "LISTEN_ON_SESSION_URL"
             ? { kind: "LISTEN_ON_SESSION_URL", session_url: entry.relayWake.url }
-            : { kind: "POLL", every_ms: durationToMs(entry.relayWake.every) };
+            : { kind: "POLL", every_micros: durationToMicros(entry.relayWake.every) };
 
       appDatabases[entry.name] = {
         kind: "SEPARATE",

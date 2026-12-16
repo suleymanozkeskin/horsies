@@ -30,7 +30,8 @@ pub use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest, WakeUpClaim
 use crate::broker::expiry_and_orphans::{run_wake_up_deadline_pass, run_workflow_arrival_pass};
 #[cfg(test)]
 use crate::core::defaults::{
-    DEFAULT_WAKE_UP_LINGER_MS, DEFAULT_WAKE_UP_TIME_LIMIT_MS, DEFAULT_WAKE_UP_TIME_SLICE_MS,
+    DEFAULT_WAKE_UP_LINGER_MICROS, DEFAULT_WAKE_UP_TIME_LIMIT_MICROS,
+    DEFAULT_WAKE_UP_TIME_SLICE_MICROS,
 };
 use crate::test_runtime::{crash_site, CrashPoint};
 
@@ -45,7 +46,7 @@ use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 
 /// Default cooperative cancel grace window for a wake-up turn (5 s).
-pub const DEFAULT_WAKE_UP_CANCEL_GRACE_MS: u64 = 5_000;
+pub const DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS: u64 = 5_000_000;
 
 // ---------------------------------------------------------------------------
 // Prepared SQL statements
@@ -192,10 +193,10 @@ impl WakeUpPolicy {
     #[cfg(test)]
     pub fn with_crash_limit(wake_up_crash_limit: i16) -> Result<Self, WakeUpPolicyError> {
         Self::new(
-            Duration::from_millis(DEFAULT_WAKE_UP_TIME_LIMIT_MS),
-            Duration::from_millis(DEFAULT_WAKE_UP_TIME_SLICE_MS),
-            Duration::from_millis(DEFAULT_WAKE_UP_LINGER_MS),
-            Duration::from_millis(DEFAULT_WAKE_UP_CANCEL_GRACE_MS),
+            Duration::from_micros(DEFAULT_WAKE_UP_TIME_LIMIT_MICROS),
+            Duration::from_micros(DEFAULT_WAKE_UP_TIME_SLICE_MICROS),
+            Duration::from_micros(DEFAULT_WAKE_UP_LINGER_MICROS),
+            Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS),
             wake_up_crash_limit,
         )
     }

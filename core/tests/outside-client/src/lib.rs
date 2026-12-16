@@ -27,7 +27,7 @@ use horsies_core::client::{
     SendsAndStarts, TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::definitions::{
-    AppDefinitions, ClusterSettingsDeclaration, DeclaredDatabaseStepOptions, DeclaredMilliseconds,
+    AppDefinitions, ClusterSettingsDeclaration, DeclaredDatabaseStepOptions, DeclaredMicroseconds,
     DeclaredOptionRefusal, DeclaredRetry, DeclaredTaskOptions, ExecutionMode,
     RetentionClassDeclaration, RetentionFamily, RetentionKind, RetryCodeScope, SegmentStepLimit,
     SegmentStepLimitOutOfRange, TaskDeclaration, TaskOptionsSpec, TaskPlacement, WaitTarget,
@@ -330,8 +330,8 @@ fn echo_options() -> Result<TaskOptionsSpec, OutsideAppRefused> {
         task_name: ECHO_TASK.to_owned(),
         queue: QUEUE.to_owned(),
         execution: ExecutionMode::Isolated,
-        timeout_ms: DeclaredMilliseconds::NotSet,
-        cancel_grace_ms: DeclaredMilliseconds::NotSet,
+        timeout_micros: DeclaredMicroseconds::NotSet,
+        cancel_grace_micros: DeclaredMicroseconds::NotSet,
         retry: DeclaredRetry::NoRetry,
         retry_codes: RetryCodeScope::AnyCustomCode,
     })
@@ -342,7 +342,7 @@ fn echo_options() -> Result<TaskOptionsSpec, OutsideAppRefused> {
 fn db_send_step_options() -> Result<TaskOptionsSpec, OutsideAppRefused> {
     TaskOptionsSpec::of_declared_database_step(DeclaredDatabaseStepOptions {
         task_name: DB_SEND_STEP.to_owned(),
-        timeout_ms: 10_000,
+        timeout_micros: 10_000_000,
         retry: DeclaredRetry::NoRetry,
         retry_codes: RetryCodeScope::AnyCustomCode,
     })

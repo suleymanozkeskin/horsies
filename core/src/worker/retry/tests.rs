@@ -86,18 +86,24 @@ fn text_that_is_not_an_object_is_unreadable() {
 
 #[test]
 fn a_timeout_inside_the_bounds_is_the_run_limit() {
-    for ms in [MIN_TASK_TIMEOUT_MS, 2_000, MAX_TASK_TIMEOUT_MS] {
-        let options = read_stored_options(Some(&format!(r#"{{"timeout_ms": {ms}}}"#)));
+    // 1_000_500 is a length with a part below one millisecond: it is valid.
+    for micros in [
+        MIN_TASK_TIMEOUT_MICROS,
+        1_000_500,
+        2_000_000,
+        MAX_TASK_TIMEOUT_MICROS,
+    ] {
+        let options = read_stored_options(Some(&format!(r#"{{"timeout_micros": {micros}}}"#)));
         assert_eq!(
             options.run_permit(),
-            RunPermit::RunWithTimeout(Duration::from_millis(ms))
+            RunPermit::RunWithTimeout(Duration::from_micros(micros))
         );
     }
 }
 
 #[test]
 fn a_missing_or_null_timeout_runs_without_a_limit() {
-    for text in [r#"{"task_name": "t"}"#, r#"{"timeout_ms": null}"#] {
+    for text in [r#"{"task_name": "t"}"#, r#"{"timeout_micros": null}"#] {
         assert_eq!(
             read_stored_options(Some(text)).run_permit(),
             RunPermit::RunWithoutTimeout
@@ -112,26 +118,29 @@ fn not_an_int(found: NotAnInt) -> TimeoutRefusal {
 #[test]
 fn a_timeout_outside_its_rule_refuses_the_run() {
     let cases = [
-        (r#"{"timeout_ms": 999}"#, TimeoutRefusal::BelowMinimum),
-        (r#"{"timeout_ms": -1}"#, TimeoutRefusal::BelowMinimum),
         (
-            r#"{"timeout_ms": 4294967296}"#,
+            r#"{"timeout_micros": 999999}"#,
+            TimeoutRefusal::BelowMinimum,
+        ),
+        (r#"{"timeout_micros": -1}"#, TimeoutRefusal::BelowMinimum),
+        (
+            r#"{"timeout_micros": 4294967295001}"#,
             TimeoutRefusal::AboveMaximum,
         ),
-        (r#"{"timeout_ms": 2000.5}"#, not_an_int(NotAnInt::Float)),
-        (r#"{"timeout_ms": 2000.0}"#, not_an_int(NotAnInt::Float)),
-        (r#"{"timeout_ms": 1e3}"#, not_an_int(NotAnInt::Float)),
-        (r#"{"timeout_ms": "2000"}"#, not_an_int(NotAnInt::Str)),
-        (r#"{"timeout_ms": true}"#, not_an_int(NotAnInt::Bool)),
-        (r#"{"timeout_ms": [2000]}"#, not_an_int(NotAnInt::List)),
-        (r#"{"timeout_ms": {}}"#, not_an_int(NotAnInt::Dict)),
+        (r#"{"timeout_micros": 2000.5}"#, not_an_int(NotAnInt::Float)),
+        (r#"{"timeout_micros": 2000.0}"#, not_an_int(NotAnInt::Float)),
+        (r#"{"timeout_micros": 1e3}"#, not_an_int(NotAnInt::Float)),
+        (r#"{"timeout_micros": "2000"}"#, not_an_int(NotAnInt::Str)),
+        (r#"{"timeout_micros": true}"#, not_an_int(NotAnInt::Bool)),
+        (r#"{"timeout_micros": [2000]}"#, not_an_int(NotAnInt::List)),
+        (r#"{"timeout_micros": {}}"#, not_an_int(NotAnInt::Dict)),
         // An int of any size is compared with the bounds, as Python compares it.
         (
-            r#"{"timeout_ms": 18446744073709551616}"#,
+            r#"{"timeout_micros": 18446744073709551616}"#,
             TimeoutRefusal::AboveMaximum,
         ),
         (
-            r#"{"timeout_ms": -18446744073709551616}"#,
+            r#"{"timeout_micros": -18446744073709551616}"#,
             TimeoutRefusal::BelowMinimum,
         ),
     ];
@@ -159,31 +168,31 @@ fn each_timeout_refusal_has_python_s_text() {
     let cases = [
         (
             not_an_int(NotAnInt::Float),
-            "stored timeout_ms is a float, not an int",
+            "stored timeout_micros is a float, not an int",
         ),
         (
             not_an_int(NotAnInt::Bool),
-            "stored timeout_ms is a bool, not an int",
+            "stored timeout_micros is a bool, not an int",
         ),
         (
             not_an_int(NotAnInt::Str),
-            "stored timeout_ms is a str, not an int",
+            "stored timeout_micros is a str, not an int",
         ),
         (
             not_an_int(NotAnInt::List),
-            "stored timeout_ms is a list, not an int",
+            "stored timeout_micros is a list, not an int",
         ),
         (
             not_an_int(NotAnInt::Dict),
-            "stored timeout_ms is a dict, not an int",
+            "stored timeout_micros is a dict, not an int",
         ),
         (
             TimeoutRefusal::BelowMinimum,
-            "stored timeout_ms is below 1000 ms",
+            "stored timeout_micros is below 1000000 microseconds",
         ),
         (
             TimeoutRefusal::AboveMaximum,
-            "stored timeout_ms is above the limit of 4294967295 ms (about 49.7 days)",
+            "stored timeout_micros is above the limit of 4294967295000 microseconds (about 49.7 days)",
         ),
     ];
     for (refusal, text) in cases {
@@ -218,7 +227,7 @@ fn an_unreadable_text_has_python_s_reason() {
             "stored task_options do not parse: JSON parse failed: JSON object repeats a key",
         ),
         (
-            r#"{"timeout_ms": NaN}"#,
+            r#"{"timeout_micros": NaN}"#,
             "stored task_options do not parse: JSON parse failed: Non-standard JSON constant \
              is not allowed: NaN",
         ),
@@ -261,22 +270,25 @@ fn an_unreadable_text_has_python_s_reason() {
 #[test]
 fn a_long_int_reads_in_any_member() {
     let long = "9".repeat(400);
-    let other = read_stored_options(Some(&format!(r#"{{"other": {long}, "timeout_ms": 2000}}"#)));
+    let other = read_stored_options(Some(&format!(
+        r#"{{"other": {long}, "timeout_micros": 2000000}}"#
+    )));
     assert_eq!(
         other.run_permit(),
-        RunPermit::RunWithTimeout(Duration::from_millis(2000))
+        RunPermit::RunWithTimeout(Duration::from_secs(2))
     );
-    let above = read_stored_options(Some(&format!(r#"{{"timeout_ms": {long}}}"#)));
+    let above = read_stored_options(Some(&format!(r#"{{"timeout_micros": {long}}}"#)));
     assert_eq!(
         above.run_permit(),
         RunPermit::Refuse(
-            "stored timeout_ms is above the limit of 4294967295 ms (about 49.7 days)".to_owned()
+            "stored timeout_micros is above the limit of 4294967295000 microseconds (about 49.7 days)"
+                .to_owned()
         )
     );
-    let below = read_stored_options(Some(&format!(r#"{{"timeout_ms": -{long}}}"#)));
+    let below = read_stored_options(Some(&format!(r#"{{"timeout_micros": -{long}}}"#)));
     assert_eq!(
         below.run_permit(),
-        RunPermit::Refuse("stored timeout_ms is below 1000 ms".to_owned())
+        RunPermit::Refuse("stored timeout_micros is below 1000000 microseconds".to_owned())
     );
     let too_long = "9".repeat(4301);
     assert_eq!(
@@ -295,7 +307,7 @@ fn a_long_int_reads_in_any_member() {
 #[test]
 fn a_refused_timeout_keeps_a_valid_retry_policy() {
     let text = format!(
-        r#"{{"timeout_ms": 4294967296, "retry_policy": {}}}"#,
+        r#"{{"timeout_micros": 4294967295001, "retry_policy": {}}}"#,
         fixed_policy("[1000000, 1000000]", 2, 0)
     );
     let options = read_stored_options(Some(&text));
@@ -757,7 +769,7 @@ fn options_without_a_policy_store_zero_retries() {
         None,
         Some("{}"),
         Some(r#"{"queue": "default"}"#),
-        Some(r#"{"retry_policy": null, "timeout_ms": null}"#),
+        Some(r#"{"retry_policy": null, "timeout_micros": null}"#),
     ] {
         assert_eq!(stored_max_retries(text), Ok(0), "{text:?}");
     }
@@ -856,20 +868,21 @@ fn the_refusal_is_python_s_detail() {
 
 #[test]
 fn a_cancel_grace_inside_the_bounds_is_kept() {
-    for ms in [
-        MIN_CANCEL_GRACE_MS,
-        1_000,
-        5_184_000_000,
-        MAX_CANCEL_GRACE_MS,
+    for micros in [
+        MIN_CANCEL_GRACE_MICROS,
+        1_500,
+        1_000_000,
+        5_184_000_000_000,
+        MAX_CANCEL_GRACE_MICROS,
     ] {
-        let options = read_stored_options(Some(&format!(r#"{{"cancel_grace_ms": {ms}}}"#)));
+        let options = read_stored_options(Some(&format!(r#"{{"cancel_grace_micros": {micros}}}"#)));
         assert_eq!(
             options.cancel_grace(),
-            StoredCancelGrace::Grace(Duration::from_millis(ms))
+            StoredCancelGrace::Grace(Duration::from_micros(micros))
         );
     }
     assert_eq!(
-        read_stored_options(Some(r#"{"cancel_grace_ms": null}"#)).cancel_grace(),
+        read_stored_options(Some(r#"{"cancel_grace_micros": null}"#)).cancel_grace(),
         StoredCancelGrace::NotStored
     );
 }
@@ -879,58 +892,58 @@ fn a_cancel_grace_inside_the_bounds_is_kept() {
 fn a_cancel_grace_outside_its_rule_is_refused_with_python_text() {
     let cases = [
         (
-            r#"{"cancel_grace_ms": 0}"#,
+            r#"{"cancel_grace_micros": 0}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 1 ms",
+            "stored cancel_grace_micros is below 1 microseconds",
         ),
         (
-            r#"{"cancel_grace_ms": -5}"#,
+            r#"{"cancel_grace_micros": -5}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 1 ms",
+            "stored cancel_grace_micros is below 1 microseconds",
         ),
         (
-            r#"{"cancel_grace_ms": 9223372036854775808}"#,
+            r#"{"cancel_grace_micros": 9223372036854775808}"#,
             GraceRefusal::AboveMaximum,
-            "stored cancel_grace_ms is above 9223372036854775807 ms",
+            "stored cancel_grace_micros is above 9223372036854775807 microseconds",
         ),
         (
-            r#"{"cancel_grace_ms": true}"#,
+            r#"{"cancel_grace_micros": true}"#,
             GraceRefusal::NotAnInteger {
                 found: NotAnInt::Bool,
             },
-            "stored cancel_grace_ms is a bool, not an int",
+            "stored cancel_grace_micros is a bool, not an int",
         ),
         (
-            r#"{"cancel_grace_ms": 500.5}"#,
+            r#"{"cancel_grace_micros": 500.5}"#,
             GraceRefusal::NotAnInteger {
                 found: NotAnInt::Float,
             },
-            "stored cancel_grace_ms is a JSON float, not an int",
+            "stored cancel_grace_micros is a JSON float, not an int",
         ),
         (
-            r#"{"cancel_grace_ms": "500"}"#,
+            r#"{"cancel_grace_micros": "500"}"#,
             GraceRefusal::NotAnInteger {
                 found: NotAnInt::Str,
             },
-            "stored cancel_grace_ms is a JSON str, not an int",
+            "stored cancel_grace_micros is a JSON str, not an int",
         ),
         (
-            r#"{"cancel_grace_ms": [500]}"#,
+            r#"{"cancel_grace_micros": [500]}"#,
             GraceRefusal::NotAnInteger {
                 found: NotAnInt::List,
             },
-            "stored cancel_grace_ms is a JSON list, not an int",
+            "stored cancel_grace_micros is a JSON list, not an int",
         ),
         // An int of any size is compared with the bounds, as Python compares it.
         (
-            r#"{"cancel_grace_ms": 18446744073709551616}"#,
+            r#"{"cancel_grace_micros": 18446744073709551616}"#,
             GraceRefusal::AboveMaximum,
-            "stored cancel_grace_ms is above 9223372036854775807 ms",
+            "stored cancel_grace_micros is above 9223372036854775807 microseconds",
         ),
         (
-            r#"{"cancel_grace_ms": -18446744073709551616}"#,
+            r#"{"cancel_grace_micros": -18446744073709551616}"#,
             GraceRefusal::BelowMinimum,
-            "stored cancel_grace_ms is below 1 ms",
+            "stored cancel_grace_micros is below 1 microseconds",
         ),
     ];
     for (text, refusal, message) in cases {
@@ -940,5 +953,26 @@ fn a_cancel_grace_outside_its_rule_is_refused_with_python_text() {
             "{text}"
         );
         assert_eq!(grace_refusal_message(refusal), message, "{text}");
+    }
+}
+
+// --- lengths in whole milliseconds ------------------------------------------
+
+/// A stored options text with a key of a length in whole milliseconds is
+/// unreadable: the dispatch never reads a millisecond count as microseconds.
+#[test]
+fn a_stored_options_text_with_a_millisecond_key_is_unreadable() {
+    for (key, replacement) in [
+        ("timeout_ms", "timeout_micros"),
+        ("cancel_grace_ms", "cancel_grace_micros"),
+    ] {
+        let text = format!(r#"{{"{key}": 5000}}"#);
+        match read_stored_options(Some(&text)) {
+            StoredOptions::Unreadable { reason } => assert!(
+                reason.contains(key) && reason.contains(replacement),
+                "{reason}"
+            ),
+            other => panic!("{text} must be unreadable, got {other:?}"),
+        }
     }
 }

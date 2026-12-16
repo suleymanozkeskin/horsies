@@ -29,10 +29,10 @@ fn a_version_seven_ready_frame_is_a_protocol_mismatch() {
 fn the_renewal_frame_has_the_tag_run_lease() {
     assert_parent_bytes(
         &ParentFrame::RunLease(RunLease::Until {
-            remaining_ms: RunLeaseMs::new(1_500).unwrap(),
+            remaining_micros: RunLeaseMicros::new(1_500_000).unwrap(),
         }),
         &framed(
-            r#"{"kind":"run_lease","lease":{"kind":"until","remaining_ms":1500}}"#,
+            r#"{"kind":"run_lease","lease":{"kind":"until","remaining_micros":1500000}}"#,
             b"",
         ),
     );

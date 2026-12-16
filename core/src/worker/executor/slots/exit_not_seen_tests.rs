@@ -18,8 +18,8 @@ use super::scripted::{
     async_work, boot, ended, idle_child, input, isolated_config, isolated_init, layout,
     leftover_cancel, ok_envelope, printf_bytes, read_frame, reported, result_frame, run_ref, send,
     serving, serving_pid, shared_async_init, shared_config, shared_result, shared_thread_init,
-    shell, start_isolated_from, start_shared_from, submit_shared, task, thread_work, timeout_ms,
-    until, Shown, TestDir, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT,
+    shell, start_isolated_from, start_shared_from, submit_shared, task, thread_work,
+    timeout_micros, until, Shown, TestDir, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
@@ -29,13 +29,13 @@ use crate::worker::executor::protocol::{
     LeftoverName, LoopHoldsTasks, ShortageErrno,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
-use crate::worker::retry::MIN_TASK_TIMEOUT_MS;
+use crate::worker::retry::MIN_TASK_TIMEOUT_MICROS;
 
 /// The kill wait of the pools of these tests, in place of 30 s.
 const SHORT_KILL_WAIT: Duration = Duration::from_millis(500);
 /// The deadline of the tasks that a deadline ends: the shortest timeout a
-/// task can have (Python `MIN_TASK_TIMEOUT_MS`).
-const SHORT_DEADLINE_MS: u64 = MIN_TASK_TIMEOUT_MS;
+/// task can have (Python `MIN_TASK_TIMEOUT_MICROS`).
+const SHORT_DEADLINE_MICROS: u64 = MIN_TASK_TIMEOUT_MICROS;
 /// A kill wait that the tests of an exit seen within it never pass: the
 /// test releases the held exit long before.
 const LONG_KILL_WAIT: Duration = Duration::from_secs(20);
@@ -134,8 +134,8 @@ fn body_returned(task: &ClaimedTask, value: u32) -> ChildFrame {
     })
 }
 
-fn deadline(milliseconds: u64) -> IsolatedDeadline {
-    IsolatedDeadline::After(timeout_ms(milliseconds))
+fn deadline(micros: u64) -> IsolatedDeadline {
+    IsolatedDeadline::After(timeout_micros(micros))
 }
 
 // ---------------------------------------------------------------------------
@@ -211,7 +211,7 @@ async fn a_deadline_kill_with_no_exit_seen_ends_unknown() {
 
     let end = answer_within(held.submit(
         &task(1, ExecutionMode::Isolated),
-        deadline(SHORT_DEADLINE_MS),
+        deadline(SHORT_DEADLINE_MICROS),
     ))
     .await;
 
@@ -230,7 +230,7 @@ async fn a_deadline_kill_gives_no_end_before_the_exit_is_seen() {
     let child = serving(&held.board, 0).await;
     let mut answer = held.submit(
         &task(1, ExecutionMode::Isolated),
-        deadline(SHORT_DEADLINE_MS),
+        deadline(SHORT_DEADLINE_MICROS),
     );
 
     ended(child.as_pid_t()).await;
@@ -242,7 +242,7 @@ async fn a_deadline_kill_gives_no_end_before_the_exit_is_seen() {
     assert_eq!(
         end,
         AttemptEnd::TimedOut {
-            timeout: timeout_ms(SHORT_DEADLINE_MS),
+            timeout: timeout_micros(SHORT_DEADLINE_MICROS),
             retry: RetryPlacement::SameClass,
             cancel: TimeoutCancel::NoSignal,
             seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -285,7 +285,7 @@ async fn a_result_that_reaches_the_socket_after_the_deadline_is_not_read() {
     ));
     let held = HeldPool::start_with_kill_wait(&script, LONG_KILL_WAIT);
     let child = serving(&held.board, 0).await;
-    let mut answer = held.submit(&first, deadline(SHORT_DEADLINE_MS));
+    let mut answer = held.submit(&first, deadline(SHORT_DEADLINE_MICROS));
 
     ended(child.as_pid_t()).await;
     until(
@@ -302,7 +302,7 @@ async fn a_result_that_reaches_the_socket_after_the_deadline_is_not_read() {
     assert_eq!(
         end,
         AttemptEnd::TimedOut {
-            timeout: timeout_ms(SHORT_DEADLINE_MS),
+            timeout: timeout_micros(SHORT_DEADLINE_MICROS),
             retry: RetryPlacement::SameClass,
             cancel: TimeoutCancel::NoSignal,
             seen: crate::worker::executor::slots::TimeoutSeen::AtKill,
@@ -458,7 +458,7 @@ async fn a_thread_child_killed_past_its_deadlines_with_no_exit_seen_ends_unknown
     let end = answer_within(submit_shared(
         &held.pool,
         &late,
-        thread_work(SHORT_DEADLINE_MS),
+        thread_work(SHORT_DEADLINE_MICROS),
     ))
     .await;
 
@@ -489,7 +489,7 @@ async fn a_returned_run_on_a_child_lost_with_no_exit_seen_ends_unknown() {
     let end = answer_within(submit_shared(
         &held.pool,
         &returned,
-        async_work(60_000, 1_000),
+        async_work(60_000_000, 1_000_000),
     ))
     .await;
 
@@ -505,12 +505,12 @@ async fn every_run_of_a_shared_child_is_held_while_it_runs() {
         (
             shared_async_init(2),
             ExecutionMode::SharedAsync,
-            async_work(60_000, 1_000),
+            async_work(60_000_000, 1_000_000),
         ),
         (
             shared_thread_init(2),
             ExecutionMode::SharedThread,
-            thread_work(60_000),
+            thread_work(60_000_000),
         ),
     ] {
         let dir = TestDir::new();

@@ -61,10 +61,6 @@ def _td_us(td: timedelta) -> int:
     return (td.days * 86_400 + td.seconds) * 1_000_000 + td.microseconds
 
 
-def _td_ms(td: timedelta) -> int:
-    return _td_us(td) // 1_000
-
-
 def _td_days(td: timedelta) -> int:
     return int(td.total_seconds() // 86_400)
 
@@ -261,8 +257,8 @@ def compile_app_definitions(
                     'queue_name': t._execution.queue.name,
                     'execution_mode': t._execution.kind.value,
                     'run_limit': _run_limit_binding(t._run_limit),
-                    'timeout_ms': _td_ms(t._timeout),
-                    'cancel_grace_ms': None if t._execution._cancel_grace is None else _td_ms(t._execution._cancel_grace),
+                    'timeout_micros': _td_us(t._timeout),
+                    'cancel_grace_micros': None if t._execution._cancel_grace is None else _td_us(t._execution._cancel_grace),
                     'retry': _retry_dict(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [p.name for p in t._published],
@@ -283,7 +279,7 @@ def compile_app_definitions(
                 {
                     'kind': 'DATABASE_STEP',
                     'name': t.name,
-                    'timeout_ms': _td_ms(t._timeout),
+                    'timeout_micros': _td_us(t._timeout),
                     'retry': _retry_dict(t._retry),
                     'declared_error_codes': decl_codes,
                     'published_value_names': [],
@@ -651,7 +647,7 @@ def compile_client_config(
         elif rw._kind == 'LISTEN_ON_SESSION_URL':
             rw_dict = {'kind': 'LISTEN_ON_SESSION_URL', 'session_url': rw._session_url}
         else:
-            rw_dict = {'kind': 'POLL', 'every_ms': _td_ms(rw._every) if rw._every is not None else 100}
+            rw_dict = {'kind': 'POLL', 'every_micros': _td_us(rw._every) if rw._every is not None else 100_000}
         app_dbs[adb._name] = {
             'kind': 'SEPARATE',
             'url': adb._url,

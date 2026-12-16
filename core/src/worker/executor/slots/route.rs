@@ -17,7 +17,7 @@
 //!
 //! An isolated run also gets the stop of an operator cancel
 //! ([`IsolatedCancelStop`]): an `ISOLATED` row with a stored
-//! `cancel_grace_ms` is killed that long after the cancel when it has not
+//! `cancel_grace_micros` is killed that long after the cancel when it has not
 //! ended; with none, the cancel is cooperative only. A `SHARED_ASYNC` row on
 //! the `ISOLATED` budget is killed after its grace, where its seat would
 //! drop it; a `SHARED_THREAD` row is cooperative only, as on its seat. The
@@ -26,9 +26,12 @@
 
 use std::time::Duration;
 
+use crate::core::length::whole_micros;
+
 use super::dispatch::ExecutionMode;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, IsolatedWork, RefusalReason, SharedWork, StoredOptionsRefusal, TaskTimeoutMs,
+    CancelGraceMicros, IsolatedWork, RefusalReason, SharedWork, StoredOptionsRefusal,
+    TaskTimeoutMicros,
 };
 use crate::worker::retry::{
     grace_refusal_message, timeout_refusal_message, StoredCancelGrace, StoredOptions, StoredRetry,
@@ -171,7 +174,7 @@ pub fn unserved_classes_line(plan: ClaimPlan) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolatedDeadline {
     NoDeadline,
-    After(TaskTimeoutMs),
+    After(TaskTimeoutMicros),
 }
 
 /// What an isolated parent does when the run of its child has not ended
@@ -185,7 +188,7 @@ pub enum IsolatedCancelStop {
     CooperativeOnly,
     /// Kill the child this long after the cancel was sent, when the run has
     /// not ended.
-    KillAfterGrace(CancelGraceMs),
+    KillAfterGrace(CancelGraceMicros),
 }
 
 impl IsolatedCancelStop {
@@ -206,8 +209,8 @@ impl IsolatedCancelStop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolatedClaimLostStop {
     /// Kill the child this long after the stop was sent, when the run has
-    /// not ended: the task declares `cancel_grace_ms`.
-    KillAfterGrace(CancelGraceMs),
+    /// not ended: the task declares `cancel_grace_micros`.
+    KillAfterGrace(CancelGraceMicros),
     /// Kill the child at once: the task declares no cancel grace.
     KillAtOnce,
 }
@@ -259,16 +262,16 @@ pub fn dispatch_route(
         ClaimRoute::NotServed => Err(UnservedClass { class }),
         ClaimRoute::ServedBy(ExecutionMode::SharedAsync) => Ok(DispatchRoute::SharedAsync(
             match shared_async_work(options) {
-                Ok((timeout_ms, cancel_grace_ms)) => SharedWork::AsyncTask {
-                    timeout_ms,
-                    cancel_grace_ms,
+                Ok((timeout_micros, cancel_grace_micros)) => SharedWork::AsyncTask {
+                    timeout_micros,
+                    cancel_grace_micros,
                 },
                 Err(refusal) => SharedWork::Refusal(refusal),
             },
         )),
         ClaimRoute::ServedBy(ExecutionMode::SharedThread) => Ok(DispatchRoute::SharedThread(
             match shared_thread_work(options) {
-                Ok(timeout_ms) => SharedWork::ThreadTask { timeout_ms },
+                Ok(timeout_micros) => SharedWork::ThreadTask { timeout_micros },
                 Err(refusal) => SharedWork::Refusal(refusal),
             },
         )),
@@ -284,7 +287,9 @@ fn refusal_reason(text: &str) -> RefusalReason {
 /// cannot use. Unreadable options and a retry policy that does not fit its
 /// rule refuse the run as unreadable options; a timeout that does not fit
 /// its rule refuses it as an invalid timeout.
-fn usable_timeout(options: &StoredOptions) -> Result<Option<TaskTimeoutMs>, StoredOptionsRefusal> {
+fn usable_timeout(
+    options: &StoredOptions,
+) -> Result<Option<TaskTimeoutMicros>, StoredOptionsRefusal> {
     match options {
         StoredOptions::Unreadable { reason } => Err(StoredOptionsRefusal::OptionsUnreadable(
             refusal_reason(reason),
@@ -308,28 +313,26 @@ fn usable_timeout(options: &StoredOptions) -> Result<Option<TaskTimeoutMs>, Stor
         StoredOptions::Readable {
             timeout: StoredTimeout::Limit(limit),
             ..
-        } => Ok(Some(timeout_ms(*limit))),
+        } => Ok(Some(timeout_micros(*limit))),
     }
 }
 
 /// A stored limit as the bounded type. The stored options reader keeps a
 /// limit inside the bounds, so another value is a defect.
-fn timeout_ms(limit: Duration) -> TaskTimeoutMs {
-    let millis = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
-    TaskTimeoutMs::new(millis)
+fn timeout_micros(limit: Duration) -> TaskTimeoutMicros {
+    TaskTimeoutMicros::new(whole_micros(limit))
         .expect("the stored options reader keeps a timeout inside the task timeout bounds")
 }
 
 /// A stored grace as the bounded type, under the same rule.
-fn grace_ms(grace: Duration) -> CancelGraceMs {
-    let millis = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX);
-    CancelGraceMs::new(millis)
+fn grace_micros(grace: Duration) -> CancelGraceMicros {
+    CancelGraceMicros::new(whole_micros(grace))
         .expect("the stored options reader keeps a cancel grace inside its bounds")
 }
 
 fn absent_timeout(class: &str) -> StoredOptionsRefusal {
     StoredOptionsRefusal::TimeoutValueInvalid(refusal_reason(&format!(
-        "stored timeout_ms is absent for execution {class}"
+        "stored timeout_micros is absent for execution {class}"
     )))
 }
 
@@ -337,14 +340,14 @@ fn absent_timeout(class: &str) -> StoredOptionsRefusal {
 /// grace, or the refusal of the first one the worker cannot use.
 fn shared_async_work(
     options: &StoredOptions,
-) -> Result<(TaskTimeoutMs, CancelGraceMs), StoredOptionsRefusal> {
+) -> Result<(TaskTimeoutMicros, CancelGraceMicros), StoredOptionsRefusal> {
     let Some(timeout) = usable_timeout(options)? else {
         return Err(absent_timeout("SHARED_ASYNC"));
     };
     match options.cancel_grace() {
-        StoredCancelGrace::Grace(grace) => Ok((timeout, grace_ms(grace))),
+        StoredCancelGrace::Grace(grace) => Ok((timeout, grace_micros(grace))),
         StoredCancelGrace::NotStored => Err(StoredOptionsRefusal::CancelGraceInvalid(
-            refusal_reason("stored cancel_grace_ms is absent for execution SHARED_ASYNC"),
+            refusal_reason("stored cancel_grace_micros is absent for execution SHARED_ASYNC"),
         )),
         StoredCancelGrace::Invalid(refusal) => Err(StoredOptionsRefusal::CancelGraceInvalid(
             refusal_reason(&grace_refusal_message(refusal)),
@@ -360,7 +363,9 @@ fn isolated_cancel_stop(
 ) -> Result<IsolatedCancelStop, StoredOptionsRefusal> {
     match options.cancel_grace() {
         StoredCancelGrace::NotStored => Ok(IsolatedCancelStop::CooperativeOnly),
-        StoredCancelGrace::Grace(grace) => Ok(IsolatedCancelStop::KillAfterGrace(grace_ms(grace))),
+        StoredCancelGrace::Grace(grace) => {
+            Ok(IsolatedCancelStop::KillAfterGrace(grace_micros(grace)))
+        }
         StoredCancelGrace::Invalid(refusal) => Err(StoredOptionsRefusal::CancelGraceInvalid(
             refusal_reason(&grace_refusal_message(refusal)),
         )),
@@ -369,7 +374,7 @@ fn isolated_cancel_stop(
 
 /// The work of a `SHARED_THREAD` row: the task with its stored timeout, or
 /// the refusal of a timeout the worker cannot use.
-fn shared_thread_work(options: &StoredOptions) -> Result<TaskTimeoutMs, StoredOptionsRefusal> {
+fn shared_thread_work(options: &StoredOptions) -> Result<TaskTimeoutMicros, StoredOptionsRefusal> {
     match usable_timeout(options)? {
         Some(timeout) => Ok(timeout),
         None => Err(absent_timeout("SHARED_THREAD")),

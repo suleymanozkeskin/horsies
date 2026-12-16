@@ -14,7 +14,18 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 14 ([`PROTOCOL_VERSION`]) keeps the framing of version 13. The run
+//! Version 15 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 14, and writes every length of time in whole microseconds. The
+//! members `timeout_ms`, `cancel_grace_ms`, `remaining_ms`, `max_drain_time_ms`,
+//! `max_ms`, `blocked_ms`, `wake_up_time_limit_ms`, `wake_up_time_slice_ms` and
+//! `wake_up_linger_ms`, and the member `milliseconds` of the TCP user timeout,
+//! are now `timeout_micros`, `cancel_grace_micros`, `remaining_micros`,
+//! `max_drain_time_micros`, `max_micros`, `blocked_micros`,
+//! `wake_up_time_limit_micros`, `wake_up_time_slice_micros`,
+//! `wake_up_linger_micros` and `microseconds`. A member under an old name is
+//! malformed. A peer of version 14 is refused at boot.
+//!
+//! Version 14 ([`PROTOCOL_VERSION`] before version 15) keeps the framing of version 13. The run
 //! frames `run` and `shared_run` carry a new member `lineage`: the rerun epoch
 //! of the task run (`null` for a run that is not a rerun), what made the task
 //! run (`origin`), and what made the top of its lineage (`root_origin`, `null`
@@ -89,7 +100,7 @@
 //! run lease of the child ([`RunLease`]):
 //!
 //! - The run frames (`run`, `shared_run`) carry `run_lease`: `until` with
-//!   `remaining_ms` (0 to [`MAX_RUN_LEASE_MS`]), or `not_enforced`.
+//!   `remaining_micros` (0 to [`MAX_RUN_LEASE_MICROS`]), or `not_enforced`.
 //! - The parent frame `run_lease` (`lease`, no body) renews the lease of
 //!   every run that the child holds. A child handles it on the thread that
 //!   reads the socket, so a busy serve loop does not delay it.
@@ -192,14 +203,15 @@ pub use attempt_frames::{
     ATTEMPT_CALL_META_MAXIMUM,
 };
 pub use bounds::{
-    AsyncSeats, CancelGraceMs, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMs,
-    PoolMaxSize, PoolMinSize, RunLeaseMs, StartHookMs, StoredValueLimitBytes, TaskTimeoutMs,
-    ThreadSeats, MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS, MAX_BOOT_ERROR_NAME_CHARS,
-    MAX_CANCEL_GRACE_MS, MAX_CHILD_POOL_CONNECTIONS, MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS,
-    MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS, MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS,
-    MAX_LEFTOVER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS,
-    MAX_REFUSAL_REASON_CHARS, MAX_RUN_LEASE_MS, MAX_SEATS_PER_SHARED_ASYNC_CHILD,
-    MAX_SEATS_PER_SHARED_THREAD_CHILD, MIN_CANCEL_GRACE_MS,
+    AsyncSeats, CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros,
+    PoolMaxSize, PoolMinSize, RunLeaseMicros, StartHookMicros, StoredValueLimitBytes,
+    TaskTimeoutMicros, ThreadSeats, MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS,
+    MAX_BOOT_ERROR_NAME_CHARS, MAX_CANCEL_GRACE_MICROS, MAX_CHILD_POOL_CONNECTIONS,
+    MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS, MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS,
+    MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_NAME_CHARS,
+    MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS, MAX_REFUSAL_REASON_CHARS,
+    MAX_RUN_LEASE_MICROS, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
+    MIN_CANCEL_GRACE_MICROS,
 };
 pub use child_frames::END_WORK_BOUND;
 pub use child_frames::{
@@ -256,4 +268,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;

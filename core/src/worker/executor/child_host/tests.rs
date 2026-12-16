@@ -377,7 +377,7 @@ fn a_refusal_fails_the_task_with_its_reason() {
     let envelope = envelope_of(refusal_end(
         "app.tasks.work",
         &StoredOptionsRefusal::TimeoutValueInvalid(RefusalReason::cut(
-            "stored timeout_ms is below 1000 ms",
+            "stored timeout_micros is below 1000000 microseconds",
         )),
     ));
     assert!(
@@ -385,7 +385,7 @@ fn a_refusal_fails_the_task_with_its_reason() {
         "{envelope}"
     );
     assert!(
-        envelope.contains("stored timeout_ms is below 1000 ms"),
+        envelope.contains("stored timeout_micros is below 1000000 microseconds"),
         "{envelope}"
     );
 }
@@ -580,7 +580,7 @@ fn a_blocked_poll_is_reported_once_with_its_run() {
     match &reports[0] {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.culprit, LoopCulprit::Run(run));
-            assert!(blocked.blocked_ms >= 5_000);
+            assert!(blocked.blocked_micros >= 5_000_000);
             assert_eq!(blocked.location.as_str(), "app.tasks.spin");
         }
         other => panic!("expected a loop report, got {other:?}"),
@@ -673,7 +673,7 @@ fn a_blocked_poll_of_work_of_a_run_is_reported_with_its_run() {
     match &reports[0] {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.culprit, LoopCulprit::Run(run));
-            assert!(blocked.blocked_ms >= 59_000);
+            assert!(blocked.blocked_micros >= 59_000_000);
             assert_eq!(blocked.location.as_str(), "fetch.page");
         }
         other => panic!("expected a loop report, got {other:?}"),
@@ -694,7 +694,7 @@ fn a_host_loop_frame_names_the_run_in_flight_of_the_held_task() {
     let _polls = watch.register(run);
     let culprit_of = |culprit: HostCulprit| match watch.host_loop_frame(5_000, culprit) {
         ChildFrame::LoopBlocked(blocked) => {
-            assert_eq!(blocked.blocked_ms, 5_000);
+            assert_eq!(blocked.blocked_micros, 5_000_000);
             assert_eq!(
                 blocked.location.as_str(),
                 "the event loop of the host program"
@@ -731,7 +731,11 @@ async fn the_main_thread_watch_reports_a_host_loop_that_stops_turning() {
     match frame {
         ChildFrame::LoopBlocked(blocked) => {
             assert_eq!(blocked.culprit, LoopCulprit::Unknown);
-            assert!(blocked.blocked_ms >= 5_000, "{}", blocked.blocked_ms);
+            assert!(
+                blocked.blocked_micros >= 5_000_000,
+                "{}",
+                blocked.blocked_micros
+            );
         }
         other => panic!("expected a loop report, got {other:?}"),
     }

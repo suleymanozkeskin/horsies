@@ -47,11 +47,11 @@ pub enum ChildKill {
     NoNamedKill,
     /// The backstop of `run` killed the child.
     OwnBackstop { run: RunRef },
-    /// The loop of the child did not turn for `blocked_ms`; `location` is
+    /// The loop of the child did not turn for `blocked_micros`; `location` is
     /// the source line it ran.
     BlockedLoop {
         holder: LoopHolder,
-        blocked_ms: u64,
+        blocked_micros: u64,
         location: BlockedWhere,
     },
 }

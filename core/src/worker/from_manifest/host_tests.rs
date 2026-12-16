@@ -39,17 +39,17 @@ use crate::worker::executor::slots::scripted::TestDir;
 /// The wake-up time limit of the blocked-loop test: well past the blocked
 /// loop limit of the child, so the child's own watch reports first and the
 /// time limit and its cancel grace never pass.
-const WAKE_UP_TIME_LIMIT_MS: u64 = 40_000;
+const WAKE_UP_TIME_LIMIT_MICROS: u64 = 40_000_000;
 
 /// The wake-up time slice of the blocked-loop test: below the time limit.
-const WAKE_UP_TIME_SLICE_MS: u64 = 1_000;
+const WAKE_UP_TIME_SLICE_MICROS: u64 = 1_000_000;
 
 /// The wake-up linger of the blocked-loop test: none.
-const WAKE_UP_LINGER_MS: u64 = 0;
+const WAKE_UP_LINGER_MICROS: u64 = 0;
 
 /// The pause of the stuck body: past every bound of the test, so only the
 /// kill of its child ends it.
-const BODY_PAUSE_MS: u64 = 300_000;
+const BODY_PAUSE_MICROS: u64 = 300_000_000;
 
 /// The longest wait for the end of the run: the kill of the child at the
 /// blocked-loop limit, and the replacement wake-up, with room.
@@ -110,16 +110,16 @@ async fn a_wake_up_body_that_blocks_a_runtime_thread_of_a_shared_async_child_is_
         shared_thread: 0,
     };
     let mut document = manifest_document_of(database.url(), &command, &children, &[]);
-    document["recovery"]["wake_up_time_limit_ms"] = json!(WAKE_UP_TIME_LIMIT_MS);
-    document["recovery"]["wake_up_time_slice_ms"] = json!(WAKE_UP_TIME_SLICE_MS);
-    document["recovery"]["wake_up_linger_ms"] = json!(WAKE_UP_LINGER_MS);
+    document["recovery"]["wake_up_time_limit_micros"] = json!(WAKE_UP_TIME_LIMIT_MICROS);
+    document["recovery"]["wake_up_time_slice_micros"] = json!(WAKE_UP_TIME_SLICE_MICROS);
+    document["recovery"]["wake_up_linger_micros"] = json!(WAKE_UP_LINGER_MICROS);
     let worker = RunningWorker::start(parsed(&document), app_definitions(&[], workflows));
     let class = workflow_class(&database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);
     let flags = TestDir::new();
     let flag = flags.file("stuck-once");
     std::fs::write(&flag, b"").expect("write the stuck flag");
-    let input = json!({ "ms": BODY_PAUSE_MS, "stuck_flag": flag }).to_string();
+    let input = json!({ "micros": BODY_PAUSE_MICROS, "stuck_flag": flag }).to_string();
     let run = start_when_open(&pool, STUCK_ONCE_FLOW, class, input.as_bytes()).await;
 
     let detail = ended_run_detail(&pool, run).await;

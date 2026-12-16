@@ -135,7 +135,7 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
                 seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
                 exit_facts: None,
                 error_code: code,
-                error_message: format!("Task timed out after {} ms", timeout.get()),
+                error_message: format!("Task timed out after {} microseconds", timeout.get()),
                 error_data: None,
                 retry_delay,
                 retry_placement: retry,
@@ -606,7 +606,7 @@ mod unit_tests {
     use crate::events::{AttemptStart, RunTrace};
     use crate::telemetry::trace_carrier::StoredTraceId;
     use crate::worker::executor::protocol::{
-        FailureDetail, ResultEnvelopeText, TaskOrigin, TaskTimeoutMs,
+        FailureDetail, ResultEnvelopeText, TaskOrigin, TaskTimeoutMicros,
     };
     use crate::worker::executor::slots::dispatch::{
         ExecutionMode, RetryFacts, TimeoutCancel, TimeoutSeen,
@@ -666,7 +666,7 @@ mod unit_tests {
         let timeout_read = read_attempt_end(
             &task,
             AttemptEnd::TimedOut {
-                timeout: TaskTimeoutMs::new(1_500).unwrap(),
+                timeout: TaskTimeoutMicros::new(1_500_000).unwrap(),
                 retry: RetryPlacement::Isolated,
                 cancel: TimeoutCancel::NoSignal,
                 seen: TimeoutSeen::AtKill,

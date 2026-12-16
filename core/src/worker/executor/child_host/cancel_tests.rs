@@ -47,10 +47,10 @@ use crate::core::task::ResultBlocks;
 use crate::events::{AttemptNumber, AttemptStart, QueueName, RunTrace};
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    decode_child_frame, CancelGraceMs, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop,
-    ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader, IsolatedWork, LeftWorkEnd,
-    NoLeftWork, ParentFrame, RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork,
-    TaskInputText, TaskTimeoutMs,
+    decode_child_frame, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody,
+    CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader, IsolatedWork,
+    LeftWorkEnd, NoLeftWork, ParentFrame, RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame,
+    SharedWork, TaskInputText, TaskTimeoutMicros,
 };
 
 /// Test worker id for Protocol v11 begun-attempt fixtures.
@@ -73,11 +73,11 @@ const START_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const STATE_POLLS: u32 = 400;
 const STATE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// The deadline of a run that must not reach it.
-pub(super) const LONG_TIMEOUT_MS: u64 = 600_000;
+pub(super) const LONG_TIMEOUT_MICROS: u64 = 600_000_000;
 /// The deadline of a run that reaches it: the smallest stored timeout.
-pub(super) const SHORT_TIMEOUT_MS: u64 = 1_000;
+pub(super) const SHORT_TIMEOUT_MICROS: u64 = 1_000_000;
 /// The smallest cancel grace.
-const SHORT_GRACE_MS: u64 = 100;
+const SHORT_GRACE_MICROS: u64 = 100_000;
 /// The time a test waits for a frame that must not come.
 pub(super) const FRAME_READ_PAUSE: Duration = Duration::from_millis(300);
 /// The polls of a wait for the serve loop to read every frame sent to it,
@@ -91,7 +91,7 @@ const HOST_WORK_NAME: &str = "host.promise";
 /// The time after which a host ends its work in the tests where it ends.
 const HOST_WORK_END_DELAY: Duration = Duration::from_millis(200);
 /// A cancel grace far longer than [`HOST_WORK_END_DELAY`].
-pub(super) const LONG_GRACE_MS: u64 = 2_000;
+pub(super) const LONG_GRACE_MICROS: u64 = 2_000_000;
 
 /// What the bodies of one test saw: how many started, and the cancel state
 /// each read when it ended.
@@ -473,20 +473,20 @@ pub(super) fn shared_run_frame(
     }
 }
 
-pub(super) fn async_work(timeout_ms: u64) -> SharedWork {
-    async_work_with_grace(timeout_ms, SHORT_GRACE_MS)
+pub(super) fn async_work(timeout_micros: u64) -> SharedWork {
+    async_work_with_grace(timeout_micros, SHORT_GRACE_MICROS)
 }
 
-pub(super) fn async_work_with_grace(timeout_ms: u64, grace_ms: u64) -> SharedWork {
+pub(super) fn async_work_with_grace(timeout_micros: u64, grace_micros: u64) -> SharedWork {
     SharedWork::AsyncTask {
-        timeout_ms: TaskTimeoutMs::new(timeout_ms).expect("a task timeout"),
-        cancel_grace_ms: CancelGraceMs::new(grace_ms).expect("a cancel grace"),
+        timeout_micros: TaskTimeoutMicros::new(timeout_micros).expect("a task timeout"),
+        cancel_grace_micros: CancelGraceMicros::new(grace_micros).expect("a cancel grace"),
     }
 }
 
-pub(super) fn thread_work(timeout_ms: u64) -> SharedWork {
+pub(super) fn thread_work(timeout_micros: u64) -> SharedWork {
     SharedWork::ThreadTask {
-        timeout_ms: TaskTimeoutMs::new(timeout_ms).expect("a task timeout"),
+        timeout_micros: TaskTimeoutMicros::new(timeout_micros).expect("a task timeout"),
     }
 }
 
@@ -798,7 +798,7 @@ async fn a_shared_async_body_gets_the_cancel_and_reports_cancel_fired_first() {
         2,
     );
     let script = async {
-        let work = async_work(LONG_TIMEOUT_MS);
+        let work = async_work(LONG_TIMEOUT_MICROS);
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
@@ -856,7 +856,7 @@ async fn a_shared_async_body_that_ignores_the_cancel_is_dropped_after_the_grace(
         2,
     );
     let script = async {
-        let work = async_work(LONG_TIMEOUT_MS);
+        let work = async_work(LONG_TIMEOUT_MICROS);
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
@@ -911,7 +911,7 @@ async fn a_shared_async_cancel_after_the_deadline_is_ignored() {
         2,
     );
     let script = async {
-        let work = async_work(SHORT_TIMEOUT_MS);
+        let work = async_work(SHORT_TIMEOUT_MICROS);
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
@@ -993,7 +993,7 @@ async fn a_shared_thread_body_reads_the_cancel_and_ends_cancelled() {
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_shared_thread(context, &mut frames, 2, seat_threads_for_test(2));
     let script = async {
-        let work = thread_work(LONG_TIMEOUT_MS);
+        let work = thread_work(LONG_TIMEOUT_MICROS);
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
@@ -1045,7 +1045,7 @@ async fn a_shared_thread_deadline_sets_the_deadline_cause_and_a_later_cancel_is_
     let (parent, mut frames) = mpsc::channel(16);
     let serve = serve_shared_thread(context, &mut frames, 2, seat_threads_for_test(2));
     let script = async {
-        let work = thread_work(SHORT_TIMEOUT_MS);
+        let work = thread_work(SHORT_TIMEOUT_MICROS);
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
@@ -1104,7 +1104,7 @@ async fn a_shared_async_cancel_before_the_body_keeps_the_body_from_starting() {
         dispatch: dispatch(6),
         task_id,
     };
-    let work = async_work(LONG_TIMEOUT_MS);
+    let work = async_work(LONG_TIMEOUT_MICROS);
     let frame = shared_run_frame(run_ref, begun_at, work);
     let facts = super::seats::facts_of(&frame);
     let signal = super::run_work::RunCancelSignal::new();
@@ -1117,8 +1117,8 @@ async fn a_shared_async_cancel_before_the_body_keeps_the_body_from_starting() {
         &frame,
         &facts,
         super::seats::AsyncSeatWork::Task {
-            timeout: TaskTimeoutMs::new(LONG_TIMEOUT_MS).expect("timeout"),
-            grace: CancelGraceMs::new(SHORT_GRACE_MS).expect("grace"),
+            timeout: TaskTimeoutMicros::new(LONG_TIMEOUT_MICROS).expect("timeout"),
+            grace: CancelGraceMicros::new(SHORT_GRACE_MICROS).expect("grace"),
         },
         signal,
     )
@@ -1156,7 +1156,7 @@ async fn a_shared_async_run_keeps_its_seat_until_the_host_ends_its_work() {
         2,
     );
     let script = async {
-        let work = async_work(SHORT_TIMEOUT_MS);
+        let work = async_work(SHORT_TIMEOUT_MICROS);
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
@@ -1229,7 +1229,7 @@ async fn a_shared_async_run_stops_left_host_work_with_the_left_work_cause() {
         2,
     );
     let script = async {
-        let work = async_work(LONG_TIMEOUT_MS);
+        let work = async_work(LONG_TIMEOUT_MICROS);
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
@@ -1305,7 +1305,7 @@ async fn a_shared_async_run_whose_host_work_ends_in_the_grace_reports_no_left_wo
         2,
     );
     let script = async {
-        let work = async_work_with_grace(LONG_TIMEOUT_MS, LONG_GRACE_MS);
+        let work = async_work_with_grace(LONG_TIMEOUT_MICROS, LONG_GRACE_MICROS);
         parent
             .send(ParentFrame::SharedRun {
                 run: shared_run_frame(run, begun_at, work),
@@ -1587,14 +1587,14 @@ async fn serve_with_core(
         ServedKind::SharedAsync => (
             async_task(body),
             ParentFrame::SharedRun {
-                run: shared_run_frame(run, begun_at, async_work(LONG_TIMEOUT_MS)),
+                run: shared_run_frame(run, begun_at, async_work(LONG_TIMEOUT_MICROS)),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             },
         ),
         ServedKind::SharedThread => (
             blocking_task(body),
             ParentFrame::SharedRun {
-                run: shared_run_frame(run, begun_at, thread_work(LONG_TIMEOUT_MS)),
+                run: shared_run_frame(run, begun_at, thread_work(LONG_TIMEOUT_MICROS)),
                 run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
             },
         ),

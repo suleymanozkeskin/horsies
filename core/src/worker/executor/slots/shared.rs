@@ -330,8 +330,8 @@ impl SharedPoolShared {
     /// built from a shared init frame ([`shared_kind_of`]).
     pub(super) fn max_drain_time(&self) -> Duration {
         match self.config.init.child_kind {
-            ChildKind::SharedAsync(child) => Duration::from_millis(child.max_drain_time.get()),
-            ChildKind::SharedThread(child) => Duration::from_millis(child.max_drain_time.get()),
+            ChildKind::SharedAsync(child) => Duration::from_micros(child.max_drain_time.get()),
+            ChildKind::SharedThread(child) => Duration::from_micros(child.max_drain_time.get()),
             ChildKind::Isolated(_) | ChildKind::Handler => {
                 panic!("a shared pool has the init frame of a shared child")
             }

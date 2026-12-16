@@ -65,9 +65,9 @@ use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    CancelGraceMs, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
+    CancelGraceMicros, CancelledBody, DispatchNumber, EndProgressFrame, EndWork, FailureDetail,
     LeftoverCancelFrame, LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef,
-    RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMs, LOOP_BLOCK_LIMIT,
+    RunStuckFrame, SeatEnd, SharedResultFrame, SharedWork, TaskTimeoutMicros, LOOP_BLOCK_LIMIT,
     STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, Reception};
@@ -103,11 +103,11 @@ pub enum SharedChildKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunWork {
     AsyncTask {
-        timeout: TaskTimeoutMs,
-        grace: CancelGraceMs,
+        timeout: TaskTimeoutMicros,
+        grace: CancelGraceMicros,
     },
     ThreadTask {
-        timeout: TaskTimeoutMs,
+        timeout: TaskTimeoutMicros,
     },
     /// A refusal of the stored options: no task code, no deadline.
     Refusal,
@@ -117,14 +117,14 @@ impl RunWork {
     pub fn of(work: &SharedWork) -> Self {
         match work {
             SharedWork::AsyncTask {
-                timeout_ms,
-                cancel_grace_ms,
+                timeout_micros,
+                cancel_grace_micros,
             } => Self::AsyncTask {
-                timeout: *timeout_ms,
-                grace: *cancel_grace_ms,
+                timeout: *timeout_micros,
+                grace: *cancel_grace_micros,
             },
-            SharedWork::ThreadTask { timeout_ms } => Self::ThreadTask {
-                timeout: *timeout_ms,
+            SharedWork::ThreadTask { timeout_micros } => Self::ThreadTask {
+                timeout: *timeout_micros,
             },
             SharedWork::Refusal(_) => Self::Refusal,
         }
@@ -225,7 +225,7 @@ impl FirstRearm {
     pub fn end_path_window(work: RunWork) -> Self {
         match work {
             RunWork::AsyncTask { grace, .. } => Self::NoEarlierThan(
-                Duration::from_millis(grace.get()).saturating_add(SHARED_BACKSTOP_MARGIN),
+                Duration::from_micros(grace.get()).saturating_add(SHARED_BACKSTOP_MARGIN),
             ),
             RunWork::ThreadTask { .. } => Self::NoEarlierThan(SHARED_BACKSTOP_MARGIN),
             RunWork::Refusal => Self::Unchanged,
@@ -238,7 +238,7 @@ impl FirstRearm {
     pub fn after_cancel_fired(work: RunWork) -> Self {
         match work {
             RunWork::AsyncTask { grace, .. } => Self::NoEarlierThan(
-                Duration::from_millis(grace.get()).saturating_add(SHARED_BACKSTOP_MARGIN),
+                Duration::from_micros(grace.get()).saturating_add(SHARED_BACKSTOP_MARGIN),
             ),
             RunWork::ThreadTask { .. } | RunWork::Refusal => Self::Unchanged,
         }
@@ -600,7 +600,7 @@ impl<P> SeatRuns<P> {
     /// Returns its timeout, for the log. A deadline that fired in the child
     /// before it read an operator cancel is the deadline report; a thread
     /// run that the child applied the cancel to runs on past its deadline.
-    pub fn note_deadline(&mut self, run: RunRef) -> Result<TaskTimeoutMs, FrameOutOfTurn> {
+    pub fn note_deadline(&mut self, run: RunRef) -> Result<TaskTimeoutMicros, FrameOutOfTurn> {
         let seat = self.checked(run)?;
         let (timeout, report) = match (seat.work, &seat.report) {
             (
@@ -842,7 +842,7 @@ impl<P> SeatRuns<P> {
             ChildKill::NoNamedKill | ChildKill::OwnBackstop { .. } => {
                 self.kill = ChildKill::BlockedLoop {
                     holder,
-                    blocked_ms: frame.blocked_ms,
+                    blocked_micros: frame.blocked_micros,
                     location: frame.location.clone(),
                 };
                 Ok(LoopBlockStep::KillNow { holder })
@@ -1036,7 +1036,7 @@ pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) 
             | RunStopReport::CancelSecondReported { .. }
             | RunStopReport::CancelStuckReported { .. },
             RunWork::AsyncTask { timeout, .. } | RunWork::ThreadTask { timeout },
-        ) => match now >= seat.sent_at + Duration::from_millis(timeout.get()) {
+        ) => match now >= seat.sent_at + Duration::from_micros(timeout.get()) {
             true => DeadlineState::Passed,
             false => DeadlineState::Pending,
         },
@@ -1144,11 +1144,11 @@ fn cancelled_end_of(
 pub fn first_backstop(work: RunWork) -> Duration {
     match work {
         RunWork::AsyncTask { timeout, grace } => {
-            Duration::from_millis(timeout.get().saturating_add(grace.get()))
+            Duration::from_micros(timeout.get().saturating_add(grace.get()))
                 + SHARED_BACKSTOP_MARGIN
         }
         RunWork::ThreadTask { timeout } => {
-            Duration::from_millis(timeout.get()) + SHARED_BACKSTOP_MARGIN
+            Duration::from_micros(timeout.get()) + SHARED_BACKSTOP_MARGIN
         }
         RunWork::Refusal => SHARED_REFUSAL_BACKSTOP,
     }

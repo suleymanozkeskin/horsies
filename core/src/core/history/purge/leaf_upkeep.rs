@@ -34,6 +34,7 @@ use crate::core::history::purge::leaf_sql::{
 };
 use crate::core::history::purge::options::PurgeOptions;
 use crate::core::history::purge::range::{PurgeRange, RangeLeaves};
+use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CorePool, ParameterType, PartitionDdlBound, StatementFailure, TypedStatement, WorkDeadline,
     HORSIES_SCHEMA,
@@ -189,7 +190,7 @@ async fn run_index_statement(
 ) -> Result<IndexBuild, HistoryError> {
     let deadline = upkeep_deadline(options.leaf_upkeep_bound);
     let mut conn = checkout_maintenance(pool, name, deadline).await?;
-    let timeout = format!("{}ms", options.index_wait_limit.as_millis());
+    let timeout = postgres_millis_setting(options.index_wait_limit);
     let _set = query_unnamed_on(
         &mut conn,
         log,

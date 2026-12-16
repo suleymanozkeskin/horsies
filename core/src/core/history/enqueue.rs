@@ -735,7 +735,7 @@ pub enum EnqueuePreparationError {
 /// passes the strict read rule is accepted; the text is stored and
 /// fingerprinted byte for byte. The task options must fit the class rules
 /// (`stored_execution`); a refusal is
-/// [`EnqueuePreparationError::InvalidExecution`]. The `timeout_ms` of a
+/// [`EnqueuePreparationError::InvalidExecution`]. The `timeout_micros` of a
 /// shared class is not checked here: a schedule and a rerun take options
 /// without one, and only a new send refuses them (`CheckedSend::check`).
 #[allow(clippy::too_many_arguments)]
@@ -822,7 +822,7 @@ pub(crate) fn prepare_enqueue_facts_with_lineage(
 ///
 /// A workflow start is a new send of its task nodes: the options must fit
 /// the class rules (`stored_execution`), and a shared class needs a
-/// `timeout_ms` (`check_shared_timeout`), absent and `null` refused. A
+/// `timeout_micros` (`check_shared_timeout`), absent and `null` refused. A
 /// refusal is [`EnqueuePreparationError::InvalidExecution`]. Does no I/O.
 pub fn prepare_workflow_task_facts(
     input_json: &str,
@@ -834,7 +834,9 @@ pub fn prepare_workflow_task_facts(
     let execution = stored_execution(options.as_ref())?;
     check_shared_timeout(
         execution,
-        options.as_ref().and_then(|object| object.get("timeout_ms")),
+        options
+            .as_ref()
+            .and_then(|object| object.get("timeout_micros")),
     )?;
     Ok(WorkflowTaskFacts {
         retention_class_key: resolve_retention_class_key(retention_class_key).to_owned(),
@@ -1145,7 +1147,7 @@ mod tests {
     fn workflow_facts_carry_class_and_execution() {
         let facts = prepare_workflow_task_facts(
             "[1]",
-            Some("{\"execution\":\"SHARED_THREAD\",\"timeout_ms\":5000}"),
+            Some("{\"execution\":\"SHARED_THREAD\",\"timeout_micros\":5000}"),
             Some("standard_7d"),
         )
         .unwrap();
@@ -1156,10 +1158,10 @@ mod tests {
     #[test]
     fn a_workflow_node_of_a_shared_class_without_a_timeout_is_refused() {
         for options in [
-            "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_ms\":1000}",
-            "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_ms\":1000,\"timeout_ms\":null}",
+            "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_micros\":1000}",
+            "{\"execution\":\"SHARED_ASYNC\",\"cancel_grace_micros\":1000,\"timeout_micros\":null}",
             "{\"execution\":\"SHARED_THREAD\"}",
-            "{\"execution\":\"SHARED_THREAD\",\"timeout_ms\":null}",
+            "{\"execution\":\"SHARED_THREAD\",\"timeout_micros\":null}",
         ] {
             let error = prepare_workflow_task_facts("[1]", Some(options), None)
                 .expect_err("a shared class without a timeout must be refused");
@@ -1170,7 +1172,30 @@ mod tests {
             assert!(
                 error
                     .to_string()
-                    .contains("timeout_ms is absent for execution"),
+                    .contains("timeout_micros is absent for execution"),
+                "{options}: {error}"
+            );
+        }
+    }
+
+    /// A task options text with a key of a length in whole milliseconds is
+    /// refused at the send and at the workflow start, never read as
+    /// microseconds.
+    #[test]
+    fn a_task_options_text_with_a_millisecond_key_is_refused() {
+        for options in [
+            "{\"timeout_ms\":5000}",
+            "{\"execution\":\"SHARED_ASYNC\",\"timeout_ms\":5000,\"cancel_grace_micros\":1000000}",
+            "{\"cancel_grace_ms\":1000}",
+        ] {
+            let error = prepare_workflow_task_facts("[1]", Some(options), None)
+                .expect_err("an option under the old name is refused");
+            assert!(
+                matches!(error, EnqueuePreparationError::InvalidExecution(_)),
+                "{options}: {error}"
+            );
+            assert!(
+                error.to_string().contains("microseconds"),
                 "{options}: {error}"
             );
         }

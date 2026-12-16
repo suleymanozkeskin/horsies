@@ -53,8 +53,8 @@ fn invalid_config_of(problems: Vec<CheckProblem>) -> Option<InvalidConfig> {
 /// check reports those).
 fn wake_up_time_limit_of(worker: Option<&CheckedWorker>) -> WakeUpTimeLimit {
     match worker {
-        Some(CheckedWorker::Worker(manifest)) => WakeUpTimeLimit::OfWorker(Duration::from_millis(
-            u64::from(manifest.recovery.wake_up_time_limit_ms.0.get()),
+        Some(CheckedWorker::Worker(manifest)) => WakeUpTimeLimit::OfWorker(Duration::from_micros(
+            manifest.recovery.wake_up_time_limit_micros.0.get(),
         )),
         Some(CheckedWorker::NoWorker) | None => WakeUpTimeLimit::NoWorker,
     }

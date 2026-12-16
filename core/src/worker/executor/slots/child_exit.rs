@@ -106,7 +106,7 @@ pub struct SettledChildExit {
 /// What the child reported about the blocked event loop that caused its kill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockedLoopCause {
-    pub blocked_ms: u64,
+    pub blocked_micros: u64,
     pub location: BlockedWhere,
 }
 

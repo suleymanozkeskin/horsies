@@ -9,10 +9,9 @@
 //! - The class rules are the facts [`ExecutionMode::timeout_use`] and
 //!   [`ExecutionMode::grace_use`], which the checks of stored options at a send
 //!   (`check_shared_timeout`, `stored_execution`) read too. The bounds are
-//!   [`MIN_TASK_TIMEOUT_MS`], [`check_cancel_grace_ms`] and the constructors of
-//!   [`RetryPolicy`]. A `u32` holds each timeout up to
-//!   [`MAX_TASK_TIMEOUT_MS`](crate::MAX_TASK_TIMEOUT_MS), which is
-//!   `u32::MAX`.
+//!   [`MIN_TASK_TIMEOUT_MICROS`], [`check_cancel_grace_micros`] and the constructors of
+//!   [`RetryPolicy`]. Every length is whole microseconds in a `u64`; a timeout
+//!   is at most [`MAX_TASK_TIMEOUT_MICROS`](crate::MAX_TASK_TIMEOUT_MICROS).
 //! - Python reference: the `TaskOptions` and `RetryPolicy` models and
 //!   `check_execution_rules` (`clients/python/horsies/core/task_decorator.py`).
 //! - Pure: does no I/O and logs nothing.
@@ -27,8 +26,8 @@ use super::error::{
 };
 use super::execution::{ExecutionMode, GraceUse, TimeoutUse};
 use super::options::{
-    check_cancel_grace_ms, DatabaseStepOptions, RetryPolicy, RetryPolicyError, TaskOptions,
-    DEFAULT_CANCEL_GRACE_MS, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
+    check_cancel_grace_micros, DatabaseStepOptions, RetryPolicy, RetryPolicyError, TaskOptions,
+    DEFAULT_CANCEL_GRACE_MICROS, MAX_MAX_ATTEMPTS, MIN_MAX_ATTEMPTS,
 };
 
 /// Validate `max_attempts` against `horsies_task_runs_max_attempts_range` (`1..=32,767`).
@@ -44,14 +43,14 @@ pub const fn check_max_attempts(max_attempts: i16) -> Result<i16, RetryPolicyErr
     }
 }
 use crate::core::error::HorsiesErrorCode;
-use crate::worker::retry::{MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS};
+use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
-/// A duration in milliseconds that a task declares, or none.
+/// A length in whole microseconds that a task declares, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclaredMilliseconds {
+pub enum DeclaredMicroseconds {
     /// The task declares none.
     NotSet,
-    /// The task declares this many milliseconds.
+    /// The task declares this many microseconds.
     Set(u64),
 }
 
@@ -103,8 +102,8 @@ pub struct DeclaredTaskOptions {
     pub task_name: String,
     pub queue: String,
     pub execution: ExecutionMode,
-    pub timeout_ms: DeclaredMilliseconds,
-    pub cancel_grace_ms: DeclaredMilliseconds,
+    pub timeout_micros: DeclaredMicroseconds,
+    pub cancel_grace_micros: DeclaredMicroseconds,
     pub retry: DeclaredRetry,
     pub retry_codes: RetryCodeScope,
 }
@@ -127,15 +126,15 @@ pub enum DeclaredOptionRefusal {
     /// A custom retry code that the task's declared list does not hold
     /// (`HRS-102`).
     RetryCodeNotDeclared { retry_code: String },
-    /// A timeout below [`MIN_TASK_TIMEOUT_MS`] (`HRS-102`).
+    /// A timeout below [`MIN_TASK_TIMEOUT_MICROS`] (`HRS-102`).
     TimeoutBelowMinimum,
-    /// A timeout above [`MAX_TASK_TIMEOUT_MS`] (`HRS-102`).
+    /// A timeout above [`MAX_TASK_TIMEOUT_MICROS`] (`HRS-102`).
     TimeoutAboveMaximum,
     /// A class that needs a timeout, with none (`HRS-109`).
     SharedClassWithoutTimeout { execution: ExecutionMode },
     /// A grace on a class that takes none, `SHARED_THREAD` (`HRS-110`).
     GraceNotTaken { execution: ExecutionMode },
-    /// A grace outside the bounds of [`check_cancel_grace_ms`] (`HRS-111`).
+    /// A grace outside the bounds of [`check_cancel_grace_micros`] (`HRS-111`).
     GraceOutOfRange { execution: ExecutionMode },
 }
 
@@ -164,8 +163,8 @@ impl DeclaredOptionRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredDatabaseStepOptions {
     pub task_name: String,
-    /// The timeout, in milliseconds: at least [`MIN_TASK_TIMEOUT_MS`].
-    pub timeout_ms: u32,
+    /// The timeout, in microseconds: at least [`MIN_TASK_TIMEOUT_MICROS`].
+    pub timeout_micros: u64,
     pub retry: DeclaredRetry,
     pub retry_codes: RetryCodeScope,
 }
@@ -177,12 +176,12 @@ pub fn check_declared_database_step_options(
     declared: DeclaredDatabaseStepOptions,
 ) -> Result<DatabaseStepOptions, Vec<DeclaredOptionRefusal>> {
     let retry = checked_retry(&declared.retry, &declared.retry_codes);
-    let timeout = match u64::from(declared.timeout_ms) < MIN_TASK_TIMEOUT_MS {
+    let timeout = match declared.timeout_micros < MIN_TASK_TIMEOUT_MICROS {
         true => Err(DeclaredOptionRefusal::TimeoutBelowMinimum),
-        false => Ok(declared.timeout_ms),
+        false => Ok(declared.timeout_micros),
     };
     match (retry, timeout) {
-        (Ok(retry), Ok(timeout_ms)) => {
+        (Ok(retry), Ok(timeout_micros)) => {
             let (retry_policy, retry_for) = match retry {
                 CheckedRetry::NoRetry => (None, None),
                 CheckedRetry::Policy { policy, codes } => (Some(policy), Some(codes)),
@@ -191,7 +190,7 @@ pub fn check_declared_database_step_options(
                 task_name: declared.task_name,
                 retry_for,
                 retry_policy,
-                timeout_ms,
+                timeout_micros,
             })
         }
         (retry, timeout) => Err(retry
@@ -218,16 +217,16 @@ enum CheckedRetry {
 /// Order of the refusals: the retry policy, the codes that retry the task
 /// (in their order), the timeout (below the minimum, or none for a class
 /// that needs one), the cancel grace. A `SHARED_ASYNC` task that declares no
-/// grace takes [`DEFAULT_CANCEL_GRACE_MS`]. The options have no deadline
+/// grace takes [`DEFAULT_CANCEL_GRACE_MICROS`]. The options have no deadline
 /// (`good_until`): a send adds its own. Pure.
 pub fn check_declared_options(
     declared: DeclaredTaskOptions,
 ) -> Result<TaskOptions, Vec<DeclaredOptionRefusal>> {
     let retry = checked_retry(&declared.retry, &declared.retry_codes);
-    let timeout = checked_timeout(declared.execution, declared.timeout_ms);
-    let grace = checked_grace(declared.execution, declared.cancel_grace_ms);
+    let timeout = checked_timeout(declared.execution, declared.timeout_micros);
+    let grace = checked_grace(declared.execution, declared.cancel_grace_micros);
     match (retry, timeout, grace) {
-        (Ok(retry), Ok(timeout_ms), Ok(cancel_grace_ms)) => {
+        (Ok(retry), Ok(timeout_micros), Ok(cancel_grace_micros)) => {
             let (retry_policy, retry_for) = match retry {
                 CheckedRetry::NoRetry => (None, None),
                 CheckedRetry::Policy { policy, codes } => (Some(policy), Some(codes)),
@@ -238,9 +237,9 @@ pub fn check_declared_options(
                 good_until: None,
                 retry_for,
                 retry_policy,
-                timeout_ms,
+                timeout_micros,
                 execution: declared.execution,
-                cancel_grace_ms,
+                cancel_grace_micros,
             })
         }
         (retry, timeout, grace) => Err(retry
@@ -358,22 +357,20 @@ fn retry_code(code: &str, scope: &RetryCodeScope) -> Result<TaskErrorCode, Decla
 /// none for a class that needs one. Pure.
 fn checked_timeout(
     execution: ExecutionMode,
-    timeout: DeclaredMilliseconds,
-) -> Result<Option<u32>, DeclaredOptionRefusal> {
+    timeout: DeclaredMicroseconds,
+) -> Result<Option<u64>, DeclaredOptionRefusal> {
     match (execution.timeout_use(), timeout) {
-        (TimeoutUse::Required, DeclaredMilliseconds::NotSet) => {
+        (TimeoutUse::Required, DeclaredMicroseconds::NotSet) => {
             Err(DeclaredOptionRefusal::SharedClassWithoutTimeout { execution })
         }
-        (TimeoutUse::Optional, DeclaredMilliseconds::NotSet) => Ok(None),
-        (TimeoutUse::Required | TimeoutUse::Optional, DeclaredMilliseconds::Set(milliseconds)) => {
-            if milliseconds < MIN_TASK_TIMEOUT_MS {
+        (TimeoutUse::Optional, DeclaredMicroseconds::NotSet) => Ok(None),
+        (TimeoutUse::Required | TimeoutUse::Optional, DeclaredMicroseconds::Set(micros)) => {
+            if micros < MIN_TASK_TIMEOUT_MICROS {
                 Err(DeclaredOptionRefusal::TimeoutBelowMinimum)
-            } else if milliseconds > MAX_TASK_TIMEOUT_MS {
+            } else if micros > MAX_TASK_TIMEOUT_MICROS {
                 Err(DeclaredOptionRefusal::TimeoutAboveMaximum)
             } else {
-                Ok(Some(
-                    u32::try_from(milliseconds).expect("bounded by MAX_TASK_TIMEOUT_MS"),
-                ))
+                Ok(Some(micros))
             }
         }
     }
@@ -384,16 +381,16 @@ fn checked_timeout(
 /// declares none takes the default. Pure.
 fn checked_grace(
     execution: ExecutionMode,
-    grace: DeclaredMilliseconds,
+    grace: DeclaredMicroseconds,
 ) -> Result<Option<u64>, DeclaredOptionRefusal> {
     match (execution.grace_use(), grace) {
-        (GraceUse::Needed, DeclaredMilliseconds::NotSet) => Ok(Some(DEFAULT_CANCEL_GRACE_MS)),
-        (GraceUse::Optional | GraceUse::NotTaken, DeclaredMilliseconds::NotSet) => Ok(None),
-        (GraceUse::NotTaken, DeclaredMilliseconds::Set(_)) => {
+        (GraceUse::Needed, DeclaredMicroseconds::NotSet) => Ok(Some(DEFAULT_CANCEL_GRACE_MICROS)),
+        (GraceUse::Optional | GraceUse::NotTaken, DeclaredMicroseconds::NotSet) => Ok(None),
+        (GraceUse::NotTaken, DeclaredMicroseconds::Set(_)) => {
             Err(DeclaredOptionRefusal::GraceNotTaken { execution })
         }
-        (GraceUse::Needed | GraceUse::Optional, DeclaredMilliseconds::Set(milliseconds)) => {
-            check_cancel_grace_ms(milliseconds)
+        (GraceUse::Needed | GraceUse::Optional, DeclaredMicroseconds::Set(micros)) => {
+            check_cancel_grace_micros(micros)
                 .map(Some)
                 .map_err(|_out_of_range| DeclaredOptionRefusal::GraceOutOfRange { execution })
         }
@@ -403,7 +400,7 @@ fn checked_grace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::retry::MAX_TASK_TIMEOUT_MS;
+    use crate::worker::retry::MAX_TASK_TIMEOUT_MICROS;
 
     /// The declaration of an `ISOLATED` task with no options.
     fn declared() -> DeclaredTaskOptions {
@@ -411,8 +408,8 @@ mod tests {
             task_name: "charge_payment".to_owned(),
             queue: "default".to_owned(),
             execution: ExecutionMode::Isolated,
-            timeout_ms: DeclaredMilliseconds::NotSet,
-            cancel_grace_ms: DeclaredMilliseconds::NotSet,
+            timeout_micros: DeclaredMicroseconds::NotSet,
+            cancel_grace_micros: DeclaredMicroseconds::NotSet,
             retry: DeclaredRetry::NoRetry,
             retry_codes: RetryCodeScope::AnyCustomCode,
         }
@@ -452,7 +449,7 @@ mod tests {
         assert_eq!(options.queue.as_deref(), Some("default"));
         assert_eq!(
             options.stored_options_text(),
-            r#"{"retry_policy":null,"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#
+            r#"{"retry_policy":null,"good_until":null,"timeout_micros":null,"execution":"ISOLATED","cancel_grace_micros":null}"#
         );
     }
 
@@ -502,20 +499,23 @@ mod tests {
     fn a_shared_async_task_with_no_grace_takes_the_default_grace() {
         let options = accepted(DeclaredTaskOptions {
             execution: ExecutionMode::SharedAsync,
-            timeout_ms: DeclaredMilliseconds::Set(10_000),
+            timeout_micros: DeclaredMicroseconds::Set(10_000_000),
             ..declared()
         });
-        assert_eq!(options.cancel_grace_ms, Some(DEFAULT_CANCEL_GRACE_MS));
-        assert_eq!(options.timeout_ms, Some(10_000));
+        assert_eq!(
+            options.cancel_grace_micros,
+            Some(DEFAULT_CANCEL_GRACE_MICROS)
+        );
+        assert_eq!(options.timeout_micros, Some(10_000_000));
     }
 
     #[test]
     fn an_isolated_task_keeps_a_grace_inside_the_bounds() {
         let options = accepted(DeclaredTaskOptions {
-            cancel_grace_ms: DeclaredMilliseconds::Set(500),
+            cancel_grace_micros: DeclaredMicroseconds::Set(500),
             ..declared()
         });
-        assert_eq!(options.cancel_grace_ms, Some(500));
+        assert_eq!(options.cancel_grace_micros, Some(500));
     }
 
     #[test]
@@ -658,37 +658,50 @@ mod tests {
 
     #[test]
     fn a_timeout_below_the_minimum_is_hrs_102() {
-        let below = MIN_TASK_TIMEOUT_MS - 1;
+        let below = MIN_TASK_TIMEOUT_MICROS - 1;
         assert_eq!(
             codes_of(DeclaredTaskOptions {
-                timeout_ms: DeclaredMilliseconds::Set(below),
+                timeout_micros: DeclaredMicroseconds::Set(below),
                 ..declared()
             }),
             vec!["HRS-102"]
         );
         assert_eq!(
             codes_of(DeclaredTaskOptions {
-                timeout_ms: DeclaredMilliseconds::Set(MAX_TASK_TIMEOUT_MS + 1),
+                timeout_micros: DeclaredMicroseconds::Set(MAX_TASK_TIMEOUT_MICROS + 1),
                 ..declared()
             }),
             vec!["HRS-102"]
         );
-        let minimum = u32::try_from(MIN_TASK_TIMEOUT_MS).expect("the minimum fits a u32");
         assert_eq!(
             accepted(DeclaredTaskOptions {
-                timeout_ms: DeclaredMilliseconds::Set(MIN_TASK_TIMEOUT_MS),
+                timeout_micros: DeclaredMicroseconds::Set(MIN_TASK_TIMEOUT_MICROS),
                 ..declared()
             })
-            .timeout_ms,
-            Some(minimum)
+            .timeout_micros,
+            Some(MIN_TASK_TIMEOUT_MICROS)
         );
     }
 
-    /// The largest `u32` is the largest task timeout, so the type holds the
-    /// upper bound.
+    /// A timeout with a part below one millisecond is a valid length.
     #[test]
-    fn the_largest_u32_is_the_largest_task_timeout() {
-        assert_eq!(u64::from(u32::MAX), MAX_TASK_TIMEOUT_MS);
+    fn a_timeout_with_a_part_below_one_millisecond_is_accepted() {
+        let micros = MIN_TASK_TIMEOUT_MICROS + 500;
+        assert_eq!(
+            accepted(DeclaredTaskOptions {
+                timeout_micros: DeclaredMicroseconds::Set(micros),
+                ..declared()
+            })
+            .timeout_micros,
+            Some(micros)
+        );
+    }
+
+    /// The largest task timeout is the former 4,294,967,295 ms bound, in
+    /// microseconds.
+    #[test]
+    fn the_largest_task_timeout_is_the_former_millisecond_bound() {
+        assert_eq!(u64::from(u32::MAX) * 1_000, MAX_TASK_TIMEOUT_MICROS);
     }
 
     #[test]
@@ -710,8 +723,8 @@ mod tests {
         assert_eq!(
             codes_of(DeclaredTaskOptions {
                 execution: ExecutionMode::SharedThread,
-                timeout_ms: DeclaredMilliseconds::Set(10_000),
-                cancel_grace_ms: DeclaredMilliseconds::Set(1_000),
+                timeout_micros: DeclaredMicroseconds::Set(10_000_000),
+                cancel_grace_micros: DeclaredMicroseconds::Set(1_000_000),
                 ..declared()
             }),
             vec!["HRS-110"]
@@ -722,7 +735,7 @@ mod tests {
     fn a_database_step_declares_no_execution_and_no_grace() {
         let options = check_declared_database_step_options(DeclaredDatabaseStepOptions {
             task_name: "reconcile".to_owned(),
-            timeout_ms: 10_000,
+            timeout_micros: 10_000_000,
             retry: DeclaredRetry::NoRetry,
             retry_codes: RetryCodeScope::AnyCustomCode,
         })
@@ -730,17 +743,17 @@ mod tests {
         let text = options.stored_options_text();
         assert_eq!(
             text,
-            r#"{"retry_policy":null,"good_until":null,"timeout_ms":10000}"#
+            r#"{"retry_policy":null,"good_until":null,"timeout_micros":10000000}"#
         );
         assert!(!text.contains("execution"));
-        assert!(!text.contains("cancel_grace_ms"));
+        assert!(!text.contains("cancel_grace_micros"));
     }
 
     #[test]
     fn a_database_step_refuses_a_timeout_below_the_minimum_and_a_policy_with_no_code() {
         let refused = check_declared_database_step_options(DeclaredDatabaseStepOptions {
             task_name: "reconcile".to_owned(),
-            timeout_ms: 1,
+            timeout_micros: 1,
             retry: DeclaredRetry::Fixed {
                 intervals: vec![Duration::from_secs(60)],
                 max_retries: 1,
@@ -761,7 +774,7 @@ mod tests {
 
     #[test]
     fn a_grace_outside_its_bounds_is_hrs_111() {
-        for (execution, milliseconds) in [
+        for (execution, micros) in [
             (ExecutionMode::Isolated, 0_u64),
             (ExecutionMode::SharedAsync, 0_u64),
             (ExecutionMode::Isolated, (i64::MAX as u64) + 1),
@@ -770,22 +783,22 @@ mod tests {
             assert_eq!(
                 codes_of(DeclaredTaskOptions {
                     execution,
-                    timeout_ms: DeclaredMilliseconds::Set(10_000),
-                    cancel_grace_ms: DeclaredMilliseconds::Set(milliseconds),
+                    timeout_micros: DeclaredMicroseconds::Set(10_000_000),
+                    cancel_grace_micros: DeclaredMicroseconds::Set(micros),
                     ..declared()
                 }),
                 vec!["HRS-111"],
-                "{execution} {milliseconds}"
+                "{execution} {micros}"
             );
         }
-        let sixty_days_ms: u64 = 60 * 86_400 * 1_000;
+        let sixty_days_micros: u64 = 60 * 86_400 * 1_000_000;
         let accepted_long = accepted(DeclaredTaskOptions {
             execution: ExecutionMode::SharedAsync,
-            timeout_ms: DeclaredMilliseconds::Set(10_000),
-            cancel_grace_ms: DeclaredMilliseconds::Set(sixty_days_ms),
+            timeout_micros: DeclaredMicroseconds::Set(10_000_000),
+            cancel_grace_micros: DeclaredMicroseconds::Set(sixty_days_micros),
             ..declared()
         });
-        assert_eq!(accepted_long.cancel_grace_ms, Some(sixty_days_ms));
+        assert_eq!(accepted_long.cancel_grace_micros, Some(sixty_days_micros));
     }
 
     #[test]
@@ -793,7 +806,7 @@ mod tests {
         assert_eq!(
             codes_of(DeclaredTaskOptions {
                 execution: ExecutionMode::SharedThread,
-                cancel_grace_ms: DeclaredMilliseconds::Set(1_000),
+                cancel_grace_micros: DeclaredMicroseconds::Set(1_000_000),
                 retry: DeclaredRetry::Fixed {
                     intervals: vec![Duration::ZERO],
                     max_retries: 1,

@@ -9,12 +9,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// Least cancel grace of a `SHARED_ASYNC` or an `ISOLATED` task, in
-/// milliseconds: v9 states a grace above 0, in whole milliseconds.
-pub const MIN_CANCEL_GRACE_MS: i64 = 1;
+/// microseconds: v9 states a grace above 0, in whole microseconds.
+pub const MIN_CANCEL_GRACE_MICROS: i64 = 1;
 
 /// Greatest cancel grace of a `SHARED_ASYNC` or an `ISOLATED` task, in
-/// milliseconds: signed 64-bit millisecond width (`i64::MAX`, ~292 million years).
-pub const MAX_CANCEL_GRACE_MS: i64 = i64::MAX;
+/// microseconds: signed 64-bit microsecond width (`i64::MAX`, ~292,000 years).
+pub const MAX_CANCEL_GRACE_MICROS: i64 = i64::MAX;
 
 /// The execution mode of a seat: how a worker runs a task attempt or a
 /// workflow wake-up. One type for every place that holds it:
@@ -85,7 +85,7 @@ impl ExecutionMode {
         }
     }
 
-    /// Whether the mode needs a `timeout_ms`. One fact for the check of a
+    /// Whether the mode needs a `timeout_micros`. One fact for the check of a
     /// declaration (`check_declared_options`) and the check of a new send
     /// (`check_shared_timeout`).
     pub fn timeout_use(self) -> TimeoutUse {
@@ -95,7 +95,7 @@ impl ExecutionMode {
         }
     }
 
-    /// What the mode does with a `cancel_grace_ms`. One fact for the check
+    /// What the mode does with a `cancel_grace_micros`. One fact for the check
     /// of a declaration (`check_declared_options`) and the check of stored
     /// options at enqueue (`stored_execution`).
     pub fn grace_use(self) -> GraceUse {
@@ -129,18 +129,18 @@ pub enum OnStopRequest {
 }
 
 impl OnStopRequest {
-    /// The stored `cancel_grace_ms` for an isolated task with this stop
-    /// policy: `Some(cancel_grace_ms)` when the child is killed after the
+    /// The stored `cancel_grace_micros` for an isolated task with this stop
+    /// policy: `Some(cancel_grace_micros)` when the child is killed after the
     /// grace, `None` when stop handling is left to the body.
-    pub const fn isolated_cancel_grace_ms(self, cancel_grace_ms: u32) -> Option<u32> {
+    pub const fn isolated_cancel_grace_micros(self, cancel_grace_micros: u64) -> Option<u64> {
         match self {
-            Self::KillAfterGrace => Some(cancel_grace_ms),
+            Self::KillAfterGrace => Some(cancel_grace_micros),
             Self::LeaveToBody => None,
         }
     }
 }
 
-/// Whether a class needs a `timeout_ms`.
+/// Whether a class needs a `timeout_micros`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutUse {
     /// `SHARED_ASYNC` and `SHARED_THREAD`: a shared child runs other tasks
@@ -150,11 +150,11 @@ pub enum TimeoutUse {
     Optional,
 }
 
-/// What a class does with a `cancel_grace_ms`.
+/// What a class does with a `cancel_grace_micros`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraceUse {
-    /// `SHARED_ASYNC`: a grace from [`MIN_CANCEL_GRACE_MS`] to
-    /// [`MAX_CANCEL_GRACE_MS`]. A declaration with none takes the default
+    /// `SHARED_ASYNC`: a grace from [`MIN_CANCEL_GRACE_MICROS`] to
+    /// [`MAX_CANCEL_GRACE_MICROS`]. A declaration with none takes the default
     /// grace; a stored row holds the grace.
     Needed,
     /// `ISOLATED`: a grace in the same bounds (the time from an operator
@@ -230,8 +230,8 @@ impl<'de> serde::Deserialize<'de> for ReportedExecution {
     }
 }
 
-/// Task options whose `execution` or `cancel_grace_ms` does not validate, or
-/// whose shared class has no `timeout_ms` (`check_shared_timeout`).
+/// Task options whose `execution` or `cancel_grace_micros` does not validate, or
+/// whose shared class has no `timeout_micros` (`check_shared_timeout`).
 ///
 /// `detail` names the field and the cause. It holds no option value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -245,13 +245,13 @@ pub struct InvalidExecution {
 /// - No options (`None`) store `ISOLATED`.
 /// - Options without an `execution` key store `ISOLATED`.
 /// - A present `execution` must be one of the three class names.
-/// - `cancel_grace_ms` must fit the class: an integer from
-///   [`MIN_CANCEL_GRACE_MS`] to [`MAX_CANCEL_GRACE_MS`] for `SHARED_ASYNC`;
+/// - `cancel_grace_micros` must fit the class: an integer from
+///   [`MIN_CANCEL_GRACE_MICROS`] to [`MAX_CANCEL_GRACE_MICROS`] for `SHARED_ASYNC`;
 ///   absent, `null`, or such an integer for `ISOLATED` (the time from an
 ///   operator cancel to the kill of the child; none means no kill); absent
 ///   or `null` for `SHARED_THREAD`, whose thread cannot be stopped.
 ///
-/// Other option fields are not checked: a new send checks the `timeout_ms`
+/// Other option fields are not checked: a new send checks the `timeout_micros`
 /// of a shared class with `check_shared_timeout`. Does no I/O.
 pub fn stored_execution(
     options: Option<&Map<String, Value>>,
@@ -259,11 +259,34 @@ pub fn stored_execution(
     let Some(options) = options else {
         return Ok(ExecutionMode::Isolated);
     };
+    check_no_millisecond_options(options)?;
     let execution = stored_execution_class(options)?;
-    match grace_error(execution, options.get("cancel_grace_ms")) {
+    match grace_error(execution, options.get("cancel_grace_micros")) {
         None => Ok(execution),
         Some(detail) => Err(InvalidExecution { detail }),
     }
+}
+
+/// The options keys that held lengths in whole milliseconds, and the keys
+/// that replaced them. Options store every length in whole microseconds, so
+/// a text with an old key is refused, never read as microseconds.
+pub(crate) const MILLISECOND_OPTION_KEYS: [(&str, &str); 2] = [
+    ("timeout_ms", "timeout_micros"),
+    ("cancel_grace_ms", "cancel_grace_micros"),
+];
+
+/// Refuse options that carry a key of [`MILLISECOND_OPTION_KEYS`]. Pure.
+fn check_no_millisecond_options(options: &Map<String, Value>) -> Result<(), InvalidExecution> {
+    for (old_key, new_key) in MILLISECOND_OPTION_KEYS {
+        if options.contains_key(old_key) {
+            return Err(InvalidExecution {
+                detail: format!(
+                    "{old_key} is not an option: lengths are whole microseconds, use {new_key}"
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn stored_execution_class(options: &Map<String, Value>) -> Result<ExecutionMode, InvalidExecution> {
@@ -286,44 +309,44 @@ fn stored_execution_class(options: &Map<String, Value>) -> Result<ExecutionMode,
 fn grace_error(execution: ExecutionMode, raw: Option<&Value>) -> Option<String> {
     match (execution.grace_use(), raw) {
         (GraceUse::Needed, None | Some(Value::Null)) => Some(format!(
-            "cancel_grace_ms is absent for execution {execution}"
+            "cancel_grace_micros is absent for execution {execution}"
         )),
         (GraceUse::Needed | GraceUse::Optional, Some(value)) => bounded_grace_error(value),
         (GraceUse::Optional | GraceUse::NotTaken, None | Some(Value::Null)) => None,
         (GraceUse::NotTaken, Some(_)) => Some(format!(
-            "cancel_grace_ms is set for execution {execution}; only SHARED_ASYNC and \
+            "cancel_grace_micros is set for execution {execution}; only SHARED_ASYNC and \
              ISOLATED have one"
         )),
     }
 }
 
-/// The rule of a present `cancel_grace_ms` that is not `null`: an integer
-/// from [`MIN_CANCEL_GRACE_MS`] to [`MAX_CANCEL_GRACE_MS`].
+/// The rule of a present `cancel_grace_micros` that is not `null`: an integer
+/// from [`MIN_CANCEL_GRACE_MICROS`] to [`MAX_CANCEL_GRACE_MICROS`].
 fn bounded_grace_error(raw: &Value) -> Option<String> {
     match raw {
         Value::Null => None,
-        Value::Bool(_) => Some("cancel_grace_ms is a bool, not an int".to_owned()),
+        Value::Bool(_) => Some("cancel_grace_micros is a bool, not an int".to_owned()),
         Value::Number(number) => match number.as_i64() {
-            Some(ms) if ms < MIN_CANCEL_GRACE_MS => {
-                Some(format!("cancel_grace_ms is below {MIN_CANCEL_GRACE_MS} ms"))
-            }
-            Some(ms) if i128::from(ms) > i128::from(MAX_CANCEL_GRACE_MS) => {
-                Some(format!("cancel_grace_ms is above {MAX_CANCEL_GRACE_MS} ms"))
-            }
+            Some(micros) if micros < MIN_CANCEL_GRACE_MICROS => Some(format!(
+                "cancel_grace_micros is below {MIN_CANCEL_GRACE_MICROS} microseconds"
+            )),
+            Some(micros) if i128::from(micros) > i128::from(MAX_CANCEL_GRACE_MICROS) => Some(
+                format!("cancel_grace_micros is above {MAX_CANCEL_GRACE_MICROS} microseconds"),
+            ),
             Some(_) => None,
-            None if number.is_u64() => {
-                Some(format!("cancel_grace_ms is above {MAX_CANCEL_GRACE_MS} ms"))
-            }
-            None => Some("cancel_grace_ms is a JSON float, not an int".to_owned()),
+            None if number.is_u64() => Some(format!(
+                "cancel_grace_micros is above {MAX_CANCEL_GRACE_MICROS} microseconds"
+            )),
+            None => Some("cancel_grace_micros is a JSON float, not an int".to_owned()),
         },
         other @ (Value::String(_) | Value::Array(_) | Value::Object(_)) => Some(format!(
-            "cancel_grace_ms is a JSON {}, not an int",
+            "cancel_grace_micros is a JSON {}, not an int",
             json_type_name(other)
         )),
     }
 }
 
-/// The `timeout_ms` rule of the class `execution` at a new send
+/// The `timeout_micros` rule of the class `execution` at a new send
 /// (`CheckedSend::check`) and at a workflow start (`prepare_workflow_task_facts`): `SHARED_ASYNC` and `SHARED_THREAD` need a timeout,
 /// because a shared child runs other tasks next to this one and the timeout
 /// ends a task that does not return. `ISOLATED` runs with or without one.
@@ -331,7 +354,7 @@ fn bounded_grace_error(raw: &Value) -> Option<String> {
 /// declaration at registration. A schedule and a rerun do not apply this
 /// rule: they write such options, and the worker refuses the run.
 ///
-/// `timeout_ms` is the raw member of the decoded options: absent (`None`)
+/// `timeout_micros` is the raw member of the decoded options: absent (`None`)
 /// and `null` are no timeout. A present value is not judged here; the
 /// dispatch read of the stored options (`read_stored_options`) checks its
 /// type and its bounds. Does no I/O.
@@ -339,13 +362,13 @@ fn bounded_grace_error(raw: &Value) -> Option<String> {
 /// Errors: [`InvalidExecution`] for a shared class with no timeout.
 pub(crate) fn check_shared_timeout(
     execution: ExecutionMode,
-    timeout_ms: Option<&Value>,
+    timeout_micros: Option<&Value>,
 ) -> Result<(), InvalidExecution> {
-    match (execution.timeout_use(), timeout_ms) {
+    match (execution.timeout_use(), timeout_micros) {
         (TimeoutUse::Required, None | Some(Value::Null)) => Err(InvalidExecution {
             detail: format!(
-                "timeout_ms is absent for execution {execution}; a shared class requires \
-                 timeout_ms"
+                "timeout_micros is absent for execution {execution}; a shared class requires \
+                 timeout_micros"
             ),
         }),
         (TimeoutUse::Required, Some(_)) | (TimeoutUse::Optional, _) => Ok(()),
@@ -384,27 +407,27 @@ mod tests {
     #[test]
     fn isolated_on_stop_request_maps_between_policy_and_stored_grace() {
         use crate::core::task::TaskOptions;
-        use crate::frame_protocol::CancelGraceMs;
+        use crate::frame_protocol::CancelGraceMicros;
         use crate::worker::executor::slots::IsolatedCancelStop;
 
         assert_eq!(
-            OnStopRequest::KillAfterGrace.isolated_cancel_grace_ms(500),
+            OnStopRequest::KillAfterGrace.isolated_cancel_grace_micros(500),
             Some(500)
         );
         assert_eq!(
-            OnStopRequest::LeaveToBody.isolated_cancel_grace_ms(500),
+            OnStopRequest::LeaveToBody.isolated_cancel_grace_micros(500),
             None
         );
 
-        let base = |execution, cancel_grace_ms| TaskOptions {
+        let base = |execution, cancel_grace_micros| TaskOptions {
             task_name: "t".to_owned(),
             queue: None,
             good_until: None,
             retry_for: None,
             retry_policy: None,
-            timeout_ms: None,
+            timeout_micros: None,
             execution,
-            cancel_grace_ms,
+            cancel_grace_micros,
         };
         assert_eq!(
             base(ExecutionMode::Isolated, None).isolated_on_stop_request(),
@@ -423,7 +446,7 @@ mod tests {
             OnStopRequest::LeaveToBody
         );
         assert_eq!(
-            IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(500).expect("grace"))
+            IsolatedCancelStop::KillAfterGrace(CancelGraceMicros::new(500_000).expect("grace"))
                 .on_stop_request(),
             OnStopRequest::KillAfterGrace
         );
@@ -434,7 +457,7 @@ mod tests {
         let isolated = options(serde_json::json!({"execution": "ISOLATED"}));
         let thread = options(serde_json::json!({"execution": "SHARED_THREAD"}));
         let shared_async =
-            options(serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": 1000}));
+            options(serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_micros": 1000}));
         assert_eq!(
             stored_execution(Some(&isolated)),
             Ok(ExecutionMode::Isolated)
@@ -465,17 +488,17 @@ mod tests {
     fn cancel_grace_must_fit_the_class() {
         for value in [
             serde_json::json!({"execution": "SHARED_ASYNC"}),
-            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": 0}),
-            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": 9_223_372_036_854_775_808_u64}),
-            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": 1.5}),
-            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_ms": true}),
-            serde_json::json!({"execution": "SHARED_THREAD", "cancel_grace_ms": 1000}),
+            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_micros": 0}),
+            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_micros": 9_223_372_036_854_775_808_u64}),
+            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_micros": 1.5}),
+            serde_json::json!({"execution": "SHARED_ASYNC", "cancel_grace_micros": true}),
+            serde_json::json!({"execution": "SHARED_THREAD", "cancel_grace_micros": 1000}),
         ] {
             let refused = options(value);
             assert!(stored_execution(Some(&refused)).is_err());
         }
         let thread_null =
-            options(serde_json::json!({"execution": "SHARED_THREAD", "cancel_grace_ms": null}));
+            options(serde_json::json!({"execution": "SHARED_THREAD", "cancel_grace_micros": null}));
         assert_eq!(
             stored_execution(Some(&thread_null)),
             Ok(ExecutionMode::SharedThread)
@@ -487,13 +510,13 @@ mod tests {
     #[test]
     fn an_isolated_task_takes_a_bounded_cancel_grace_or_none() {
         for value in [
-            serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 1}),
-            serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 10_000}),
-            serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 4_294_967_296_u64}),
-            serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": i64::MAX}),
-            serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": null}),
+            serde_json::json!({"execution": "ISOLATED", "cancel_grace_micros": 1}),
+            serde_json::json!({"execution": "ISOLATED", "cancel_grace_micros": 10_000}),
+            serde_json::json!({"execution": "ISOLATED", "cancel_grace_micros": 4_294_967_296_u64}),
+            serde_json::json!({"execution": "ISOLATED", "cancel_grace_micros": i64::MAX}),
+            serde_json::json!({"execution": "ISOLATED", "cancel_grace_micros": null}),
             serde_json::json!({"execution": "ISOLATED"}),
-            serde_json::json!({"cancel_grace_ms": 1000}),
+            serde_json::json!({"cancel_grace_micros": 1000}),
         ] {
             let accepted = options(value);
             assert_eq!(
@@ -503,16 +526,16 @@ mod tests {
         }
         for (value, detail) in [
             (
-                serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 0}),
-                "cancel_grace_ms is below 1 ms",
+                serde_json::json!({"execution": "ISOLATED", "cancel_grace_micros": 0}),
+                "cancel_grace_micros is below 1 microseconds",
             ),
             (
-                serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": 9_223_372_036_854_775_808_u64}),
-                "cancel_grace_ms is above 9223372036854775807 ms",
+                serde_json::json!({"execution": "ISOLATED", "cancel_grace_micros": 9_223_372_036_854_775_808_u64}),
+                "cancel_grace_micros is above 9223372036854775807 microseconds",
             ),
             (
-                serde_json::json!({"execution": "ISOLATED", "cancel_grace_ms": "500"}),
-                "cancel_grace_ms is a JSON str, not an int",
+                serde_json::json!({"execution": "ISOLATED", "cancel_grace_micros": "500"}),
+                "cancel_grace_micros is a JSON str, not an int",
             ),
         ] {
             let refused = options(value);
@@ -530,18 +553,38 @@ mod tests {
     #[test]
     fn a_shared_thread_task_takes_no_cancel_grace() {
         let refused =
-            options(serde_json::json!({"execution": "SHARED_THREAD", "cancel_grace_ms": 1000}));
+            options(serde_json::json!({"execution": "SHARED_THREAD", "cancel_grace_micros": 1000}));
         assert_eq!(
             stored_execution(Some(&refused)),
             Err(InvalidExecution {
-                detail: "cancel_grace_ms is set for execution SHARED_THREAD; only SHARED_ASYNC \
+                detail:
+                    "cancel_grace_micros is set for execution SHARED_THREAD; only SHARED_ASYNC \
                          and ISOLATED have one"
-                    .to_owned()
+                        .to_owned()
             })
         );
     }
 
-    /// A shared class with no `timeout_ms` is refused: an absent member and
+    /// The keys of the lengths in whole milliseconds are refused, never read
+    /// as microseconds.
+    #[test]
+    fn a_millisecond_option_key_is_refused() {
+        for (key, replacement) in [
+            ("timeout_ms", "timeout_micros"),
+            ("cancel_grace_ms", "cancel_grace_micros"),
+        ] {
+            let refused = options(serde_json::json!({"execution": "SHARED_ASYNC", key: 1000}));
+            let detail = stored_execution(Some(&refused))
+                .expect_err("an option under the old name is refused")
+                .detail;
+            assert!(
+                detail.contains(key) && detail.contains(replacement),
+                "{detail}"
+            );
+        }
+    }
+
+    /// A shared class with no `timeout_micros` is refused: an absent member and
     /// `null` are both no timeout.
     #[test]
     fn a_shared_class_without_a_timeout_is_refused() {
@@ -549,22 +592,22 @@ mod tests {
         for (execution, detail) in [
             (
                 ExecutionMode::SharedAsync,
-                "timeout_ms is absent for execution SHARED_ASYNC; a shared class requires \
-                 timeout_ms",
+                "timeout_micros is absent for execution SHARED_ASYNC; a shared class requires \
+                 timeout_micros",
             ),
             (
                 ExecutionMode::SharedThread,
-                "timeout_ms is absent for execution SHARED_THREAD; a shared class requires \
-                 timeout_ms",
+                "timeout_micros is absent for execution SHARED_THREAD; a shared class requires \
+                 timeout_micros",
             ),
         ] {
-            for timeout_ms in [None, Some(&null)] {
+            for timeout_micros in [None, Some(&null)] {
                 assert_eq!(
-                    check_shared_timeout(execution, timeout_ms),
+                    check_shared_timeout(execution, timeout_micros),
                     Err(InvalidExecution {
                         detail: detail.to_owned()
                     }),
-                    "{execution} {timeout_ms:?}"
+                    "{execution} {timeout_micros:?}"
                 );
             }
         }
@@ -576,7 +619,7 @@ mod tests {
     fn an_isolated_class_or_a_shared_class_with_a_timeout_passes() {
         let null = Value::Null;
         let timeout = serde_json::json!(30_000);
-        for (execution, timeout_ms) in [
+        for (execution, timeout_micros) in [
             (ExecutionMode::Isolated, None),
             (ExecutionMode::Isolated, Some(&null)),
             (ExecutionMode::Isolated, Some(&timeout)),
@@ -584,9 +627,9 @@ mod tests {
             (ExecutionMode::SharedThread, Some(&timeout)),
         ] {
             assert_eq!(
-                check_shared_timeout(execution, timeout_ms),
+                check_shared_timeout(execution, timeout_micros),
                 Ok(()),
-                "{execution} {timeout_ms:?}"
+                "{execution} {timeout_micros:?}"
             );
         }
     }

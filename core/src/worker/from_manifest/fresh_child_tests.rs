@@ -41,7 +41,7 @@ use crate::worker::executor::slots::scripted::{
 /// The stored options of an isolated task whose retry policy retries the
 /// loss in a reused child twice, 600 s apart: no retry comes due while a
 /// test waits, so the test moves the due time of the retry itself.
-const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}"#;
+const RETRIES_A_REUSED_CHILD_LOSS: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[600000000,600000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"]},"good_until":null,"timeout_micros":null,"execution":"ISOLATED","cancel_grace_micros":null}"#;
 
 /// Counts the end of the run `$1`, and the superseded row of its attempt 2
 /// (its retry lost again).
@@ -246,7 +246,7 @@ fn assert_fresh_child_of_the_retry(pid_file: &Path, lost: Uuid, other: Uuid) {
 
 /// The claim lease of the worker of
 /// [`a_confirmation_that_waits_for_its_fresh_child_keeps_its_claim_while_the_worker_lives`].
-pub(super) const SHORT_CLAIM_LEASE_MS: u64 = 2_000;
+pub(super) const SHORT_CLAIM_LEASE_MICROS: u64 = 2_000_000;
 
 /// How long the fresh child of that test takes to become ready: about three
 /// claim leases.
@@ -281,7 +281,8 @@ async fn a_confirmation_that_waits_for_its_fresh_child_keeps_its_claim_while_the
         FRESH_CHILD_READY_AFTER,
     );
     let mut document = worker_document_on(database.url(), &command);
-    document["claim"]["claim_lease"] = json!({"kind": "MILLISECONDS", "ms": SHORT_CLAIM_LEASE_MS});
+    document["claim"]["claim_lease"] =
+        json!({"kind": "MICROSECONDS", "micros": SHORT_CLAIM_LEASE_MICROS});
     let worker = RunningWorker::start(
         parsed(&document),
         definitions_retrying_a_reused_child_loss(),

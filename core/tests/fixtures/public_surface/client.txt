@@ -85,7 +85,7 @@ use RelayCalls
 use RelayFuture
 use RelayLink
 use RelayOutcome
-use RelayPollEveryMs
+use RelayPollEveryMicros
 use RelayWakeManifest
 use Remembered
 use RowBound

@@ -54,7 +54,8 @@ pub use crate::core::PostgresConfigError;
 // The app databases of a client (v9 `AppDatabase`), as boundary data.
 pub use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
-    AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMs, RelayWakeManifest,
+    AppDatabasesRefused, OutboxSchema, OutboxSchemaRefused, RelayPollEveryMicros,
+    RelayWakeManifest,
 };
 // What the close of the pools of a client found.
 pub use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;

@@ -13,11 +13,11 @@ use super::*;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
-    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMs, ChildAfterFrame, ChildFrame,
-    ChildKind, ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame, IsolatedChild,
-    IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, ReadyFrame,
-    ResultEnvelopeText, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
-    StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
+    encode_child_frame, encode_parent_frame, BodyEnd, CancelGraceMicros, ChildAfterFrame,
+    ChildFrame, ChildKind, ChildLogLevel, ChildPool, ChildProgram, FailureDetail, InitFrame,
+    IsolatedChild, IsolatedWork, NoLeftWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId,
+    ReadyFrame, ResultEnvelopeText, ResultFrame, RssReading, RunEnd, RunFrame, SharedWork,
+    StoredOptionsRefusal, TaskInputText, TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::{read_stored_options, StoredOptions};
@@ -56,7 +56,7 @@ fn task(execution: ExecutionMode, stored: &str) -> ClaimedTask {
 mod deadline_tests;
 mod settle_tests;
 
-const RETRY_ON_TIMEOUT: &str = r#"{"timeout_ms": 1000, "retry_policy": {"max_retries": 2,
+const RETRY_ON_TIMEOUT: &str = r#"{"timeout_micros": 1000000, "retry_policy": {"max_retries": 2,
     "intervals_micros": [5000000, 5000000], "backoff_strategy": "fixed", "jitter_percent": 0,
     "max_delay_micros": null, "retry_for": ["TASK_TIMEOUT"]}}"#;
 
@@ -105,7 +105,7 @@ fn a_worker_without_isolated_children_serves_no_other_class() {
         dispatch_route(
             ExecutionMode::SharedThread,
             plan,
-            &options(r#"{"timeout_ms": 2000}"#)
+            &options(r#"{"timeout_micros": 2000000}"#)
         ),
         Err(UnservedClass {
             class: ExecutionMode::SharedThread
@@ -120,11 +120,11 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
         dispatch_route(
             ExecutionMode::Isolated,
             plan,
-            &options(r#"{"timeout_ms": 2000}"#)
+            &options(r#"{"timeout_micros": 2000000}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(TaskTimeoutMs::new(2000).unwrap()),
+            deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(2_000_000).unwrap()),
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
     );
@@ -148,7 +148,7 @@ fn an_isolated_row_runs_with_its_stored_deadline_or_none() {
         dispatch_route(
             ExecutionMode::Isolated,
             plan,
-            &options(r#"{"timeout_ms": 5}"#)
+            &options(r#"{"timeout_micros": 5000}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(_)),
@@ -164,23 +164,23 @@ fn a_shared_async_row_needs_a_timeout_and_a_cancel_grace() {
         dispatch_route(
             ExecutionMode::SharedAsync,
             plan,
-            &options(r#"{"timeout_ms": 3000, "cancel_grace_ms": 500}"#)
+            &options(r#"{"timeout_micros": 3000000, "cancel_grace_micros": 500000}"#)
         ),
         Ok(DispatchRoute::SharedAsync(SharedWork::AsyncTask {
-            timeout_ms: TaskTimeoutMs::new(3000).unwrap(),
-            cancel_grace_ms: CancelGraceMs::new(500).unwrap(),
+            timeout_micros: TaskTimeoutMicros::new(3_000_000).unwrap(),
+            cancel_grace_micros: CancelGraceMicros::new(500_000).unwrap(),
         }))
     );
     match dispatch_route(
         ExecutionMode::SharedAsync,
         plan,
-        &options(r#"{"timeout_ms": 3000}"#),
+        &options(r#"{"timeout_micros": 3000000}"#),
     ) {
         Ok(DispatchRoute::SharedAsync(SharedWork::Refusal(
             StoredOptionsRefusal::CancelGraceInvalid(reason),
         ))) => assert_eq!(
             reason.as_str(),
-            "stored cancel_grace_ms is absent for execution SHARED_ASYNC"
+            "stored cancel_grace_micros is absent for execution SHARED_ASYNC"
         ),
         other => panic!("expected a grace refusal, got {other:?}"),
     }
@@ -189,7 +189,7 @@ fn a_shared_async_row_needs_a_timeout_and_a_cancel_grace() {
             StoredOptionsRefusal::TimeoutValueInvalid(reason),
         ))) => assert_eq!(
             reason.as_str(),
-            "stored timeout_ms is absent for execution SHARED_ASYNC"
+            "stored timeout_micros is absent for execution SHARED_ASYNC"
         ),
         other => panic!("expected a timeout refusal, got {other:?}"),
     }
@@ -204,12 +204,14 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
         dispatch_route(
             ExecutionMode::SharedAsync,
             plan,
-            &options(r#"{"timeout_ms": 3000, "cancel_grace_ms": 500}"#)
+            &options(r#"{"timeout_micros": 3000000, "cancel_grace_micros": 500000}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(TaskTimeoutMs::new(3000).unwrap()),
-            cancel_stop: IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(500).unwrap()),
+            deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(3_000_000).unwrap()),
+            cancel_stop: IsolatedCancelStop::KillAfterGrace(
+                CancelGraceMicros::new(500_000).unwrap()
+            ),
         })
     );
     assert!(matches!(
@@ -224,11 +226,11 @@ fn a_shared_row_on_the_isolated_budget_keeps_its_seat_rules() {
         dispatch_route(
             ExecutionMode::SharedThread,
             plan,
-            &options(r#"{"timeout_ms": 3000}"#)
+            &options(r#"{"timeout_micros": 3000000}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(TaskTimeoutMs::new(3000).unwrap()),
+            deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(3_000_000).unwrap()),
             cancel_stop: IsolatedCancelStop::CooperativeOnly,
         })
     );
@@ -244,19 +246,21 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
         dispatch_route(
             ExecutionMode::Isolated,
             plan,
-            &options(r#"{"timeout_ms": 2000, "cancel_grace_ms": 750}"#)
+            &options(r#"{"timeout_micros": 2000000, "cancel_grace_micros": 750000}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run,
-            deadline: IsolatedDeadline::After(TaskTimeoutMs::new(2000).unwrap()),
-            cancel_stop: IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(750).unwrap()),
+            deadline: IsolatedDeadline::After(TaskTimeoutMicros::new(2_000_000).unwrap()),
+            cancel_stop: IsolatedCancelStop::KillAfterGrace(
+                CancelGraceMicros::new(750_000).unwrap()
+            ),
         })
     );
     assert_eq!(
         dispatch_route(
             ExecutionMode::Isolated,
             plan,
-            &options(r#"{"cancel_grace_ms": null}"#)
+            &options(r#"{"cancel_grace_micros": null}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Run,
@@ -268,7 +272,7 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
         dispatch_route(
             ExecutionMode::Isolated,
             plan,
-            &options(r#"{"cancel_grace_ms": 0}"#)
+            &options(r#"{"cancel_grace_micros": 0}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::CancelGraceInvalid(_)),
@@ -280,7 +284,7 @@ fn an_isolated_row_takes_its_stored_cancel_grace_as_its_hard_stop() {
         dispatch_route(
             ExecutionMode::Isolated,
             plan,
-            &options(r#"{"timeout_ms": 5, "cancel_grace_ms": 5}"#)
+            &options(r#"{"timeout_micros": 5000, "cancel_grace_micros": 5000}"#)
         ),
         Ok(DispatchRoute::Isolated {
             work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(_)),
@@ -756,7 +760,7 @@ fn a_returned_body_ends_with_the_start_of_its_frame() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_kills_the_child_and_ends_the_task_as_timed_out() {
-    let timeout = TaskTimeoutMs::new(1000).unwrap();
+    let timeout = TaskTimeoutMicros::new(1_000_000).unwrap();
     assert_eq!(
         run_through_pool("exec sleep 60", IsolatedDeadline::After(timeout)).await,
         AttemptEnd::TimedOut {

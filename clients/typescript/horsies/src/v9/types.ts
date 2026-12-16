@@ -2286,7 +2286,7 @@ export interface TaskDeclaration<I, O, X extends AnyErrorDefinition> {
   readonly name: string;
   readonly signature: Signature<I, O, X>;
   readonly execution: Execution;
-  /** 1 s to 49.7 days, whole milliseconds. */
+  /** 1 s to 49.7 days, whole microseconds. */
   readonly timeout: Duration;
   readonly retry: Retry<NoInfer<X>>;
   readonly retention: Retention;

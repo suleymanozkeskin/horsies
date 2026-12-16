@@ -42,14 +42,14 @@ use crate::broker::migrations::chain::minimum_admits_build;
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::ByteSize;
 use crate::core::defaults::{
-    CHILD_KILL_WAIT_MS, DEFAULT_BEAT_INTERVAL_MS, DEFAULT_LIVENESS_MARGIN_MS,
-    DEFAULT_SELF_STOP_AFTER_MS,
+    CHILD_KILL_WAIT_MICROS, DEFAULT_BEAT_INTERVAL_MICROS, DEFAULT_LIVENESS_MARGIN_MICROS,
+    DEFAULT_SELF_STOP_AFTER_MICROS,
 };
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
 #[cfg(test)]
-use crate::worker::executor::protocol::{RunLeaseMs, MAX_RUN_LEASE_MS};
+use crate::worker::executor::protocol::{RunLeaseMicros, MAX_RUN_LEASE_MICROS};
 use crate::worker::held_ends::EndSubject;
 
 /// Public worker exit code when the liveness watchdog triggers a self-stop
@@ -66,7 +66,7 @@ pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Default duration waiting for a killed child process to exit before marking
 /// its exit `NOT_SEEN` and stopping lease frames (5 s).
-pub const CHILD_KILL_WAIT: Duration = Duration::from_millis(CHILD_KILL_WAIT_MS);
+pub const CHILD_KILL_WAIT: Duration = Duration::from_micros(CHILD_KILL_WAIT_MICROS);
 
 /// HOT beat update on `horsies_workers`. Updates only non-indexed columns
 /// (`beat_count`, `alive_at`) while `dead_at IS NULL` and returns any pending
@@ -123,9 +123,9 @@ pub struct WorkerLivenessTiming {
 impl Default for WorkerLivenessTiming {
     fn default() -> Self {
         Self {
-            beat_interval: Duration::from_millis(DEFAULT_BEAT_INTERVAL_MS),
-            self_stop_after: Duration::from_millis(DEFAULT_SELF_STOP_AFTER_MS),
-            liveness_margin: Duration::from_millis(DEFAULT_LIVENESS_MARGIN_MS),
+            beat_interval: Duration::from_micros(DEFAULT_BEAT_INTERVAL_MICROS),
+            self_stop_after: Duration::from_micros(DEFAULT_SELF_STOP_AFTER_MICROS),
+            liveness_margin: Duration::from_micros(DEFAULT_LIVENESS_MARGIN_MICROS),
             child_kill_wait: CHILD_KILL_WAIT,
         }
     }
@@ -180,9 +180,9 @@ impl WorkerLivenessTiming {
     /// Derives worker liveness timing from a validated [`RecoveryConfig`].
     pub fn from_recovery_config(config: &RecoveryConfig) -> Result<Self, LivenessTimingError> {
         Self::with_default_kill_wait(
-            Duration::from_millis(config.beat_interval_ms),
-            Duration::from_millis(config.self_stop_after_ms),
-            Duration::from_millis(config.liveness_margin_ms),
+            Duration::from_micros(config.beat_interval_micros),
+            Duration::from_micros(config.self_stop_after_micros),
+            Duration::from_micros(config.liveness_margin_micros),
         )
     }
 
@@ -435,20 +435,20 @@ pub fn compute_seat_occupant_lease(
 }
 
 #[cfg(test)]
-/// Converts [`compute_seat_occupant_lease`] into a wire [`RunLeaseMs`] value,
-/// rounding whole milliseconds down and clamping to [`MAX_RUN_LEASE_MS`] (0 ms
+/// Converts [`compute_seat_occupant_lease`] into a wire [`RunLeaseMicros`] value,
+/// rounding whole microseconds down and clamping to [`MAX_RUN_LEASE_MICROS`] (0
 /// once expired).
-pub fn seat_occupant_run_lease_ms(
+pub fn seat_occupant_run_lease_micros(
     now: Instant,
     last_beat_sent: Instant,
     self_stop_after: Duration,
-) -> RunLeaseMs {
+) -> RunLeaseMicros {
     let remaining =
         compute_seat_occupant_lease(now, last_beat_sent, self_stop_after).unwrap_or(Duration::ZERO);
-    let ms = u64::try_from(remaining.as_millis())
+    let micros = u64::try_from(remaining.as_micros())
         .unwrap_or(u64::MAX)
-        .min(MAX_RUN_LEASE_MS);
-    RunLeaseMs::new(ms).expect("ms is clamped to MAX_RUN_LEASE_MS")
+        .min(MAX_RUN_LEASE_MICROS);
+    RunLeaseMicros::new(micros).expect("micros is clamped to MAX_RUN_LEASE_MICROS")
 }
 
 struct LivenessInner {

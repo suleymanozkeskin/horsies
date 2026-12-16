@@ -249,16 +249,19 @@ fn child_exit_error_message(
     match seat_end {
         SeatEndCode::BlockedSharedEventLoop => match blocked_loop {
             Some(cause) if !cause.location.as_str().is_empty() => format!(
-                "blocked shared event loop for {} ms at {}",
-                cause.blocked_ms, cause.location
+                "blocked shared event loop for {} microseconds at {}",
+                cause.blocked_micros, cause.location
             ),
-            Some(cause) => format!("blocked shared event loop for {} ms", cause.blocked_ms),
+            Some(cause) => format!(
+                "blocked shared event loop for {} microseconds",
+                cause.blocked_micros
+            ),
             None => loss.to_owned(),
         },
         SeatEndCode::KilledAsNeighbourOfBlockedLoop => match blocked_loop {
             Some(cause) => format!(
-                "killed because another occupant blocked the shared event loop for {} ms",
-                cause.blocked_ms
+                "killed because another occupant blocked the shared event loop for {} microseconds",
+                cause.blocked_micros
             ),
             None => "killed because another occupant blocked the shared event loop".to_owned(),
         },
@@ -2267,7 +2270,7 @@ mod tests {
         let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
 
         let cause = BlockedLoopCause {
-            blocked_ms: 5_200,
+            blocked_micros: 5_200_000,
             location: crate::worker::executor::protocol::BlockedWhere::cut(
                 "app/tasks.py:42 in spin",
             ),
@@ -2293,13 +2296,16 @@ mod tests {
                 culprit_id,
                 "TASK_BLOCKED_EVENT_LOOP",
                 13_i16,
-                &["app/tasks.py:42 in spin", "5200 ms"][..],
+                &["app/tasks.py:42 in spin", "5200000 microseconds"][..],
             ),
             (
                 neighbour_id,
                 "NEIGHBOUR_BLOCKED_LOOP",
                 12_i16,
-                &["another occupant blocked the shared event loop", "5200 ms"][..],
+                &[
+                    "another occupant blocked the shared event loop",
+                    "5200000 microseconds",
+                ][..],
             ),
         ] {
             let (outcome, ended_how, code, message): (i16, Option<i16>, String, Option<String>) =
@@ -2377,7 +2383,7 @@ mod tests {
         ];
         let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("sigkill");
         let cause = BlockedLoopCause {
-            blocked_ms: 4_100,
+            blocked_micros: 4_100_000,
             location: crate::worker::executor::protocol::BlockedWhere::cut("app/tasks.py:99"),
         };
         let _settled = coord
