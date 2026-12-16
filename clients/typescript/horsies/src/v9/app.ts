@@ -178,6 +178,7 @@ import type {
 } from "./ids.ts";
 import { invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
+import { installedBodyParser } from "../check/parser_slot.ts";
 import { OutcomeLedger } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import {
@@ -436,7 +437,7 @@ function convertNativeProblems(
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
-  const serialized = serializeDefinitions(definitions);
+  const serialized = serializeDefinitions(definitions, { parseProgram: installedBodyParser() });
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(

@@ -4,6 +4,9 @@
 
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { buildGraphBlueprintJson } from "./graph.ts";
+import { scanBody } from "../check/body_scan.ts";
+import type { ParseProgram } from "../check/body_scan.ts";
+import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { durationToMicros, durationToMs } from "./units.ts";
@@ -183,6 +186,8 @@ export function serializeDefinitions(
   options?: {
     readonly cluster?: Cluster | undefined;
     readonly valueCodec?: ValueCodec | undefined;
+    /** Parses body source for the scan of durable bodies and graph builders; absent: no body is scanned. */
+    readonly parseProgram?: ParseProgram | undefined;
   },
 ): SerializedDefinitions {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -495,6 +500,18 @@ export function serializeDefinitions(
       });
 
       const bodySource = impl._durableBody !== undefined ? impl._durableBody.toString() : "";
+
+      if (options?.parseProgram !== undefined && impl._durableBody !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            problemsOfScan(
+              scanBody({ source: bodySource, bodyKind: "DURABLE_BODY" }, options.parseProgram),
+              { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
+            ),
+          ),
+        );
+      }
+
       const bodyIds = extractNormalizedIdentifiers(bodySource);
       const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
       const scannedStepTargets: WaitTargetDto[] = [];
@@ -570,6 +587,17 @@ export function serializeDefinitions(
       });
 
       const graphStepTargets: WaitTargetDto[] = graphDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+
+      if (options?.parseProgram !== undefined && impl._graphBody !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos(
+            problemsOfScan(
+              scanBody({ source: impl._graphBody.build.toString(), bodyKind: "GRAPH_BUILDER" }, options.parseProgram),
+              { kind: "WORKFLOW_VERSION", name: graphDef.name, version: graphDef.version },
+            ),
+          ),
+        );
+      }
 
       if (impl._graphBody !== undefined) {
         for (const checkInput of impl._graphBody.checkInputs) {
