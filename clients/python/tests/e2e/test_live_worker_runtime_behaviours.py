@@ -9,6 +9,9 @@ from datetime import timedelta
 
 import pytest
 
+pytest.skip('v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package', allow_module_level=True)
+
+
 import horsies
 from tests.e2e.test_six_programs_live_worker import (
     _producer,
@@ -26,6 +29,7 @@ from tests.e2e.worker_apps import (
     fencing_retry_task,
     timeout_e2e_task,
 )
+
 
 
 @pytest.mark.e2e

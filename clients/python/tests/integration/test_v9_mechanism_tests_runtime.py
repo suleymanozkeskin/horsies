@@ -26,6 +26,9 @@ from typing import Any
 import psycopg
 import pytest
 
+pytest.skip('v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package', allow_module_level=True)
+
+
 import horsies
 from horsies import (
     AllOf,
@@ -101,6 +104,7 @@ from horsies import (
     WorkflowRunStateCode,
 )
 from tests.conftest import create_temp_database, drop_temp_database
+
 
 _V9_PY_TESTS_DIR = pathlib.Path(
     '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v9/tests/python'

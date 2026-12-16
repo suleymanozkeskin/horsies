@@ -27,7 +27,9 @@ PROGRESS = horsies.PublishedValue('e2e_progress', int)
 
 @horsies.task(
     'ctx_isolation_task',
-    execution=horsies.Execution.shared_async(Q_ASYNC, cancel_grace=timedelta(seconds=1)),
+    execution=horsies.Execution.SHARED,
+    queue=Q_ASYNC,
+    cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=15),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -42,7 +44,8 @@ async def ctx_isolation_task(attempt: horsies.AsyncAttempt, tag: str) -> horsies
 
 @horsies.task(
     'thread_gil_task',
-    execution=horsies.Execution.shared_thread(Q_THREAD),
+    execution=horsies.Execution.SHARED,
+    queue=Q_THREAD,
     timeout=timedelta(seconds=15),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -67,11 +70,10 @@ def thread_gil_task(attempt: horsies.Attempt, label: str) -> horsies.TaskResult[
 
 @horsies.task(
     'isolated_sleep_task',
-    execution=horsies.Execution.isolated(
-        Q_ISO,
-        cancel_grace=timedelta(seconds=1),
-        on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
-    ),
+    execution=horsies.Execution.ISOLATED,
+    queue=Q_ISO,
+    cancel_grace=timedelta(seconds=1),
+    on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
     timeout=timedelta(seconds=30),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -93,7 +95,8 @@ _REPAIR_FIXED: bool = os.environ.get('HORSIES_REPAIR_FIXED') == '1'
 @horsies.durable_function(
     'repair_live_flow',
     version=1,
-    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    execution=horsies.Execution.SHARED,
+    queue=Q_WF,
     deadline=timedelta(minutes=10),
     retention=horsies.Retention.days(7),
 )
@@ -265,7 +268,9 @@ class E2eRetryableErr(horsies.Error, code='E2E_RETRYABLE'):
 
 @horsies.task(
     'fencing_retry_task',
-    execution=horsies.Execution.shared_async(Q_ASYNC, cancel_grace=timedelta(seconds=1)),
+    execution=horsies.Execution.SHARED,
+    queue=Q_ASYNC,
+    cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.fixed(
         max_attempts=3,
@@ -288,11 +293,10 @@ async def fencing_retry_task(attempt: horsies.AsyncAttempt, log_path: str) -> ho
 
 @horsies.task(
     'timeout_e2e_task',
-    execution=horsies.Execution.isolated(
-        Q_ISO,
-        cancel_grace=timedelta(milliseconds=250),
-        on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
-    ),
+    execution=horsies.Execution.ISOLATED,
+    queue=Q_ISO,
+    cancel_grace=timedelta(milliseconds=250),
+    on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
     timeout=timedelta(seconds=1),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -305,7 +309,9 @@ async def timeout_e2e_task(attempt: horsies.AsyncAttempt, seconds: float) -> hor
 
 @horsies.task(
     'e2e_db_target_task',
-    execution=horsies.Execution.shared_async(Q_ASYNC, cancel_grace=timedelta(seconds=1)),
+    execution=horsies.Execution.SHARED,
+    queue=Q_ASYNC,
+    cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -333,7 +339,8 @@ async def e2e_db_step_task(tx: horsies.AsyncCallerTransaction, x: int) -> horsie
 @horsies.durable_function(
     'e2e_db_step_flow',
     version=1,
-    execution=horsies.WorkflowExecution.shared_async(Q_WF),
+    execution=horsies.Execution.SHARED,
+    queue=Q_WF,
     deadline=timedelta(minutes=5),
     retention=horsies.Retention.days(7),
 )

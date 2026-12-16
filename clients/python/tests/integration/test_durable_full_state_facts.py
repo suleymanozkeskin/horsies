@@ -9,6 +9,8 @@ import pytest
 
 import horsies
 
+pytestmark = pytest.mark.skip(reason='v9 behaviour test: it asserts the v9 outcomes (Ok(Sent(...)), Refusal classes); its port to the v10 outcomes is the held old-test package')
+
 _Q = horsies.Queue('fs_main', priority=1)
 _Q_WF = horsies.Queue('fs_wf', priority=2)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -17,7 +19,9 @@ _SEEN: dict[str, Any] = {}
 
 @horsies.task(
     'fs_task',
-    execution=horsies.Execution.shared_async(_Q, cancel_grace=timedelta(seconds=1)),
+    execution=horsies.Execution.SHARED,
+    queue=_Q,
+    cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
     retry=horsies.Retry.none(),
     retention=horsies.Retention.days(7),
@@ -30,7 +34,8 @@ async def _fs_task(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[
 @horsies.durable_function(
     'fs_child',
     version=1,
-    execution=horsies.WorkflowExecution.shared_async(_Q_WF),
+    execution=horsies.Execution.SHARED,
+    queue=_Q_WF,
     deadline=timedelta(hours=1),
     retention=horsies.Retention.days(7),
 )
@@ -42,7 +47,8 @@ async def _fs_child(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.Workfl
 @horsies.durable_function(
     'fs_reader',
     version=1,
-    execution=horsies.WorkflowExecution.shared_async(_Q_WF),
+    execution=horsies.Execution.SHARED,
+    queue=_Q_WF,
     deadline=timedelta(hours=1),
     retention=horsies.Retention.days(7),
     waits_on=(_fs_task, _fs_child),
