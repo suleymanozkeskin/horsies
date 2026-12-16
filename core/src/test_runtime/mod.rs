@@ -122,7 +122,7 @@ pub struct TestRuntimeInputs {
     /// with priority 50.
     pub queues: Vec<QueueDeclaration>,
     /// The problems of the checks that only the host can run.
-    pub host_problems: Vec<CheckProblem>,
+    pub host_problems: Vec<crate::check::ClientCheckProblem>,
     pub blueprints: Vec<BuiltBlueprint>,
     pub task_checks: Vec<TaskCheckDeclaration>,
     pub body_scans: Vec<DurableBodyScan>,
@@ -322,6 +322,7 @@ fn client_config_of(url: &str, codec: AppCodec) -> ClientConfigData {
         codec,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: crate::process_exit::ProcessExit::default(),
+        give_up_after: crate::client::GiveUpAfter::default(),
     }
 }
 

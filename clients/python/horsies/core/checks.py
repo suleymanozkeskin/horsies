@@ -9,9 +9,10 @@ import inspect
 import textwrap
 import typing
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final, cast, get_origin
+from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_origin
 
 import horsies._core as _core
+from horsies._catalog.defaults import CHILD_NESTING_WALK_DEPTH_MAXIMUM
 from horsies._catalog.catalog import CheckProblemCode
 from horsies._reasons import HorsiesDefect
 from horsies.core.codec import (
@@ -19,8 +20,6 @@ from horsies.core.codec import (
     check_wire_type,
     decode_bytes,
     encode_value,
-    extract_signal_reply_type,
-    is_never_type,
     unwrap_type,
 )
 from horsies.core.graph import GraphBuildState
@@ -36,7 +35,7 @@ if TYPE_CHECKING:
         Task,
     )
 
-_MAX_NESTING_WALK_DEPTH: Final[int] = 32
+_MAX_NESTING_WALK_DEPTH: Final[int] = CHILD_NESTING_WALK_DEPTH_MAXIMUM
 _MAX_HELPER_SCAN_DEPTH: Final[int] = 8
 """How many plain functions deep the body scan follows a function that is given the context of the body."""
 
@@ -86,8 +85,48 @@ _CONCURRENCY_CALLS: Final[frozenset[str]] = frozenset(
 )
 
 
-def _problem(code: CheckProblemCode, subject: str, detail: str) -> dict[str, str]:
-    return {'code': code.value, 'severity': 'PROBLEM', 'subject': subject, 'detail': detail}
+@dataclasses.dataclass(frozen=True)
+class CheckSubject:
+    """What a client problem is about. The core renders the subject text, so the three clients print the same one."""
+
+    kind: Literal['TASK', 'WORKFLOW_VERSION', 'CHECK_INPUT', 'SCHEDULE', 'APP_MODULE', 'PROGRAM']
+    name: str = ''
+    version: int | None = None
+    index: int | None = None
+
+    def wire(self) -> dict[str, object]:
+        """The subject as the bridge takes it."""
+        wire: dict[str, object] = {'kind': self.kind}
+        if self.kind != 'PROGRAM':
+            wire['name'] = self.name
+        if self.version is not None:
+            wire['version'] = self.version
+        if self.index is not None:
+            wire['index'] = self.index
+        return wire
+
+    def __str__(self) -> str:
+        match self.kind:
+            case 'TASK':
+                return f'task {self.name}'
+            case 'WORKFLOW_VERSION':
+                return f'workflow {self.name} version {self.version}'
+            case 'CHECK_INPUT':
+                return f'workflow {self.name} version {self.version} check input {self.index}'
+            case 'SCHEDULE':
+                return f'schedule {self.name}'
+            case 'APP_MODULE':
+                return f'app module {self.name}'
+            case 'PROGRAM':
+                return 'program'
+
+
+def _workflow_subject(name: str, version: int) -> CheckSubject:
+    return CheckSubject('WORKFLOW_VERSION', name=name, version=version)
+
+
+def _problem(code: CheckProblemCode, subject: CheckSubject, detail: str) -> dict[str, object]:
+    return {'code': code.value, 'subject': subject.wire(), 'detail': detail}
 
 
 def _dotted_name(node: ast.AST) -> str | None:
@@ -205,10 +244,10 @@ def _resolve_dotted_name(dotted: str | None, fn: Callable[..., Any]) -> object |
 
 def scan_durable_body(
     wf: DurableFunction[Any, Any, Any],
-) -> tuple[dict[str, object], list[dict[str, str]]]:
+) -> tuple[dict[str, object], list[dict[str, object]]]:
     """Scan a durable function body AST for forbidden operations and collect `DurableBodyScan` data."""
-    subject = f'workflow:{wf.name}:v{wf.version}'
-    problems: list[dict[str, str]] = []
+    subject = _workflow_subject(wf.name, wf.version)
+    problems: list[dict[str, object]] = []
     step_calls: list[dict[str, str]] = []
     observed_calls: list[dict[str, str]] = []
     sent_calls: list[dict[str, str]] = []
@@ -241,8 +280,8 @@ class _DurableBodyScanner(ast.NodeVisitor):
         self,
         *,
         wf: DurableFunction[Any, Any, Any],
-        subject: str,
-        problems: list[dict[str, str]],
+        subject: CheckSubject,
+        problems: list[dict[str, object]],
         step_calls: list[dict[str, str]],
         observed_calls: list[dict[str, str]],
         sent_calls: list[dict[str, str]],
@@ -443,16 +482,6 @@ class _DurableBodyScanner(ast.NodeVisitor):
     def _inspect_ctx_call(self, node: ast.Call, method: str) -> None:
         from horsies._definitions import AnyTask, AnyWorkflow, DurableFunction, Patch
 
-        kw_names = {kw.arg for kw in node.keywords if kw.arg is not None}
-        if method == 'run_inline_step':
-            if 'deadline' in kw_names:
-                self._problems.append(
-                    _problem(CheckProblemCode.INLINE_STEP_HAS_DEADLINE, self._subject, 'run_inline_step passed deadline=')
-                )
-            if 'priority' in kw_names:
-                self._problems.append(
-                    _problem(CheckProblemCode.INLINE_STEP_HAS_PRIORITY, self._subject, 'run_inline_step passed priority=')
-                )
         if not node.args:
             return
         first_name = _dotted_name(node.args[0])
@@ -540,12 +569,12 @@ def scan_discarded_outcomes(function: Callable[..., Any], subject: str) -> list[
 def check_graph_workflow(
     wf: Graph[Any, Any],
     graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]],
-) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """Run static AST scan, `check_inputs` execution, and nesting walk for one `Graph`."""
     from horsies._context import GraphBuilder
 
-    subject = f'workflow:{wf.name}:v{wf.version}'
-    problems: list[dict[str, str]] = []
+    subject = _workflow_subject(wf.name, wf.version)
+    problems: list[dict[str, object]] = []
     blueprints: list[dict[str, object]] = []
 
     fn_ast = _parse_fn_ast(wf._builder)
@@ -562,17 +591,6 @@ def check_graph_workflow(
                         )
                     )
 
-    for sig_cls in wf._signals:
-        reply_tp = extract_signal_reply_type(sig_cls)
-        if not is_never_type(reply_tp):
-            problems.append(
-                _problem(
-                    CheckProblemCode.SIGNAL_REPLY_ON_GRAPH,
-                    subject,
-                    f'graph signal {sig_cls.__name__} declares reply type {reply_tp!r}',
-                )
-            )
-
     for idx, check_in in enumerate(wf._check_inputs):
         try:
             _ = encode_value(check_in)
@@ -580,20 +598,31 @@ def check_graph_workflow(
             continue  # reported by `scan_graph_check_inputs_encode` as GRAPH_CHECK_INPUT_DOES_NOT_ENCODE
         state = GraphBuildState()
         builder = GraphBuilder(state)
+        input_subject = CheckSubject('CHECK_INPUT', name=wf.name, version=wf.version, index=idx)
+        try:
+            in_bytes = encode_value(check_in)
+        except Exception as exc:
+            problems.append(
+                _problem(
+                    CheckProblemCode.GRAPH_CHECK_INPUT_DOES_NOT_ENCODE,
+                    input_subject,
+                    f'{type(exc).__name__}: {exc}',
+                )
+            )
+            continue
         try:
             end_obj = wf._builder(builder, check_in)
             bp_json = state.to_blueprint_json(end_obj)
             _core.parse_graph_blueprint_data(bp_json)
-            in_bytes = encode_value(check_in)
         except HorsiesDefect as defect:
             code = _defect_to_graph_problem_code(defect.cause)
-            problems.append(_problem(code, f'{subject}:check_input[{idx}]', defect.cause))
+            problems.append(_problem(code, input_subject, defect.cause))
             continue
         except Exception as exc:
             problems.append(
                 _problem(
                     CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT,
-                    f'{subject}:check_input[{idx}]',
+                    input_subject,
                     f'{type(exc).__name__}: {exc}',
                 )
             )
@@ -643,8 +672,8 @@ def _walk_child_nesting(
     graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]],
     visited: set[tuple[str, int, bytes]],
     depth: int,
-    subject: str,
-    problems: list[dict[str, str]],
+    subject: CheckSubject,
+    problems: list[dict[str, object]],
 ) -> None:
     from horsies._context import GraphBuilder
 
@@ -689,14 +718,14 @@ def _walk_child_nesting(
         )
 
 
-def check_definitions_host(definitions: Definitions) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, str]]]:
+def check_definitions_host(definitions: Definitions) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
     """Run all Python-host static checks on `definitions`.
 
     Returns `(blueprints, body_scans, host_problems)`.
     """
     from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
 
-    problems: list[dict[str, str]] = []
+    problems: list[dict[str, object]] = []
     blueprints: list[dict[str, object]] = []
     body_scans: list[dict[str, object]] = []
 
@@ -731,13 +760,13 @@ def check_definitions_host(definitions: Definitions) -> tuple[list[dict[str, obj
     return blueprints, body_scans, problems
 
 
-def _check_wire_types_for(subject: str, types_list: Sequence[tuple[str, object]], problems: list[dict[str, str]]) -> None:
+def _check_wire_types_for(subject: CheckSubject, types_list: Sequence[tuple[str, object]], problems: list[dict[str, object]]) -> None:
     for label, tp in types_list:
         for sub, detail in check_wire_type(tp, subject=f'{subject}.{label}'):
-            problems.append(_problem(CheckProblemCode.TYPE_CANNOT_CROSS_WIRE, sub, detail))
+            problems.append(_problem(CheckProblemCode.TYPE_CANNOT_CROSS_WIRE, subject, f'{sub}: {detail}'))
 
 
-def _check_run_limit_key(subject: str, run_limit: object, input_type: object, problems: list[dict[str, str]]) -> None:
+def _check_run_limit_key(subject: CheckSubject, run_limit: object, input_type: object, problems: list[dict[str, object]]) -> None:
     from horsies._definitions import KeyedRunLimit
 
     if not isinstance(run_limit, KeyedRunLimit) or run_limit._scope != 'INPUT_FIELD':
@@ -779,7 +808,7 @@ def _check_run_limit_key(subject: str, run_limit: object, input_type: object, pr
 
 
 def _check_end_hooks_host(
-    subject: str, hooks: Sequence[EndHook], *, is_run_hook: bool, problems: list[dict[str, str]]
+    subject: CheckSubject, hooks: Sequence[EndHook], *, is_run_hook: bool, problems: list[dict[str, object]]
 ) -> None:
     from horsies._context import RunEndHookInput, StepEndHookInput
 
@@ -799,8 +828,8 @@ def _check_end_hooks_host(
             )
 
 
-def _check_task_host(task: Task[Any, Any, Any], problems: list[dict[str, str]]) -> None:
-    subject = f'task:{task.name}'
+def _check_task_host(task: Task[Any, Any, Any], problems: list[dict[str, object]]) -> None:
+    subject = CheckSubject('TASK', name=task.name)
     _check_wire_types_for(
         subject,
         [
@@ -814,8 +843,8 @@ def _check_task_host(task: Task[Any, Any, Any], problems: list[dict[str, str]]) 
     _check_run_limit_key(subject, task._run_limit, task._input_type, problems)
 
 
-def _check_db_step_host(task: DatabaseStepTask[Any, Any, Any], problems: list[dict[str, str]]) -> None:
-    subject = f'database_step_task:{task.name}'
+def _check_db_step_host(task: DatabaseStepTask[Any, Any, Any], problems: list[dict[str, object]]) -> None:
+    subject = CheckSubject('TASK', name=task.name)
     _check_wire_types_for(
         subject,
         [('input', task._input_type), ('output', task._ok_type), ('error', task._err_type)],
@@ -823,8 +852,8 @@ def _check_db_step_host(task: DatabaseStepTask[Any, Any, Any], problems: list[di
     )
 
 
-def _check_durable_host(wf: DurableFunction[Any, Any, Any], problems: list[dict[str, str]]) -> None:
-    subject = f'workflow:{wf.name}:v{wf.version}'
+def _check_durable_host(wf: DurableFunction[Any, Any, Any], problems: list[dict[str, object]]) -> None:
+    subject = _workflow_subject(wf.name, wf.version)
     _check_wire_types_for(
         subject,
         [
@@ -840,8 +869,8 @@ def _check_durable_host(wf: DurableFunction[Any, Any, Any], problems: list[dict[
     _check_end_hooks_host(subject, wf._end_hooks, is_run_hook=True, problems=problems)
 
 
-def _check_graph_host_types(wf: Graph[Any, Any], problems: list[dict[str, str]]) -> None:
-    subject = f'workflow:{wf.name}:v{wf.version}'
+def _check_graph_host_types(wf: Graph[Any, Any], problems: list[dict[str, object]]) -> None:
+    subject = _workflow_subject(wf.name, wf.version)
     _check_wire_types_for(
         subject,
         [
@@ -856,8 +885,8 @@ def _check_graph_host_types(wf: Graph[Any, Any], problems: list[dict[str, str]])
     _check_end_hooks_host(subject, wf._end_hooks, is_run_hook=True, problems=problems)
 
 
-def _check_schedule_host(sched: Schedule, problems: list[dict[str, str]]) -> None:
-    subject = f'schedule:{sched._name}'
+def _check_schedule_host(sched: Schedule, problems: list[dict[str, object]]) -> None:
+    subject = CheckSubject('SCHEDULE', name=sched._name)
     try:
         raw = encode_value(sched._input)
         decode_bytes(raw, sched._target._input_type)

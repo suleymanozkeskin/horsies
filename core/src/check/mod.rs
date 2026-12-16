@@ -14,6 +14,7 @@
 
 pub mod blueprint;
 pub mod client;
+pub mod client_problem;
 pub mod inputs;
 pub mod merge;
 pub mod origin;
@@ -23,9 +24,13 @@ pub mod types;
 
 pub use blueprint::BuiltBlueprint;
 pub use client::{check_client, check_definitions, DefinitionInputs};
+pub use client_problem::{
+    CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem,
+};
 pub use inputs::{
     BodyKind, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
-    WakeUpTimeLimit, CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
+    WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES,
+    CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
 };
 pub use merge::merge_problems;
 pub use origin::CheckOrigin;

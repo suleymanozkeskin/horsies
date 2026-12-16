@@ -1,0 +1,287 @@
+//! The problems that only a client can find, as typed values.
+//!
+//! A client passes its problems to the core as [`ClientCheckProblem`]s. The
+//! code is a [`ClientCheckCode`], so a client cannot pass a code of the core
+//! rules or of the live check. The subject is a [`CheckSubject`], so the text
+//! of a subject is the same for the three clients: the core renders it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use crate::catalog::CodeEnum;
+use crate::check::problem_code::CheckProblemCode;
+use crate::check::types::{CheckProblem, CheckSeverity, CheckText};
+
+/// The check problem codes that only a client produces. The members are the
+/// codes whose origin is [`crate::check::CheckOrigin::Client`]; a test pins
+/// the equality.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClientCheckCode {
+    NodeValueUsedOutsideInput,
+    NodeOfAnotherBuilder,
+    GraphBuilderReadsClock,
+    GraphBuilderRaisedOnCheckInput,
+    GraphCheckInputDoesNotEncode,
+    TypeCannotCrossWire,
+    RunLimitKeyOfAnotherInput,
+    ScheduleInputDoesNotFit,
+    EndHookInputTypeMismatch,
+    ChildNestingCannotEnd,
+    DurableBodyReadsClock,
+    DurableBodyReadsRandomness,
+    DurableBodyCallsNetwork,
+    DurableBodyCallsDatabase,
+    DurableBodyReadsEnvironment,
+    DurableBodyReadsFile,
+    DurableBodyUnorderedIteration,
+    DurableBodyConcurrencyPrimitive,
+    DurableBodySwallowsSuspend,
+    BodySourceNotAvailable,
+    BodyScanBoundReached,
+    RecordFunctionCallsHorsies,
+    RecordFunctionDoesIo,
+    BlockingDurableBodyNeedsPanicUnwind,
+    PanicStrategyIsAbort,
+    PatchNotDeclared,
+    NewSegmentOfAnotherWorkflow,
+    AppImportRaised,
+}
+
+/// Why a code is not a client check code.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClientCheckCodeRefused {
+    /// The text is not a member of the closed catalog of check problem codes.
+    #[error("`{text}` is not a check problem code")]
+    UnknownCode { text: String },
+    /// The code is a member of the catalog, and a client does not produce it.
+    #[error("`{}` is a code of the core, not of a client", code.as_text())]
+    ProducedByTheCore { code: CheckProblemCode },
+}
+
+impl ClientCheckCode {
+    /// Every client check code, in the order of the catalog.
+    pub const ALL: [ClientCheckCode; 28] = [
+        ClientCheckCode::NodeValueUsedOutsideInput,
+        ClientCheckCode::NodeOfAnotherBuilder,
+        ClientCheckCode::GraphBuilderReadsClock,
+        ClientCheckCode::GraphBuilderRaisedOnCheckInput,
+        ClientCheckCode::GraphCheckInputDoesNotEncode,
+        ClientCheckCode::TypeCannotCrossWire,
+        ClientCheckCode::RunLimitKeyOfAnotherInput,
+        ClientCheckCode::ScheduleInputDoesNotFit,
+        ClientCheckCode::EndHookInputTypeMismatch,
+        ClientCheckCode::ChildNestingCannotEnd,
+        ClientCheckCode::DurableBodyReadsClock,
+        ClientCheckCode::DurableBodyReadsRandomness,
+        ClientCheckCode::DurableBodyCallsNetwork,
+        ClientCheckCode::DurableBodyCallsDatabase,
+        ClientCheckCode::DurableBodyReadsEnvironment,
+        ClientCheckCode::DurableBodyReadsFile,
+        ClientCheckCode::DurableBodyUnorderedIteration,
+        ClientCheckCode::DurableBodyConcurrencyPrimitive,
+        ClientCheckCode::DurableBodySwallowsSuspend,
+        ClientCheckCode::BodySourceNotAvailable,
+        ClientCheckCode::BodyScanBoundReached,
+        ClientCheckCode::RecordFunctionCallsHorsies,
+        ClientCheckCode::RecordFunctionDoesIo,
+        ClientCheckCode::BlockingDurableBodyNeedsPanicUnwind,
+        ClientCheckCode::PanicStrategyIsAbort,
+        ClientCheckCode::PatchNotDeclared,
+        ClientCheckCode::NewSegmentOfAnotherWorkflow,
+        ClientCheckCode::AppImportRaised,
+    ];
+
+    /// The member of the closed catalog of check problem codes. Pure.
+    pub const fn code(self) -> CheckProblemCode {
+        match self {
+            ClientCheckCode::NodeValueUsedOutsideInput => {
+                CheckProblemCode::NodeValueUsedOutsideInput
+            }
+            ClientCheckCode::NodeOfAnotherBuilder => CheckProblemCode::NodeOfAnotherBuilder,
+            ClientCheckCode::GraphBuilderReadsClock => CheckProblemCode::GraphBuilderReadsClock,
+            ClientCheckCode::GraphBuilderRaisedOnCheckInput => {
+                CheckProblemCode::GraphBuilderRaisedOnCheckInput
+            }
+            ClientCheckCode::GraphCheckInputDoesNotEncode => {
+                CheckProblemCode::GraphCheckInputDoesNotEncode
+            }
+            ClientCheckCode::TypeCannotCrossWire => CheckProblemCode::TypeCannotCrossWire,
+            ClientCheckCode::RunLimitKeyOfAnotherInput => {
+                CheckProblemCode::RunLimitKeyOfAnotherInput
+            }
+            ClientCheckCode::ScheduleInputDoesNotFit => CheckProblemCode::ScheduleInputDoesNotFit,
+            ClientCheckCode::EndHookInputTypeMismatch => CheckProblemCode::EndHookInputTypeMismatch,
+            ClientCheckCode::ChildNestingCannotEnd => CheckProblemCode::ChildNestingCannotEnd,
+            ClientCheckCode::DurableBodyReadsClock => CheckProblemCode::DurableBodyReadsClock,
+            ClientCheckCode::DurableBodyReadsRandomness => {
+                CheckProblemCode::DurableBodyReadsRandomness
+            }
+            ClientCheckCode::DurableBodyCallsNetwork => CheckProblemCode::DurableBodyCallsNetwork,
+            ClientCheckCode::DurableBodyCallsDatabase => CheckProblemCode::DurableBodyCallsDatabase,
+            ClientCheckCode::DurableBodyReadsEnvironment => {
+                CheckProblemCode::DurableBodyReadsEnvironment
+            }
+            ClientCheckCode::DurableBodyReadsFile => CheckProblemCode::DurableBodyReadsFile,
+            ClientCheckCode::DurableBodyUnorderedIteration => {
+                CheckProblemCode::DurableBodyUnorderedIteration
+            }
+            ClientCheckCode::DurableBodyConcurrencyPrimitive => {
+                CheckProblemCode::DurableBodyConcurrencyPrimitive
+            }
+            ClientCheckCode::DurableBodySwallowsSuspend => {
+                CheckProblemCode::DurableBodySwallowsSuspend
+            }
+            ClientCheckCode::BodySourceNotAvailable => CheckProblemCode::BodySourceNotAvailable,
+            ClientCheckCode::BodyScanBoundReached => CheckProblemCode::BodyScanBoundReached,
+            ClientCheckCode::RecordFunctionCallsHorsies => {
+                CheckProblemCode::RecordFunctionCallsHorsies
+            }
+            ClientCheckCode::RecordFunctionDoesIo => CheckProblemCode::RecordFunctionDoesIo,
+            ClientCheckCode::BlockingDurableBodyNeedsPanicUnwind => {
+                CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind
+            }
+            ClientCheckCode::PanicStrategyIsAbort => CheckProblemCode::PanicStrategyIsAbort,
+            ClientCheckCode::PatchNotDeclared => CheckProblemCode::PatchNotDeclared,
+            ClientCheckCode::NewSegmentOfAnotherWorkflow => {
+                CheckProblemCode::NewSegmentOfAnotherWorkflow
+            }
+            ClientCheckCode::AppImportRaised => CheckProblemCode::AppImportRaised,
+        }
+    }
+
+    /// Whether a problem of this code blocks `create`. A body that the scan
+    /// could not read is a finding of `check`: an app that ships without its
+    /// sources still starts. Pure.
+    pub const fn severity(self) -> CheckSeverity {
+        match self {
+            ClientCheckCode::BodySourceNotAvailable | ClientCheckCode::BodyScanBoundReached => {
+                CheckSeverity::Finding
+            }
+            ClientCheckCode::NodeValueUsedOutsideInput
+            | ClientCheckCode::NodeOfAnotherBuilder
+            | ClientCheckCode::GraphBuilderReadsClock
+            | ClientCheckCode::GraphBuilderRaisedOnCheckInput
+            | ClientCheckCode::GraphCheckInputDoesNotEncode
+            | ClientCheckCode::TypeCannotCrossWire
+            | ClientCheckCode::RunLimitKeyOfAnotherInput
+            | ClientCheckCode::ScheduleInputDoesNotFit
+            | ClientCheckCode::EndHookInputTypeMismatch
+            | ClientCheckCode::ChildNestingCannotEnd
+            | ClientCheckCode::DurableBodyReadsClock
+            | ClientCheckCode::DurableBodyReadsRandomness
+            | ClientCheckCode::DurableBodyCallsNetwork
+            | ClientCheckCode::DurableBodyCallsDatabase
+            | ClientCheckCode::DurableBodyReadsEnvironment
+            | ClientCheckCode::DurableBodyReadsFile
+            | ClientCheckCode::DurableBodyUnorderedIteration
+            | ClientCheckCode::DurableBodyConcurrencyPrimitive
+            | ClientCheckCode::DurableBodySwallowsSuspend
+            | ClientCheckCode::RecordFunctionCallsHorsies
+            | ClientCheckCode::RecordFunctionDoesIo
+            | ClientCheckCode::BlockingDurableBodyNeedsPanicUnwind
+            | ClientCheckCode::PanicStrategyIsAbort
+            | ClientCheckCode::PatchNotDeclared
+            | ClientCheckCode::NewSegmentOfAnotherWorkflow
+            | ClientCheckCode::AppImportRaised => CheckSeverity::Problem,
+        }
+    }
+
+    /// The client check code that has `text` as its wire text.
+    ///
+    /// Errors: [`ClientCheckCodeRefused`] when `text` is not a check problem
+    /// code, or is a code that a client does not produce. Pure.
+    pub fn from_wire_text(text: &str) -> Result<ClientCheckCode, ClientCheckCodeRefused> {
+        let code = CheckProblemCode::VARIANTS
+            .iter()
+            .copied()
+            .find(|code| code.as_text() == text)
+            .ok_or_else(|| ClientCheckCodeRefused::UnknownCode {
+                text: text.to_owned(),
+            })?;
+        ClientCheckCode::ALL
+            .iter()
+            .copied()
+            .find(|client_code| client_code.code() == code)
+            .ok_or(ClientCheckCodeRefused::ProducedByTheCore { code })
+    }
+}
+
+/// What a client problem is about. The core renders the one subject text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckSubject {
+    /// A task, by its name.
+    Task { name: String },
+    /// A version of a workflow.
+    WorkflowVersion { name: String, version: i16 },
+    /// One check input of the graph builder of a workflow version, by its
+    /// position in the list of check inputs.
+    CheckInput {
+        name: String,
+        version: i16,
+        index: u16,
+    },
+    /// A code schedule, by its name.
+    Schedule { name: String },
+    /// The module that holds the app, by its name.
+    AppModule { name: String },
+    /// The program that the check runs in, as a whole.
+    Program,
+}
+
+impl CheckSubject {
+    /// The text of the subject: the same for every client. Pure.
+    pub fn rendered(&self) -> String {
+        match self {
+            CheckSubject::Task { name } => format!("task {name}"),
+            CheckSubject::WorkflowVersion { name, version } => {
+                format!("workflow {name} version {version}")
+            }
+            CheckSubject::CheckInput {
+                name,
+                version,
+                index,
+            } => format!("workflow {name} version {version} check input {index}"),
+            CheckSubject::Schedule { name } => format!("schedule {name}"),
+            CheckSubject::AppModule { name } => format!("app module {name}"),
+            CheckSubject::Program => "program".to_owned(),
+        }
+    }
+}
+
+/// A problem that a client found, with a typed code and a typed subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientCheckProblem {
+    pub code: ClientCheckCode,
+    pub subject: CheckSubject,
+    /// What the client found: the language construct and its source position.
+    /// The parity tests do not compare it.
+    pub detail: CheckText,
+}
+
+impl ClientCheckProblem {
+    /// The problem `code` about `subject`, with its `detail`. Pure.
+    pub fn new(code: ClientCheckCode, subject: CheckSubject, detail: &str) -> Self {
+        Self {
+            code,
+            subject,
+            detail: CheckText::new(detail),
+        }
+    }
+
+    /// The problem as the check lists it. Its severity is the severity of its
+    /// code. Pure.
+    pub fn listed(&self) -> CheckProblem {
+        CheckProblem::new(
+            self.code.code(),
+            self.code.severity(),
+            &self.subject.rendered(),
+            self.detail.as_str(),
+        )
+    }
+}

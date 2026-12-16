@@ -863,9 +863,6 @@ class CheckProblemCode(Enum):
     NODE_ID_INVALID = 'NODE_ID_INVALID'
     """The check problem `NODE_ID_INVALID`."""
 
-    NODE_INPUT_TYPE_MISMATCH = 'NODE_INPUT_TYPE_MISMATCH'
-    """The check problem `NODE_INPUT_TYPE_MISMATCH`."""
-
     NODE_VALUE_USED_OUTSIDE_INPUT = 'NODE_VALUE_USED_OUTSIDE_INPUT'
     """The check problem `NODE_VALUE_USED_OUTSIDE_INPUT`."""
 
@@ -902,8 +899,8 @@ class CheckProblemCode(Enum):
     GRAPH_BUILDER_RAISED_ON_CHECK_INPUT = 'GRAPH_BUILDER_RAISED_ON_CHECK_INPUT'
     """The check problem `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`."""
 
-    BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS = 'BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS'
-    """The check problem `BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS`."""
+    GRAPH_CHECK_INPUT_DOES_NOT_ENCODE = 'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE'
+    """A check input of a graph builder does not encode, so the builder cannot run on it."""
 
     SINK_NODE_NOT_IN_END_JOIN = 'SINK_NODE_NOT_IN_END_JOIN'
     """The check problem `SINK_NODE_NOT_IN_END_JOIN`."""
@@ -922,9 +919,6 @@ class CheckProblemCode(Enum):
 
     SIGNAL_NAME_RESERVED = 'SIGNAL_NAME_RESERVED'
     """The check problem `SIGNAL_NAME_RESERVED`."""
-
-    SIGNAL_REPLY_ON_GRAPH = 'SIGNAL_REPLY_ON_GRAPH'
-    """The check problem `SIGNAL_REPLY_ON_GRAPH`."""
 
     GRAPH_SIGNAL_WAIT_OF_END_REQUEST = 'GRAPH_SIGNAL_WAIT_OF_END_REQUEST'
     """The check problem `GRAPH_SIGNAL_WAIT_OF_END_REQUEST`."""
@@ -1052,9 +1046,6 @@ class CheckProblemCode(Enum):
     SLEEP_LONGER_THAN_DEADLINE = 'SLEEP_LONGER_THAN_DEADLINE'
     """The check problem `SLEEP_LONGER_THAN_DEADLINE`."""
 
-    APP_CALL_INSIDE_WORKER_CHILD_PROCESS = 'APP_CALL_INSIDE_WORKER_CHILD_PROCESS'
-    """The check problem `APP_CALL_INSIDE_WORKER_CHILD_PROCESS`."""
-
     EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT = 'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT'
     """The check problem `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`."""
 
@@ -1097,17 +1088,14 @@ class CheckProblemCode(Enum):
     BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND = 'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND'
     """The check problem `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`."""
 
+    PANIC_STRATEGY_IS_ABORT = 'PANIC_STRATEGY_IS_ABORT'
+    """A Rust program is built with the panic strategy `abort`: a panic ends the process instead of failing the task or the call."""
+
     INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT'
     """The check problem `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`."""
 
     INLINE_STEP_OF_LIMITED_TASK = 'INLINE_STEP_OF_LIMITED_TASK'
     """The check problem `INLINE_STEP_OF_LIMITED_TASK`."""
-
-    INLINE_STEP_HAS_DEADLINE = 'INLINE_STEP_HAS_DEADLINE'
-    """The check problem `INLINE_STEP_HAS_DEADLINE`."""
-
-    INLINE_STEP_HAS_PRIORITY = 'INLINE_STEP_HAS_PRIORITY'
-    """The check problem `INLINE_STEP_HAS_PRIORITY`."""
 
     DURABLE_BODY_READS_ENVIRONMENT = 'DURABLE_BODY_READS_ENVIRONMENT'
     """The check problem `DURABLE_BODY_READS_ENVIRONMENT`."""
@@ -1120,6 +1108,12 @@ class CheckProblemCode(Enum):
 
     DURABLE_BODY_CONCURRENCY_PRIMITIVE = 'DURABLE_BODY_CONCURRENCY_PRIMITIVE'
     """The check problem `DURABLE_BODY_CONCURRENCY_PRIMITIVE`."""
+
+    BODY_SOURCE_NOT_AVAILABLE = 'BODY_SOURCE_NOT_AVAILABLE'
+    """The body of a durable function or the builder of a graph has no readable source, so the body scan could not run on it."""
+
+    BODY_SCAN_BOUND_REACHED = 'BODY_SCAN_BOUND_REACHED'
+    """The scan of a body reached a bound of the scan, so the scan could not finish on it."""
 
     DURABLE_BODY_SWALLOWS_SUSPEND = 'DURABLE_BODY_SWALLOWS_SUSPEND'
     """The check problem `DURABLE_BODY_SWALLOWS_SUSPEND`."""
@@ -1165,9 +1159,6 @@ class CheckProblemCode(Enum):
 
     SCHEDULE_INPUT_TOO_LARGE = 'SCHEDULE_INPUT_TOO_LARGE'
     """The check problem `SCHEDULE_INPUT_TOO_LARGE`."""
-
-    SIGNAL_PAYLOAD_IS_END_REQUEST = 'SIGNAL_PAYLOAD_IS_END_REQUEST'
-    """The check problem `SIGNAL_PAYLOAD_IS_END_REQUEST`."""
 
     VERSION_DEFINITION_CONFLICT = 'VERSION_DEFINITION_CONFLICT'
     """The check problem `VERSION_DEFINITION_CONFLICT`."""
