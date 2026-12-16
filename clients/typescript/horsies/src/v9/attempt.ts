@@ -31,6 +31,7 @@ import {
 import type {
   Attempt,
   NoStopRequest,
+  Definitions,
   NoWaitApp,
   NotPublishedYet,
   NotRead,

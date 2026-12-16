@@ -218,6 +218,7 @@ import { durationToMicros, durationToMs } from "./units.ts";
 import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
+  NoWaitApp,
   ReplayTestOutcome,
   ServeFaults,
   AnyErrorDefinition,
