@@ -412,10 +412,6 @@ async def {name}(self, source: Any, *, reason: str, {key_param}) -> Any:
     )'''
 
 
-def _command(call_body: str) -> str:
-    return call_body
-
-
 APP_BODIES: dict[tuple[str, str], str] = {}
 
 # ---------------------------------------------------------------------------------------------- AsyncNoWaitApp

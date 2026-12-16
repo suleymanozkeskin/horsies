@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import outcome_methods  # noqa: E402  (a module beside this one)
@@ -53,9 +54,21 @@ def is_property(function: ast.FunctionDef) -> bool:
     return any(isinstance(d, ast.Name) and d.id == 'property' for d in function.decorator_list)
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     print(f'gen_outcome_types: {message}', file=sys.stderr)
     raise SystemExit(2)
+
+
+def unparse_or(node: ast.expr | None, default: str) -> str:
+    """The source text of an annotation, or `default` when the stub has none."""
+    return default if node is None else ast.unparse(node)
+
+
+def unparse_required(node: ast.expr | None, owner: str) -> str:
+    """The source text of a return annotation that the stub must have."""
+    if node is None:
+        fail(f'{owner} has no return annotation')
+    return ast.unparse(node)
 
 
 def match_args_of(cls: ast.ClassDef) -> tuple[str, ...] | None:
@@ -91,7 +104,7 @@ def render_deferred_subclass(cls: ast.ClassDef) -> str:
     lines.append('    __slots__ = ()')
     for item in cls.body:
         if isinstance(item, ast.FunctionDef) and item.name == '_run_type':
-            lines.append(f'    def _run_type(self) -> {ast.unparse(item.returns)}:')
+            lines.append(f'    def _run_type(self) -> {unparse_required(item.returns, "_run_type")}:')
             lines.append("        raise HorsiesDefect('_run_type', 'a marker for the type checker; it has no value to give')")
     return '\n'.join(lines)
 
@@ -209,9 +222,9 @@ def render_reason_class(cls: ast.ClassDef) -> str:
     if code_property is not None and fixed is None:
         arguments.append(f'code: {ast.unparse(code_property.returns)}' if code_property.returns else 'code: AnyCode')
     if retry_property is not None:
-        arguments.append(f'retry: {ast.unparse(retry_property.returns)}')
+        arguments.append(f'retry: {unparse_required(retry_property.returns, "retry")}')
     for name in extras:
-        arguments.append(f'{name}: {ast.unparse(properties[name].returns) if properties[name].returns else "Any"}')
+        arguments.append(f'{name}: {unparse_or(properties[name].returns, "Any")}')
     arguments += ['subject: ReasonSubject', 'detail: str']
     lines.append(f"    def __init__(self, *, {', '.join(arguments)}) -> None:")
     code_value = fixed if fixed is not None else 'code'
@@ -227,10 +240,10 @@ def render_reason_class(cls: ast.ClassDef) -> str:
         lines += ['', '    @property', f'    def code(self) -> {returns}:']
         lines.append(f'        return {fixed}' if fixed is not None else f"        return cast({returns!r}, self._code)")
     if retry_property is not None:
-        returns = ast.unparse(retry_property.returns)
+        returns = unparse_required(retry_property.returns, 'retry')
         lines += ['', '    @property', f'    def retry(self) -> {returns}:', f"        return cast({returns!r}, self._retry)"]
     for name in extras:
-        returns = ast.unparse(properties[name].returns) if properties[name].returns else 'Any'
+        returns = unparse_or(properties[name].returns, 'Any')
         lines += ['', '    @property', f'    def {name}(self) -> {returns}:', f'        return self._{name}']
     return '\n'.join(lines)
 

@@ -61,6 +61,14 @@ def test_v10_strict_pyright_on_the_package_and_the_programs(tmp_path: pathlib.Pa
         check=False,
     )
     assert package.returncode == 0, f'package pyright failed:\n{package.stdout}\n{package.stderr}'
+    tools = subprocess.run(
+        [str(pyright_bin), '-p', 'pyproject.toml', 'tools/gen_outcome_types.py', 'tools/app_bodies.py'],
+        cwd=str(_PY_CLIENT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert tools.returncode == 0, f'generator pyright failed:\n{tools.stdout}\n{tools.stderr}'
     programs = subprocess.run(
         [str(pyright_bin), '-p', str(_pyright_config(tmp_path))],
         cwd=str(_PY_CLIENT_DIR),
