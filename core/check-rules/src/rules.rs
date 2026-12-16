@@ -28,10 +28,6 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one entry for each of the 28 client codes"
-)]
 pub const RULES: [Rule; 28] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",

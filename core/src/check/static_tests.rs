@@ -1793,7 +1793,7 @@ fn check_definitions_lists_a_finding_of_the_host() {
         body_scans: &[],
         host_problems: &findings,
     });
-    let invalid = answer.err().expect("check lists the finding");
+    let invalid = answer.expect_err("check lists the finding");
     let listed = &invalid.problems.problems()[0];
     assert_eq!(listed.code, CheckProblemCode::BodySourceNotAvailable);
     assert_eq!(listed.severity, crate::check::CheckSeverity::Finding);
