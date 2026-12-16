@@ -6,20 +6,25 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Final, Literal, assert_never, cast
+from typing import Final, Literal, assert_never
 
 from horsies._catalog import events as ev
 from horsies._catalog.catalog import WorkflowStateChangeCause
-from horsies._reasons import HorsiesDefect
-# TODO(v10): removed names RefusalCode
-from horsies._runs import (
-    AttemptSupersededEvent,
+from horsies._reasons import (
     BuiltInCode,
     CancelCause,
+    DeadlineCause,
+    DeployCode,
+    HorsiesDefect,
+    QuarantineReason,
+    ReasonCode,
+    WorkflowFailureCause,
+)
+from horsies._runs import (
+    AttemptSupersededEvent,
     ChildProcessIncidentEvent,
     ChildStepReleasedEvent,
     CommandAppliedEvent,
-    DeadlineCause,
     DeclaredErrorCode,
     DroppedByRetention,
     DuplicateInboxItemDroppedEvent,
@@ -159,10 +164,7 @@ def _convert_feed_event(notice: ev.FeedEventNotice) -> FeedEvent:
                 suspects=suspects,
             )
         case ev.FeedEventNoticeScheduleFireRefused():
-            fire_code = cast(
-                'Literal[RefusalCode.ID_RANGE_CLOSED, RefusalCode.RUN_LIMIT_FULL, RefusalCode.QUEUE_NOT_SERVED_FOR_TASK_MODE, RefusalCode.VALUE_OVER_REGISTERED_LIMIT, RefusalCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN]',
-                RefusalCode(notice.code),
-            )
+            fire_code = _fire_refusal_code(notice.code)
             return ScheduleFireRefusedEvent(
                 schedule=notice.schedule,
                 fire=FireRefused(
@@ -279,7 +281,7 @@ def _convert_workflow_notice(notice: ev.WorkflowRunNotice) -> WorkflowRunEvent:
             return WorkflowRunQuarantinedEvent(
                 run=run_id,
                 quarantine_id=QuarantineId._from_parts(notice.quarantine_seq, notice.run),
-                reason=notice.reason,
+                reason=QuarantineReason(notice.reason.value),
                 since=notice.since,
             )
         case ev.WorkflowRunNoticeCommandApplied():
@@ -361,6 +363,30 @@ def _convert_origin_notice(origin: ev.OriginNotice, *, is_task: bool) -> Origin:
             assert_never(origin)
 
 
+def _fire_refusal_code(
+    text: str,
+) -> Literal[
+    ReasonCode.ID_RANGE_CLOSED,
+    ReasonCode.RUN_LIMIT_FULL,
+    DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
+    DeployCode.VALUE_OVER_REGISTERED_LIMIT,
+    ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
+]:
+    match text:
+        case 'ID_RANGE_CLOSED':
+            return ReasonCode.ID_RANGE_CLOSED
+        case 'RUN_LIMIT_FULL':
+            return ReasonCode.RUN_LIMIT_FULL
+        case 'QUEUE_NOT_SERVED_FOR_TASK_MODE':
+            return DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE
+        case 'VALUE_OVER_REGISTERED_LIMIT':
+            return DeployCode.VALUE_OVER_REGISTERED_LIMIT
+        case 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN':
+            return ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN
+        case _:
+            raise HorsiesDefect('wire.feed_event', f'core gave the unknown fire refusal {text!r}')
+
+
 def _convert_task_end_cause(
     cause: ev.TaskEndCauseNotice,
 ) -> BuiltInCode | CancelCause | DeadlineCause | DeclaredErrorCode | StoppedAtStopRequest | None:
@@ -368,13 +394,13 @@ def _convert_task_end_cause(
         case ev.TaskEndCauseNoticeNoCause():
             return None
         case ev.TaskEndCauseNoticeBuiltIn(code=c):
-            return c
+            return BuiltInCode(c.value)
         case ev.TaskEndCauseNoticeCancel(cause=c):
-            return c
+            return CancelCause(c.value)
         case ev.TaskEndCauseNoticeStoppedAtStopRequest():
             return StoppedAtStopRequest()
         case ev.TaskEndCauseNoticeDeadline(cause=c):
-            return c
+            return DeadlineCause(c.value)
         case ev.TaskEndCauseNoticeDeclaredError(code=c):
             return DeclaredErrorCode(code=c)
         case _:
@@ -388,15 +414,15 @@ def _convert_workflow_end_cause(
         case ev.WorkflowEndCauseNoticeNoCause():
             return None
         case ev.WorkflowEndCauseNoticeBuiltIn(code=c):
-            return c
+            return BuiltInCode(c.value)
         case ev.WorkflowEndCauseNoticeDeclaredError(code=c):
             return DeclaredErrorCode(code=c)
         case ev.WorkflowEndCauseNoticeWorkflowFailure(cause=c):
-            return c
+            return WorkflowFailureCause(c.value)
         case ev.WorkflowEndCauseNoticeCancel(cause=c):
-            return c
+            return CancelCause(c.value)
         case ev.WorkflowEndCauseNoticeDeadline(cause=c):
-            return c
+            return DeadlineCause(c.value)
         case _:
             assert_never(cause)
 
@@ -404,7 +430,7 @@ def _convert_workflow_end_cause(
 def _convert_failure_notice(notice: ev.FailureNotice) -> BuiltInCode | DeclaredErrorCode:
     match notice:
         case ev.FailureNoticeBuiltIn(code=c):
-            return c
+            return BuiltInCode(c.value)
         case ev.FailureNoticeDeclaredError(code=c):
             return DeclaredErrorCode(code=c)
         case _:

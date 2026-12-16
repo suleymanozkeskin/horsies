@@ -78,6 +78,14 @@ PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
 )
 
 
+class RunForm(Enum):
+    """The kind of a run: a task run, a durable-function run or a graph run."""
+
+    TASK = 'TASK'
+    DURABLE_FUNCTION = 'DURABLE_FUNCTION'
+    GRAPH = 'GRAPH'
+
+
 class StepEndKind(Enum):
     """How a workflow step ended, as its step end hook sees it: the run end kinds, or `CHILD_RELEASED` (the parent run
     ended and released the child run of the step, which keeps running)."""
@@ -453,7 +461,7 @@ class WorkflowRunState:
     allowed_commands: frozenset[WorkflowCommand]
     workflow_name: str
     workflow_version: int
-    form: Literal['GRAPH', 'DURABLE_FUNCTION']
+    form: Literal[RunForm.DURABLE_FUNCTION, RunForm.GRAPH]
     origin: Origin
     started_at: datetime
     due_at: datetime
@@ -977,6 +985,7 @@ class RunSummary:
     """One row of a run list (`workflow_version` is `None` for task runs)."""
 
     run: TaskRunId | WorkflowRunId
+    form: RunForm
     name: str
     workflow_version: int | None
     state: TaskRunStateCode | WorkflowRunStateCode

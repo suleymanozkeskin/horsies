@@ -7,9 +7,8 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, cast, dataclass_transform, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, cast, final, overload
 from zoneinfo import ZoneInfo
 
 import horsies._core as _core
@@ -19,7 +18,7 @@ from horsies._catalog.catalog import (
     WhenFull as WhenFull,
 )
 from horsies._outcomes import Err, MaybeSent, MaybeStarted, Ok, TaskResult, WorkflowResult
-from horsies._outcome_support import record_looked_at
+from horsies._errors import Error as Error
 from horsies._reasons import (
     BuiltInCode,
     LostReplyOnlyAsRepeat,
@@ -122,6 +121,10 @@ def _format_iso_interval(every: timedelta) -> str:
 
 
 # --- Values that definitions use
+
+
+DEFAULT_RETENTION_DAYS: Final[int] = 7
+"""The retention of a definition that names none, when the `Definitions` of the app names no other."""
 
 
 @final
@@ -578,30 +581,6 @@ class Patch:
         return f'Patch({self._name!r})'
 
 
-class _DeclaredErrorKind(type):
-    """Metaclass of `Error`: `isinstance(error, DeclaredError)` marks the error as looked at."""
-
-    def __instancecheck__(cls, instance: object) -> bool:
-        matched = super().__instancecheck__(instance)
-        if matched:
-            record_looked_at(instance)
-        return matched
-
-
-@dataclass_transform(frozen_default=True)
-class Error(metaclass=_DeclaredErrorKind):
-    """The base of the declared errors of the author, and only of them (never of a horsies outcome or reason).
-    `class CardDeclined(horsies.Error, code="CARD_DECLINED"): decline_code: str` declares an error: its code
-    (`A-Z`, `0-9`, `_`; 1 to 64 bytes; not a built-in code, an `OutcomeKind` or a `ReasonCode`: `ERROR_CODE_RESERVED`,
-    refused at the definition) and its data, as a frozen dataclass. Never `@final`: horsies
-    gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`)."""
-
-    def __init_subclass__(cls, *, code: str) -> None:
-        super().__init_subclass__()
-        setattr(cls, ERROR_CODE_ATTR, code)
-        _ = dataclass(frozen=True)(cls)
-
-
 # --- Definitions
 
 
@@ -896,6 +875,12 @@ class Graph[In, T](_WorkflowBase):
     def _types(self, input: In) -> tuple[In, T]:
         _ = input
         raise HorsiesDefect('Graph._types', 'a marker for the type checker; it has no value to give')
+
+
+def retention_of(definition: Task[Any, Any, Any] | WorkflowDefinition) -> Retention:
+    """The retention of a definition: the one it names, else the default of its `Definitions`, else 7 days."""
+    named = definition._retention
+    return named if named is not None else Retention.days(DEFAULT_RETENTION_DAYS)
 
 
 type WorkflowDefinition = DurableFunction[Any, Any, Any] | Graph[Any, Any]
@@ -1548,14 +1533,16 @@ class Schedule:
         self._deadline_after = deadline_after
 
 
-@final
 class Definitions:
-    """Registry of every task, workflow, and code schedule."""
+    """The registry of every task, workflow and code schedule (each list up to 10,000). Pure: `horsies check` reads it
+    with no database. Queues, run limits, signals and published values come from the definitions that name them.
+    `default_retention` (7 days by default) is the retention of a definition that names none."""
 
-    __slots__ = ('_tasks', '_workflows', '_schedules')
+    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention')
     _tasks: tuple[AnyTask, ...]
     _workflows: tuple[AnyWorkflow, ...]
     _schedules: tuple[Schedule, ...]
+    _default_retention: Retention
 
     def __init__(
         self,
@@ -1563,10 +1550,15 @@ class Definitions:
         tasks: tuple[AnyTask, ...] = (),
         workflows: tuple[AnyWorkflow, ...] = (),
         schedules: tuple[Schedule, ...] = (),
+        default_retention: Retention = Retention.days(DEFAULT_RETENTION_DAYS),
     ) -> None:
         self._tasks = tuple(tasks)
         self._workflows = tuple(workflows)
         self._schedules = tuple(schedules)
+        self._default_retention = default_retention
+        for item in (*self._tasks, *self._workflows):
+            if isinstance(item, (Task, _WorkflowBase)) and item._retention is None:
+                item._retention = default_retention
 
 
 __all__ = [
@@ -1574,8 +1566,6 @@ __all__ = [
     'AnySignal',
     'AnyTask',
     'AnyWorkflow',
-    'AsyncBody',
-    'BlockingBody',
     'Cap',
     'DatabaseStepTask',
     'DatabaseStepTaskDecorator',
@@ -1606,11 +1596,9 @@ __all__ = [
     'TaskDecorator',
     'Weekday',
     'WhenFull',
-    'Workflow',
-    'WorkflowExecution',
     'database_step_task',
     'durable_function',
-    'error',
+    'Error',
     'graph',
     'signal',
     'task',

@@ -206,6 +206,15 @@ def render_reason_class(cls: ast.ClassDef) -> str:
     return '\n'.join(lines)
 
 
+def render_enum_of(stub: Path, name: str) -> str:
+    """The source of one enum class of a stub (the check codes live in `_app.pyi`, and the reasons need them)."""
+    for node in ast.parse(stub.read_text()).body:
+        if isinstance(node, ast.ClassDef) and node.name == name and is_enum(node):
+            return ast.unparse(node)
+    fail(f'{stub.name} has no enum {name}')
+    raise SystemExit(2)
+
+
 def render_module(stub: Path, header: str, runtime_imports: str) -> str:
     tree = ast.parse(stub.read_text())
     collect_failure_names(tree)
@@ -214,6 +223,13 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
     body: list[str] = []
     for node in tree.body:
         match node:
+            case ast.ImportFrom() if node.module == '_definitions' and any(a.name == 'Error' for a in node.names):
+                # `Error` lives in a leaf module so that the outcomes do not import the definitions (an import cycle)
+                type_checking.append('from ._errors import Error')
+                rest = [a for a in node.names if a.name != 'Error']
+                if rest:
+                    node.names = rest
+                    type_checking.append(ast.unparse(node))
             case ast.ImportFrom() | ast.Import():
                 type_checking.append(ast.unparse(node))
             case ast.ClassDef() if is_enum(node):
@@ -253,6 +269,7 @@ def main(argv: list[str]) -> int:
         'from enum import Enum, StrEnum\nfrom typing import TYPE_CHECKING, Any, Literal, cast, final\n'
     )
     reasons = render_module(stubs / '_reasons.pyi', header, reasons_imports)
+    reasons += '\n\n' + render_enum_of(stubs / '_app.pyi', 'CheckProblemCode') + '\n'
     (package / '_reasons.py').write_text(reasons)
     (package / '_outcomes.py').write_text(outcomes)
     (package / '_codes.py').write_text(codes)

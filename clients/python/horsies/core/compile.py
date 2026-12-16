@@ -849,7 +849,10 @@ def compile_client_inputs(
     telemetry: Telemetry,
     value_codec: ValueCodec | None,
     refuse_sends_and_starts: bool,
+    give_up_after: timedelta | None,
 ) -> dict[str, object]:
+    # WAITS FOR the core package of the in-call repair: the wire inputs have no `give_up_after` yet.
+    _ = give_up_after
     cluster = worker._cluster if worker is not None else None
     app_defs, task_checks = compile_app_definitions(definitions, cluster=cluster)
     blueprints, body_scans, host_problems = check_definitions_host(definitions)

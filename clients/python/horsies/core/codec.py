@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Final, Literal, Never, cast, get_args, get_origin
 
 import horsies._core as _core
+from horsies._errors import ERROR_CODE_ATTR as ERROR_CODE_ATTR
 from horsies._outcomes import Completed, Err, NotCompleted, Ok
 from horsies._reasons import (
     BuiltInCode,
@@ -53,7 +54,6 @@ from horsies._runs import (
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 
 MAX_ENCODE_DEPTH: Final[int] = 300
-ERROR_CODE_ATTR: Final[str] = '__horsies_error_code__'
 SIGNAL_NAME_ATTR: Final[str] = '__horsies_signal_name__'
 SIGNAL_BUFFER_LIMIT_ATTR: Final[str] = '__horsies_signal_buffer_limit__'
 SIGNAL_REPLY_TYPE_ATTR: Final[str] = '__horsies_signal_reply_type__'
@@ -465,7 +465,7 @@ def _try_decode_graph_outcome_union(
             )
         )
     if kind == 'cancelled':
-        return cancelled_or_deadline_passed(
+        return cancelled_ordeadline_passed_end(
             'graph.node_outcome',
             ended_at=_optional_instant(d.get('ended_at'), 'graph.node_outcome'),
             cancel_cause=_optional_text(d.get('cancel_cause')),
@@ -929,9 +929,9 @@ def _decode_hook_end_value(
     if end_kind_str == 'COMPLETED':
         return Completed(decode_parsed(out_dict.get('value'), out_tp))
     if end_kind_str == 'CANCELLED':
-        return _cancelled(_parse_cancel_cause(cause_dict.get('code')), ended_at)
+        return cancelled_end(_parse_cancel_cause(cause_dict.get('code')), ended_at)
     if end_kind_str == 'DEADLINE_PASSED':
-        return _deadline_passed(_parse_deadline_cause(cause_dict.get('code')), ended_at)
+        return deadline_passed_end(_parse_deadline_cause(cause_dict.get('code')), ended_at)
     if cause_dict.get('kind') == 'WORKFLOW_FAILURE':
         code_str = cause_dict.get('code')
         reason_str = cause_dict.get('reason')
@@ -940,7 +940,7 @@ def _decode_hook_end_value(
             if isinstance(code_str, str) and code_str in _WORKFLOW_FAILURE_VALUES
             else _parse_builtin_code(code_str, fallback=BuiltInCode.UNHANDLED_EXCEPTION)
         )
-        return _system_failure(wf_code, reason_str if isinstance(reason_str, str) else '', ended_at)
+        return system_failure_end(wf_code, reason_str if isinstance(reason_str, str) else '', ended_at)
     err_code = out_dict.get('code')
     err_msg = out_dict.get('message')
     err_data = out_dict.get('data')
@@ -955,22 +955,34 @@ def _decode_hook_end_value(
     )
 
 
-def _cancelled(cause: CancelCause, ended_at: datetime) -> NotCompleted[Cancelled]:
+def cancelled_end(cause: CancelCause, ended_at: datetime) -> NotCompleted[Cancelled]:
     return NotCompleted(Cancelled[CancelCause](code=cause, ended_at=ended_at, subject=_END_SUBJECT, detail=cause.value))
 
 
-def _deadline_passed(cause: DeadlineCause, ended_at: datetime) -> NotCompleted[DeadlinePassed]:
+def deadline_passed_end(cause: DeadlineCause, ended_at: datetime) -> NotCompleted[DeadlinePassed]:
     return NotCompleted(
         DeadlinePassed[DeadlineCause](code=cause, ended_at=ended_at, subject=_END_SUBJECT, detail=cause.value)
     )
 
 
-def _system_failure(
+def system_failure_end(
     code: BuiltInCode | WorkflowFailureCause, detail: str, ended_at: datetime
 ) -> NotCompleted[SystemFailure]:
     return NotCompleted(
         SystemFailure[BuiltInCode | WorkflowFailureCause](
             code=code, ended_at=ended_at, subject=_END_SUBJECT, detail=detail
+        )
+    )
+
+
+def end_join_not_met_end(not_completed: tuple[str, ...], total: int, ended_at: datetime) -> NotCompleted[EndJoinNotMet]:
+    return NotCompleted(
+        EndJoinNotMet(
+            not_completed=not_completed,
+            total=total,
+            ended_at=ended_at,
+            subject=_END_SUBJECT,
+            detail=f'the graph ended and {total} needed nodes did not complete',
         )
     )
 
@@ -982,7 +994,7 @@ def require_ended_at(ended_at: datetime | None, subject: str, what: str) -> date
     return ended_at
 
 
-def cancelled_or_deadline_passed(
+def cancelled_ordeadline_passed_end(
     subject: str,
     *,
     ended_at: datetime | None,
@@ -996,9 +1008,9 @@ def cancelled_or_deadline_passed(
     """
     at = require_ended_at(ended_at, subject, 'of a cancelled step')
     if deadline_cause is not None:
-        return _deadline_passed(DeadlineCause(deadline_cause), at)
+        return deadline_passed_end(DeadlineCause(deadline_cause), at)
     if cancel_cause is not None:
-        return _cancelled(CancelCause(cancel_cause), at)
+        return cancelled_end(CancelCause(cancel_cause), at)
     raise HorsiesDefect(subject, 'core fact missing: a cancelled outcome carries neither cancel_cause nor deadline_cause')
 
 
@@ -1097,13 +1109,13 @@ def decode_error_outcome(
             )
         )
     if code in _CANCEL_CAUSE_VALUES:
-        return _cancelled(CancelCause(code), require_ended_at(ended_at, subject, code))
+        return cancelled_end(CancelCause(code), require_ended_at(ended_at, subject, code))
     if code in _DEADLINE_CAUSE_VALUES:
-        return _deadline_passed(DeadlineCause(code), require_ended_at(ended_at, subject, code))
+        return deadline_passed_end(DeadlineCause(code), require_ended_at(ended_at, subject, code))
     if code in _WORKFLOW_FAILURE_VALUES:
-        return _system_failure(WorkflowFailureCause(code), message or '', require_ended_at(ended_at, subject, code))
+        return system_failure_end(WorkflowFailureCause(code), message or '', require_ended_at(ended_at, subject, code))
     if code in _BUILTIN_CODE_VALUES:
-        return _system_failure(BuiltInCode(code), message or '', require_ended_at(ended_at, subject, code))
+        return system_failure_end(BuiltInCode(code), message or '', require_ended_at(ended_at, subject, code))
     if return_encoded:
         return EncodedError(
             code=code,
@@ -1114,7 +1126,7 @@ def decode_error_outcome(
         if data_bytes is not None:
             return decode_bytes(data_bytes, err_cls)
         return _decode_dataclass({}, err_cls, error_map=None)
-    return _system_failure(
+    return system_failure_end(
         BuiltInCode.UNHANDLED_EXCEPTION,
         message or f'undeclared error code {code}',
         require_ended_at(ended_at, subject, code),
