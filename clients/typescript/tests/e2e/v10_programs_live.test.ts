@@ -14,11 +14,16 @@ import { pathToFileURL } from "node:url";
 import {
   Duration,
   Horsies,
+  DurableRunRef,
   Once,
+  RunFilter,
   TaskRunId,
   type TaskDefinition,
   type WorkerId,
-  type WorkflowDefinition,
+  type DurableFunctionDefinition,
+  type GraphDefinition,
+  type QuarantineId,
+  type RunSummary,
   type SignalDefinition,
 } from "../../horsies/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -32,6 +37,15 @@ assert.ok(PROGRAMS_ROOT !== undefined, "could not locate frozen api/v10/programs
 
 const PRELOAD_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/v10_programs_preload.ts")).href;
 const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/v9/child_host.ts")).href;
+
+/** Loads a module of a frozen program; `T` is the shape of the exports that the test reads. */
+async function loadModule<T>(file: string): Promise<T> {
+  const loaded: unknown = await import(file);
+
+  // SAFETY: the test names the export shape of the program module that it loads; a wrong name fails at its first use.
+  return loaded as T;
+}
+
 const WAIT = Duration.seconds(20);
 
 interface LiveWorker {
@@ -72,9 +86,11 @@ process.exit(stopped.ok ? 0 : 3);
     env: { ...process.env, DATABASE_URL: dbUrl },
     stdio: ["ignore", "pipe", "pipe"],
   });
+
   let stderr = "";
   let exited = false;
   let code: number | null = null;
+
   const done = new Promise<number | null>((resolve) => {
     child.once("exit", (exit) => {
       exited = true;
@@ -136,7 +152,7 @@ async function withLiveProgram(
 ): Promise<void> {
   await withTempDatabase(label, async (dbUrl) => {
     const scratch = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-"));
-    const mainMod = (await import(pathToFileURL(mainPath).href)) as { readonly DEFINITIONS: never };
+    const mainMod = await loadModule<{ readonly DEFINITIONS: never }>(pathToFileURL(mainPath).href);
     const created = Horsies.create(definitionsOf(mainMod), { database: { url: dbUrl } });
 
     assert.equal(created.ok, true, `Horsies.create failed: ${JSON.stringify(created)}`);
@@ -174,6 +190,7 @@ async function whileLater<T extends { readonly kind: string }>(call: () => Promi
 
   for (;;) {
     const outcome = await call();
+    // SAFETY: an outcome that has a `reason` holds the closed reason shape; one that has none reads as `undefined`.
     const reason = (outcome as { readonly reason?: { readonly retry?: string } }).reason;
 
     if (reason?.retry !== "LATER" || Date.now() > deadline) {
@@ -184,18 +201,21 @@ async function whileLater<T extends { readonly kind: string }>(call: () => Promi
   }
 }
 
+type OperatorRun = ReturnType<typeof DurableRunRef.ofId>;
+
 const identity = (mainMod: { readonly DEFINITIONS: never }): never => mainMod.DEFINITIONS;
 
 describe("frozen v10 standard programs against a live worker", () => {
   it("quick_start: send_welcome_email runs on the live worker", async () => {
     const mainPath = path.join(PROGRAMS_ROOT, "quick_start/main.ts");
-    const tasksMod = (await import(path.join(PROGRAMS_ROOT, "quick_start/tasks.ts"))) as {
+
+    const tasksMod = await loadModule<{
       readonly sendWelcomeEmail: TaskDefinition<
         { readonly userName: string; readonly emailAddress: string },
         { readonly messageId: string },
         never
       >;
-    };
+    }>(path.join(PROGRAMS_ROOT, "quick_start/tasks.ts"));
 
     await withLiveProgram("v10_live_quick", mainPath, identity, async (client) => {
       const sent = await whileLater(() => client.send(tasksMod.sendWelcomeEmail, { userName: "bob", emailAddress: "bob@example.com" }));
@@ -211,13 +231,14 @@ describe("frozen v10 standard programs against a live worker", () => {
 
   it("keyed_send: a keyed send runs once on the live worker; the same key again names the same run", async () => {
     const mainPath = path.join(PROGRAMS_ROOT, "keyed_send/main.ts");
-    const tasksMod = (await import(path.join(PROGRAMS_ROOT, "keyed_send/tasks.ts"))) as {
+
+    const tasksMod = await loadModule<{
       readonly generateReport: TaskDefinition<
         { readonly reportId: string; readonly format: "PDF" | "CSV" },
         { readonly downloadUrl: string },
         { readonly kind: "SOURCE_UNAVAILABLE"; readonly code: string }
       >;
-    };
+    }>(path.join(PROGRAMS_ROOT, "keyed_send/tasks.ts"));
 
     await withLiveProgram("v10_live_keyed", mainPath, identity, async (client) => {
       const key = Once("report-live-1", { keep: Duration.days(1) });
@@ -241,9 +262,10 @@ describe("frozen v10 standard programs against a live worker", () => {
 
   it("graph_fanout: a graph run of two good files and one corrupt file completes on the live worker", async () => {
     const mainPath = path.join(PROGRAMS_ROOT, "graph_fanout/main.ts");
-    const workflowMod = (await import(path.join(PROGRAMS_ROOT, "graph_fanout/workflow.ts"))) as {
-      readonly processBatch: WorkflowDefinition<{ readonly fileNames: readonly string[] }, unknown, never>;
-    };
+
+    const workflowMod = await loadModule<{
+      readonly processBatch: GraphDefinition<{ readonly fileNames: readonly string[] }, unknown>;
+    }>(path.join(PROGRAMS_ROOT, "graph_fanout/workflow.ts"));
 
     await withLiveProgram("v10_live_graph", mainPath, identity, async (client) => {
       const started = await whileLater(() => client.start(workflowMod.processBatch, { fileNames: ["a.txt", "corrupt.bin", "c.txt"] }));
@@ -273,26 +295,37 @@ describe("frozen v10 standard programs against a live worker", () => {
         .join("ctx.reply(paymentEvent.value,");
       writeFileSync(path.join(dir, "workflow.ts"), text);
 
-      const workflowMod = (await import(path.join(dir, "workflow.ts"))) as {
-        readonly processOrder: WorkflowDefinition<unknown, unknown, never>;
-      };
-      const sharedMod = (await import(path.join(dir, "shared.ts"))) as {
+      const workflowMod = await loadModule<{
+        readonly processOrder: DurableFunctionDefinition<
+          {
+            readonly orderId: string;
+            readonly customerId: string;
+            readonly items: readonly { readonly sku: string; readonly quantity: number }[];
+            readonly totalCents: number;
+            readonly shippingAddress: string;
+          },
+          unknown,
+          never
+        >;
+      }>(path.join(dir, "workflow.ts"));
+
+      const sharedMod = await loadModule<{
         readonly paymentConfirmed: SignalDefinition<
           "payment_confirmed",
           { readonly paymentId: string },
           { readonly orderId: string; readonly recordedAt: Date }
         >;
-      };
+      }>(path.join(dir, "shared.ts"));
 
       await withLiveProgram("v10_live_order", path.join(dir, "main.ts"), identity, async (client) => {
         const started = await whileLater(() =>
-          client.start(workflowMod.processOrder as WorkflowDefinition<never, unknown, never>, {
+          client.start(workflowMod.processOrder, {
             orderId: "ord-live",
             customerId: "cus-1",
             items: [{ sku: "SKU-1", quantity: 1 }],
             totalCents: 1_000,
             shippingAddress: "1 Main St",
-          } as never),
+          }),
         );
 
         assert.equal(started.kind, "STARTED", `expected STARTED, got ${JSON.stringify(started)}`);
@@ -362,10 +395,10 @@ export function buildApp() {
 `,
       );
 
-      const programMod = (await import(path.join(dir, "main.ts"))) as {
+      const programMod = await loadModule<{
         readonly inner: TaskDefinition<{ readonly n: number }, { readonly doubled: number }, never>;
         readonly outer: TaskDefinition<{ readonly n: number }, { readonly innerRun: string }, never>;
-      };
+      }>(path.join(dir, "main.ts"));
 
       await withLiveProgram("v10_live_attempt_app", path.join(dir, "main.ts"), identity, async (client) => {
         const sent = await whileLater(() => client.send(programMod.outer, { n: 21 }));
@@ -388,6 +421,127 @@ export function buildApp() {
 
         assert.equal(innerEnd.kind, "COMPLETED", `expected COMPLETED: ${JSON.stringify(innerEnd)}`);
         assert.deepEqual(innerEnd.kind === "COMPLETED" ? innerEnd.value : undefined, { doubled: 42 });
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("operator_repair: the program's unblockRun and moveRunToVersion repair quarantined runs of a live worker", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-live-repair-"));
+    const dir = path.join(root, "programs", "repairable");
+    const flag = path.join(root, "v1-fails");
+
+    try {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(flag, "x");
+      writeFileSync(
+        path.join(dir, "main.ts"),
+        `import { existsSync } from "node:fs";
+import { Definitions, defineDurableFunction, Duration, Horsies, h, implement, ok, Queue, Retention } from "horsies";
+const queue = Queue("repair_workflows", { priority: 1 });
+const input = h.object({ tag: h.string() });
+const output = h.object({ handledBy: h.string() });
+const declare = (version: number) =>
+  defineDurableFunction({ name: "repairable_workflow", version, input, output, execution: "SHARED_ASYNC", deadline: Duration.hours(1), queue, retention: Retention.days(7) });
+export const repairableV1 = declare(1);
+export const repairableV2 = declare(2);
+export const DEFINITIONS = Definitions({
+  workflows: [
+    implement(repairableV1, async (_ctx, value) => {
+      if (existsSync(${JSON.stringify(flag)})) {
+        throw new Error("simulated v1 defect for " + value.tag);
+      }
+      return ok({ handledBy: "v1:" + value.tag });
+    }),
+    implement(repairableV2, async (_ctx, value) => ok({ handledBy: "v2:" + value.tag })),
+  ],
+});
+export function buildApp() {
+  const created = Horsies.create(DEFINITIONS, {
+    database: { url: process.env.DATABASE_URL ?? "" },
+    worker: { name: "repair-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) }, workflows: { wakeUpCrashLimit: 3 } },
+  });
+  if (!created.ok) {
+    throw new Error(JSON.stringify(created.error));
+  }
+  return created.value;
+}
+`,
+      );
+
+      const mod = await loadModule<{
+        readonly repairableV1: DurableFunctionDefinition<{ readonly tag: string }, { readonly handledBy: string }, never>;
+      }>(path.join(dir, "main.ts"));
+
+      const repairMod = await loadModule<{
+        readonly unblockRun: (app: Horsies, ref: OperatorRun, quarantine: QuarantineId, reason: string) => Promise<string>;
+        readonly moveRunToVersion: (app: Horsies, ref: OperatorRun, version: number, reason: string) => Promise<string>;
+      }>(path.join(PROGRAMS_ROOT, "operator_repair/repair.ts"));
+
+      const domainMod = await loadModule<{
+        readonly TARGET_WORKFLOW_VERSION: number;
+        readonly UNBLOCK_OPERATOR_REASON: string;
+        readonly MOVE_VERSION_OPERATOR_REASON: string;
+      }>(path.join(PROGRAMS_ROOT, "operator_repair/domain.ts"));
+
+      await withLiveProgram("v10_live_repair", path.join(dir, "main.ts"), identity, async (client) => {
+        const unblockStarted = await whileLater(() => client.start(mod.repairableV1, { tag: "unblock-case" }));
+        const moveStarted = await whileLater(() => client.start(mod.repairableV1, { tag: "move-case" }));
+
+        assert.equal(unblockStarted.kind, "STARTED", JSON.stringify(unblockStarted));
+        assert.equal(moveStarted.kind, "STARTED", JSON.stringify(moveStarted));
+
+        const deadline = Date.now() + 30_000;
+        let summaries: readonly RunSummary[] = [];
+
+        while (Date.now() < deadline) {
+          const dbTime = await client.ops.databaseTime();
+
+          assert.equal(dbTime.kind, "FOUND");
+
+          const page = await client.ops.listRuns(RunFilter.quarantined({ workflow: "repairable_workflow", before: dbTime.value }), {
+            pageSize: 20,
+          });
+
+          if (page.kind === "FOUND" && page.value.items.length >= 2) {
+            summaries = page.value.items;
+            break;
+          }
+
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+
+        const unblockSummary = summaries.find((item) => item.run.toText() === unblockStarted.run.id.toText());
+        const moveSummary = summaries.find((item) => item.run.toText() === moveStarted.run.id.toText());
+
+        assert.ok(unblockSummary?.quarantine !== undefined && moveSummary?.quarantine !== undefined, "both runs are quarantined");
+
+        rmSync(flag);
+
+        const unblockMsg = await repairMod.unblockRun(
+          client,
+          DurableRunRef.ofId(unblockStarted.run.id),
+          unblockSummary.quarantine.id,
+          domainMod.UNBLOCK_OPERATOR_REASON,
+        );
+
+        assert.match(unblockMsg, /^unblocked at /);
+
+        const moveRef = DurableRunRef.ofId(moveStarted.run.id);
+        const moveMsg = await repairMod.moveRunToVersion(client, moveRef, domainMod.TARGET_WORKFLOW_VERSION, domainMod.MOVE_VERSION_OPERATOR_REASON);
+
+        assert.equal(moveMsg, `moved to version ${domainMod.TARGET_WORKFLOW_VERSION}`);
+        assert.match(
+          await repairMod.unblockRun(client, moveRef, moveSummary.quarantine.id, domainMod.UNBLOCK_OPERATOR_REASON),
+          /^unblocked at /,
+        );
+
+        const unblocked = await client.wait(unblockStarted.run, { maxWait: WAIT });
+        const moved = await client.wait(moveStarted.run, { maxWait: WAIT });
+
+        assert.equal(unblocked.kind === "COMPLETED" ? unblocked.value.handledBy : unblocked.kind, "v1:unblock-case");
+        assert.equal(moved.kind === "COMPLETED" ? moved.value.handledBy : moved.kind, "v2:move-case");
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

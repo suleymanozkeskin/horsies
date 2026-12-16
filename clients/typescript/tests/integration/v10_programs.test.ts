@@ -26,12 +26,22 @@ import {
   type QuarantineId,
   type SignalDefinition,
   type TaskDefinition,
-  type WorkflowDefinition,
+  type DurableFunctionDefinition,
+  type GraphDefinition,
 } from "../../horsies/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { getV10ProgramState, resetV10ProgramState } from "../support/v10_programs_preload.ts";
 
 const MAX_STEPS = 500;
+
+/** Loads a module of a frozen program; `T` is the shape of the exports that the test reads. */
+async function loadModule<T>(file: string): Promise<T> {
+  const loaded: unknown = await import(file);
+
+  // SAFETY: the test names the export shape of the program module that it loads; a wrong name fails at its first use.
+  return loaded as T;
+}
+
 const WAIT = Duration.seconds(5);
 
 function resolveProgramsRoot(): string {
@@ -119,14 +129,15 @@ describe("frozen v10 programs on the test runtime", () => {
   });
 
   it("1. quick_start: check passes, the welcome email is sent and the run completes", async () => {
-    const mainMod = (await import(programModulePath("quick_start/main.ts"))) as DefinitionsModule;
-    const tasksMod = (await import(programModulePath("quick_start/tasks.ts"))) as {
+    const mainMod = await loadModule<DefinitionsModule>(programModulePath("quick_start/main.ts"));
+
+    const tasksMod = await loadModule<{
       readonly sendWelcomeEmail: TaskDefinition<
         { readonly userName: string; readonly emailAddress: string },
         { readonly messageId: string },
         never
       >;
-    };
+    }>(programModulePath("quick_start/tasks.ts"));
 
     const checked = check(mainMod.DEFINITIONS);
 
@@ -154,14 +165,15 @@ describe("frozen v10 programs on the test runtime", () => {
   });
 
   it("2. keyed_send: check passes, keyed replay, KEY_CONFLICT, lost reply repaired by the same call, SOURCE_UNAVAILABLE", async () => {
-    const mainMod = (await import(programModulePath("keyed_send/main.ts"))) as DefinitionsModule;
-    const tasksMod = (await import(programModulePath("keyed_send/tasks.ts"))) as {
+    const mainMod = await loadModule<DefinitionsModule>(programModulePath("keyed_send/main.ts"));
+
+    const tasksMod = await loadModule<{
       readonly generateReport: TaskDefinition<
         { readonly reportId: string; readonly format: "PDF" | "CSV" },
         { readonly downloadUrl: string },
         { readonly kind: "SOURCE_UNAVAILABLE"; readonly code: string }
       >;
-    };
+    }>(programModulePath("keyed_send/tasks.ts"));
 
     const checked = check(mainMod.DEFINITIONS);
 
@@ -242,17 +254,20 @@ describe("frozen v10 programs on the test runtime", () => {
       ["paymentEvent.payload.paymentId", "paymentEvent.value.payload.paymentId"],
       ["ctx.reply(paymentEvent,", "ctx.reply(paymentEvent.value,"],
     ]);
+
     CLEANUPS.push(ported.cleanup);
-    const mainMod = (await import(path.join(ported.dir, "main.ts"))) as DefinitionsModule;
-    const sharedMod = (await import(path.join(ported.dir, "shared.ts"))) as {
+    const mainMod = await loadModule<DefinitionsModule>(path.join(ported.dir, "main.ts"));
+
+    const sharedMod = await loadModule<{
       readonly paymentConfirmed: SignalDefinition<
         "payment_confirmed",
         { readonly paymentId: string },
         { readonly orderId: string; readonly recordedAt: Date }
       >;
-    };
-    const workflowMod = (await import(path.join(ported.dir, "workflow.ts"))) as {
-      readonly processOrder: WorkflowDefinition<
+    }>(path.join(ported.dir, "shared.ts"));
+
+    const workflowMod = await loadModule<{
+      readonly processOrder: DurableFunctionDefinition<
         {
           readonly orderId: string;
           readonly customerId: string;
@@ -261,9 +276,9 @@ describe("frozen v10 programs on the test runtime", () => {
           readonly shippingAddress: string;
         },
         { readonly orderId: string; readonly trackingNumber: string; readonly carrier: string },
-        { readonly kind: string }
+        never
       >;
-    };
+    }>(path.join(ported.dir, "workflow.ts"));
 
     const checked = check(mainMod.DEFINITIONS);
 
@@ -344,10 +359,11 @@ describe("frozen v10 programs on the test runtime", () => {
   });
 
   it("4. graph_fanout: check passes, mixed batch and empty batch summaries", async () => {
-    const mainMod = (await import(programModulePath("graph_fanout/main.ts"))) as DefinitionsModule;
-    const workflowMod = (await import(programModulePath("graph_fanout/workflow.ts"))) as {
-      readonly processBatch: WorkflowDefinition<{ readonly fileNames: readonly string[] }, unknown, never>;
-    };
+    const mainMod = await loadModule<DefinitionsModule>(programModulePath("graph_fanout/main.ts"));
+
+    const workflowMod = await loadModule<{
+      readonly processBatch: GraphDefinition<{ readonly fileNames: readonly string[] }, unknown>;
+    }>(programModulePath("graph_fanout/workflow.ts"));
 
     const checked = check(mainMod.DEFINITIONS);
 
@@ -384,12 +400,13 @@ describe("frozen v10 programs on the test runtime", () => {
   });
 
   it("5. operator_repair: lists quarantined runs, unblockRun and moveRunToVersion", async () => {
-    const domainMod = (await import(programModulePath("operator_repair/domain.ts"))) as {
+    const domainMod = await loadModule<{
       readonly TARGET_WORKFLOW_VERSION: number;
       readonly UNBLOCK_OPERATOR_REASON: string;
       readonly MOVE_VERSION_OPERATOR_REASON: string;
-    };
-    const repairMod = (await import(programModulePath("operator_repair/repair.ts"))) as {
+    }>(programModulePath("operator_repair/domain.ts"));
+
+    const repairMod = await loadModule<{
       readonly unblockRun: (
         app: Horsies,
         ref: ReturnType<typeof DurableRunRef.ofId>,
@@ -402,11 +419,12 @@ describe("frozen v10 programs on the test runtime", () => {
         version: number,
         reason: string,
       ) => Promise<string>;
-    };
+    }>(programModulePath("operator_repair/repair.ts"));
 
     const repairQueue = Queue("repair_workflows", { priority: 1 });
     const input = h.object({ tag: h.string() });
     const output = h.object({ handledBy: h.string() });
+
     const declare = (version: number) =>
       defineDurableFunction({
         name: "repairable_workflow",
@@ -418,9 +436,11 @@ describe("frozen v10 programs on the test runtime", () => {
         queue: repairQueue,
         retention: Retention.days(7),
       });
+
     const repairableV1 = declare(1);
     const repairableV2 = declare(2);
     let failV1 = true;
+
     const v1Body = implement(repairableV1, async (_ctx, value) => {
       if (failV1) {
         throw new Error(`simulated v1 defect for ${value.tag}`);
@@ -428,6 +448,7 @@ describe("frozen v10 programs on the test runtime", () => {
 
       return ok({ handledBy: `v1:${value.tag}` });
     });
+
     const v2Body = implement(repairableV2, async (_ctx, value) => ok({ handledBy: `v2:${value.tag}` }));
     const definitions = Definitions({ workflows: [v1Body, v2Body] });
     const checked = check(definitions);
@@ -477,6 +498,7 @@ describe("frozen v10 programs on the test runtime", () => {
         assert.match(unblockMsg, /^unblocked at /);
 
         const moveRef = DurableRunRef.ofId(moveStarted.run.id);
+
         const moveMsg = await repairMod.moveRunToVersion(
           rt.app,
           moveRef,
@@ -515,4 +537,85 @@ describe("frozen v10 programs on the test runtime", () => {
       }
     });
   });
+
+  it("6. acme-billing: check passes; its own lifecycle tests (approval path on the ported copy); nightlyReconcile", async () => {
+    const appMod = await loadModule<DefinitionsModule>(programModulePath("acme-billing/src/app.ts"));
+
+    const reconcileMod = await loadModule<{
+      readonly nightlyReconcile: GraphDefinition<
+        { readonly tenantId: string; readonly accountIds: readonly string[] },
+        unknown
+      >;
+    }>(programModulePath("acme-billing/src/workflows/nightly-reconcile.ts"));
+
+    const checked = check(appMod.DEFINITIONS);
+
+    assert.equal(checked.kind, "OK", `acme-billing check failed: ${JSON.stringify(checked)}`);
+
+    // The official lifecycle tests, from a copy whose `waitFirst` reads take the member answer in `.value`.
+    const ported = portedProgramCopy("acme-billing", "src/workflows/invoice-lifecycle.ts", [
+      ["switch (decision.kind) {", "const answered = decision.kind === \"TIME_REACHED\" ? decision : decision.value;\n    switch (answered.kind) {"],
+      ["ctx.reply(decision,", "ctx.reply(answered,"],
+      ["decision.payload.", "answered.payload."],
+      ["return decision.endRunCancelled();", "return answered.endRunCancelled();"],
+      ["return decision satisfies never;", "return answered satisfies never;"],
+    ]);
+
+    CLEANUPS.push(ported.cleanup);
+
+    await withTempDatabase("v10_acme_lifecycle", async (dbUrl) => {
+      const run = Bun.spawnSync(
+        [
+          process.execPath,
+          "test",
+          "--timeout",
+          "120000",
+          "--preload",
+          path.resolve(import.meta.dirname, "../support/v10_programs_preload.ts"),
+          "-t",
+          "approved and charged|refused ledger posting",
+          path.join(ported.dir, "tests/invoice-lifecycle.test.ts"),
+        ],
+        {
+          cwd: path.resolve(import.meta.dirname, ".."),
+          env: { ...process.env, HORSIES_TEST_DATABASE_URL: dbUrl },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+
+      const output = `${run.stdout.toString()}\n${run.stderr.toString()}`;
+
+      assert.equal(run.exitCode, 0, output);
+      assert.match(output, /2 pass/, output);
+    });
+
+    await withTempDatabase("v10_acme_reconcile", async (dbUrl) => {
+      resetV10ProgramState(dbUrl);
+      const rt = await openTestRuntime(appMod.DEFINITIONS, dbUrl);
+
+      try {
+        const started = await rt.app.start(reconcileMod.nightlyReconcile, {
+          tenantId: "acme",
+          accountIds: ["acc-1", "acc-diff", "acc-3"],
+        });
+
+        assert.equal(started.kind, "STARTED", `expected STARTED, got ${started.kind}`);
+        await driveUntilIdle(rt);
+
+        const ended = await rt.app.wait(started.run, { maxWait: WAIT });
+
+        assert.equal(ended.kind, "COMPLETED", `expected COMPLETED, got ${ended.kind}: ${JSON.stringify(ended)}`);
+        assert.deepEqual(ended.value, { tenantId: "acme", checked: 3, failed: 0, totalDiscrepancyCents: 250 });
+        assert.equal(getV10ProgramState().ledgerSummaries.length, 1);
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  // The frozen test "a high-value invoice expires after 24 h" calls `rt.loseNextReply("START")` and expects the start to
+  // answer STARTED: the call repairs a lost write inside `giveUpAfter` (core package C3). Until then the client returns
+  // MAYBE_STARTED with a LOST_REPLY reason.
+  it.todo("acme-billing lifecycle: a lost start reply is repaired inside the call (waits for the in-call repair of the core)");
 });
