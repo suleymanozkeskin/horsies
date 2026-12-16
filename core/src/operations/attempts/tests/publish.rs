@@ -96,6 +96,24 @@ async fn a_name_that_the_task_does_not_declare_is_refused_as_a_value_not_declare
 }
 
 #[tokio::test]
+async fn a_name_that_the_task_does_not_declare_is_still_refused_under_the_test_runtime_seam() {
+    let attempt = started_attempt("pub-undeclared-seam", plain_codec()).await;
+    let hooks = Arc::new(LostReplies::default());
+    let refusal = attempt
+        .handle_with(&hooks)
+        .run(publish(&attempt, "progress", b"1"))
+        .await
+        .expect_err("the name is not declared: a code defect is not a recorded failure");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::PublishedValueNotDeclared,
+            field: CallField::Published,
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_publish_after_a_newer_claim_is_recorded_and_answers_success_and_stores_nothing() {
     let attempt = started_attempt("pub-lost-claim", plain_codec()).await;
     let value_name_id = attempt.declare_value("progress").await;

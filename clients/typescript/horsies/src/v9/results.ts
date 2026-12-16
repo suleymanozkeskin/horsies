@@ -29,7 +29,6 @@ import type {
   TaskRunId,
   TaskRunStateCode,
   TransientCode,
-  ValueErased,
   WorkflowRunId,
   WorkflowRunStateCode,
 } from "./types.ts";

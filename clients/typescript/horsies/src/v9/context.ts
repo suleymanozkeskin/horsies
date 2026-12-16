@@ -1153,7 +1153,7 @@ function decodeChangeAnswer(
 
             if (matchedDeclared) {
               let parsedData: unknown = undefined;
-              const storedErrorData = taskFailure.storedErrorData;
+              const storedErrorData = fact.failure === null ? null : fact.failure.storedErrorData;
 
               if (storedErrorData !== null && storedErrorData.byteLength > 0) {
                 const unwrapped = unwrapStoredValueBytes(storedErrorData, valueCodec, "ERROR_DATA", root);

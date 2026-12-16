@@ -619,6 +619,7 @@ function reviveNodeOutcome(
       );
     }
 
+    // SAFETY: a released child step belongs to the node outcome union of a child workflow node.
     return {
       ok: false,
       kind: "CHILD_STEP_RELEASED",
