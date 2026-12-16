@@ -68,28 +68,19 @@ _IN_V10_NOT_IN_CORE: dict[str, set[str]] = {
     'CallName': {'CREATE', 'CHECK'},
     # WAITS FOR the core package of the end codes (the end of a body that left a failed outcome unlooked at or returned it).
     'BuiltInCode': {'FAILED_OUTCOME_RETURNED', 'UNHANDLED_FAILED_OUTCOME'},
-    # WAITS FOR the core package of the check contracts (the client check producers give these codes).
+    # WAITS FOR a later core package that adds these three codes (the client produces them: `client_only_problems`).
     'CheckProblemCode': {
-        'BODY_SCAN_BOUND_REACHED',
-        'BODY_SOURCE_NOT_AVAILABLE',
         'CANCEL_GRACE_ON_BLOCKING_SHARED_TASK',
         'DECLARED_ERROR_IS_FINAL',
-        'GRAPH_CHECK_INPUT_DOES_NOT_ENCODE',
         'OUTCOME_DISCARDED_WITHOUT_IGNORE',
     },
 }
 """Names that the v10 public enum has and the generated core catalog has not yet. The test fails when a core package adds one."""
 _IN_CORE_NOT_IN_V10: dict[str, set[str]] = {
-    # The v10 model removes these codes; the core catalog still holds them until the check contracts package merges.
+    # Codes of the Rust client (a panic strategy): the Python surface has no such mistake.
     'CheckProblemCode': {
-        'APP_CALL_INSIDE_WORKER_CHILD_PROCESS',
         'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND',
-        'BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS',
-        'INLINE_STEP_HAS_DEADLINE',
-        'INLINE_STEP_HAS_PRIORITY',
-        'NODE_INPUT_TYPE_MISMATCH',
-        'SIGNAL_PAYLOAD_IS_END_REQUEST',
-        'SIGNAL_REPLY_ON_GRAPH',
+        'PANIC_STRATEGY_IS_ABORT',
     },
 }
 """Names that the generated core catalog has and the v10 public enum has not. The test fails when a core package removes one."""

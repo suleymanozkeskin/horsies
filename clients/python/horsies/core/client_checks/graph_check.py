@@ -16,7 +16,8 @@ from horsies.core.client_checks.durable_scan import CLOCK_CALLS
 from horsies.core.client_checks.names import canonical_path, dotted_name, matching_text, names_bound_in
 from horsies.core.client_checks.subject import CheckSubject, host_problem, workflow_subject
 from horsies.core.codec import encode_value
-from horsies.core.graph import GraphBuildMistake, GraphBuildState
+from horsies.core.graph import GraphBuildState
+from horsies.core.graph_mistake import GraphBuildMistake
 
 if TYPE_CHECKING:
     from horsies._definitions import Graph

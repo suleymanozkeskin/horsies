@@ -95,11 +95,12 @@ class NodeBindingPlaceholder:
         self.node_ids = node_ids
 
     def _reject_direct_use(self, op: str) -> Never:
-        from horsies._reasons import HorsiesDefect
+        from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 
-        raise HorsiesDefect(
+        raise GraphBuildMistake(
             'GraphBuilder',
-            f'NODE_VALUE_USED_OUTSIDE_INPUT: graph placeholder used in {op} outside a node input',
+            GraphBuildMistakeCode.NODE_VALUE_USED_OUTSIDE_INPUT,
+            f'graph placeholder used in {op} outside a node input',
         )
 
     def __bool__(self) -> bool:

@@ -688,7 +688,7 @@ def compile_client_config(
     app_databases: tuple[AppDatabase, ...],
     telemetry: Telemetry,
     refuse_sends_and_starts: bool,
-    give_up_after: timedelta | None,
+    give_up_after: timedelta | None = None,
 ) -> dict[str, object]:
     app_dbs: dict[str, dict[str, object]] = {}
     for adb in app_databases:
@@ -1053,3 +1053,8 @@ def host_findings(host_problems: object) -> list[ConfigProblem]:
         for item in cast('list[dict[str, object]]', host_problems)
         if item['code'] in HOST_FINDING_CODES
     ]
+
+
+def host_problems_that_block(host_problems: object) -> list[dict[str, object]]:
+    """The host problems without the findings (`HOST_FINDING_CODES`)."""
+    return [item for item in cast('list[dict[str, object]]', host_problems) if item['code'] not in HOST_FINDING_CODES]

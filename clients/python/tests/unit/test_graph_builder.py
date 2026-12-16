@@ -354,15 +354,16 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
         return g.end(output=b, completes_when=AllOf(b))
 
     res = _check_graph(g_thief, extra_wfs=(g_donor,))
-    assert isinstance(res, InvalidConfig), res
-    assert len(res.problems) >= 1
+    assert isinstance(res, Err), res
+    assert isinstance(res.error, InvalidConfig)
+    assert len(res.error.problems) >= 1
 
 
 def _check_graph_with_inputs(name: str, check_inputs: tuple[Any, ...], builder: Any) -> Any:
     wf = horsies.graph(
         name,
         version=1,
-        execution=_WF_EXEC,
+        **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
         check_inputs=check_inputs,
@@ -382,8 +383,8 @@ def test_check_input_that_does_not_encode_is_its_own_code_and_names_its_position
 
     _build.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
     res = _check_graph_with_inputs('g_unencodable', (_StepIn(label='ok', value=1), _NotJson()), _build)
-    assert isinstance(res, InvalidConfig), res
-    assert [(p.code, p.subject) for p in res.problems] == [
+    assert isinstance(res, Err), res
+    assert [(p.code, p.subject.text) for p in res.error.problems] == [
         (CheckProblemCode.GRAPH_CHECK_INPUT_DOES_NOT_ENCODE, 'workflow g_unencodable version 1 check input 1'),
     ]
 
@@ -396,8 +397,8 @@ def test_builder_that_raises_on_a_check_input_names_the_input_position() -> None
 
     _build.__annotations__ = {'g': GraphBuilder, 'data': _StepIn, 'return': GraphEnd[int]}
     res = _check_graph_with_inputs('g_raises', (_StepIn(label='x', value=1),), _build)
-    assert isinstance(res, InvalidConfig), res
-    assert [(p.code, p.subject) for p in res.problems] == [
+    assert isinstance(res, Err), res
+    assert [(p.code, p.subject.text) for p in res.error.problems] == [
         (CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT, 'workflow g_raises version 1 check input 0'),
     ]
 

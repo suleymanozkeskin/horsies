@@ -60,7 +60,8 @@ from horsies._runs import (
 )
 from horsies.core.codec import NodeBindingPlaceholder
 from horsies.core.durable import retention_of_ref
-from horsies.core.graph import GraphBuildMistake, GraphBuildMistakeCode, GraphBuildState
+from horsies.core.graph import GraphBuildState
+from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 
 _ANSWER_BY_POSITION: tuple[type[Any], ...] = (First, Second, Third, Fourth, Fifth, Sixth, Seventh, Eighth)
 """The wait_first answer class of each member position (0 to 7)."""

@@ -7,11 +7,11 @@ import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
-from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
 from horsies._reasons import HorsiesDefect
+from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 from horsies._runs import Origin, SentByCaller
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
@@ -20,26 +20,6 @@ from horsies.core.codec import (
     encode_value,
     to_json_native,
 )
-
-class GraphBuildMistakeCode(StrEnum):
-    """The mistakes of a graph builder that `horsies check` names with a code of its own."""
-
-    NODE_OF_ANOTHER_BUILDER = 'NODE_OF_ANOTHER_BUILDER'
-    NODE_VALUE_USED_OUTSIDE_INPUT = 'NODE_VALUE_USED_OUTSIDE_INPUT'
-
-
-class GraphBuildMistake(HorsiesDefect):
-    """A mistake of a graph builder, with its code. A defect when it happens in a run; a check problem when it happens
-    on a check input (the check reads `code`, never the text)."""
-
-    code: GraphBuildMistakeCode
-    detail: str
-
-    def __init__(self, subject: str, code: GraphBuildMistakeCode, detail: str) -> None:
-        self.code = code
-        self.detail = detail
-        super().__init__(subject, f'{code.value}: {detail}')
-
 
 if TYPE_CHECKING:
     from horsies._context import GraphChildNode, GraphEnd, Join, Node, WorkNode
