@@ -39,6 +39,8 @@ import {
   reviveDeclaredOrSystemError,
   unwrapStoredValueBytes,
 } from "./schema.ts";
+import { notCompleted, completed } from "./schema.ts";
+import type { OutcomeLedger } from "../api/outcomes.ts";
 import { durationToMicros } from "./units.ts";
 import type {
   DeadlineInternal,
@@ -55,11 +57,14 @@ import type {
   DeadlineCause,
   DeclaredErrorCode,
   DroppedByRetention,
+  Completed,
   Duration,
   FeedEvent,
+  NotCompleted,
+  ReasonSubject,
+  RunEndReason,
   LimitPlace,
   Origin,
-  RunEnd,
   RunEndKind,
   Schema,
   StepKind,
@@ -431,7 +436,15 @@ export function decodeSlotValue<T>(
   return { ok: true, value: decodeSchemaBytes(schema, unwrapped.bytes) };
 }
 
-/** Decode a wire RunEnd object (from wait/read/step answers) into v9 `RunEnd<O, E>`. */
+/** How a run ended: its value, a declared error, or an end with no output. */
+export type RunEnd<O, E> = Completed<O> | E | NotCompleted<RunEndReason>;
+
+function endSubject(): ReasonSubject {
+  return { call: "WAIT" };
+}
+
+/** Decode a wire RunEnd object (from wait/read/step answers) into `RunEnd<O, E>`. `ledger`: the ledger of the body
+ * that made the call, so that a run end with no output is tracked. */
 export function decodeRunEndFromWire<O, E>(
   raw: Record<string, unknown>,
   outputSchema: Schema<O> | undefined,
@@ -439,6 +452,7 @@ export function decodeRunEndFromWire<O, E>(
   codec: ValueCodec | undefined,
   root: CodecRoot,
   isUntyped = false,
+  ledger?: OutcomeLedger,
 ): RunEnd<O, E> {
   const tag = String(raw["tag"] ?? raw["kind"] ?? raw["end"] ?? "");
   const endedAtRaw = raw["endedAt"] ?? raw["ended_at"] ?? raw["deadline"];
@@ -452,42 +466,50 @@ export function decodeRunEndFromWire<O, E>(
       const decoded = decodeSlotValue(outBytes, isUntyped ? undefined : outputSchema, codec, "OUTPUT", root);
 
       if (decoded.ok) {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return { ok: true, kind: "OK", value: decoded.value } as RunEnd<O, E>;
+        return completed(decoded.value);
       }
     }
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return { ok: true, kind: "OK", value: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ null as O } as RunEnd<O, E>;
+    // SAFETY: a run with no output slot completed with `null`.
+    return completed(null as O);
   }
 
   if (tag === "CANCELLED" || tag === "cancelled") {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const cause = String(raw["cause"] ?? "CANCELLED_BY_OPERATOR") as CancelCause;
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return { ok: false, kind: "CANCELLED", cause, endedAt } as RunEnd<O, E>;
+    return notCompleted({ kind: "CANCELLED", code: cause, retry: "NEVER", subject: endSubject(), detail: "the run was cancelled", endedAt }, ledger);
   }
 
   if (tag === "DEADLINE_PASSED" || tag === "deadline_passed") {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const cause = String(raw["cause"] ?? "DEADLINE_PASSED_BEFORE_ATTEMPT") as DeadlineCause;
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return { ok: false, kind: "DEADLINE_PASSED", cause, endedAt } as RunEnd<O, E>;
+    return notCompleted({ kind: "DEADLINE_PASSED", code: cause, retry: "NEVER", subject: endSubject(), detail: "the deadline of the run passed", endedAt }, ledger);
   }
 
   if (tag === "END_JOIN_NOT_MET" || tag === "end_join_not_met") {
-    const notCompleted = Array.isArray(raw["notCompleted"])
+    const unmetNodes = Array.isArray(raw["notCompleted"])
       ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ raw["notCompleted"] as string[])
       : Array.isArray(raw["failedMembers"])
         ? (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ raw["failedMembers"] as string[])
         : [];
 
-    const total = typeof raw["total"] === "number" ? raw["total"] : notCompleted.length;
+    const total = typeof raw["total"] === "number" ? raw["total"] : unmetNodes.length;
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return { ok: false, kind: "END_JOIN_NOT_MET", notCompleted, total, endedAt } as RunEnd<O, E>;
+    return notCompleted(
+      {
+        kind: "END_JOIN_NOT_MET",
+        code: "END_JOIN_NOT_MET",
+        retry: "NEVER",
+        subject: endSubject(),
+        detail: "every node ended and the completion join did not hold",
+        notCompleted: unmetNodes,
+        total,
+        endedAt,
+      },
+      ledger,
+    );
   }
 
   // FAILED (declared error or built-in system failure)
@@ -502,7 +524,7 @@ export function decodeRunEndFromWire<O, E>(
     if (unwrapped.ok && unwrapped.bytes.byteLength > 0) {
       if (isUntyped) {
         // SAFETY: declared/system error union matches the validated error payload.
-        return { ok: false, ...makeEncodedError(code, message, unwrapped.bytes) } as unknown as RunEnd<
+        return { ...makeEncodedError(code, message, unwrapped.bytes) } as unknown as RunEnd<
           O,
           E
         >;
@@ -519,12 +541,12 @@ export function decodeRunEndFromWire<O, E>(
 
     if (!isBuiltIn) {
       // SAFETY: declared/system error union matches the validated error payload.
-      return { ok: false, ...makeEncodedError(code, message) } as unknown as RunEnd<O, E>;
+      return { ...makeEncodedError(code, message) } as unknown as RunEnd<O, E>;
     }
   }
 
   // SAFETY: declared/system error union matches the validated error payload.
-  return reviveDeclaredOrSystemError(code, message, parsedData, declaredErrors) as RunEnd<O, E>;
+  return reviveDeclaredOrSystemError(code, message, parsedData, declaredErrors, endedAt, ledger) as RunEnd<O, E>;
 }
 
 const KNOWN_WF_FAILURE_CODES: ReadonlySet<string> = new Set([
@@ -563,7 +585,6 @@ function isKnownBuiltInOrWfFailureCode(code: string): boolean {
 
 function erasedIdempotencyKey(): ValueErased {
   return {
-    ok: false,
     kind: "VALUE_ERASED",
     code: "VALUE_ERASED",
     retry: "NEVER",

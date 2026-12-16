@@ -12,11 +12,11 @@ export const repeatOutcome: unique symbol = Symbol("horsies.repeatOutcome");
 
 
 /** The mark of every outcome type. It is optional, so it never changes what a value can be assigned to. */
-interface Marked {
+export interface Marked {
   readonly [outcomeMark]?: "horsies.Result";
 }
 /** One outcome of a call: its `kind` and the mark. */
-interface Outcome<K extends string> extends Marked {
+export interface Outcome<K extends string> extends Marked {
   readonly kind: K;
 }
 
@@ -370,11 +370,11 @@ export interface SchemaVersions {
 // Ids, refs, tokens and pages
 // =====================================================================================================================
 
-interface TextId<B extends string> {
+export interface TextId<B extends string> {
   readonly [brand]: B;
   toText(): string;
 }
-interface TextIdParser<I> {
+export interface TextIdParser<I> {
   /** Refuses `TEXT_FORM_MALFORMED`, `TEXT_OF_ANOTHER_KIND` or `TEXT_FROM_NEWER_FORMAT`. */
   parse(text: string): Ok<I> | Err<InvalidCall<ParseInvalid>>;
 }
@@ -454,11 +454,11 @@ export type GraphRunRefApi = {
 };
 
 
-type AnyTaskRunRef = TaskRunRef<unknown, unknown, unknown>;
-type AnyDurableRunRef = DurableRunRef<unknown, unknown, unknown>;
-type AnyGraphRunRef = GraphRunRef<unknown, unknown>;
-type AnyWorkflowRunRef = AnyDurableRunRef | AnyGraphRunRef;
-type AnyRunRef = AnyTaskRunRef | AnyWorkflowRunRef;
+export type AnyTaskRunRef = TaskRunRef<unknown, unknown, unknown>;
+export type AnyDurableRunRef = DurableRunRef<unknown, unknown, unknown>;
+export type AnyGraphRunRef = GraphRunRef<unknown, unknown>;
+export type AnyWorkflowRunRef = AnyDurableRunRef | AnyGraphRunRef;
+export type AnyRunRef = AnyTaskRunRef | AnyWorkflowRunRef;
 
 /** One page of a list (1 to 1,000 items). `nextPage`: absent when the list has no more items. */
 export interface Page<T> {
@@ -487,7 +487,7 @@ export interface ReasonSubject {
   readonly call: CallName;
   readonly target?: TaskRunId | WorkflowRunId | NamedTarget | SchemaVersions | undefined;
 }
-interface ReasonShape<K extends string, C extends string, R extends RetryCondition> {
+export interface ReasonShape<K extends string, C extends string, R extends RetryCondition> {
   readonly kind: K;
   readonly code: C;
   readonly retry: R;
@@ -496,7 +496,7 @@ interface ReasonShape<K extends string, C extends string, R extends RetryConditi
   readonly detail: string;
 }
 /** A reason with one code: its code is its kind. */
-type FlatReason<C extends string, R extends RetryCondition> = ReasonShape<C, C, R>;
+export type FlatReason<C extends string, R extends RetryCondition> = ReasonShape<C, C, R>;
 
 // ── the three coded classes ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -881,7 +881,7 @@ export interface StoppedAtStopRequest {
   readonly kind: "STOPPED_AT_STOP_REQUEST";
 }
 /** The end of a task run in an event, keyed by its end kind. */
-type TaskEndFacts =
+export type TaskEndFacts =
   | { readonly end: "COMPLETED" }
   | { readonly end: "FAILED"; readonly cause: BuiltInCode | DeclaredErrorCode }
   | { readonly end: "CANCELLED"; readonly cause: CancelCause | StoppedAtStopRequest }
@@ -889,7 +889,7 @@ type TaskEndFacts =
 /** The end of a workflow run in an event, keyed by its end kind. A `FAILED` end carries a `BuiltInCode` when horsies fails
  * a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `SystemFailure.code` reports
  * for that run. */
-type WorkflowEndFacts =
+export type WorkflowEndFacts =
   | { readonly end: "COMPLETED" }
   | { readonly end: "FAILED"; readonly cause: BuiltInCode | WorkflowFailureCause | DeclaredErrorCode }
   | { readonly end: "CANCELLED"; readonly cause: CancelCause }
@@ -1675,7 +1675,7 @@ export interface SignalAwaitingReply<R> extends SignalSent {
   readonly [brand]: "SignalAwaitingReply";
   readonly [phantom]?: (reply: R) => R;
 }
-type SentAnswer<R> = [R] extends [never] ? SignalSent : SignalAwaitingReply<R>;
+export type SentAnswer<R> = [R] extends [never] ? SignalSent : SignalAwaitingReply<R>;
 
 /** The signal committed. */
 export interface Signaled<S = SignalSent> extends Outcome<"SIGNALED"> {
@@ -2383,7 +2383,7 @@ export type HeldStartBatchKeyedAnswer<R = AnyWorkflowRunRef> =
 
 // ── signal ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-type SignalTargetReason =
+export type SignalTargetReason =
   | TargetNotReadable
   | RunAlreadyEnded
   | SignalRefusedWorkflowRunEnding
@@ -2407,13 +2407,13 @@ export type NotSignaledReason =
 /** The lost reply of a signal follows its dedup key: with one, the same call again is safe. A key that may be absent
  * gives both values. (The absent key is tested with `keyof`, because a test against `{ dedupKey?: undefined }` fails
  * the weak-type rule for `{ matchKey }`.) */
-type SignalLostReply<Opt> = Opt extends { readonly dedupKey: string }
+export type SignalLostReply<Opt> = Opt extends { readonly dedupKey: string }
   ? LostReply<"SAME_CALL_AGAIN">
   : "dedupKey" extends keyof Opt
     ? LostReply
     : LostReply<"ONLY_AS_REPEAT">;
 /** The repeat outcome of a lost signal: only a signal with no dedup key is repaired by `app.repeat`. */
-type SignalRepeat<S, L extends LostReply> = L extends LostReply<"ONLY_AS_REPEAT"> ? RepeatedSignalOutcome<S> : never;
+export type SignalRepeat<S, L extends LostReply> = L extends LostReply<"ONLY_AS_REPEAT"> ? RepeatedSignalOutcome<S> : never;
 
 export type SignalOutcome<S = SignalSent, L extends LostReply = LostReply> =
   | Signaled<S>
@@ -2436,7 +2436,7 @@ export type HeldSignalAnswer<S = SignalSent> =
 
 // ── signalOrStart ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-type SignalOrStartTargetReason =
+export type SignalOrStartTargetReason =
   | KeyRunEnding
   | KeyRunEndedInsideWindow
   | KeyRunEndedKeyKeptForever
@@ -2479,8 +2479,8 @@ export type HeldSignalOrStartAnswer<R = AnyWorkflowRunRef, S = SignalSent> =
 
 // ── rerun ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-type RerunTaskTargetReason = RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | RunLimitFull | TargetNotReadable;
-type RerunWorkflowTargetReason = RerunTaskTargetReason | RerunSourceIsChild;
+export type RerunTaskTargetReason = RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | RunLimitFull | TargetNotReadable;
+export type RerunWorkflowTargetReason = RerunTaskTargetReason | RerunSourceIsChild;
 export type RerunTaskReason = RerunTaskTargetReason | RerunTaskFaults;
 export type RerunTaskKeyedReason = RerunTaskTargetReason | RerunTaskKeyedFaults;
 export type RerunWorkflowReason = RerunWorkflowTargetReason | RerunWorkflowFaults;
@@ -2584,7 +2584,7 @@ export type HeldAnswer =
   | HeldSignalAnswer<SignalSent>
   | HeldSignalOrStartAnswer<EncodedWorkflowRunRef, SignalSent>
   | HeldRerunKeyedAnswer<TaskRunRef<EncodedValue, EncodedValue, EncodedError> | EncodedWorkflowRunRef>;
-type EncodedWorkflowRunRef =
+export type EncodedWorkflowRunRef =
   | DurableRunRef<EncodedValue, EncodedValue, EncodedError>
   | GraphRunRef<EncodedValue, EncodedValue>;
 
@@ -2642,7 +2642,7 @@ export type RecordedPublishedOutcome<V> = Published<V> | NotPublishedYet | NotRe
 
 // ── commands ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-type RunCommandTargetReason = TargetNotReadable | RunAlreadyEnded;
+export type RunCommandTargetReason = TargetNotReadable | RunAlreadyEnded;
 export type CancelTaskRunReason =
   | RunCommandTargetReason
   | CancelRefusedTaskRunning
@@ -2664,8 +2664,8 @@ export type MoveToVersionReason =
   | CommandMoveVersionFaults;
 /** The reasons of a command of the app (`"APP"`), of `attempt.app` (`"NO_WAIT"`: a run cannot command itself), or of a
  * durable body (`"RECORDED"`: a recorded call answers no passing fault). */
-type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
-type CommandReasonOf<Self extends CommandCaller, Domain extends Reason, Faults extends Reason, RecordedFaults extends Reason> =
+export type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
+export type CommandReasonOf<Self extends CommandCaller, Domain extends Reason, Faults extends Reason, RecordedFaults extends Reason> =
   Self extends "APP"
     ? Domain | Faults
     : Self extends "NO_WAIT"
@@ -2673,7 +2673,7 @@ type CommandReasonOf<Self extends CommandCaller, Domain extends Reason, Faults e
       : Domain | CommandOnOwnRun | RecordedFaults;
 /** A command answers its own fact `A`, `ALREADY_IN_TARGET_STATE` (when `Already` is), `NOT_APPLIED`, or (outside a
  * durable body) `MAYBE_APPLIED`. */
-type CommandOutcomeOf<Self extends CommandCaller, A, Why extends Reason> =
+export type CommandOutcomeOf<Self extends CommandCaller, A, Why extends Reason> =
   | A
   | NotApplied<Why>
   | (Self extends "RECORDED" ? never : MaybeApplied);
@@ -2776,17 +2776,17 @@ export interface Schema<T> {
   readonly [brand]: "Schema";
   readonly [phantom]?: T;
 }
-type SchemaValue<S> = S extends Schema<infer T> ? T : never;
+export type SchemaValue<S> = S extends Schema<infer T> ? T : never;
 /** The type that `h.infer` reads: the value of a schema, or the error value of an error definition (a union for a
  * union). */
-type Inferred<S> =
+export type Inferred<S> =
   S extends Schema<infer T>
     ? T
     : S extends ErrorDefinition<infer C, infer D>
       ? DeclaredError<C, [D] extends [void] ? Record<never, never> : D>
       : never;
 /** The error value type of an error definition (a union for a union). */
-type ErrorOf<X> = X extends ErrorDefinition<infer C, infer D>
+export type ErrorOf<X> = X extends ErrorDefinition<infer C, infer D>
   ? DeclaredError<C, [D] extends [void] ? Record<never, never> : D>
   : never;
 
@@ -2887,7 +2887,7 @@ export type OnStopRequest = "KILL_AFTER_GRACE" | "LEAVE_TO_BODY";
 /** The execution of a task with the parts that belong to its kind. `cancelGrace` (> 0, default 5 s): after a stop
  * request, how long the body has before its child process drains (shared) or is killed (isolated). A thread seat takes
  * no cancel grace, and only an isolated task names `onStopRequest` (default `"KILL_AFTER_GRACE"`). */
-type TaskExecution =
+export type TaskExecution =
   | {
       readonly execution: "SHARED_ASYNC";
       readonly cancelGrace?: Duration | undefined;
@@ -2914,8 +2914,8 @@ export type DeclaredError<C extends string, D = Record<never, never>> = { readon
 /** A code that a declared error cannot have: an outcome kind or a reason kind of horsies, because a switch on `kind`
  * would merge the two. v10 decision: the decided rule names the outcome kinds; the reason kinds join them, because
  * `Err.error` of a body holds a declared error or the reason of a failed `ctx.record` / `ctx.newSegment`. */
-type ReservedKind = OutcomeKind | Reason["kind"] | RunEndReason["kind"];
-type DeclarableCode<C extends string> = C extends ReservedKind ? never : C;
+export type ReservedKind = OutcomeKind | Reason["kind"] | RunEndReason["kind"];
+export type DeclarableCode<C extends string> = C extends ReservedKind ? never : C;
 
 /** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
  * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed). */
@@ -2925,7 +2925,7 @@ export interface Retry<X extends AnyErrorDefinition> {
 }
 /** `maxAttempts` (2 to 32,767) counts every attempt; the delay before attempt `n` is `base * 2^(n - 2)`, at most
  * `maxDelay`, jittered by ±`jitterPct`% (0 to 100). */
-interface ExponentialRetry<On> {
+export interface ExponentialRetry<On> {
   readonly maxAttempts: number;
   readonly base: Duration;
   readonly maxDelay: Duration;
@@ -2934,7 +2934,7 @@ interface ExponentialRetry<On> {
 }
 /** `maxAttempts` (2 to 32,767) counts every attempt; waits `delay` before each retry, jittered by ±`jitterPct`%
  * (default 0). */
-interface FixedRetry<On> {
+export interface FixedRetry<On> {
   readonly maxAttempts: number;
   readonly delay: Duration;
   readonly on: On;
@@ -3078,10 +3078,10 @@ export interface GraphDefinition<I, O> {
 }
 /** A workflow definition of either form. A call that takes it is valid for both forms. */
 export type WorkflowDefinition<I, O, E> = DurableFunctionDefinition<I, O, E> | GraphDefinition<I, O>;
-type AnyTaskDefinition = TaskDefinition<unknown, unknown, unknown>;
-type AnyDurableFunctionDefinition = DurableFunctionDefinition<unknown, unknown, unknown>;
-type AnyGraphDefinition = GraphDefinition<unknown, unknown>;
-type AnyWorkflowDefinition = AnyDurableFunctionDefinition | AnyGraphDefinition;
+export type AnyTaskDefinition = TaskDefinition<unknown, unknown, unknown>;
+export type AnyDurableFunctionDefinition = DurableFunctionDefinition<unknown, unknown, unknown>;
+export type AnyGraphDefinition = GraphDefinition<unknown, unknown>;
+export type AnyWorkflowDefinition = AnyDurableFunctionDefinition | AnyGraphDefinition;
 
 /** Every stored lost write that `app.repeat` takes, with its values left encoded. */
 export type LostCall =
@@ -3108,7 +3108,7 @@ export type EndHookApi = {
 
 
 /** The parts of every task declaration. Required: `name`, `input`, `output`, `execution`, `timeout`. */
-interface TaskDeclarationParts<I, O, X extends AnyErrorDefinition> {
+export interface TaskDeclarationParts<I, O, X extends AnyErrorDefinition> {
   readonly name: string;
   readonly input: Schema<I>;
   readonly output: Schema<O>;
@@ -3143,7 +3143,7 @@ export interface WorkflowImplementation {
   readonly name: string;
   readonly version: number;
 }
-type BodyOf<D> =
+export type BodyOf<D> =
   D extends TaskDefinition<infer I, infer O, infer E>
     ? (attempt: Attempt, input: I) => Promise<TaskResult<O, E>>
     : D extends DatabaseStepTaskDefinition<infer I, infer O, infer E>
@@ -3153,7 +3153,7 @@ type BodyOf<D> =
         : D extends GraphDefinition<infer I, infer O>
           ? GraphBody<I, O>
           : never;
-type ImplementationOf<D> = D extends AnyWorkflowDefinition ? WorkflowImplementation : TaskImplementation;
+export type ImplementationOf<D> = D extends AnyWorkflowDefinition ? WorkflowImplementation : TaskImplementation;
 
 // ── schedules ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -3184,7 +3184,7 @@ export type SchedulePatternApi = {
   cron(expression: string): SchedulePattern;
 };
 
-type TargetInput<T> =
+export type TargetInput<T> =
   T extends TaskDefinition<infer I, unknown, unknown>
     ? I
     : T extends DurableFunctionDefinition<infer I, unknown, unknown>
@@ -3223,16 +3223,16 @@ export interface Definitions {
 // Inside a worker: wait members, signals, the end request
 // =====================================================================================================================
 
-type WaitMemberKind = "Pending" | "ChangeOf" | "SignalArrival";
+export type WaitMemberKind = "Pending" | "ChangeOf" | "SignalArrival";
 /** One member of a wait. `A` is what the wait answers when this member comes first. */
 export interface WaitMember<A, K extends WaitMemberKind = WaitMemberKind> {
   readonly [brand]: K;
   readonly [phantom]?: A;
 }
-type AnswerOf<W> = W extends WaitMember<infer A, WaitMemberKind> ? A : never;
-type WaitMemberCount = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+export type AnswerOf<W> = W extends WaitMember<infer A, WaitMemberKind> ? A : never;
+export type WaitMemberCount = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 /** A type error for a signal with no reply type (`R` is `never`). */
-type TakesReply<R> = [R] extends [never] ? { readonly "a signal with no reply type has no reply": never } : unknown;
+export type TakesReply<R> = [R] extends [never] ? { readonly "a signal with no reply type has no reply": never } : unknown;
 
 /** A signal that a wait took. Reply with `ctx.reply(it, value)` when the signal has a reply type. */
 export interface SignalReceived<N extends string, P, R> extends Outcome<"SIGNAL_RECEIVED"> {
@@ -3343,13 +3343,13 @@ export type CancelScope = "STOP_IF_RUNNING" | "ONLY_IF_NOT_RUNNING";
 /** What an end of a workflow run does to steps whose body runs. Waiting and claimed steps are always cancelled. */
 export type RunningSteps = "STOP_RUNNING_STEPS" | "LET_RUNNING_STEPS_FINISH";
 
-interface CommandOptions {
+export interface CommandOptions {
   /** The operator or run reason (1 to 1,024 UTF-8 bytes). */
   readonly reason: string;
 }
 /** The commands on runs, for the app (`"APP"`), `attempt.app` (`"NO_WAIT"`) and a durable body (`"RECORDED"`). A
  * command sets a state, so a lost reply is repaired by the same command again. */
-interface RunCommands<Self extends CommandCaller> {
+export interface RunCommands<Self extends CommandCaller> {
   cancel(
     run: AnyTaskRunRef,
     options: CommandOptions & { readonly scope: CancelScope },
@@ -3509,7 +3509,7 @@ export interface SignalOrStartOptions extends KeyedStartOptions, SignalOptions {
 
 /** The calls that do not wait for another run, on the app and on `attempt.app`. horsies repeats a lost write and
  * retries a passing fault inside `giveUpAfter`, always with the same run id. */
-interface WriteCalls {
+export interface WriteCalls {
   /** Sends a task run with no key. A lost reply is repaired by `app.repeat`. */
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -3647,19 +3647,19 @@ export interface Attempt {
 // =====================================================================================================================
 
 /** The options of a task step. `endHooks`: 1 to 8 hooks that start when this step ends. */
-interface StepOptions<I, O, E> {
+export interface StepOptions<I, O, E> {
   readonly deadline?: Deadline | undefined;
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
 }
 /** The options of a child step. */
-interface ChildOptions<I, O, E, N extends RunEndReason> {
+export interface ChildOptions<I, O, E, N extends RunEndReason> {
   readonly deadline?: Duration | undefined;
   readonly priority?: number | undefined;
   readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>, N>>[] | undefined;
 }
 /** What a child step ends with: its run end, or the release of the child at the end of the parent. */
-type ChildStepEndReason = ChildEndReason | ChildStepReleased;
+export type ChildStepEndReason = ChildEndReason | ChildStepReleased;
 /** What a child of the parent `ChildAtParentEnd` does when its parent ends first. */
 export type ChildAtParentEnd = "CANCEL" | "KEEP_RUNNING";
 
@@ -3859,7 +3859,7 @@ export interface Join {
 export type JoinMember = Node | Ended | Join;
 
 /** The node-end reasons of a task node and of a durable child node. */
-type GraphNodeEndReason = NodeEndReason | NodeSkipped | EndJoinNotMet;
+export type GraphNodeEndReason = NodeEndReason | NodeSkipped | EndJoinNotMet;
 /** How a graph node ended, as the input of another node gets it. `N`: its run-end reasons (a graph child node adds
  * `EndJoinNotMet`). */
 export type NodeOutcome<O, E, N extends RunEndReason = NodeEndReason | NodeSkipped> = Completed<O> | E | NotCompleted<N>;
@@ -3892,7 +3892,7 @@ export interface GraphEnd<O> {
   readonly [brand]: "GraphEnd";
   readonly [phantom]?: O;
 }
-interface NodeOptions {
+export interface NodeOptions {
   /** The join that must hold before the node runs (absent: at once). */
   readonly waitsFor?: Join | undefined;
 }
@@ -4556,7 +4556,7 @@ export type RunFilterApi = {
 };
 
 
-interface PageOptions {
+export interface PageOptions {
   /** Items per page (1 to 1,000). */
   readonly pageSize: number;
   readonly after?: PageCursor | undefined;
@@ -4849,7 +4849,7 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   [Symbol.asyncDispose](): Promise<void>;
 }
 /** The state code of a run of this ref. */
-type StateCodeOf<Ref> = [Ref] extends [AnyTaskRunRef]
+export type StateCodeOf<Ref> = [Ref] extends [AnyTaskRunRef]
   ? TaskRunStateCode
   : [Ref] extends [AnyWorkflowRunRef]
     ? WorkflowRunStateCode

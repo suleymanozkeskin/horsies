@@ -351,9 +351,6 @@ export interface DurationNamespace {
 // Results and refusals
 // =====================================================================================================================
 
-/** Every refusal code in horsies. No two causes share a code. */
-export type RefusalCode = Refusal["code"];
-
 /** What was refused: the call, and the target that it named (absent: the call names no target). */
 export interface RefusalSubject {
   readonly call: CallName;
@@ -1176,7 +1173,6 @@ export interface LiveCheckProblems {
   readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
 }
 
-export type DeferredCallValueType = TextIdParser<DeferredCall<EncodedValue, Refusal>>;
 
 /** One item of a batch, with its own options. `delay`: a duration or a timestamp before the run may start. `queue`
  * (absent: the task's queue) exists on a `sendBatch` item only (`D` is `Deadline`). */

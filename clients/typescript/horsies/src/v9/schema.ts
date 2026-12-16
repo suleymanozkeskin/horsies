@@ -1,13 +1,24 @@
 // Runtime `h.*` schema system: validation, canonical JSON serialization/deserialization,
 // stored-value codec header handling (0x00 plain / 0x01 encoded), and StoredValueTypeCheck.
 
-import { makeWorkflowRunIdFromWire, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
+import { makeOutcome } from "../api/outcomes.ts";
+import type { OutcomeLedger } from "../api/outcomes.ts";
+import { makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
 import { HorsiesDefect } from "./results.ts";
 import { brand } from "./types.ts";
 import type {
   AnyErrorDefinition,
   BuiltInCode,
+  Completed,
+  NodeSkipped,
+  NotCompleted,
+  ReasonSubject,
+  RunEndReason,
   Cancelled,
+  ChildStepEndReason,
+  DurableFunctionDefinition,
+  GraphDefinition,
+  GraphNodeEndReason,
   CancelCause,
   CodecContext,
   CodecRole,
@@ -398,12 +409,42 @@ function stripPlainHeaderIfPresent(bytes: Uint8Array): Uint8Array {
   return bytes;
 }
 
-/** Revive a declared error or built-in failure from JSON wire representation. */
+function endReasonSubject(): ReasonSubject {
+  return { call: "STEP" };
+}
+
+/** A run-end reason of horsies (`SYSTEM_FAILURE`, `CANCELLED`, `DEADLINE_PASSED`) with the fields that every reason has. */
+function endReason<K extends "SYSTEM_FAILURE" | "CANCELLED" | "DEADLINE_PASSED", C extends string>(
+  kind: K,
+  code: C,
+  detail: string,
+  endedAt: Date,
+): { readonly kind: K; readonly code: C; readonly retry: "NEVER"; readonly subject: ReasonSubject; readonly detail: string; readonly endedAt: Date } {
+  return { kind, code, retry: "NEVER", subject: endReasonSubject(), detail, endedAt };
+}
+
+/** `NOT_COMPLETED` with `reason`, for a step, node or run that ended with no output and no declared error. */
+export function notCompleted<Why extends RunEndReason>(reason: Why, ledger?: OutcomeLedger): NotCompleted<Why> {
+  return makeOutcome("NOT_COMPLETED", { reason }, ledger, "ctx.step");
+}
+
+/** `COMPLETED` with `value`. */
+export function completed<T>(value: T): Completed<T> {
+  return makeOutcome("COMPLETED", { value }, undefined, "completed");
+}
+
+/**
+ * Revive a declared error, or a built-in failure, from its wire representation. A declared error is a flat object
+ * (`kind` is its code). Any other code gives `NOT_COMPLETED` with a `SYSTEM_FAILURE` of that code that ended at
+ * `endedAt`.
+ */
 export function reviveDeclaredOrSystemError(
   code: string,
   message: string,
   rawData: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
+  endedAt: Date | undefined,
+  ledger?: OutcomeLedger,
 ): unknown {
   for (const errDef of declaredErrors) {
     if (errDef.code === code) {
@@ -413,20 +454,20 @@ export function reviveDeclaredOrSystemError(
         const revived = fromWireJsonValue(schema, rawData);
 
         if (revived !== null && typeof revived === "object" && !Array.isArray(revived)) {
-          return Object.freeze({ ok: false, kind: code, ...(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived as Record<string, unknown>) });
+          return Object.freeze({ kind: code, ...(/* SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here. */ revived as Record<string, unknown>) });
         }
       }
 
-      return Object.freeze({ ok: false, kind: code });
+      return Object.freeze({ kind: code });
     }
   }
 
-  return Object.freeze({
-    ok: false,
-    kind: "SYSTEM_FAILURE",
-    code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ code as BuiltInCode | WorkflowFailureCause,
-    message,
-  });
+  if (endedAt === undefined) {
+    throw new HorsiesDefect("reviveDeclaredOrSystemError", `core gave no ended_at for the failure ${code}`);
+  }
+
+  // SAFETY: the core writes only catalog codes for a failure that is not declared.
+  return notCompleted(endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, endedAt), ledger);
 }
 
 /** Ended facts of a failed or cancelled step, as the core gives them (each can be absent). */
@@ -446,18 +487,22 @@ function requireEndedAt(site: string, what: string, facts: EndedFacts): Date {
 
 /**
  * Revive a cancelled step from its ended facts: a deadline cause makes it
- * `DEADLINE_PASSED`, a cancel cause makes it `CANCELLED`. A cancelled step
+ * `DEADLINE_PASSED`, a cancel cause makes it `CANCELLED`; both as `NOT_COMPLETED`. A cancelled step
  * with neither cause, or without `endedAt`, is a named defect.
  */
-export function reviveCancelledStep(site: string, facts: EndedFacts): Cancelled | DeadlinePassed {
+export function reviveCancelledStep(
+  site: string,
+  facts: EndedFacts,
+  ledger?: OutcomeLedger,
+): NotCompleted<Cancelled | DeadlinePassed> {
   const endedAt = requireEndedAt(site, "a cancelled step", facts);
 
   if (facts.deadlineCause !== undefined) {
-    return { ok: false, kind: "DEADLINE_PASSED", cause: facts.deadlineCause, endedAt };
+    return notCompleted(endReason("DEADLINE_PASSED", facts.deadlineCause, "the deadline passed", endedAt), ledger);
   }
 
   if (facts.cancelCause !== undefined) {
-    return { ok: false, kind: "CANCELLED", cause: facts.cancelCause, endedAt };
+    return notCompleted(endReason("CANCELLED", facts.cancelCause, "the step was cancelled", endedAt), ledger);
   }
 
   throw new HorsiesDefect(site, "core gave neither cancel_cause nor deadline_cause for a cancelled step");
@@ -475,25 +520,20 @@ export function reviveFailedStep(
   rawData: unknown,
   declaredErrors: readonly AnyErrorDefinition[],
   facts: EndedFacts,
+  ledger?: OutcomeLedger,
 ): unknown {
   if (declaredErrors.some((errDef) => errDef.code === code)) {
-    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors);
+    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger);
   }
 
   if (facts.cancelCause !== undefined || facts.deadlineCause !== undefined) {
-    return reviveCancelledStep(site, facts);
+    return reviveCancelledStep(site, facts, ledger);
   }
 
-  const failure: SystemFailure = {
-    ok: false,
-    kind: "SYSTEM_FAILURE",
-    // SAFETY: the core writes only catalog codes for a failure that is not declared.
-    code: code as BuiltInCode | WorkflowFailureCause,
-    detail: message,
-    endedAt: requireEndedAt(site, `a failed step (${code})`, facts),
-  };
+  // SAFETY: the core writes only catalog codes for a failure that is not declared.
+  const failure = endReason("SYSTEM_FAILURE", code as BuiltInCode | WorkflowFailureCause, message, requireEndedAt(site, `a failed step (${code})`, facts));
 
-  return failure;
+  return notCompleted(failure, ledger);
 }
 
 function parseDateOpt(raw: unknown): Date {
@@ -535,7 +575,7 @@ function reviveNodeOutcome(
   raw: unknown,
   outputSchema: SchemaInternal<unknown>,
   errors: readonly AnyErrorDefinition[],
-): NodeOutcome<unknown, unknown> {
+): RevivedOutcome {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new SchemaValidationError("NodeOutcome: expected object");
   }
@@ -548,15 +588,20 @@ function reviveNodeOutcome(
   if (kind === "OK" || kind === "COMPLETED") {
     const value = fromWireJsonValue(outputSchema, obj["value"] ?? obj["output"]);
 
-    return { ok: true, kind: "OK", value };
+    return completed(value);
   }
 
   if (kind === "NODE_SKIPPED" || kind === "SKIPPED") {
-    return {
-      ok: false,
+    const skipped: NodeSkipped = {
       kind: "NODE_SKIPPED",
+      code: "NODE_SKIPPED",
+      retry: "NEVER",
+      subject: endReasonSubject(),
+      detail: "the node never ran: its join can no longer hold",
       node: String(obj["node"] ?? obj["node_id"] ?? ""),
     };
+
+    return notCompleted(skipped);
   }
 
   if (kind === "CANCELLED") {
@@ -575,12 +620,8 @@ function reviveNodeOutcome(
       );
     }
 
-    return {
-      ok: false,
-      kind: "DEADLINE_PASSED",
-      cause: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawCause as DeadlineCause,
-      endedAt: parseDateOpt(rawEndedAt),
-    };
+    // SAFETY: runtime check and wire contract guarantee this narrowed type.
+    return notCompleted(endReason("DEADLINE_PASSED", rawCause as DeadlineCause, "the deadline passed", parseDateOpt(rawEndedAt)));
   }
 
   if (kind === "END_JOIN_NOT_MET") {
@@ -594,17 +635,22 @@ function reviveNodeOutcome(
     }
 
     const rawNotCompleted = obj["not_completed"] ?? obj["notCompleted"] ?? obj["failed_members"] ?? obj["failedMembers"];
-    const notCompleted = Array.isArray(rawNotCompleted) ? rawNotCompleted.map(String) : [];
-    const total = typeof obj["total"] === "number" ? obj["total"] : notCompleted.length;
+    const unmetNodes = Array.isArray(rawNotCompleted) ? rawNotCompleted.map(String) : [];
+    const total = typeof obj["total"] === "number" ? obj["total"] : unmetNodes.length;
 
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
-    return {
-      ok: false,
+    const joinNotMet: EndJoinNotMet = {
       kind: "END_JOIN_NOT_MET",
-      notCompleted,
+      code: "END_JOIN_NOT_MET",
+      retry: "NEVER",
+      subject: endReasonSubject(),
+      detail: "every node ended and the completion join did not hold",
+      notCompleted: unmetNodes,
       total,
       endedAt: parseDateOpt(rawEndedAt),
-    } as EndJoinNotMet as unknown as NodeOutcome<unknown, unknown>;
+    };
+
+    // SAFETY: an unmet end join is a reason of the outcome of a graph run.
+    return notCompleted(joinNotMet) as unknown as NodeOutcome<unknown, unknown>;
   }
 
   if (kind === "ERR" || kind === "FAILED" || kind === "SYSTEM_FAILURE" || kind === "DECLARED_ERROR") {
@@ -624,32 +670,39 @@ function reviveNodeOutcome(
 
   // Already a declared error object `{ kind: "DECLINED", ... }`
   // SAFETY: declared/system error union matches the validated error payload.
-  return reviveDeclaredOrSystemError(rawKind, String(obj["message"] ?? ""), obj, errors) as NodeOutcome<
+  return reviveDeclaredOrSystemError(rawKind, String(obj["message"] ?? ""), obj, errors, nodeEndedFacts(obj).endedAt) as NodeOutcome<
     unknown,
     unknown
   >;
 }
 
-function deriveRunEndKind(end: NodeOutcome<unknown, unknown>, rawKind: unknown): "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" {
+/** A revived outcome of a run, step or node: `COMPLETED`, a declared error, or `NOT_COMPLETED`. */
+interface RevivedOutcome {
+  readonly kind: string;
+  readonly reason?: { readonly kind: string };
+}
+
+function deriveRunEndKind(end: RevivedOutcome, rawKind: unknown): "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" {
   if (rawKind === "COMPLETED" || rawKind === "FAILED" || rawKind === "CANCELLED" || rawKind === "DEADLINE_PASSED") {
     return rawKind;
   }
 
-  if (end.ok) {
+  if (end.kind === "COMPLETED") {
     return "COMPLETED";
   }
 
-  const kind = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ end as { readonly kind?: string }).kind;
-
-  if (kind === "CANCELLED") {
-    return "CANCELLED";
+  if (end.kind !== "NOT_COMPLETED") {
+    return "FAILED";
   }
 
-  if (kind === "DEADLINE_PASSED") {
-    return "DEADLINE_PASSED";
+  switch (end.reason?.kind) {
+    case "CANCELLED":
+      return "CANCELLED";
+    case "DEADLINE_PASSED":
+      return "DEADLINE_PASSED";
+    default:
+      return "FAILED";
   }
-
-  return "FAILED";
 }
 
 function reviveRunEndHookInput(
@@ -678,11 +731,8 @@ function reviveRunEndHookInput(
   const endKind = deriveRunEndKind(outcome, obj["end_kind"] ?? obj["endKind"]);
 
   return {
-    run: {
-      id: makeWorkflowRunIdFromWire(runIdText),
-      workflowName,
-      workflowVersion,
-    },
+    // SAFETY: a hook of a durable function and a hook of a graph take the same input; the form is not stored in it.
+    run: makeWorkflowRunRef(makeWorkflowRunIdFromWire(runIdText), { name: workflowName, version: workflowVersion }, true) as RunEndHookInput<unknown, unknown, unknown>["run"],
     input,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome as RunEndHookInput<unknown, unknown, unknown>["end"],
     endKind,
@@ -723,12 +773,15 @@ function reviveStepEndHookInput(
       run: makeWorkflowRunIdFromWire(wfRunText),
       step,
       input,
-      end: {
-        ok: false,
+      end: notCompleted({
         kind: "CHILD_STEP_RELEASED",
+        code: "CHILD_STEP_RELEASED",
+        retry: "NEVER",
+        subject: endReasonSubject(),
+        detail: "the parent run ended and released the child run of the step",
         child: makeWorkflowRunIdFromWire(childIdText),
         releasedAt: parseDateOpt(endObj["released_at"] ?? endObj["releasedAt"]),
-      },
+      }),
       endKind: "CHILD_RELEASED",
     };
   }
@@ -777,15 +830,9 @@ function extractSignatureFromTarget(target: unknown): {
   throw new HorsiesDefect("h", "expected a Signature, TaskDefinition, DatabaseStepTaskDefinition, or WorkflowDefinition");
 }
 
-function nodeOutcomeSchema<I, O, X extends AnyErrorDefinition>(
-  signature: Signature<I, O, X>,
-): Schema<NodeOutcome<O, ErrorOf<X>>>;
-function nodeOutcomeSchema<I, O, E>(
-  definition: TaskDefinition<I, O, E>,
-): Schema<NodeOutcome<O, E>>;
-function nodeOutcomeSchema<I, O, E>(
-  definition: WorkflowDefinition<I, O, E>,
-): Schema<NodeOutcome<O, E | EndJoinNotMet>>;
+function nodeOutcomeSchema<I, O, E>(task: TaskDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
+function nodeOutcomeSchema<I, O, E>(workflow: DurableFunctionDefinition<I, O, E>): Schema<NodeOutcome<O, E>>;
+function nodeOutcomeSchema<I, O>(workflow: GraphDefinition<I, O>): Schema<NodeOutcome<O, never, GraphNodeEndReason>>;
 function nodeOutcomeSchema(target: unknown): Schema<unknown> {
   const sig = extractSignatureFromTarget(target);
 
@@ -796,12 +843,11 @@ function nodeOutcomeSchema(target: unknown): Schema<unknown> {
   });
 }
 
-function runEndHookInputSchema<I, O, X extends AnyErrorDefinition>(
+function runEndHookInputSchema<I, O, E>(workflow: DurableFunctionDefinition<I, O, E>): Schema<RunEndHookInput<I, O, E>>;
+function runEndHookInputSchema<I, O>(workflow: GraphDefinition<I, O>): Schema<RunEndHookInput<I, O, never>>;
+function runEndHookInputSchema<I, O, X extends AnyErrorDefinition = never>(
   signature: Signature<I, O, X>,
 ): Schema<RunEndHookInput<I, O, ErrorOf<X>>>;
-function runEndHookInputSchema<I, O, E>(
-  definition: WorkflowDefinition<I, O, E>,
-): Schema<RunEndHookInput<I, O, E>>;
 function runEndHookInputSchema(target: unknown): Schema<unknown> {
   const sig = extractSignatureFromTarget(target);
 
@@ -813,15 +859,18 @@ function runEndHookInputSchema(target: unknown): Schema<unknown> {
   });
 }
 
-function stepEndHookInputSchema<I, O, X extends AnyErrorDefinition>(
-  signature: Signature<I, O, X>,
-): Schema<StepEndHookInput<I, O, ErrorOf<X>>>;
 function stepEndHookInputSchema<I, O, E>(
-  definition: TaskDefinition<I, O, E> | DatabaseStepTaskDefinition<I, O, E>,
+  task: TaskDefinition<I, O, E> | DatabaseStepTaskDefinition<I, O, E>,
 ): Schema<StepEndHookInput<I, O, E>>;
 function stepEndHookInputSchema<I, O, E>(
-  definition: WorkflowDefinition<I, O, E>,
-): Schema<StepEndHookInput<I, O, E | EndJoinNotMet>>;
+  workflow: DurableFunctionDefinition<I, O, E>,
+): Schema<StepEndHookInput<I, O, E, ChildStepEndReason>>;
+function stepEndHookInputSchema<I, O>(
+  workflow: GraphDefinition<I, O>,
+): Schema<StepEndHookInput<I, O, never, ChildStepEndReason | EndJoinNotMet>>;
+function stepEndHookInputSchema<I, O, X extends AnyErrorDefinition = never>(
+  signature: Signature<I, O, X>,
+): Schema<StepEndHookInput<I, O, ErrorOf<X>>>;
 function stepEndHookInputSchema(target: unknown): Schema<unknown> {
   const sig = extractSignatureFromTarget(target);
 
