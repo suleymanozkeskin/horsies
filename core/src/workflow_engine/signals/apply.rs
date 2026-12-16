@@ -159,7 +159,7 @@ pub(crate) async fn apply_signal_locked_in_tx(
             signal_name_id: name.map(|declared| declared.signal_name_id),
         });
     }
-    if let Some(refusal) = refusal_by_state(target.facts.state) {
+    if let Some(refusal) = refusal_by_state(target.facts.state, target.facts.ended_at)? {
         return Ok(SignalApplyOutcome::Refused(refusal));
     }
     let Some(name) = name else {
@@ -233,8 +233,13 @@ async fn read_locked_target(
 }
 
 /// The refusal of a send that the run's state gives (no dedup row was found).
-fn refusal_by_state(state: WorkflowRunState) -> Option<SignalRefusal> {
-    match state {
+///
+/// Errors: an ended run that stores no end time is a broken row.
+fn refusal_by_state(
+    state: WorkflowRunState,
+    ended_at: Option<DateTime<Utc>>,
+) -> Result<Option<SignalRefusal>, SignalSendError> {
+    let refusal = match state {
         // A paused or quarantined run accepts signals: its waits resolve after
         // a resume or an unblock.
         WorkflowRunState::Active
@@ -247,8 +252,16 @@ fn refusal_by_state(state: WorkflowRunState) -> Option<SignalRefusal> {
         WorkflowRunState::Completed
         | WorkflowRunState::Failed
         | WorkflowRunState::Cancelled
-        | WorkflowRunState::Expired => Some(SignalRefusal::RunEnded),
-    }
+        | WorkflowRunState::Expired => {
+            let (Some(end), Some(ended_at)) = (state.end_kind(), ended_at) else {
+                return Err(SignalSendError::Broker(BrokerError::HistoryReadContract(
+                    format!("a workflow run in the ended state {state:?} stores no end time"),
+                )));
+            };
+            Some(SignalRefusal::RunEnded { end, ended_at })
+        }
+    };
+    Ok(refusal)
 }
 
 async fn lookup_signal_name(

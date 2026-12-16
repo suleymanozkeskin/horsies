@@ -49,7 +49,7 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
-use crate::catalog::InvalidCallCode;
+use crate::catalog::{InvalidCallCode, RunEndKind};
 use crate::core::defaults::{DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM};
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::value_codec::{digest_plain_bytes, ValueCodec, ValueCodecError};
@@ -484,8 +484,11 @@ impl SignalSendAnswer {
 pub enum SignalRefusal {
     /// The run is ending: no wait can take a new signal.
     RunEnding,
-    /// The run has ended.
-    RunEnded,
+    /// The run ended with `end` at `ended_at`.
+    RunEnded {
+        end: RunEndKind,
+        ended_at: DateTime<Utc>,
+    },
     /// The run is a run of another workflow than the caller's ref names.
     RunOfAnotherDefinition,
     /// The run's workflow declares no signal of this name.

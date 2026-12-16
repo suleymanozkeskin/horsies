@@ -91,7 +91,7 @@ pub(super) fn refusal_failure(refusal: SignalRefusal, detail: &str) -> Failure {
         SignalRefusal::PayloadOverLimit { .. } => {
             deploy(DeployCode::ValueOverRegisteredLimit, detail)
         }
-        SignalRefusal::RunEnded | SignalRefusal::RunOfAnotherDefinition => defect(
+        SignalRefusal::RunEnded { .. } | SignalRefusal::RunOfAnotherDefinition => defect(
             DefectCause::ContractBroken {
                 what: ContractDefect::RefusalFactsNotRead,
             },

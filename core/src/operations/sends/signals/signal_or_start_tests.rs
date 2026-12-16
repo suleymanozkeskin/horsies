@@ -378,14 +378,20 @@ fn a_failure_that_the_key_row_makes_is_a_defect() {
     };
     let facts = SignalOrStartError::Refused(SignalOrStartRefusal::Signal {
         workflow_run_id: id,
-        refusal: SignalRefusal::RunEnded,
+        refusal: SignalRefusal::RunEnded {
+            end: crate::catalog::RunEndKind::Completed,
+            ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
+        },
     });
     for error in [no_row, facts] {
         assert!(matches!(error.failure(&site), Failure::Defect(_)));
     }
     let Failure::Defect(defect) = SignalOrStartError::Refused(SignalOrStartRefusal::Signal {
         workflow_run_id: id,
-        refusal: SignalRefusal::RunEnded,
+        refusal: SignalRefusal::RunEnded {
+            end: crate::catalog::RunEndKind::Completed,
+            ended_at: chrono::DateTime::from_timestamp_micros(1).expect("time"),
+        },
     })
     .failure(&site) else {
         panic!("a defect");

@@ -227,7 +227,7 @@ async fn send(
     };
     match sent {
         Ok(answer) => Ok(answer),
-        Err(SignalSendError::Refused(SignalRefusal::RunEnded)) => {
+        Err(SignalSendError::Refused(SignalRefusal::RunEnded { .. })) => {
             let facts = read_refused_run_facts(pools.main(), log, prepared.target())
                 .await
                 .map_err(SignalWorkflowError::RefusedRunUnread)?;

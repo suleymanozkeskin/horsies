@@ -375,7 +375,7 @@ context_union! {
     /// Why the target refused a signal.
     pub enum SignalRefusalWire, tag "kind" {
         RunEnding = "run_ending" {},
-        RunEnded = "run_ended" {},
+        RunEnded = "run_ended" { end: RunEndKindWire, ended_at: DateTime<Utc> },
         RunOfAnotherDefinition = "run_of_another_definition" {},
         NotDeclared = "not_declared" {},
         BufferFull = "buffer_full" { buffer_limit: Unsigned32 },
@@ -388,7 +388,10 @@ impl From<SignalRefusal> for SignalRefusalWire {
     fn from(refusal: SignalRefusal) -> Self {
         match refusal {
             SignalRefusal::RunEnding => Self::RunEnding {},
-            SignalRefusal::RunEnded => Self::RunEnded {},
+            SignalRefusal::RunEnded { end, ended_at } => Self::RunEnded {
+                end: end.into(),
+                ended_at,
+            },
             SignalRefusal::RunOfAnotherDefinition => Self::RunOfAnotherDefinition {},
             SignalRefusal::NotDeclared => Self::NotDeclared {},
             SignalRefusal::BufferFull { buffer_limit } => Self::BufferFull {

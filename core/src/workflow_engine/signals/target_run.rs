@@ -258,6 +258,8 @@ pub(crate) enum RunRowLock {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TargetRunFacts {
     pub state: WorkflowRunState,
+    /// When the run ended (`None`: it has not ended).
+    pub ended_at: Option<DateTime<Utc>>,
     pub form: WorkflowForm,
     pub workflow_id: i32,
     pub workflow_name: String,
@@ -286,7 +288,7 @@ pub(crate) async fn read_target_run_facts_in(
         "SELECT w.state, w.form, wv.workflow_id, wf.name AS workflow_name, \
                 coalesce(w.pending_version_id, w.workflow_version_id) AS wake_version_id, \
                 w.root_workflow_run_id, w.wake_up_placement, w.run_limit_id, \
-                w.limit_key_digest, w.end_window_ends_at \
+                w.limit_key_digest, w.end_window_ends_at, w.ended_at \
          FROM horsies.{} w \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
@@ -322,6 +324,7 @@ pub(crate) fn decode_target_run_facts(
     Ok(TargetRunFacts {
         state: WorkflowRunState::from_db_code(state_code)
             .ok_or_else(|| shape(format!("unknown workflow run state {state_code}")))?,
+        ended_at: row_value(row, "ended_at")?,
         form: match form_code {
             1 => WorkflowForm::Graph,
             2 => WorkflowForm::DurableFunction,

@@ -393,7 +393,7 @@ async fn a_body_of_wire_calls_writes_the_journal_of_the_typed_body_and_replays_t
         wake_ups[1][2]["output"]["bytes"],
         json!(b"\"seed\"".to_vec())
     );
-    assert_eq!(wake_ups[1][3]["kind"], "published");
+    assert_eq!(wake_ups[1][3], serde_json::Value::Null, "a publish gives no outcome");
     let ended = &wake_ups[2][6];
     assert_eq!(ended["kind"], "step_ended", "{ended}");
     assert_eq!(

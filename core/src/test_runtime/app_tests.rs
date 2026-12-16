@@ -143,7 +143,7 @@ fn seen_of(seen: &Seen) -> Vec<(String, String)> {
 /// A stand-in that writes output numbers its own chunks, repeats a number
 /// after `OutcomeUnknownCallAgain`, and the chunks are stored once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stand_in_writes_output_and_a_lost_write_is_called_again_with_its_number() {
+async fn a_stand_in_writes_output_and_a_lost_write_is_recorded_and_the_chunks_are_stored_once() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let seen = Seen::default();
@@ -155,17 +155,14 @@ async fn a_stand_in_writes_output_and_a_lost_write_is_called_again_with_its_numb
     idle(&runtime).await;
     assert_eq!(end_outcome(&database, run).await, Some(1));
     let seen = seen_of(&seen);
-    assert_eq!(
-        seen[0],
-        (
-            "write_output".to_owned(),
-            "OutcomeUnknownCallAgain:OUTCOME_UNKNOWN_CALL_AGAIN".to_owned()
-        ),
-        "{seen:?}"
-    );
     assert!(
-        seen[1..].iter().all(|(_, class)| class == "answered"),
-        "{seen:?}"
+        seen.iter().all(|(_, class)| class == "answered"),
+        "a lost reply of a progress write is recorded and answers success: {seen:?}"
+    );
+    assert_eq!(
+        seen.iter().filter(|(op, _)| op == "write_output").count(),
+        2,
+        "the stand-in writes each chunk once: {seen:?}"
     );
     let class = *runtime
         .registered_ids()
@@ -196,7 +193,7 @@ async fn a_stand_in_writes_output_and_a_lost_write_is_called_again_with_its_numb
 /// A lost publish answers `OutcomeUnknownCallAgain` and a lost read of a
 /// published value answers the lost connection of a read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lost_publish_is_called_again_and_a_lost_read_answers_the_lost_connection() {
+async fn a_lost_publish_is_recorded_and_a_lost_read_answers_the_lost_connection() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
     let seen = Seen::default();
@@ -211,10 +208,11 @@ async fn a_lost_publish_is_called_again_and_a_lost_read_answers_the_lost_connect
         .filter(|(op, _)| op == "publish_from_attempt")
         .collect();
     assert_eq!(
-        published[0].1,
-        "OutcomeUnknownCallAgain:OUTCOME_UNKNOWN_CALL_AGAIN"
+        published.len(),
+        1,
+        "a lost reply of a publish is recorded and answers success"
     );
-    assert_eq!(published[1].1, "answered");
+    assert_eq!(published[0].1, "answered");
     let seen = Seen::default();
     runtime
         .with_body(ECHO, writing_stand_in(&seen))
@@ -560,13 +558,17 @@ fn publishing_stand_in(run: &Arc<Mutex<Option<Uuid>>>, classes: Vec<i16>) -> Asy
                     values: value.to_vec(),
                 };
                 let reply = run_attempt_wire(call, &handle, ClientFamily::Rust).await;
-                let answered = matches!(reply, WireReply::Answered { .. });
+                // A publish under the wrong class fails and is recorded: the
+                // call answers success whichever class holds the run.
                 replies.push(reply);
-                if answered {
-                    return StandInResult::Completed(view.input);
-                }
             }
-            panic!("the stand-in publishes under no class: {replies:?}")
+            assert!(
+                replies
+                    .iter()
+                    .all(|reply| matches!(reply, WireReply::Answered { .. })),
+                "a progress write answers success: {replies:?}"
+            );
+            StandInResult::Completed(view.input)
         })
     })
 }

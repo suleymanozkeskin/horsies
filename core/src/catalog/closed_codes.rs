@@ -3442,7 +3442,7 @@ mod tests {
         }
         assert!(codes.contains(&TASK_CANCELLED_CODE));
         assert!(codes.contains(&"CANCELLED_BY_RUN"));
-        assert_eq!(codes.len(), 43);
+        assert_eq!(codes.len(), 45);
     }
 
     #[test]
