@@ -255,16 +255,41 @@ def render_module(stub: Path, header: str, runtime_imports: str) -> str:
     return '\n\n'.join(out) + '\n'
 
 
-def runtime_names_of_aliases(module_text: str, sources: tuple[str, ...]) -> str:
-    """Imports at the end of a module the names that its type aliases need when `alias.__value__` is read at run time
-    (the codec expands a generic alias). Only the modules that do not import this one at run time are listed, so the
-    block makes no import cycle."""
+def runtime_names_of_aliases(module_text: str, sources: tuple[str, ...], late_sources: tuple[str, ...] = ()) -> str:
+    """Gives the names that the type aliases of a module read when `alias.__value__` is read at run time (the codec
+    expands a generic alias).
+
+    The names of `sources` are imported at the end of the module (those modules do not import this one at run time, so
+    the block makes no import cycle). The names of `late_sources` come from modules that import this one: the function
+    `bind_runtime_names` binds them, and `horsies/__init__.py` calls it once all modules are loaded."""
     lines: list[str] = ['', '', '# The names that the type aliases above read when the codec expands them at run time.']
+    late: dict[str, list[str]] = {}
     for line in module_text.splitlines():
         stripped = line.strip()
         for source in sources:
             if stripped.startswith(f'from .{source} import '):
                 lines.append(stripped.replace(f'from .{source} import ', f'from horsies.{source} import ', 1) + '  # noqa: E402')
+        for source in late_sources:
+            if stripped.startswith(f'from .{source} import '):
+                names = stripped.removeprefix(f'from .{source} import ').split(', ')
+                late.setdefault(f'horsies.{source}', []).extend(n.strip() for n in names)
+    if late:
+        lines += ['', '', '_LATE_NAMES: tuple[tuple[str, tuple[str, ...]], ...] = (']
+        lines += [f'    ({module!r}, {tuple(sorted(set(names)))!r}),' for module, names in sorted(late.items())]
+        lines += [
+            ')',
+            '',
+            '',
+            'def bind_runtime_names() -> None:',
+            '    """Binds the names of the late modules for the type aliases (called once by `horsies/__init__.py`)."""',
+            '    import importlib',
+            '',
+            '    namespace = globals()',
+            '    for module_name, names in _LATE_NAMES:',
+            '        module = importlib.import_module(module_name)',
+            '        for name in names:',
+            '            namespace[name] = getattr(module, name)',
+        ]
     return '\n'.join(lines) + '\n'
 
 
@@ -284,7 +309,7 @@ def main(argv: list[str]) -> int:
     reasons = render_module(stubs / '_reasons.pyi', header, reasons_imports)
     reasons += '\n\n' + render_enum_of(stubs / '_app.pyi', 'CheckProblemCode') + '\n'
     (package / '_reasons.py').write_text(reasons)
-    (package / '_outcomes.py').write_text(outcomes + runtime_names_of_aliases(outcomes, ('_reasons', '_codes')))
+    (package / '_outcomes.py').write_text(outcomes + runtime_names_of_aliases(outcomes, ('_reasons', '_codes'), ('_app', '_context', '_errors', '_runs')))
     (package / '_codes.py').write_text(codes + runtime_names_of_aliases(codes, ('_reasons',)))
     return 0
 

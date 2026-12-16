@@ -50,6 +50,7 @@ def main(argv: list[str]) -> int:
         'from __future__ import annotations',
         '',
         'import horsies._core as _core',
+        'import horsies._outcomes',
     ]
     missing: list[str] = []
     all_names: list[str] = []
@@ -64,6 +65,8 @@ def main(argv: list[str]) -> int:
         lines.extend(f'    {n} as {n},' for n in present)
         lines.append(')')
     lines += [
+        '',
+        'horsies._outcomes.bind_runtime_names()',
         '',
         "__version__ = '0.9.0'",
         '',

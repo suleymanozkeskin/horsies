@@ -24,6 +24,7 @@ from horsies import (
     Execution,
     GraphBuilder,
     GraphEnd,
+    Err,
     InvalidConfig,
     NodeOutcome,
     Ok,
@@ -36,7 +37,6 @@ from horsies import (
     Signal,
     StepEndHookInput,
     TaskResult,
-    WorkflowExecution,
     WorkflowResult,
     outcomes_of,
     values_of,
@@ -50,8 +50,8 @@ def _build_graph_json(wf: Any, inp: Any) -> str:
     return state.to_blueprint_json(end_obj)
 
 _Q = Queue('g_main', priority=1)
-_EXEC = Execution.shared_async(_Q, cancel_grace=timedelta(seconds=1))
-_WF_EXEC = WorkflowExecution.shared_async(_Q)
+_EXEC: dict[str, Any] = {'execution': Execution.SHARED, 'queue': _Q, 'cancel_grace': timedelta(seconds=1)}
+_WF_EXEC: dict[str, Any] = {'execution': Execution.SHARED, 'queue': _Q}
 _RET = Retention.days(7)
 _PROG = PublishedValue('progress', int)
 
@@ -78,37 +78,37 @@ class _GoSignal(Signal):
     note: str
 
 
-@horsies.task('g_step', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@horsies.task('g_step', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_step(attempt: AsyncAttempt, data: _StepIn) -> TaskResult[int]:
     _ = attempt
     return Ok(data.value * 2)
 
 
-@horsies.task('g_sum', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@horsies.task('g_sum', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_sum(attempt: AsyncAttempt, data: _ListIn) -> TaskResult[int]:
     _ = attempt
     return Ok(sum(data.items))
 
 
-@horsies.task('g_collect', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@horsies.task('g_collect', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_collect(attempt: AsyncAttempt, data: _OutcomeListIn) -> TaskResult[int]:
     _ = attempt
     return Ok(len(data.outcomes))
 
 
-@horsies.task('g_step_hook', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@horsies.task('g_step_hook', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_step_hook(attempt: AsyncAttempt, hook: StepEndHookInput[_StepIn, int, object]) -> TaskResult[None]:
     _ = (attempt, hook)
     return Ok(None)
 
 
-@horsies.task('g_run_hook', execution=_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
+@horsies.task('g_run_hook', **_EXEC, timeout=timedelta(seconds=10), retry=Retry.none(), retention=_RET)
 async def _g_run_hook(attempt: AsyncAttempt, hook: RunEndHookInput[_StepIn, int, object]) -> TaskResult[None]:
     _ = (attempt, hook)
     return Ok(None)
 
 
-@horsies.durable_function('g_child', version=1, execution=_WF_EXEC, deadline=timedelta(minutes=5), retention=_RET)
+@horsies.durable_function('g_child', version=1, **_WF_EXEC, deadline=timedelta(minutes=5), retention=_RET)
 async def _g_child(ctx: AsyncWorkflowContext, data: _StepIn) -> WorkflowResult[int]:
     _ = ctx
     return Ok(data.value)
@@ -128,7 +128,7 @@ def test_graph_v2_blueprint_passes_core_parser() -> None:
     @horsies.graph(
         'g_full_v2',
         version=1,
-        execution=_WF_EXEC,
+        **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
         signals=(_GoSignal,),
@@ -167,7 +167,7 @@ def test_graph_nested_join_tree_in_waits_for_and_end_completes_when() -> None:
     @horsies.graph(
         'g_nested_joins',
         version=1,
-        execution=_WF_EXEC,
+        **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
         check_inputs=(_StepIn(label='n', value=1),),
@@ -202,7 +202,7 @@ def test_graph_values_of_and_outcomes_of_non_empty_and_empty() -> None:
     @horsies.graph(
         'g_fan_collect',
         version=1,
-        execution=_WF_EXEC,
+        **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
         check_inputs=(_StepIn(label='x', value=2),),
@@ -232,7 +232,7 @@ def test_graph_sleep_accepts_absolute_utc_datetime() -> None:
     @horsies.graph(
         'g_abs_sleep',
         version=1,
-        execution=_WF_EXEC,
+        **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
         check_inputs=(_StepIn(label='t', value=1),),
@@ -311,15 +311,16 @@ def test_graph_builder_static_defect_detection(kind: str, expected_code: CheckPr
     wf = horsies.graph(
         f'g_bad_{kind}',
         version=1,
-        execution=_WF_EXEC,
+        **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
         check_inputs=(_StepIn(label='x', value=1),),
     )(_build)
     res = _check_graph(wf)
-    assert isinstance(res, InvalidConfig), f'expected InvalidConfig for {kind}, got {res!r}'
-    codes = {p.code for p in res.problems}
-    assert expected_code in codes, f'for {kind}: expected {expected_code}, got {codes}: {res.problems}'
+    assert isinstance(res, Err), res
+    assert isinstance(res.error, InvalidConfig)
+    codes = {p.code for p in res.error.problems}
+    assert expected_code in codes, f'for {kind}: expected {expected_code}, got {codes}: {res.error.problems}'
 
 
 def test_graph_cross_builder_node_reference_rejected() -> None:
@@ -329,7 +330,7 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
     @horsies.graph(
         'g_donor',
         version=1,
-        execution=_WF_EXEC,
+        **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
         check_inputs=(_StepIn(label='d', value=1),),
@@ -342,7 +343,7 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
     @horsies.graph(
         'g_thief',
         version=1,
-        execution=_WF_EXEC,
+        **_WF_EXEC,
         deadline=timedelta(minutes=5),
         retention=_RET,
         check_inputs=(_StepIn(label='t', value=1),),
@@ -353,5 +354,6 @@ def test_graph_cross_builder_node_reference_rejected() -> None:
         return g.end(output=b, completes_when=AllOf(b))
 
     res = _check_graph(g_thief, extra_wfs=(g_donor,))
-    assert isinstance(res, InvalidConfig), res
-    assert len(res.problems) >= 1
+    assert isinstance(res, Err), res
+    assert isinstance(res.error, InvalidConfig)
+    assert len(res.error.problems) >= 1

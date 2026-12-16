@@ -7,6 +7,7 @@ Written by tools/gen_init.py from the public names of the v10 stubs. Do not edit
 from __future__ import annotations
 
 import horsies._core as _core
+import horsies._outcomes
 from horsies._app import (
     AppDatabase as AppDatabase,
     AsgiApp as AsgiApp,
@@ -873,6 +874,8 @@ from horsies._testing import (
     TestClock as TestClock,
     TestRuntime as TestRuntime,
 )
+
+horsies._outcomes.bind_runtime_names()
 
 __version__ = '0.9.0'
 

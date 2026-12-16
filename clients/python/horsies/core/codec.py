@@ -1223,7 +1223,11 @@ def _walk_wire_type(
     args = get_args(u)
     if origin is Literal:
         return
-    if origin in (typing.Union, types.UnionType, list, Sequence, typing.Sequence, tuple, frozenset, set, Ok, Err):
+    if origin in (SystemFailure, Cancelled, DeadlinePassed):
+        return
+    if origin in (
+        typing.Union, types.UnionType, list, Sequence, typing.Sequence, tuple, frozenset, set, Ok, Err, Completed, NotCompleted
+    ):
         for arg in args:
             if arg is not Ellipsis:
                 _walk_wire_type(arg, subject=subject, seen=seen, problems=problems)
