@@ -120,10 +120,10 @@ export const AnyOf: T.AnyOfApi = engine_AnyOf;
 export const QuorumOf: T.QuorumOfApi = engine_QuorumOf;
 export const outcomesOf: T.outcomesOfApi = engine_outcomesOf;
 export const valuesOf: T.valuesOfApi = engine_valuesOf;
-export const check: T.checkApi = engine_check as unknown as T.checkApi;
+export const check: T.checkApi = engine_check;
 export const RunFilter: T.RunFilterApi = engine_RunFilter;
-export const Horsies: T.HorsiesApi = engine_Horsies as unknown as T.HorsiesApi;
-export const TestRuntime: T.TestRuntimeApi = engine_TestRuntime as unknown as T.TestRuntimeApi;
+export const Horsies: T.HorsiesApi = engine_Horsies;
+export const TestRuntime: T.TestRuntimeApi = engine_TestRuntime;
 
 import { h as engine_h } from "../v9/schema.ts";
 import { parseLostWrite } from "../v9/definitions.ts";
