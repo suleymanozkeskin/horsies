@@ -24,6 +24,7 @@ pub mod context_calls;
 pub mod context_handle;
 pub mod hosted_steps;
 pub mod step_statements;
+pub mod unhandled_failed_outcome;
 
 pub use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
@@ -56,6 +57,9 @@ pub use attempt_scope::{
 pub use hosted_steps::{
     DatabaseStepCall, HostedCode, InlineStepCall, StepCallerOutcome, StepConnection,
     StepConnectionOpened, StepTxHandle, StepTxToken,
+};
+pub use unhandled_failed_outcome::{
+    UnhandledFailedOutcome, UnhandledFailedOutcomeName, UnhandledFailedOutcomeRefused,
 };
 pub use step_statements::{
     transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,

@@ -43,7 +43,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (25 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (26 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -75,6 +75,9 @@ pub enum BuiltInCode {
     RunLimitFull,
     ChildDepthLimitReached,
     SignalWaitTimedOut,
+    /// A client ended a task attempt or a durable run because its code never
+    /// looked at a failed outcome.
+    UnhandledFailedOutcome,
 }
 
 /// The 8 codes of an attempt that a process loss ended and that the attempt did
@@ -91,7 +94,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -117,6 +120,7 @@ impl BuiltInCode {
         Self::RunLimitFull,
         Self::ChildDepthLimitReached,
         Self::SignalWaitTimedOut,
+        Self::UnhandledFailedOutcome,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -148,6 +152,7 @@ impl BuiltInCode {
             Self::RunLimitFull => "RUN_LIMIT_FULL",
             Self::ChildDepthLimitReached => "CHILD_DEPTH_LIMIT_REACHED",
             Self::SignalWaitTimedOut => "SIGNAL_WAIT_TIMED_OUT",
+            Self::UnhandledFailedOutcome => "UNHANDLED_FAILED_OUTCOME",
         }
     }
 
@@ -186,6 +191,7 @@ impl BuiltInCode {
             "RUN_LIMIT_FULL" => Some(Self::RunLimitFull),
             "CHILD_DEPTH_LIMIT_REACHED" => Some(Self::ChildDepthLimitReached),
             "SIGNAL_WAIT_TIMED_OUT" => Some(Self::SignalWaitTimedOut),
+            "UNHANDLED_FAILED_OUTCOME" => Some(Self::UnhandledFailedOutcome),
             _ => None,
         }
     }
@@ -3077,7 +3083,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 25);
+        assert_eq!(BuiltInCode::ALL.len(), 26);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
