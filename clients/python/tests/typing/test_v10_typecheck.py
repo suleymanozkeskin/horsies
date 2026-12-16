@@ -1,0 +1,165 @@
+"""Typing tests: strict pyright on `horsies/`, the v10 programs and the v10 negative cases, plus async/blocking signature parity."""
+
+from __future__ import annotations
+
+import inspect
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+import pytest
+
+import horsies
+import horsies._app as _app
+import horsies._blocking as _blocking
+
+_PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
+_V10_ROOT = pathlib.Path(
+    '/Users/suleyman/Desktop/Personal-Projects/task-lib/roadmap/durable-execution/redesign/api/v10'
+)
+
+
+def _pyright_config(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A project configuration that checks the v10 programs and tests against the real client (not the stubs)."""
+    config = tmp_path / 'v10-pyright.json'
+    rel = lambda target: str(pathlib.Path(target).relative_to(tmp_path, walk_up=True))
+    programs = _V10_ROOT / 'programs' / 'python'
+    config.write_text(
+        json.dumps(
+            {
+                'include': [rel(programs), rel(_V10_ROOT / 'tests' / 'python')],
+                'exclude': [rel(_V10_ROOT / 'tests' / 'python' / 'negative')],
+                'extraPaths': [
+                    rel(_PY_CLIENT_DIR),
+                    rel(programs / '_third_party'),
+                    rel(programs / 'acme_billing' / 'src'),
+                    rel(_V10_ROOT / 'tests' / 'python'),
+                ],
+                'pythonVersion': '3.13',
+                'typeCheckingMode': 'strict',
+                'reportUnusedCallResult': 'error',
+                'reportUnusedCoroutine': 'error',
+                'reportMissingModuleSource': 'none',
+            }
+        ),
+        encoding='utf-8',
+    )
+    return config
+
+
+def test_v10_strict_pyright_on_the_package_and_the_programs(tmp_path: pathlib.Path) -> None:
+    """Strict pyright gives 0 errors on `horsies` and on the v10 programs and test files, checked against the real client."""
+    pyright_bin = pathlib.Path(sys.executable).parent / 'pyright'
+    assert pyright_bin.exists(), f'pyright not found at {pyright_bin}'
+    package = subprocess.run(
+        [str(pyright_bin), '-p', 'pyproject.toml', 'horsies'],
+        cwd=str(_PY_CLIENT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert package.returncode == 0, f'package pyright failed:\n{package.stdout}\n{package.stderr}'
+    programs = subprocess.run(
+        [str(pyright_bin), '-p', str(_pyright_config(tmp_path))],
+        cwd=str(_PY_CLIENT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert programs.returncode == 0, f'v10 pyright failed:\n{programs.stdout}\n{programs.stderr}'
+
+
+_NEGATIVE_MARK = re.compile(r'  # pyright: ignore\[([A-Za-z, ]+)\]  # NEG (\w+): (.*)$')
+
+
+def test_v10_negative_cases_are_refused_by_the_real_client(tmp_path: pathlib.Path) -> None:
+    """Each negative case of the v10 model is refused by pyright with the rules that its mark names, and no other line errors."""
+    pyright_bin = pathlib.Path(sys.executable).parent / 'pyright'
+    source = _V10_ROOT / 'tests' / 'python' / 'negative_cases.py'
+    cases: dict[int, tuple[str, set[str]]] = {}
+    stripped: list[str] = []
+    for number, line in enumerate(source.read_text(encoding='utf-8').split('\n'), 1):
+        match = _NEGATIVE_MARK.search(line)
+        if match is None:
+            stripped.append(line)
+            continue
+        cases[number] = (match.group(2), {rule.strip() for rule in match.group(1).split(',')})
+        stripped.append(line[: match.start()] + f'  # NEG {match.group(2)}')
+    probe = tmp_path / 'negative_cases.py'
+    probe.write_text('\n'.join(stripped).replace('# pyright: reportUnnecessaryTypeIgnoreComment=true', '#'), encoding='utf-8')
+    result = subprocess.run(
+        [str(pyright_bin), '-p', str(_pyright_config(tmp_path)), '--outputjson', str(probe)],
+        cwd=str(_PY_CLIENT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    found: dict[int, set[str]] = {}
+    for item in json.loads(result.stdout)['generalDiagnostics']:
+        if item['severity'] == 'error':
+            found.setdefault(item['range']['start']['line'] + 1, set()).add(item.get('rule', '?'))
+    not_refused = [case_id for number, (case_id, rules) in cases.items() if not rules <= found.get(number, set())]
+    unmarked = sorted(number for number in found if number not in cases)
+    assert len(cases) >= 80, f'expected at least 80 negative cases, found {len(cases)}'
+    assert not_refused == [], f'cases that the client does not refuse: {not_refused}'
+    assert unmarked == [], f'lines with an error and no mark: {unmarked}'
+
+
+@pytest.mark.parametrize(
+    ('async_cls', 'blocking_cls'),
+    [
+        pytest.param(horsies.AsyncHorsies, horsies.Horsies, id='Horsies'),
+        pytest.param(horsies.AsyncNoWaitApp, horsies.NoWaitApp, id='NoWaitApp'),
+        pytest.param(horsies.AsyncWorkflowContext, horsies.WorkflowContext, id='WorkflowContext'),
+        pytest.param(horsies.AsyncCallerTransaction, horsies.CallerTransaction, id='CallerTransaction'),
+        pytest.param(horsies.AsyncAttempt, horsies.Attempt, id='Attempt'),
+        pytest.param(horsies.AsyncOutputWriter, horsies.OutputWriter, id='OutputWriter'),
+        pytest.param(_app.AsyncQueues, _blocking.Queues, id='Queues'),
+        pytest.param(_app.AsyncLimits, _blocking.Limits, id='Limits'),
+        pytest.param(_app.AsyncSchedules, _blocking.Schedules, id='Schedules'),
+        pytest.param(_app.AsyncFeed, _blocking.Feed, id='Feed'),
+        pytest.param(_app.AsyncOps, _blocking.Ops, id='Ops'),
+    ],
+)
+def test_async_and_blocking_method_signature_parity(async_cls: type[object], blocking_cls: type[object]) -> None:
+    """Every async client/context/sub-surface class matches its blocking twin in public names and parameter kinds."""
+    async_names = {k for k in dir(async_cls) if not k.startswith('_')}
+    blocking_names = {k for k in dir(blocking_cls) if not k.startswith('_')}
+    assert async_names == blocking_names, f'member mismatch: {async_names ^ blocking_names}'
+
+    for name in sorted(async_names):
+        a_attr = getattr(async_cls, name)
+        b_attr = getattr(blocking_cls, name)
+        if callable(a_attr) and callable(b_attr):
+            a_params = [(p.name, p.kind) for p in inspect.signature(a_attr).parameters.values()]
+            b_params = [(p.name, p.kind) for p in inspect.signature(b_attr).parameters.values()]
+            assert a_params == b_params, f'{async_cls.__name__}.{name} signature mismatch: {a_params} != {b_params}'
+
+
+@pytest.mark.parametrize(
+    ('target', 'kw_only_names'),
+    [
+        pytest.param(horsies.AsyncHorsies.create, ('database', 'worker', 'scheduler', 'telemetry', 'value_codec', 'refuse_sends_and_starts'), id='AsyncHorsies.create'),
+        pytest.param(horsies.Horsies.create, ('database', 'worker', 'scheduler', 'telemetry', 'value_codec', 'refuse_sends_and_starts'), id='Horsies.create'),
+        pytest.param(horsies.AsyncHorsies.send, ('delay', 'deadline', 'retention', 'priority', 'give_up_after'), id='AsyncHorsies.send'),
+        pytest.param(horsies.AsyncHorsies.start, ('delay', 'deadline', 'retention', 'priority', 'give_up_after'), id='AsyncHorsies.start'),
+        pytest.param(horsies.AsyncHorsies.wait, ('max_wait',), id='AsyncHorsies.wait'),
+        pytest.param(horsies.AsyncHorsies.signal, ('match_key', 'dedup_key'), id='AsyncHorsies.signal'),
+        pytest.param(horsies.Horsies.send, ('delay', 'deadline', 'retention', 'priority', 'give_up_after'), id='Horsies.send'),
+        pytest.param(horsies.Horsies.start, ('delay', 'deadline', 'retention', 'priority', 'give_up_after'), id='Horsies.start'),
+        pytest.param(horsies.Horsies.wait, ('max_wait',), id='Horsies.wait'),
+        pytest.param(horsies.task, ('execution', 'timeout', 'retry', 'retention'), id='task'),
+        pytest.param(horsies.durable_function, ('version', 'execution', 'deadline', 'retention'), id='durable_function'),
+        pytest.param(horsies.graph, ('version', 'execution', 'deadline', 'retention', 'check_inputs'), id='graph'),
+    ],
+)
+def test_keyword_only_options_enforced_in_signatures(target: object, kw_only_names: tuple[str, ...]) -> None:
+    """Public option parameters are strictly keyword-only at runtime."""
+    sig = inspect.signature(target)  # type: ignore[arg-type]
+    for opt in kw_only_names:
+        assert opt in sig.parameters, f'missing parameter {opt!r} on {target!r}'
+        assert sig.parameters[opt].kind is inspect.Parameter.KEYWORD_ONLY, (
+            f'parameter {opt!r} on {target!r} is {sig.parameters[opt].kind}, expected KEYWORD_ONLY'
+        )
