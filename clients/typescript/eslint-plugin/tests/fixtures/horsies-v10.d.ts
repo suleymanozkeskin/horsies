@@ -225,18 +225,13 @@ export type InvalidCallCode =
   | "TEXT_OF_ANOTHER_DEFINITION"
   | "SIGNAL_NOT_DECLARED"
   | "PUBLISHED_VALUE_NOT_DECLARED"
-  | "CALLER_TRANSACTION_NOT_OPEN"
   | "NOT_A_FIRE_TIME_OF_PATTERN"
   | "WORKER_CONFIG_MISSING"
   | "TEST_DATABASE_IS_PRODUCTION"
   | "TEST_DATABASE_IN_USE"
   | "DURATION_OVER_MAXIMUM"
-  | "TIME_ZONE_PRESENT"
-  | "TEXT_OF_ANOTHER_LIST"
   | "STEP_OF_ANOTHER_DEFINITION"
   | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
-  | "NO_NODE_NAMED"
-  | "GRAPH_BUILD_REFUSED"
   | "APP_DATABASE_NOT_IN_CONFIG"
   | "CURSOR_OF_ANOTHER_LIST"
   | "KEY_REPEATED_IN_BATCH"
@@ -324,7 +319,8 @@ export type DeadlineCause =
   | "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 
-/** The call that a reason names, and the call whose next reply a test runtime can lose: one value per call. */
+/** The call that a reason names, and the call whose next reply a test runtime can lose: one value per call. A refusal
+ * of `Horsies.create` or `check` names `CREATE` or `CHECK`, never `PARSE`. */
 export type CallName =
   | "SEND"
   | "SEND_BATCH"
@@ -386,6 +382,8 @@ export type CallName =
   | "CHECK_LIVE"
   | "REPLAY_TEST"
   | "SERVE"
+  | "CREATE"
+  | "CHECK"
   | "PARSE"
   | "TEST_RUNTIME";
 
@@ -984,12 +982,41 @@ export interface EndHookOf {
 /** Where a run came from. */
 export type Origin = SentByCaller | ScheduledFire | SentByRun | RerunOf | EndHookOf;
 
+/** A task run that has not ended; `code` is its state code (never `ENDED`). */
+export interface TaskRunOpen {
+  readonly kind: "OPEN";
+  readonly code: Exclude<TaskRunStateCode, "ENDED">;
+}
+/** A run that ended; `end` is how. The one place where an end exists in a state read. */
+export interface RunEnded {
+  readonly kind: "ENDED";
+  readonly end: RunEndKind;
+}
+/** The state of a task run: open (with its state code), or ended (with its end). */
+export type TaskRunStatus = TaskRunOpen | RunEnded;
+
+/** A task run that waits on a named queue for a worker. */
+export interface OnQueue {
+  readonly kind: "ON_QUEUE";
+  readonly name: string;
+}
+/** An inline step of a workflow run: it runs in the wake-up of that run, on no queue. */
+export interface InlineStepRun {
+  readonly kind: "INLINE_STEP_RUN";
+}
+/** A database step of a workflow run: it runs in the wake-up of that run, on no queue. */
+export interface DatabaseStepRun {
+  readonly kind: "DATABASE_STEP_RUN";
+}
+/** Where a task run waits for a worker. */
+export type TaskRunQueue = OnQueue | InlineStepRun | DatabaseStepRun;
+
 /** Where a task run is in its life, with its facts. `traceId` comes from the caller's active OpenTelemetry span when
- * the run was sent (absent: none). Absent `deadline`, `idempotencyKey`, `traceId`, `end`: none. Absent `queue`: none for an inline or database step task run. */
+ * the run was sent (absent: none). Absent `deadline`, `idempotencyKey`, `traceId`: none. */
 export interface TaskRunState {
-  readonly state: TaskRunStateCode;
+  readonly state: TaskRunStatus;
   readonly taskName: string;
-  readonly queue?: string | undefined;
+  readonly queue: TaskRunQueue;
   readonly origin: Origin;
   readonly sentAt: Date;
   readonly dueAt: Date;
@@ -999,7 +1026,6 @@ export interface TaskRunState {
   readonly priority: number;
   readonly limitPlace: LimitPlace;
   readonly traceId?: string | undefined;
-  readonly end?: RunEndKind | undefined;
 }
 
 /** Closed reason why the engine quarantined a workflow run. */
@@ -1045,10 +1071,43 @@ export interface Quarantine {
   readonly since: Date;
 }
 
+/** Who paused a workflow run: an operator, a run (a command of a body), or its parent run. */
+export type PauseReason = "OPERATOR" | "RUN" | "PARENT";
+/** A workflow run that runs (`ACTIVE`) or is ending (`ENDING`). */
+export interface WorkflowRunOpen {
+  readonly kind: "OPEN";
+  readonly code: "ACTIVE" | "ENDING";
+}
+/** A paused workflow run; `pauseReason` says who paused it. */
+export interface WorkflowRunPaused {
+  readonly kind: "PAUSED";
+  readonly pauseReason: PauseReason;
+}
+/** A quarantined workflow run that was running (`QUARANTINED`) or ending (`QUARANTINED_WHILE_ENDING`); `unblock`
+ * returns it there. */
+export interface WorkflowRunQuarantined {
+  readonly kind: "QUARANTINED";
+  readonly code: "QUARANTINED" | "QUARANTINED_WHILE_ENDING";
+  readonly quarantine: Quarantine;
+}
+/** A quarantined workflow run that was paused; `unblock` returns it to `PAUSED` with `pauseReason`. */
+export interface WorkflowRunQuarantinedWhilePaused {
+  readonly kind: "QUARANTINED_WHILE_PAUSED";
+  readonly quarantine: Quarantine;
+  readonly pauseReason: PauseReason;
+}
+/** The state of a workflow run, with the data that only that state has. */
+export type WorkflowRunStatus =
+  | WorkflowRunOpen
+  | WorkflowRunPaused
+  | WorkflowRunQuarantined
+  | WorkflowRunQuarantinedWhilePaused
+  | RunEnded;
+
 /** Where a workflow run is in its life, the commands that its state allows now, and its facts. `traceId` comes from the
  * caller's active OpenTelemetry span when the run was started (absent: none). */
 export interface WorkflowRunState {
-  readonly state: WorkflowRunStateCode;
+  readonly state: WorkflowRunStatus;
   readonly allowedCommands: ReadonlySet<WorkflowCommand>;
   readonly workflowName: string;
   readonly workflowVersion: number;
@@ -1059,13 +1118,10 @@ export interface WorkflowRunState {
   readonly deadline?: Date | undefined;
   readonly limitPlace: LimitPlace;
   readonly idempotencyKey?: string | ValueErased | undefined;
-  readonly pauseReason?: "OPERATOR" | "RUN" | "PARENT" | undefined;
-  readonly quarantine?: Quarantine | undefined;
   readonly endRequestedAt?: Date | undefined;
   readonly endWindowEndsAt?: Date | undefined;
   readonly pendingVersionMove?: number | undefined;
   readonly traceId?: string | undefined;
-  readonly end?: RunEndKind | undefined;
 }
 
 
@@ -1159,19 +1215,29 @@ export interface EndHooksStarted {
 }
 /** The kind of a run: a task run, a durable-function run or a graph run. */
 export type RunForm = "TASK" | "DURABLE_FUNCTION" | "GRAPH";
-/** One row of a run list. `workflowVersion`: present for workflow runs, absent for task runs. `form`: v10 decision: the
- * row names the form of its run, so a caller builds the ref of the right form (`DurableRunRef.ofId`,
- * `GraphRunRef.ofId`). */
-export interface RunSummary {
-  readonly run: TaskRunId | WorkflowRunId;
-  readonly form: RunForm;
+/** One task-run row of a run list. `form` names the kind of the run, so a tool makes the ref with `TaskRunRef.ofId`. */
+export interface TaskRunSummary {
+  readonly kind: "TASK";
+  readonly run: TaskRunId;
+  readonly form: "TASK";
   readonly name: string;
-  readonly workflowVersion?: number | undefined;
-  readonly state: TaskRunStateCode | WorkflowRunStateCode;
+  readonly state: TaskRunStatus;
   readonly sentAt: Date;
-  readonly end?: RunEndKind | undefined;
-  readonly quarantine?: Quarantine | undefined;
 }
+/** One workflow-run row of a run list. `form` names the form of the run, so a tool makes the ref of that form
+ * (`DurableRunRef.ofId`, `GraphRunRef.ofId`). `state`: the same state as the state read, so a paused row names its
+ * pause reason. */
+export interface WorkflowRunSummary {
+  readonly kind: "WORKFLOW";
+  readonly run: WorkflowRunId;
+  readonly form: "DURABLE_FUNCTION" | "GRAPH";
+  readonly name: string;
+  readonly workflowVersion: number;
+  readonly state: WorkflowRunStatus;
+  readonly sentAt: Date;
+}
+/** One row of a run list: a task run or a workflow run. */
+export type RunSummary = TaskRunSummary | WorkflowRunSummary;
 /** A page of a run list (at most 1,000 items). `position`: the feed position of the page's snapshot (one per page, not
  * per row); read the feed from it after the list and no event is missed (some may be read twice). On bounded-scan lists
  * (`RunFilter.liveTaskRuns`, scanning at most 10,000 entries per page), `scanLimitReached` is `true` when the scan limit
@@ -1785,52 +1851,111 @@ export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT">
   readonly run: R;
 }
 
-/** A call held in a caller transaction (or written to the outbox of an app database). horsies applies it after the
- * commit; `app.callAnswer(it)` reads its answer `A`. `toText()` stores it; `DeferredCall.parse(text)` reads it back with
- * its values left encoded. */
-export interface DeferredCall<A = unknown> {
-  readonly kind: "DEFERRED_CALL";
+/** A call held in a caller transaction (or written to the outbox of an app database): one type per held verb, told
+ * apart by `kind`. horsies applies it after the commit; `app.callAnswer(it)` reads the answer of the apply, and only
+ * the answers of its own verb. `toText()` stores it; `DeferredCall.parse(text)` reads it back as the closed union
+ * `DeferredCall`, with its values left encoded. Only horsies makes one. */
+interface DeferredCallOf<K extends string, R> {
+  readonly kind: K;
   toText(): string;
-  readonly [phantom]?: (answer: A) => A;
+  readonly [phantom]?: (run: R) => R;
 }
+/** A held send with no key (a send on an app database). */
+export interface DeferredSend<R = AnyTaskRunRef> extends DeferredCallOf<"SEND", R> {}
+/** A held keyed send. */
+export interface DeferredSendKeyed<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_KEYED", R> {}
+/** A held send batch with no keys (a batch on an app database). */
+export interface DeferredSendBatch<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_BATCH", R> {}
+/** A held keyed send batch. */
+export interface DeferredSendBatchKeyed<R = AnyTaskRunRef> extends DeferredCallOf<"SEND_BATCH_KEYED", R> {}
+/** A held start with no key. */
+export interface DeferredStart<R = AnyWorkflowRunRef> extends DeferredCallOf<"START", R> {}
+/** A held keyed start. */
+export interface DeferredStartKeyed<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_KEYED", R> {}
+/** A held start batch with no keys. */
+export interface DeferredStartBatch<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_BATCH", R> {}
+/** A held keyed start batch. */
+export interface DeferredStartBatchKeyed<R = AnyWorkflowRunRef> extends DeferredCallOf<"START_BATCH_KEYED", R> {}
+/** A held signal. `S`: what the signal answers when it is applied (`SignalSent`, or `SignalAwaitingReply<R>`). */
+export interface DeferredSignal<S = SignalSent> extends DeferredCallOf<"SIGNAL", S> {}
+/** A held signal-or-start. `R`: the run ref of the workflow; `S`: what the signal answers. */
+export interface DeferredSignalOrStart<R = AnyWorkflowRunRef, S = SignalSent>
+  extends DeferredCallOf<"SIGNAL_OR_START", readonly [R, S]> {}
+/** A held rerun with no key (a rerun on an app database). */
+export interface DeferredRerun<R = AnyRunRef> extends DeferredCallOf<"RERUN", R> {}
+/** A held keyed rerun. */
+export interface DeferredRerunKeyed<R = AnyRunRef> extends DeferredCallOf<"RERUN_KEYED", R> {}
+
+type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
+/** A stored held call read back by `DeferredCall.parse`, with its values left encoded: the closed union of the held
+ * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. */
+export type DeferredCall =
+  | DeferredSend<EncodedTaskRunRef>
+  | DeferredSendKeyed<EncodedTaskRunRef>
+  | DeferredSendBatch<EncodedTaskRunRef>
+  | DeferredSendBatchKeyed<EncodedTaskRunRef>
+  | DeferredStart<EncodedWorkflowRunRef>
+  | DeferredStartKeyed<EncodedWorkflowRunRef>
+  | DeferredStartBatch<EncodedWorkflowRunRef>
+  | DeferredStartBatchKeyed<EncodedWorkflowRunRef>
+  | DeferredSignal<SignalSent>
+  | DeferredSignalOrStart<EncodedWorkflowRunRef, SignalSent>
+  | DeferredRerun<EncodedTaskRunRef | EncodedWorkflowRunRef>
+  | DeferredRerunKeyed<EncodedTaskRunRef | EncodedWorkflowRunRef>;
 export declare const DeferredCall: {
-  parse(text: string): Ok<DeferredCall<HeldAnswer>> | Err<InvalidCall<ParseDeferredInvalid>>;
+  parse(text: string): Ok<DeferredCall> | Err<InvalidCall<ParseDeferredInvalid>>;
 };
 
-/** (caller transaction) The keyed send is held; after the commit horsies applies it. `run`: its pre-assigned run. */
-export interface SendHeld<R = AnyTaskRunRef, A = HeldSendKeyedAnswer<R>> extends Outcome<"SEND_HELD"> {
+/** (caller transaction) The send is held; after the commit horsies applies it. `run`: its pre-assigned run. `C`: the
+ * deferred call of the form (`DeferredSend`, or `DeferredSendKeyed` for a keyed send). */
+export interface SendHeld<
+  R = AnyTaskRunRef,
+  C extends DeferredSend<R> | DeferredSendKeyed<R> = DeferredSend<R> | DeferredSendKeyed<R>,
+> extends Outcome<"SEND_HELD"> {
   readonly run: R;
-  readonly call: DeferredCall<A>;
+  readonly call: C;
 }
 /** (caller transaction) The start is held; after the commit horsies applies it. `run`: its pre-assigned run. */
-export interface StartHeld<R = AnyWorkflowRunRef, A = HeldStartKeyedAnswer<R>> extends Outcome<"START_HELD"> {
+export interface StartHeld<
+  R = AnyWorkflowRunRef,
+  C extends DeferredStart<R> | DeferredStartKeyed<R> = DeferredStart<R> | DeferredStartKeyed<R>,
+> extends Outcome<"START_HELD"> {
   readonly run: R;
-  readonly call: DeferredCall<A>;
+  readonly call: C;
 }
 /** (caller transaction) The batch is held; after the commit horsies applies it. `runs`: the pre-assigned runs. */
-export interface SendBatchHeld<R = AnyTaskRunRef, A = HeldSendBatchKeyedAnswer<R>> extends Outcome<"SEND_BATCH_HELD"> {
+export interface SendBatchHeld<
+  R = AnyTaskRunRef,
+  C extends DeferredSendBatch<R> | DeferredSendBatchKeyed<R> = DeferredSendBatch<R> | DeferredSendBatchKeyed<R>,
+> extends Outcome<"SEND_BATCH_HELD"> {
   readonly runs: readonly R[];
-  readonly call: DeferredCall<A>;
+  readonly call: C;
 }
 /** (caller transaction) The start batch is held; after the commit horsies applies it. */
-export interface StartBatchHeld<R = AnyWorkflowRunRef, A = HeldStartBatchKeyedAnswer<R>> extends Outcome<"START_BATCH_HELD"> {
+export interface StartBatchHeld<
+  R = AnyWorkflowRunRef,
+  C extends DeferredStartBatch<R> | DeferredStartBatchKeyed<R> = DeferredStartBatch<R> | DeferredStartBatchKeyed<R>,
+> extends Outcome<"START_BATCH_HELD"> {
   readonly runs: readonly R[];
-  readonly call: DeferredCall<A>;
+  readonly call: C;
 }
 /** (caller transaction) The signal is held; after the commit horsies applies it and finds its run then. */
-export interface SignalHeld<A = HeldSignalAnswer<SignalSent>> extends Outcome<"SIGNAL_HELD"> {
-  readonly call: DeferredCall<A>;
+export interface SignalHeld<S = SignalSent> extends Outcome<"SIGNAL_HELD"> {
+  readonly call: DeferredSignal<S>;
 }
 /** (caller transaction) The signal-or-start is held. `run`: the pre-assigned run of a start. */
-export interface SignalOrStartHeld<R = AnyWorkflowRunRef, A = HeldSignalOrStartAnswer<R, SignalSent>>
-  extends Outcome<"SIGNAL_OR_START_HELD"> {
+export interface SignalOrStartHeld<R = AnyWorkflowRunRef, S = SignalSent> extends Outcome<"SIGNAL_OR_START_HELD"> {
   readonly run: R;
-  readonly call: DeferredCall<A>;
+  readonly call: DeferredSignalOrStart<R, S>;
 }
-/** (caller transaction) The keyed rerun is held. `run`: its pre-assigned run. */
-export interface RerunHeld<R = AnyRunRef, A = HeldRerunKeyedAnswer<R>> extends Outcome<"RERUN_HELD"> {
+/** (caller transaction) The rerun is held. `run`: its pre-assigned run. `C`: `DeferredRerun`, or `DeferredRerunKeyed`
+ * for a keyed rerun. */
+export interface RerunHeld<
+  R = AnyRunRef,
+  C extends DeferredRerun<R> | DeferredRerunKeyed<R> = DeferredRerun<R> | DeferredRerunKeyed<R>,
+> extends Outcome<"RERUN_HELD"> {
   readonly run: R;
-  readonly call: DeferredCall<A>;
+  readonly call: C;
 }
 
 /** (`callAnswer`) No record yet, and its id window is open: the caller transaction may still be open. */
@@ -1854,7 +1979,7 @@ export interface RolledBack<T> extends Outcome<"ROLLED_BACK"> {
 }
 /** The `BEGIN` or the `COMMIT` failed, and nothing is stored. The same transaction later can work. */
 export interface NotCommitted extends Outcome<"NOT_COMMITTED"> {
-  readonly reason: TransientError<TxSendTransient>;
+  readonly reason: TransientError<TxBeginCommitTransient>;
 }
 /** The reply of the `COMMIT` was lost: the transaction may have committed. Reconcile by `reason.runIds`, the runs that
  * the transaction wrote or held. */
@@ -2007,7 +2132,7 @@ export interface Completed<T = unknown> extends Outcome<"COMPLETED"> {
 export interface NotCompleted<Why extends RunEndReason = RunEndReason> extends Outcome<"NOT_COMPLETED"> {
   readonly reason: Why;
 }
-/** `maxWait` passed and the run is still open. `state`: the state of the run then. */
+/** `maxWait` passed (or was zero) and the run is still open. `state`: the state of the run then. */
 export interface StillOpen<S extends TaskRunStateCode | WorkflowRunStateCode = TaskRunStateCode | WorkflowRunStateCode>
   extends Outcome<"STILL_OPEN"> {
   readonly state: S;
@@ -2253,21 +2378,21 @@ export type RecordedSendOutcome<R = AnyTaskRunRef> = Sent<R> | NotSent<RecordedS
 export type RecordedKeyedSendOutcome<R = AnyTaskRunRef> = Sent<R> | KeyConflict<R> | NotSent<RecordedSendKeyedReason>;
 export type TransactionSendOutcome<R = AnyTaskRunRef> = SentOnCommit<R> | NotSent<TransactionSendReason>;
 export type TransactionKeyedSendOutcome<R = AnyTaskRunRef> =
-  | SendHeld<R, HeldSendKeyedAnswer<R>>
+  | SendHeld<R, DeferredSendKeyed<R>>
   | NotSent<TransactionSendKeyedReason>;
 export type TransactionSendBatchOutcome<R = AnyTaskRunRef> =
   | BatchSentOnCommit<R>
   | NotSent<TransactionSendBatchReason>;
 export type TransactionKeyedSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, HeldSendBatchKeyedAnswer<R>>
+  | SendBatchHeld<R, DeferredSendBatchKeyed<R>>
   | NotSent<TransactionSendBatchKeyedReason>;
-export type OutboxSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldSendAnswer<R>> | NotSent<OutboxSendReason>;
-export type OutboxKeyedSendOutcome<R = AnyTaskRunRef> = SendHeld<R, HeldSendKeyedAnswer<R>> | NotSent<OutboxSendReason>;
+export type OutboxSendOutcome<R = AnyTaskRunRef> = SendHeld<R, DeferredSend<R>> | NotSent<OutboxSendReason>;
+export type OutboxKeyedSendOutcome<R = AnyTaskRunRef> = SendHeld<R, DeferredSendKeyed<R>> | NotSent<OutboxSendReason>;
 export type OutboxSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, HeldSendBatchAnswer<R>>
+  | SendBatchHeld<R, DeferredSendBatch<R>>
   | NotSent<OutboxSendBatchReason>;
 export type OutboxKeyedSendBatchOutcome<R = AnyTaskRunRef> =
-  | SendBatchHeld<R, HeldSendBatchKeyedAnswer<R>>
+  | SendBatchHeld<R, DeferredSendBatchKeyed<R>>
   | NotSent<OutboxSendBatchReason>;
 /** What `app.callAnswer` gives for a held send, after the apply. */
 export type HeldSendAnswer<R = AnyTaskRunRef> = Sent<R> | NotSent<HeldSendReason> | MaybeSent<R, OutcomeUnknowable, never>;
@@ -2371,26 +2496,26 @@ export type RecordedKeyedStartOutcome<R = AnyWorkflowRunRef> =
   | KeyConflict<R>
   | NotStarted<RecordedStartKeyedReason>;
 export type TransactionStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, HeldStartAnswer<R>>
+  | StartHeld<R, DeferredStart<R>>
   | NotStarted<TransactionStartReason>;
 export type TransactionKeyedStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, HeldStartKeyedAnswer<R>>
+  | StartHeld<R, DeferredStartKeyed<R>>
   | NotStarted<TransactionStartKeyedReason>;
 export type TransactionStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldStartBatchAnswer<R>>
+  | StartBatchHeld<R, DeferredStartBatch<R>>
   | NotStarted<TransactionStartBatchReason>;
 export type TransactionKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldStartBatchKeyedAnswer<R>>
+  | StartBatchHeld<R, DeferredStartBatchKeyed<R>>
   | NotStarted<TransactionStartBatchReason>;
-export type OutboxStartOutcome<R = AnyWorkflowRunRef> = StartHeld<R, HeldStartAnswer<R>> | NotStarted<OutboxStartReason>;
+export type OutboxStartOutcome<R = AnyWorkflowRunRef> = StartHeld<R, DeferredStart<R>> | NotStarted<OutboxStartReason>;
 export type OutboxKeyedStartOutcome<R = AnyWorkflowRunRef> =
-  | StartHeld<R, HeldStartKeyedAnswer<R>>
+  | StartHeld<R, DeferredStartKeyed<R>>
   | NotStarted<OutboxStartReason>;
 export type OutboxStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldStartBatchAnswer<R>>
+  | StartBatchHeld<R, DeferredStartBatch<R>>
   | NotStarted<OutboxStartBatchReason>;
 export type OutboxKeyedStartBatchOutcome<R = AnyWorkflowRunRef> =
-  | StartBatchHeld<R, HeldStartBatchKeyedAnswer<R>>
+  | StartBatchHeld<R, DeferredStartBatchKeyed<R>>
   | NotStarted<OutboxStartBatchReason>;
 export type HeldStartAnswer<R = AnyWorkflowRunRef> =
   | Started<R>
@@ -2455,9 +2580,9 @@ export type RepeatedSignalOutcome<S = SignalSent> =
   | MaybeSignaled<S, OutcomeUnknowable, never>;
 export type RecordedSignalOutcome<S = SignalSent> = Signaled<S> | NotSignaled<RecordedSignalReason>;
 export type TransactionSignalOutcome<S = SignalSent> =
-  | SignalHeld<HeldSignalAnswer<S>>
+  | SignalHeld<S>
   | NotSignaled<TransactionSignalReason>;
-export type OutboxSignalOutcome<S = SignalSent> = SignalHeld<HeldSignalAnswer<S>> | NotSignaled<OutboxSignalReason>;
+export type OutboxSignalOutcome<S = SignalSent> = SignalHeld<S> | NotSignaled<OutboxSignalReason>;
 export type HeldSignalAnswer<S = SignalSent> =
   | Signaled<S>
   | NotSignaled<HeldSignalReason>
@@ -2494,10 +2619,10 @@ export type RecordedSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> 
   | KeyConflict<R>
   | NotSignaledOrStarted<RecordedSignalOrStartReason>;
 export type TransactionSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
-  | SignalOrStartHeld<R, HeldSignalOrStartAnswer<R, S>>
+  | SignalOrStartHeld<R, S>
   | NotSignaledOrStarted<TransactionSignalOrStartReason>;
 export type OutboxSignalOrStartOutcome<R = AnyWorkflowRunRef, S = SignalSent> =
-  | SignalOrStartHeld<R, HeldSignalOrStartAnswer<R, S>>
+  | SignalOrStartHeld<R, S>
   | NotSignaledOrStarted<OutboxSignalOrStartReason>;
 export type HeldSignalOrStartAnswer<R = AnyWorkflowRunRef, S = SignalSent> =
   | SignaledOpenRun<R, S>
@@ -2590,10 +2715,10 @@ export type TransactionRerunWorkflowOutcome<R = AnyWorkflowRunRef> =
   | RerunOnCommit<R>
   | NotRerun<TransactionRerunWorkflowReason>;
 export type TransactionRerunKeyedOutcome<R = AnyRunRef> =
-  | RerunHeld<R, HeldRerunKeyedAnswer<R>>
+  | RerunHeld<R, DeferredRerunKeyed<R>>
   | NotRerun<TransactionRerunKeyedReason>;
-export type OutboxRerunOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerunAnswer<R>> | NotRerun<OutboxRerunReason>;
-export type OutboxRerunKeyedOutcome<R = AnyRunRef> = RerunHeld<R, HeldRerunKeyedAnswer<R>> | NotRerun<OutboxRerunReason>;
+export type OutboxRerunOutcome<R = AnyRunRef> = RerunHeld<R, DeferredRerun<R>> | NotRerun<OutboxRerunReason>;
+export type OutboxRerunKeyedOutcome<R = AnyRunRef> = RerunHeld<R, DeferredRerunKeyed<R>> | NotRerun<OutboxRerunReason>;
 export type HeldRerunAnswer<R = AnyRunRef> =
   | Rerun<R>
   | NotRerun<HeldRerunReason>
@@ -2604,16 +2729,9 @@ export type HeldRerunKeyedAnswer<R = AnyRunRef> =
   | NotRerun<HeldRerunReason>
   | MaybeRerun<R, OutcomeUnknowable, never>;
 
-/** The answer of a held call whose definition the reader does not know (`DeferredCall.parse`): values left encoded. */
-export type HeldAnswer =
-  | HeldSendKeyedAnswer<TaskRunRef<EncodedValue, EncodedValue, EncodedError>>
-  | HeldSendBatchKeyedAnswer<TaskRunRef<EncodedValue, EncodedValue, EncodedError>>
-  | HeldStartKeyedAnswer<EncodedWorkflowRunRef>
-  | HeldStartBatchKeyedAnswer<EncodedWorkflowRunRef>
-  | HeldSignalAnswer<SignalSent>
-  | HeldSignalOrStartAnswer<EncodedWorkflowRunRef, SignalSent>
-  | HeldRerunKeyedAnswer<TaskRunRef<EncodedValue, EncodedValue, EncodedError> | EncodedWorkflowRunRef>;
-type EncodedWorkflowRunRef =
+/** A workflow run ref of either form, with its values left encoded: the answer of `app.workflowRun(id)`, and the run
+ * of a parsed held start. */
+export type EncodedWorkflowRunRef =
   | DurableRunRef<EncodedValue, EncodedValue, EncodedError>
   | GraphRunRef<EncodedValue, EncodedValue>;
 
@@ -2642,6 +2760,8 @@ export type WaitPublishedAfterTokenReason = TokenOfAnotherRun | WaitPublishedRea
 export type WaitOutputReason = TargetNotReadable | ValueErased | WaitOutputFaults;
 export type WaitReplyReason = RunDroppedByRetention | ValueErased | WaitReplyFaults;
 export type RunForKeyReason = RunForKeyFaults;
+/** `app.workflowRun`: the run of the id is not readable, or the read failed. */
+export type WorkflowRunReason = RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | ReadByIdFaults;
 export type ListRunsReason = ListRunsFaults;
 /** `ctx.state`: a recorded read answers no passing fault. */
 export type RecordedStateReason = TargetNotReadable | RecordedReadFaults;
@@ -2775,8 +2895,17 @@ export type AttemptCallFailure =
   | NotApplied
   | MaybeApplied
   | NotRead;
-/** What a task body returns: its value, a declared error (`E`, absent: none), or the failure of one of its calls. */
-export type TaskResult<T, E = never> = Ok<T> | Err<E> | AttemptCallFailure;
+/** What a task body returns: its value, a declared error (`E`, absent: none), the failure of one of its calls, or the
+ * `StopRequested` that `attempt.stopRequest()` gave it (the clean end after a stop request). The end of a returned
+ * `StopRequested` follows its cause: `TASK_RUN_CANCEL`, `TASK_RUN_CANCEL_BY_RUN`, `WORKFLOW_RUN_ENDING` and
+ * `STOPPED_BY_WORKFLOW_CODE` end the run cancelled with the cancel cause of the request
+ * (`TASK_RUN_CANCELLED_BY_OPERATOR`, `CANCELLED_BY_RUN`, `CANCELLED_BY_WORKFLOW_ENDING`, `STOPPED_BY_WORKFLOW_CODE`);
+ * `WORKER_DRAINING` releases the attempt (the run waits for the next claim; no failure, no retry); `TIMEOUT_PASSED`,
+ * `WAKE_UP_TIME_LIMIT` and `CLAIM_LOST` keep the end that horsies writes for them. */
+export type TaskResult<T, E = never> = Ok<T> | Err<E> | StopRequested | AttemptCallFailure;
+/** What a database step body returns: its value, a declared error, or the failure of one of its calls. v10 decision: a
+ * database step has no attempt and gets no stop request, so its result has no `StopRequested`. */
+export type DatabaseStepResult<T, E = never> = Ok<T> | Err<E> | AttemptCallFailure;
 
 /** The failures of the calls of `ctx` (`ctx.record` and `ctx.newSegment` fail with an `Err`). A durable body can
  * return one: the run ends failed with `FAILED_OUTCOME_RETURNED`, and that step is its cause. A declared error of a step is not one of them: the body maps
@@ -2950,7 +3079,11 @@ export type DeclaredError<C extends string, D = Record<never, never>> = { readon
 /** A code that a declared error cannot have: an outcome kind or a reason kind of horsies, because a switch on `kind`
  * would merge the two. v10 decision: the decided rule names the outcome kinds; the reason kinds join them, because
  * `Err.error` of a body holds a declared error or the reason of a failed `ctx.record` / `ctx.newSegment`. */
-type ReservedKind = OutcomeKind | Reason["kind"] | RunEndReason["kind"];
+type ReservedKind = OutcomeKind | ReturnValueKind | Reason["kind"] | RunEndReason["kind"];
+/** The kinds of the two return values of a durable body that only horsies makes (`EndRunCancelled`, `NewSegment`).
+ * v10 decision: they are not outcomes of a call, so they stay out of `OutcomeKind`; a declared error code cannot take
+ * them either. */
+export type ReturnValueKind = "END_RUN_CANCELLED" | "NEW_SEGMENT";
 type DeclarableCode<C extends string> = C extends ReservedKind ? never : C;
 /** Declares an error with no data: its code (`A-Z`, `0-9`, `_`; 1 to 64 bytes). The type refuses a code that is a
  * kind of horsies; `horsies check` refuses a repeated code and a built-in code name. */
@@ -3135,6 +3268,16 @@ export interface GraphDefinition<I, O> {
 }
 /** A workflow definition of either form. A call that takes it is valid for both forms. */
 export type WorkflowDefinition<I, O, E> = DurableFunctionDefinition<I, O, E> | GraphDefinition<I, O>;
+/** The run ref type of a definition: `RunRefOf<typeof chargeCard>` is the `TaskRunRef` of that task, as
+ * `chargeCard.ref(id)` gives it. A database step task has no ref. */
+export type RunRefOf<D extends AnyTaskDefinition | AnyWorkflowDefinition> =
+  D extends TaskDefinition<infer I, infer O, infer E>
+    ? TaskRunRef<I, O, E>
+    : D extends DurableFunctionDefinition<infer I, infer O, infer E>
+      ? DurableRunRef<I, O, E>
+      : D extends GraphDefinition<infer I, infer O>
+        ? GraphRunRef<I, O>
+        : never;
 type AnyTaskDefinition = TaskDefinition<unknown, unknown, unknown>;
 type AnyDurableFunctionDefinition = DurableFunctionDefinition<unknown, unknown, unknown>;
 type AnyGraphDefinition = GraphDefinition<unknown, unknown>;
@@ -3266,7 +3409,7 @@ type BodyOf<D> =
   D extends TaskDefinition<infer I, infer O, infer E>
     ? (attempt: Attempt, input: I) => Promise<TaskResult<O, E>>
     : D extends DatabaseStepTaskDefinition<infer I, infer O, infer E>
-      ? (tx: CallerTransaction, input: I) => Promise<TaskResult<O, E>>
+      ? (tx: CallerTransaction, input: I) => Promise<DatabaseStepResult<O, E>>
       : D extends DurableFunctionDefinition<infer I, infer O, infer E>
         ? (ctx: WorkflowContext, input: I) => Promise<WorkflowResult<O, E>>
         : D extends GraphDefinition<infer I, infer O>
@@ -3389,6 +3532,32 @@ export interface EndRequested extends Outcome<"END_REQUESTED"> {
 /** The `until` bound of a durable wait came first. */
 export interface TimeReached extends Outcome<"TIME_REACHED"> {
   readonly reachedAt: Date;
+}
+/** The answers of `ctx.waitFirst`: each names the member that came first by its position, and `value` is the answer
+ * of that member. */
+export interface First<A> extends Outcome<"FIRST"> {
+  readonly value: A;
+}
+export interface Second<A> extends Outcome<"SECOND"> {
+  readonly value: A;
+}
+export interface Third<A> extends Outcome<"THIRD"> {
+  readonly value: A;
+}
+export interface Fourth<A> extends Outcome<"FOURTH"> {
+  readonly value: A;
+}
+export interface Fifth<A> extends Outcome<"FIFTH"> {
+  readonly value: A;
+}
+export interface Sixth<A> extends Outcome<"SIXTH"> {
+  readonly value: A;
+}
+export interface Seventh<A> extends Outcome<"SEVENTH"> {
+  readonly value: A;
+}
+export interface Eighth<A> extends Outcome<"EIGHTH"> {
+  readonly value: A;
 }
 /** The return value that goes on with the run in a fresh segment with the same run id. Only `ctx.newSegment` makes
  * it. */
@@ -3734,6 +3903,10 @@ interface WriteCalls {
   /** One read of the state of another run (not for polling loops in a task body). */
   state(run: AnyTaskRunRef): Promise<StateOutcome<TaskRunState>>;
   state(run: AnyWorkflowRunRef): Promise<StateOutcome<WorkflowRunState>>;
+  /** The ref of a workflow run from its id alone, of the form that the run has (`form`: `"DURABLE_FUNCTION"` or
+   * `"GRAPH"`), with its values left encoded. To make a ref of a form that the caller knows, use `DurableRunRef.ofId`
+   * or `GraphRunRef.ofId`. */
+  workflowRun(id: WorkflowRunId): Promise<Found<EncodedWorkflowRunRef> | NotRead<WorkflowRunReason>>;
   /** One read of the latest value that another run published under this name. */
   published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<PublishedOutcome<V>>;
   /** Repairs a lost write that had no key (`LostReply<"ONLY_AS_REPEAT">`): it gives the first call if it committed,
@@ -3762,7 +3935,8 @@ export interface Attempt {
   readonly origin: Origin;
   /** The first origin, traced back through parent workflows, reruns and end hooks. */
   readonly rootOrigin: Origin;
-  /** The stop request that reached this attempt. A body with `"LEAVE_TO_BODY"` stops when it sees one. */
+  /** The stop request that reached this attempt. A body with `"LEAVE_TO_BODY"` stops when it sees one: it returns the
+   * `StopRequested` (see `TaskResult`). */
   stopRequest(): StopRequested | NoStopRequest;
   /** Publishes the latest value of a declared name of this task run. No outcome: horsies records a failure, and the
    * run goes on. */
@@ -3915,12 +4089,47 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
   /** Replies to a signal that a wait took. A second reply to one signal is a defect (`HorsiesDefect`). */
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;
-  /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members. A wait never stops the other
-   * members. */
-  waitFirst<const M extends readonly WaitMember<unknown>[]>(
-    members: M & { readonly length: WaitMemberCount },
+  /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members, one form per count. The answer
+   * names the member that came first by its position (`FIRST`, `SECOND`, ...; `value` is its answer), so two members
+   * with the same answer type stay apart. A wait never stops the other members. */
+  waitFirst<A>(
+    members: readonly [WaitMember<A>],
     options: { readonly until: Duration | Date },
-  ): Promise<AnswerOf<M[number]> | TimeReached>;
+  ): Promise<First<A> | TimeReached>;
+  waitFirst<A, B>(
+    members: readonly [WaitMember<A>, WaitMember<B>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A> | Second<B> | TimeReached>;
+  waitFirst<A, B, C>(
+    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A> | Second<B> | Third<C> | TimeReached>;
+  waitFirst<A, B, C, D>(
+    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | TimeReached>;
+  waitFirst<A, B, C, D, E>(
+    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | TimeReached>;
+  waitFirst<A, B, C, D, E, F>(
+    members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>, WaitMember<F>],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | TimeReached>;
+  waitFirst<A, B, C, D, E, F, G>(
+    members: readonly [
+      WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
+      WaitMember<E>, WaitMember<F>, WaitMember<G>,
+    ],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | TimeReached>;
+  waitFirst<A, B, C, D, E, F, G, H>(
+    members: readonly [
+      WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
+      WaitMember<E>, WaitMember<F>, WaitMember<G>, WaitMember<H>,
+    ],
+    options: { readonly until: Duration | Date },
+  ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | Eighth<H> | TimeReached>;
   /** Waits for every pending step and child (1 to 8 members); the answers keep their order. */
   waitAll<const M extends readonly Pending<unknown>[]>(
     members: M & { readonly length: WaitMemberCount },
@@ -4007,6 +4216,9 @@ export interface WorkNode<O, E, N extends RunEndReason = NodeEndReason | NodeSki
   /** A stand-in for the outcome of the node, only for a field of the input of another node. */
   outcome(): NodeOutcome<O, E, N>;
 }
+/** A node that runs a child graph run: a work node whose end join is one more way to end with no output. v10 decision:
+ * the graph child node has its own type name, as in Python, so its outcome set is named. */
+export type GraphChildNode<O> = WorkNode<O, never, GraphNodeEndReason>;
 /** A node that waits for one signal (with no reply) until `until`. If `until` passes first, the node fails
  * (`SIGNAL_WAIT_TIMED_OUT`): a node that reads its `value()` is skipped, and an `.ended()` join goes on. */
 export interface SignalWaitNode<P> extends Node {
@@ -4071,7 +4283,7 @@ export interface GraphBuilder {
         | readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, never, ChildStepEndReason | EndJoinNotMet>>[]
         | undefined;
     },
-  ): WorkNode<O, never, GraphNodeEndReason>;
+  ): GraphChildNode<O>;
   /** A node that waits for a signal until `until` (> 0, counted from when the node is ready, or a future time). */
   signalWait<N extends string, P>(
     nodeId: string,
@@ -4429,12 +4641,18 @@ export type CheckProblemCode =
   | "BODY_SCAN_BOUND_REACHED"
   | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE";
 
+/** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
+ * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
+ * `schedule nightly`. `text`: 1 to 1,024 bytes; a longer text is cut and ends with the truncation mark. */
+export interface CheckSubject {
+  readonly text: string;
+}
 /** One problem or finding of a check: its severity (`"PROBLEM"` blocks a start or a deploy; `"FINDING"` does not), its
- * code, its subject (the definition or setting, by name), and what to fix. */
+ * code, its subject, and what to fix. */
 export interface ConfigProblem {
   readonly severity: "PROBLEM" | "FINDING";
   readonly code: CheckProblemCode;
-  readonly subject: string;
+  readonly subject: CheckSubject;
   readonly detail: string;
 }
 /** What a check that found no problem counted. */
@@ -4723,6 +4941,9 @@ export interface Schedules {
     name: string,
     options: CommandOptions,
   ): Promise<Applied | AlreadyInTargetState | NotApplied<ScheduleCommandReason> | MaybeApplied>;
+  /** Fires the schedule again. The fire times that passed during the pause follow the `catchUp` of the schedule: at
+   * the resume, the newest `catchUp` of them fire (once each, oldest first); the older ones are skipped and counted.
+   * Later fire times follow the pattern. */
   resume(
     name: string,
     options: CommandOptions,
@@ -4887,14 +5108,29 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     body: (tx: OutboxTransaction<Conn>) => Promise<T>,
   ): Promise<TransactionOutcome<T>>;
   /** Reads the answer of a held call after the commit of the caller: the outcome of its apply, or that it is not
-   * committed yet, not applied yet, or never committed. */
-  callAnswer<A>(call: DeferredCall<A>): Promise<A | CallAnswerPending>;
-  /** Waits until the run ends, up to `maxWait` (> 0). A pause is not an end: the wait goes on. */
+   * committed yet, not applied yet, or never committed. One form per held verb: it gives the answers of that verb
+   * only. The parsed union `DeferredCall` is refused: switch on its `kind` first. */
+  callAnswer<R>(call: DeferredSend<R>): Promise<HeldSendAnswer<R> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredSendKeyed<R>): Promise<HeldSendKeyedAnswer<R> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredSendBatch<R>): Promise<HeldSendBatchAnswer<R> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredSendBatchKeyed<R>): Promise<HeldSendBatchKeyedAnswer<R> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredStart<R>): Promise<HeldStartAnswer<R> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredStartKeyed<R>): Promise<HeldStartKeyedAnswer<R> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredStartBatch<R>): Promise<HeldStartBatchAnswer<R> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredStartBatchKeyed<R>): Promise<HeldStartBatchKeyedAnswer<R> | CallAnswerPending>;
+  callAnswer<S>(call: DeferredSignal<S>): Promise<HeldSignalAnswer<S> | CallAnswerPending>;
+  callAnswer<R, S>(call: DeferredSignalOrStart<R, S>): Promise<HeldSignalOrStartAnswer<R, S> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredRerun<R>): Promise<HeldRerunAnswer<R> | CallAnswerPending>;
+  callAnswer<R>(call: DeferredRerunKeyed<R>): Promise<HeldRerunKeyedAnswer<R> | CallAnswerPending>;
+  /** Waits until the run ends, up to `maxWait` (>= 0, no maximum). A `maxWait` of zero reads the current answer once:
+   * `STILL_OPEN` when the run is open (zero is a length, not a sentinel). A pause is not an end: the wait goes on. The
+   * app waits below take the same `maxWait`; the durable waits of a workflow body take `until` > 0. */
   wait<I, O, E>(run: TaskRunRef<I, O, E>, options: { readonly maxWait: Duration }): Promise<TaskWaitOutcome<O, E>>;
   wait<I, O, E>(run: DurableRunRef<I, O, E>, options: { readonly maxWait: Duration }): Promise<DurableWaitOutcome<O, E>>;
   wait<I, O>(run: GraphRunRef<I, O>, options: { readonly maxWait: Duration }): Promise<GraphWaitOutcome<O>>;
-  /** Waits for the next state of a workflow run after `after` (absent: the current state at once). A task run has no
-   * state wait: wait for its end, a published value or its output. */
+  /** Waits for the next state of a workflow run after `after` (absent: the current state at once), up to `maxWait`
+   * (>= 0; zero reads once and gives `NO_CHANGE_YET` when there is no newer state). A task run has no state wait: wait
+   * for its end, a published value or its output. */
   waitChange(
     run: AnyWorkflowRunRef,
     options: { readonly after?: undefined; readonly maxWait: Duration },
@@ -4903,8 +5139,9 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     run: AnyWorkflowRunRef,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
   ): Promise<Seen<WorkflowRunState> | NoChangeYet | NotRead<WaitChangeAfterTokenReason>>;
-  /** Waits for the next published value after `after` (absent: the latest one, or the first publish). A run that
-   * ended with no newer value answers `NO_NEW_VALUE_YET` with its ended state at once. */
+  /** Waits for the next published value after `after` (absent: the latest one, or the first publish), up to `maxWait`
+   * (>= 0; zero reads once). A run that ended with no newer value answers `NO_NEW_VALUE_YET` with its ended state at
+   * once. */
   waitPublished<V, Ref extends AnyRunRef>(
     run: Ref,
     published: PublishedValue<V>,
@@ -4915,10 +5152,12 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     published: PublishedValue<V>,
     options: { readonly after: ChangeToken; readonly maxWait: Duration },
   ): Promise<Seen<V> | NoNewValueYet<StateCodeOf<Ref>> | NotRead<WaitPublishedAfterTokenReason>>;
-  /** Waits up to `maxWait` for the reply to a signal sent with a reply type. */
+  /** Waits up to `maxWait` (>= 0; zero reads once and gives `STILL_OPEN` when no reply came yet) for the reply to a
+   * signal sent with a reply type. */
   waitReply<R>(sent: SignalAwaitingReply<R>, options: { readonly maxWait: Duration }): Promise<WaitReplyOutcome<R>>;
   /** Live output after `after` (default: chunk 1 of the newest attempt), up to 1,000 chunks or 4 MiB per read, waiting
-   * up to `maxWait`. It follows the newest attempt until the task run ends (`OUTPUT_DONE`). */
+   * up to `maxWait` (>= 0; zero reads once and gives `NO_OUTPUT_YET` when no chunk is there). It follows the newest
+   * attempt until the task run ends (`OUTPUT_DONE`). */
   waitOutput(
     run: AnyTaskRunRef,
     options: { readonly after?: OutputPosition | undefined; readonly maxWait: Duration },
@@ -4986,7 +5225,8 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
-  /** Closes the connections of the app. */
+  /** Closes the connections of the app. A call of the app after it is a defect. `await using app = ...` closes it at
+   * the end of the block. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
@@ -5054,7 +5294,8 @@ export interface TestRuntime {
   /** The next engine pass that reaches `point` dies there; the runtime then recovers as a new worker would. */
   crashAt(point: CrashPoint): void;
   /** The next call of this name commits, and its reply is lost; the call repeats it inside `giveUpAfter`, so a test
-   * sees the repair. `SERVE`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a defect. */
+   * sees the repair. `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose: naming one is a
+   * defect. */
   loseNextReply(call: CallName): void;
   /** Runs one due item (an attempt, a wake-up, a timer or a fire). `ok(false)`: nothing was due. */
   step(): Promise<Ok<boolean> | Err<TestRunFaults>>;
@@ -5064,11 +5305,12 @@ export interface TestRuntime {
   withBody<I, O, E>(task: TaskDefinition<I, O, E>, standIn: (attempt: Attempt, input: I) => Promise<TaskResult<O, E>>): void;
   withBody<I, O, E>(
     task: DatabaseStepTaskDefinition<I, O, E>,
-    standIn: (tx: CallerTransaction, input: I) => Promise<TaskResult<O, E>>,
+    standIn: (tx: CallerTransaction, input: I) => Promise<DatabaseStepResult<O, E>>,
   ): void;
   /** Runs due work until none is due; answers the step count. `maxSteps`: 1 to 1,000,000. */
   runUntilIdle(options: { readonly maxSteps: number }): Promise<Ok<number> | Err<StepLimitReached | TestRunUntilIdleFaults>>;
-  /** Drops the test schema. */
+  /** Drops the test schema and closes the database connections of the runtime. `await using runtime = ...` closes it
+   * at the end of the block. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
@@ -5083,26 +5325,26 @@ export declare const TestRuntime: {
   ): Promise<Ok<TestRuntime> | Err<InvalidConfig | TestCreateFaults>>;
 };
 
-/** Every outcome kind of horsies. A declared error code cannot be one of them (nor a reason kind), because a switch
- * on `kind` would merge the two. */
+/** Every outcome kind of horsies. A declared error code cannot be one of them (nor a reason kind, nor a
+ * `ReturnValueKind`), because a switch on `kind` would merge the two. */
 export type OutcomeKind =
   | "ALREADY_FIRED" | "ALREADY_IN_TARGET_STATE" | "APPLIED" | "BATCH_SENT" | "BATCH_SENT_ON_COMMIT" | "BATCH_STARTED"
   | "CALL_NOT_COMMITTED" | "CALL_NOT_COMMITTED_YET" | "CALL_NOT_YET_APPLIED" | "COMMITTED" | "COMPLETED" | "CREATED"
-  | "EARLIER_END_REQUEST_KEPT" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "END_RUN_CANCELLED" | "ERR" | "FEED_EMPTY"
-  | "FEED_WINDOW" | "FIRED" | "FOUND" | "KEY_CONFLICT" | "LIVE_CHECK_FOUND_PROBLEMS" | "LIVE_CHECK_PASSED"
-  | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED" | "MAYBE_COMMITTED"
-  | "MAYBE_CREATED" | "MAYBE_FIRED" | "MAYBE_READ" | "MAYBE_REGISTERED" | "MAYBE_REMOVED" | "MAYBE_RERUN" | "MAYBE_SENT"
-  | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NEW_SEGMENT" | "NOT_APPLIED" | "NOT_CHECKED"
-  | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
+  | "EARLIER_END_REQUEST_KEPT" | "EIGHTH" | "END_REQUESTED" | "END_REQUEST_RECORDED" | "ERR" | "FEED_EMPTY"
+  | "FEED_WINDOW" | "FIFTH" | "FIRED" | "FIRST" | "FOUND" | "FOURTH" | "KEY_CONFLICT" | "LIVE_CHECK_FOUND_PROBLEMS"
+  | "LIVE_CHECK_PASSED" | "MAX_OPEN_CHANGED" | "MAYBE_APPLIED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED"
+  | "MAYBE_COMMITTED" | "MAYBE_CREATED" | "MAYBE_FIRED" | "MAYBE_READ" | "MAYBE_REGISTERED" | "MAYBE_REMOVED"
+  | "MAYBE_RERUN" | "MAYBE_SENT" | "MAYBE_SIGNALED" | "MAYBE_SIGNALED_OR_STARTED" | "MAYBE_STARTED" | "NOT_APPLIED"
+  | "NOT_CHECKED" | "NOT_COMMITTED" | "NOT_COMPLETED" | "NOT_CREATED" | "NOT_FIRED" | "NOT_PUBLISHED_YET" | "NOT_READ"
   | "NOT_REGISTERED" | "NOT_REMOVED" | "NOT_RERUN" | "NOT_SENT" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED"
   | "NOT_STARTED" | "NOT_TESTED" | "NO_CHANGE_YET" | "NO_NEW_VALUE_YET" | "NO_OUTPUT_YET" | "NO_RUN_FOR_KEY"
   | "NO_STOP_REQUEST" | "OK" | "OUTPUT_DONE" | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
-  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
-  | "SENT_ON_COMMIT" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD" | "SIGNAL_RECEIVED"
-  | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN" | "STOP_REQUESTED"
-  | "SUBJECT_NOT_ENDED" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
+  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
+  | "SENT_ON_COMMIT" | "SEVENTH" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
+  | "SIGNAL_RECEIVED" | "SIXTH" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
+  | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "THIRD" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";
 
 // =====================================================================================================================
 // The exact code sets of each call (`gen_code_sets.py` writes them from the profiles of `model/catalog.toml`).
@@ -5713,6 +5955,20 @@ export type ReadStateInvalid = "NAME_INVALID";
 export type ReadStateFaults =
   | TransientError<ReadStateTransient> | DeployError<ReadStateDeploy> | InvalidCall<ReadStateInvalid>;
 
+// profile read_by_id
+export type ReadByIdTransient =
+  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
+  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
+  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
+  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
+export type ReadByIdDeploy =
+  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
+  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_AUTHENTICATION_REFUSED"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY";
+export type ReadByIdFaults = TransientError<ReadByIdTransient> | DeployError<ReadByIdDeploy>;
+
 // profile read_value
 export type ReadValueTransient =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
@@ -5969,6 +6225,14 @@ export type TxSendCallerCause =
   | "DATABASE_DROPPED" | "DATABASE_READ_ONLY";
 export type TxSendFaults = TransientError<TxSendTransient> | DeployError<TxSendDeploy> | InvalidCall<TxSendInvalid>;
 export type TxSendTransactionFailure = CallerTransactionFailed<TxSendCallerCause>;
+
+// profile tx_begin_commit
+export type TxBeginCommitTransient =
+  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
+  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
+  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
+  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE";
+export type TxBeginCommitFaults = TransientError<TxBeginCommitTransient>;
 
 // profile tx_send_keyed
 export type TxSendKeyedTransient =

@@ -300,7 +300,7 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     const parsed = DeferredCall.parse(sampleDeferredCall);
 
     assert.equal(parsed.ok, true);
-    assert.equal(parsed.value.kind, "DEFERRED_CALL");
+    assert.throws(() => parsed.value.kind, /names no verb/);
     assert.equal(parsed.value.toText(), sampleDeferredCall);
 
     const malformed = DeferredCall.parse("dc_broken");

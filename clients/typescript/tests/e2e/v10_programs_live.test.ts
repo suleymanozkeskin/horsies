@@ -26,6 +26,7 @@ import {
   type RunSummary,
   type SignalDefinition,
 } from "../../horsies/src/index.ts";
+import { quarantineOf, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const PROGRAMS_ROOT = [
@@ -515,14 +516,14 @@ export function buildApp() {
         const unblockSummary = summaries.find((item) => item.run.toText() === unblockStarted.run.id.toText());
         const moveSummary = summaries.find((item) => item.run.toText() === moveStarted.run.id.toText());
 
-        assert.ok(unblockSummary?.quarantine !== undefined && moveSummary?.quarantine !== undefined, "both runs are quarantined");
+        assert.ok(quarantineOf(unblockSummary) !== undefined && quarantineOf(moveSummary) !== undefined, "both runs are quarantined");
 
         rmSync(flag);
 
         const unblockMsg = await repairMod.unblockRun(
           client,
           DurableRunRef.ofId(unblockStarted.run.id),
-          unblockSummary.quarantine.id,
+          requireQuarantine(unblockSummary).id,
           domainMod.UNBLOCK_OPERATOR_REASON,
         );
 
@@ -533,7 +534,7 @@ export function buildApp() {
 
         assert.equal(moveMsg, `moved to version ${domainMod.TARGET_WORKFLOW_VERSION}`);
         assert.match(
-          await repairMod.unblockRun(client, moveRef, moveSummary.quarantine.id, domainMod.UNBLOCK_OPERATOR_REASON),
+          await repairMod.unblockRun(client, moveRef, requireQuarantine(moveSummary).id, domainMod.UNBLOCK_OPERATOR_REASON),
           /^unblocked at /,
         );
 

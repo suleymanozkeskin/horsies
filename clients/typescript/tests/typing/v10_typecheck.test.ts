@@ -78,16 +78,23 @@ function runTsc(label: string, targetDirs: readonly string[]): { readonly status
 }
 
 /**
- * The files of the frozen programs and cases that read a `waitFirst` answer in the form of the d.ts (one `kind` of the
- * member). The lead decision of 2026-12-16 gives `waitFirst` the answers `First` to `Eighth`; these files wait for
- * their port. No other file may have an error.
+ * The files of the frozen programs and cases that the lead has not yet ported to the revised d.ts (a `waitFirst`
+ * answer of `First` to `Eighth`, run states as statuses, `maxWait`/`until`). The d.ts itself gives the same errors
+ * in the same files (`tsc -p programs/typescript/tsconfig.json` in `api/v10`), so these files wait for their port.
+ * No other file may have an error.
  */
-const WAIT_FIRST_PORT_PENDING: readonly string[] = [
+const PORT_PENDING: readonly string[] = [
+  "acme-billing/src/api.ts",
   "acme-billing/src/workflows/invoice-lifecycle.ts",
   "durable_order/workflow.ts",
+  "heldout/q02-webhook-delivery/webhook.ts",
+  "heldout/q12-hr-onboarding/onboarding.ts",
+  "heldout/q15-ad-campaigns/campaigns.ts",
   "heldout/q18-travel-booking/booking.ts",
   "heldout/q21-subscription-billing/billing.ts",
   "heldout/q24-marketplace-disputes/disputes.ts",
+  "heldout/q24-marketplace-disputes/operations.ts",
+  "operator_repair/main.ts",
   "v9-cases/definitions.ts",
   "v9-cases/negative_cases.ts",
 ];
@@ -96,7 +103,7 @@ function errorsOutsidePendingPort(output: string): string[] {
   return output
     .split("\n")
     .filter((line) => line.includes("error TS"))
-    .filter((line) => !WAIT_FIRST_PORT_PENDING.some((file) => line.includes(file)));
+    .filter((line) => !PORT_PENDING.some((file) => line.includes(file)));
 }
 
 function countExpectErrors(dir: string): number {

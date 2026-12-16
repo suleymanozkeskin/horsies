@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 
 import { FAILED_OUTCOME_KINDS } from "../../horsies/src/api/outcomes.ts";
+import type { Quarantine } from "../../horsies/src/api/types.ts";
 
 /** Kinds whose `value` is the payload of the call. */
 type ValueKind = "OK" | "COMPLETED" | "FOUND" | "SEEN" | "PUBLISHED" | "REPLIED";
@@ -74,4 +75,26 @@ export function assertKind<O extends { readonly kind: string }, K extends O["kin
 
   // SAFETY: the assertion above checked the kind.
   return outcome as Extract<O, { readonly kind: K }>;
+}
+
+/** The quarantine of a run summary or state row, or `undefined` when the run is not quarantined. */
+export function quarantineOf(
+  row: { readonly state: { readonly kind: string; readonly quarantine?: Quarantine } } | undefined,
+): Quarantine | undefined {
+  if (row === undefined) {
+    return undefined;
+  }
+
+  return row.state.kind === "QUARANTINED" || row.state.kind === "QUARANTINED_WHILE_PAUSED" ? row.state.quarantine : undefined;
+}
+
+/** The quarantine of a row that must be quarantined; fails the test when it is not. */
+export function requireQuarantine(
+  row: { readonly state: { readonly kind: string; readonly quarantine?: Quarantine } } | undefined,
+): Quarantine {
+  const quarantine = quarantineOf(row);
+
+  assert.ok(quarantine !== undefined, "the run is quarantined");
+
+  return quarantine;
 }

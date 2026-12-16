@@ -129,18 +129,8 @@ function collectSourceFiles(dir: string, extensions: readonly string[]): string[
   return found;
 }
 
-/**
- * Names that the client exports beyond the frozen d.ts: the lead's decisions of 2026-12-16 that are not in the d.ts
- * yet (the read `workflowRun`, one deferred-call type per held verb, the answers `First` to `Eighth` of `waitFirst`).
- */
-const LEAD_DECISION_EXTRA_NAMES: readonly RegExp[] = [
-  /^WorkflowRunOutcome$/,
-  /^ReadById[A-Za-z]*$/,
-  /^Deferred[A-Z][A-Za-z]*$/,
-  /^ParsedDeferredCall$/,
-  /^WorkflowRunReason$/,
-  /^(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth)$/,
-];
+/** Type names that the client exports beyond the frozen d.ts: none. */
+const LEAD_DECISION_EXTRA_NAMES: readonly RegExp[] = [];
 
 /** Runs tsc on a probe file that imports every name from the client index; returns the exit code and the output. */
 function typeCheckImportOfNames(names: readonly string[]): { readonly status: number | null; readonly output: string } {

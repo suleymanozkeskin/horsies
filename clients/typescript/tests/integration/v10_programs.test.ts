@@ -29,6 +29,7 @@ import {
   type DurableFunctionDefinition,
   type GraphDefinition,
 } from "../../horsies/src/index.ts";
+import { quarantineOf, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { getV10ProgramState, resetV10ProgramState } from "../support/v10_programs_preload.ts";
 
@@ -481,17 +482,17 @@ describe("frozen v10 programs on the test runtime", () => {
         const unblockSummary = page.value.items.find((item) => item.run.toText() === unblockStarted.run.id.toText());
         const moveSummary = page.value.items.find((item) => item.run.toText() === moveStarted.run.id.toText());
 
-        assert.ok(unblockSummary?.quarantine !== undefined, "expected the unblock-case run in the quarantined list");
-        assert.ok(moveSummary?.quarantine !== undefined, "expected the move-case run in the quarantined list");
-        assert.equal(unblockSummary.quarantine.reason, "WORKFLOW_CODE_RAISED");
-        assert.equal(unblockSummary.form, "DURABLE_FUNCTION");
+        assert.ok(quarantineOf(unblockSummary) !== undefined, "expected the unblock-case run in the quarantined list");
+        assert.ok(quarantineOf(moveSummary) !== undefined, "expected the move-case run in the quarantined list");
+        assert.equal(requireQuarantine(unblockSummary).reason, "WORKFLOW_CODE_RAISED");
+        assert.equal(unblockSummary?.form, "DURABLE_FUNCTION");
 
         failV1 = false;
 
         const unblockMsg = await repairMod.unblockRun(
           rt.app,
           DurableRunRef.ofId(unblockStarted.run.id),
-          unblockSummary.quarantine.id,
+          requireQuarantine(unblockSummary).id,
           domainMod.UNBLOCK_OPERATOR_REASON,
         );
 
@@ -511,7 +512,7 @@ describe("frozen v10 programs on the test runtime", () => {
         const moveUnblockMsg = await repairMod.unblockRun(
           rt.app,
           moveRef,
-          moveSummary.quarantine.id,
+          requireQuarantine(moveSummary).id,
           domainMod.UNBLOCK_OPERATOR_REASON,
         );
 

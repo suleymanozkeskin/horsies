@@ -5,6 +5,7 @@ import { Client } from "pg";
 
 import {
   DeferredCall,
+  type DeferredSendBatchKeyed,
   Definitions,
   Duration,
   EndHook,
@@ -30,7 +31,7 @@ import {
 } from "horsies";
 import type { DeferredStart, SentOnCommit, TaskRunRef } from "horsies";
 
-import { assertKind, assertOk } from "../support/outcomes.ts";
+import { assertKind, assertOk, quarantineOf } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const WORK_QUEUE = Queue("sub_work", { priority: 50 });
@@ -1071,8 +1072,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         const qRun = assertOk(await rt.app.start(quarantineWf, { tag: "q1" }));
         await runIdle(rt);
         const qState = assertOk(await rt.app.state(qRun.run));
-        assert.equal(qState.state, "QUARANTINED");
-        assert.ok(qState.quarantine !== undefined);
+        assert.equal(qState.state.kind, "QUARANTINED");
+        const qQuarantine = quarantineOf(qState);
+        assert.ok(qQuarantine !== undefined);
 
         // Also start an open workflow for replayTest
         const openForReplay = assertOk(await rt.app.start(versionedWfV1, { tag: "replay_open" }));
@@ -1154,7 +1156,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
         quarantineShouldThrow = false;
         assertOk(
           await rt.app.unblock(qRun.run, {
-            quarantine: qState.quarantine.id,
+            quarantine: qQuarantine.id,
             reason: "bug_fixed",
           }),
         );
@@ -1316,7 +1318,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
       try {
         const unkeyedItems = [{ input: { label: "no_key" } }];
-        let held: DeferredCall<unknown> | undefined;
+        let held: DeferredSendBatchKeyed<TaskRunRef<{ readonly label: string }, { readonly ok: boolean }, never>> | undefined;
 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
           // @ts-expect-error a keyed batch item needs `key`
@@ -1339,7 +1341,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
           );
 
           // SAFETY: the test narrows the type of this value by the kind checked next to it.
-          held = keyed.call as DeferredCall<unknown>;
+          held = keyed.call;
 
           return "done";
         });
@@ -1349,9 +1351,9 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
         assert.ok(held !== undefined);
         // SAFETY: the test narrows the type of this value by the kind checked next to it.
-        const answer = (await rt.app.callAnswer(held)) as { readonly kind: string; readonly answers: readonly unknown[] };
+        const answer = await rt.app.callAnswer(held);
         assert.equal(answer.kind, "BATCH_SENT");
-        assert.equal(answer.answers.length, 1);
+        assert.equal(answer.kind === "BATCH_SENT" ? answer.answers.length : 0, 1);
       } finally {
         await pg.end();
         await rt.close();
