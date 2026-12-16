@@ -18,3 +18,8 @@ from horsies._blocking_calls import (
     Queues as Queues,
     Schedules as Schedules,
 )
+from horsies._context_calls import (  # noqa: E402
+    Attempt as Attempt,
+    OutputWriter as OutputWriter,
+    WorkflowContext as WorkflowContext,
+)

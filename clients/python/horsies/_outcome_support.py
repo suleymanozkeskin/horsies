@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
+from typing import cast as typing_cast
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,3 +73,28 @@ class FailedOutcomeKind(type):
         if matched:
             record_looked_at(instance)
         return matched
+
+
+def is_failed_outcome(value: object) -> bool:
+    """True when `value` is an object of a failed outcome class (`Not...`, `Maybe...`); the check does not mark it."""
+    return isinstance(type(value), FailedOutcomeKind)
+
+
+def track_if_failed[O](value: O, call: str) -> O:
+    """Lists the failed outcomes in `value` as not looked at: `value` itself, the member of a wait answer
+    (`First(...)` to `Eighth(...)`) or the members of a tuple. Gives `value` back unchanged."""
+    if is_failed_outcome(value):
+        return track_failed_outcome(value, call)
+    if isinstance(value, tuple):
+        for member in typing_cast('tuple[object, ...]', value):
+            _ = track_if_failed(member, call)
+        return typing_cast('O', value)
+    inner = getattr(value, 'value', None)
+    if inner is not None and type(value).__name__ in _NUMBERED_ANSWERS:
+        _ = track_if_failed(inner, call)
+    return value
+
+
+_NUMBERED_ANSWERS: frozenset[str] = frozenset(
+    {'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth'}
+)

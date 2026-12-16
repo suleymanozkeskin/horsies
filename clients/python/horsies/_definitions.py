@@ -36,7 +36,6 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies.core.codec import (
-    ERROR_CODE_ATTR,
     SIGNAL_BUFFER_LIMIT_ATTR,
     SIGNAL_NAME_ATTR,
     extract_callable_types,
@@ -45,18 +44,16 @@ from horsies.core.codec import (
 
 if TYPE_CHECKING:
     from horsies._app import AsyncCallerTransaction
-    from horsies._blocking import CallerTransaction
+    from horsies._blocking import Attempt, CallerTransaction, WorkflowContext
     from horsies._codes import FireTimesInvalid, ParseLostInvalid
     from horsies._context import (
         AsyncAttempt,
         AsyncWorkflowContext,
-        Attempt,
         EndRequested,
         GraphBuilder,
         GraphEnd,
         SignalArrival,
         SignalReceived,
-        WorkflowContext,
     )
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -1164,9 +1161,6 @@ class DurableFunctionDecorator:
             waits_on=self._waits_on,
         )
 
-    def _accepts(self, body: B) -> None:
-        _ = body
-
 
 @final
 class DatabaseStepTask[In, T, E](AnyTask):
@@ -1228,12 +1222,12 @@ class DatabaseStepTaskDecorator:
         self._retry = retry
 
     @overload
-    def __call__[In, T, E](
+    def __call__[In, T, E: Error](
         self, body: Callable[[AsyncCallerTransaction, In], Awaitable[TaskResult[T, E]]]
     ) -> DatabaseStepTask[In, T, E]: ...
 
     @overload
-    def __call__[In, T, E](
+    def __call__[In, T, E: Error](
         self, body: Callable[[CallerTransaction, In], TaskResult[T, E]]
     ) -> DatabaseStepTask[In, T, E]: ...
 

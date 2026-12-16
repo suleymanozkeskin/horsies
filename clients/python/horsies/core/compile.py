@@ -211,7 +211,7 @@ def compile_app_definitions(
     cluster: Cluster | None = None,
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
     """Compile `Definitions` into `(app_definitions_dict, task_checks_list)` for core."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task
+    from horsies._definitions import DatabaseStepTask, DurableFunction, RunLimit, Task, retention_of
 
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[dict[str, object]] = []
@@ -250,7 +250,7 @@ def compile_app_definitions(
 
     for t in definitions._tasks:
         if isinstance(t, Task):
-            _add_ret('TASK', t._retention)
+            _add_ret('TASK', retention_of(cast('Task[Any, Any, Any]', t)))
             _add_run_limit(t._run_limit)
             decl_codes = sorted(t._error_map.keys())
             error_codes_seen.update(decl_codes)
@@ -300,7 +300,7 @@ def compile_app_definitions(
 
     for wf in definitions._workflows:
         wf_impl = cast('WorkflowDefinition', wf)
-        _add_ret('WORKFLOW', wf_impl._retention)
+        _add_ret('WORKFLOW', retention_of(wf_impl))
         _add_run_limit(wf_impl._run_limit)
         error_codes_seen.update(wf_impl._error_map.keys())
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
@@ -413,7 +413,8 @@ def _compile_code_schedule(
 
 def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | None = None) -> tuple[Callable[..., Any], bool]:
     """Wrap a Python task body (or TestRuntime stand-in) for `bridge/src/app_code.rs`."""
-    from horsies._context import AsyncAttempt, Attempt
+    from horsies._blocking import Attempt
+    from horsies._context import AsyncAttempt
 
     fn = stand_in if stand_in is not None else task._body
     is_async = inspect.iscoroutinefunction(fn)

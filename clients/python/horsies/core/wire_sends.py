@@ -62,7 +62,7 @@ from horsies.core.outcome_map import (
     not_read,
     not_written,
 )
-from horsies.core.refusals import decode_refusal
+from horsies.core.refusals import NoV10ReasonWire, WireRefusal, decode_refusal
 
 if TYPE_CHECKING:
     from horsies._app import KeyedSendItem, KeyedStartItem, SendItem, StartItem
@@ -683,12 +683,6 @@ def decode_run_for_key_reply(
 # --- Caller transactions and DeferredCall / call_answer
 
 
-def make_deferred(text: str, decoder: Callable[[object], Any] | None) -> DeferredCall[Any]:
-    from horsies._outcomes import DeferredCall
-
-    return DeferredCall(text, decoder)
-
-
 def _held(call: str) -> HorsiesDefect:
     return _core_fact_missing(
         call, 'the answer of a held call carries no pre-assigned run id (waits for the core package of per-verb held answers)'
@@ -1065,7 +1059,7 @@ def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: D
         case wo.CallAnswerAnsApplied(outcome=out):
             if call._decoder is None:
                 raise _core_fact_missing('call_answer', 'the held call was read back without its answer type')
-            return call._decoder(out)
+            return call._decoder(out, True)
         case _:
             assert_never(ans)
 
@@ -1146,12 +1140,18 @@ def build_write_output_call(task_run_uuid: uuid.UUID, retention_class: int, seq:
     return wo.encode_write_output(req)
 
 
-def decode_write_output_reply(answered: bool, meta: bytes, values: bytes) -> None:
-    """`output.write` gives no outcome: a refusal is recorded by the core, and the attempt goes on."""
+def is_missing_retention_slot(refusal: WireRefusal | None) -> bool:
+    """True for the refusal that a call to the wrong retention class gets (the attempt names no class of its own)."""
+    return isinstance(refusal, NoV10ReasonWire) and refusal.refusal_class == 'AttemptLostClaim'
+
+
+def decode_write_output_reply(answered: bool, meta: bytes, values: bytes) -> WireRefusal | None:
+    """`output.write` gives no outcome: a refusal is recorded by the core (WAITS FOR the core), and the attempt goes on.
+    The refusal comes back so that the caller can tell a wrong retention class from the rest."""
     if not answered:
-        _ = decode_refusal(meta)
-        return
+        return decode_refusal(meta)
     wo.decode_write_output_answer(meta, values)
+    return None
 
 
 def build_attempt_publish_call(
@@ -1169,12 +1169,13 @@ def build_attempt_publish_call(
     return wo.encode_publish_from_attempt(req)
 
 
-def decode_attempt_publish_reply(answered: bool, meta: bytes, values: bytes) -> None:
-    """`attempt.publish` gives no outcome: a refusal is recorded by the core, and the attempt goes on."""
+def decode_attempt_publish_reply(answered: bool, meta: bytes, values: bytes) -> WireRefusal | None:
+    """`attempt.publish` gives no outcome: a refusal is recorded by the core (WAITS FOR the core), and the attempt goes
+    on. The refusal comes back so that the caller can tell a wrong retention class from the rest."""
     if not answered:
-        _ = decode_refusal(meta)
-        return
+        return decode_refusal(meta)
     wo.decode_publish_from_attempt_answer(meta, values)
+    return None
 
 
 def build_attempt_read_published_call(
@@ -1191,7 +1192,10 @@ def decode_attempt_read_published_reply(
     answered: bool, meta: bytes, values: bytes, published: PublishedValue[Any]
 ) -> Any:
     if not answered:
-        return not_read(decode_refusal(meta), CallName.READ_PUBLISHED)
+        refusal = decode_refusal(meta)
+        if is_missing_retention_slot(refusal):
+            return refusal
+        return not_read(refusal, CallName.READ_PUBLISHED)
     ans = wo.decode_read_published_from_attempt_answer(meta, values)
     if isinstance(ans, wo.ReadPublishedFromAttemptAnsNotPublishedYet):
         return NotPublishedYet()

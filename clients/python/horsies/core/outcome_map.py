@@ -115,7 +115,7 @@ def not_written(verb: WriteVerb, reason: Reason) -> Any:
 
 
 def maybe_written(
-    verb: WriteVerb, reason: Any, *, runs: tuple[Any, ...], text: str, decoder: Callable[[object], Any] | None
+    verb: WriteVerb, reason: Any, *, runs: tuple[Any, ...], text: str, decoder: Callable[[object, bool], Any] | None
 ) -> Any:
     """The `Maybe...` outcome of `verb`. `runs` are the typed refs of the runs that the write would have made."""
     match verb:

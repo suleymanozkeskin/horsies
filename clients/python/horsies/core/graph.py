@@ -21,7 +21,7 @@ from horsies.core.codec import (
 )
 
 if TYPE_CHECKING:
-    from horsies._context import GraphEnd, Join, Node, WorkNode
+    from horsies._context import GraphChildNode, GraphEnd, Join, Node, WorkNode
     from horsies._definitions import (
         AnyPublishedValue,
         Deadline,
@@ -403,7 +403,7 @@ class GraphBuildState:
         )
         return seq
 
-    def set_end(self, *, output: WorkNode[Any, Any], completes_when: Join) -> None:
+    def set_end(self, *, output: WorkNode[Any, Any] | GraphChildNode[Any], completes_when: Join) -> None:
         out_seq = self._check_node_owner(output)
         self.final_end = {
             'output_step_seq': out_seq,

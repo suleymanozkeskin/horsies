@@ -478,8 +478,10 @@ def decode_step_reply(
         return not_read(decode_refusal(meta), CallName.STEP)
     ans = wo.decode_read_step_answer(meta, values)
     facts = _step_facts_from_wire(ans)
-    outcome = _decode_step_outcome_wire(ans.outcome, ans.ended_at or _EPOCH, definition._ok_type, definition._error_map)
-    if isinstance(outcome, NotRead):
+    outcome: Any = _decode_step_outcome_wire(
+        ans.outcome, ans.ended_at or _EPOCH, definition._ok_type, definition._error_map
+    )
+    if type(outcome) is NotRead:
         return outcome
     return Found(StepState(facts, outcome))
 
@@ -1412,5 +1414,5 @@ def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, 
         return not_read(decode_refusal(meta), CallName.STATE)
     state = decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE)
     if state.form is RunForm.GRAPH:
-        return Found(GraphRunRef(run, state.workflow_name, state.workflow_version, None))
-    return Found(DurableRunRef(run, state.workflow_name, state.workflow_version, None))
+        return Found(GraphRunRef[Any, Any](run, state.workflow_name, state.workflow_version, None))
+    return Found(DurableRunRef[Any, Any, Any](run, state.workflow_name, state.workflow_version, None))
