@@ -272,12 +272,14 @@ async fn a_queue_and_a_schedule_that_are_not_registered_answer_404() {
 // ---- a call that meets a defect or a refusal ----
 
 /// What a scripted call does.
+#[derive(Clone)]
 enum Script {
     Refuses(RefusalKind),
     MeetsDefect(DefectCause),
 }
 
 /// A call that answers its script, whatever the request.
+#[derive(Clone)]
 struct ScriptedCall(Script);
 
 impl sealed::Sealed for ScriptedCall {}

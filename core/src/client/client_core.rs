@@ -27,13 +27,13 @@ use crate::client::connect_stage::{
 };
 use crate::client::connected::OwnPoolsClosed;
 use crate::client::creating::{run_creation_of, RunCreation};
+use crate::client::give_up::{RepairCounts, RepairCountsSnapshot};
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
 use crate::core::history::rerun::CallerTransaction;
 use crate::operations::dispatch::refusal_of_failure;
-use crate::operations::{
-    dispatch, dispatch_caller, CallMode, CallName, CallerOperation, CoreOperation,
-};
+use crate::operations::repair::{connect_within_bound, dispatch_within_bound, CallBound};
+use crate::operations::{dispatch_caller, CallMode, CallName, CallerOperation, CoreOperation};
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
     BoundedText, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
@@ -101,6 +101,7 @@ pub struct ClientCore {
     notices: Mutex<NoticeRegistration>,
     faults: FaultSeam,
     ids: IdClock,
+    repairs: RepairCounts,
 }
 
 impl ClientCore {
@@ -126,7 +127,14 @@ impl ClientCore {
             notices: Mutex::new(NoticeRegistration::Open(EventHandlerSet::new())),
             faults,
             ids,
+            repairs: RepairCounts::default(),
         }
+    }
+
+    /// How many retries, repairs and give-ups the calls of this client made
+    /// since it was created.
+    pub fn repair_counts(&self) -> RepairCountsSnapshot {
+        self.repairs.snapshot()
     }
 
     /// The client family of this client.
@@ -156,11 +164,22 @@ impl ClientCore {
 
     /// Runs `op` as a call of the app. Steps, in order: the guards; the
     /// refusal of a creating call on a client that turned off sends and
-    /// starts; the lazy connect; [`dispatch`]. A refusal is a value. A defect
-    /// panics with a [`HorsiesDefect`] payload.
+    /// starts; the lazy connect; the operation with the retry and the repair
+    /// of `give_up_after` ([`dispatch_within_bound`]). A refusal is a value. A
+    /// defect panics with a [`HorsiesDefect`] payload.
     pub async fn run<O: CoreOperation>(&self, op: O, form: CallForm) -> Result<O::Answer, Refusal> {
         self.run_waiting(op, form, ConnectWait::ForConnectBound)
             .await
+    }
+
+    /// The bound of a call that waits for its connect as `wait` says: a call
+    /// with a bound of its own, shorter than `give_up_after`, keeps its own.
+    fn bound_of_call(&self, wait: ConnectWait) -> crate::client::GiveUpAfter {
+        let configured = self.shared.checked.config().give_up_after();
+        match wait {
+            ConnectWait::ForConnectBound => configured,
+            ConnectWait::UpTo(length) => configured.shortened_to(length),
+        }
     }
 
     /// [`ClientCore::run`] for a call with a bound of its own: the call waits
@@ -172,8 +191,25 @@ impl ClientCore {
         wait: ConnectWait,
     ) -> Result<O::Answer, Refusal> {
         let subject = self.guarded_subject(O::CALL, op.target(), form)?;
-        let connected = self.connected(O::CALL, &subject, O::REFUSALS, wait).await?;
-        dispatch(&connected, op, CallMode::FIRST_FROM_APP, &self.faults).await
+        let within = CallBound {
+            bound: self.bound_of_call(wait),
+            started: tokio::time::Instant::now(),
+            counts: &self.repairs,
+        };
+        let connected = connect_within_bound(
+            || self.connected(O::CALL, &subject, O::REFUSALS, wait),
+            &subject,
+            &within,
+        )
+        .await?;
+        dispatch_within_bound(
+            &connected,
+            op,
+            CallMode::FIRST_FROM_APP,
+            &self.faults,
+            &within,
+        )
+        .await
     }
 
     /// Runs `op` in the transaction of the caller, with the steps of

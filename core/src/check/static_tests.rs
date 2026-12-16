@@ -339,6 +339,7 @@ impl Fixture {
             codec: AppCodec::PlainValues,
             sends_and_starts: SendsAndStarts::Allowed,
             process_exit: crate::process_exit::ProcessExit::default(),
+            give_up_after: crate::client::GiveUpAfter::default(),
         };
         let inputs = ClientInputs {
             family: self.family,

@@ -309,6 +309,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         codec: AppCodec::PlainValues,
         sends_and_starts,
         process_exit: crate::process_exit::ProcessExit::default(),
+        give_up_after: crate::client::GiveUpAfter::default(),
     }
 }
 

@@ -34,7 +34,7 @@ pub type OperationFuture<'a, A> = Pin<Box<dyn Future<Output = Result<A, Failure>
 
 /// One call of the public API as a typed value. Sealed: only the core
 /// implements it.
-pub trait CoreOperation: sealed::Sealed + Send + Sized + 'static {
+pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
     /// The call name: the subject of a refusal, the key of a lost reply and
     /// of a crash point.
     const CALL: CallName;
