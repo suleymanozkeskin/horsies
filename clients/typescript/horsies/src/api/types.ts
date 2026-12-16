@@ -1760,48 +1760,90 @@ export interface RerunOnCommit<R = AnyRunRef> extends Outcome<"RERUN_ON_COMMIT">
  * its values left encoded. */
 export interface DeferredCall<A = unknown> {
   readonly kind: "DEFERRED_CALL";
+  /** The held verb of the call. v10 decision (lead): one deferred-call type per held verb, so `callAnswer` on each
+   * gives that verb's own outcomes and `DeferredCall.parse` gives a closed union. */
+  readonly verb: DeferredVerb;
   toText(): string;
   readonly [phantom]?: (answer: A) => A;
 }
+/** v10 decision (lead): the held verbs. */
+export type DeferredVerb = "SEND" | "SEND_BATCH" | "START" | "START_BATCH" | "SIGNAL" | "SIGNAL_OR_START" | "RERUN";
+/** A held send (`send`, `sendKeyed`). */
+export interface DeferredSend<A = HeldSendKeyedAnswer> extends DeferredCall<A> {
+  readonly verb: "SEND";
+}
+/** A held send batch (`sendBatch`, `sendBatchKeyed`). */
+export interface DeferredSendBatch<A = HeldSendBatchKeyedAnswer> extends DeferredCall<A> {
+  readonly verb: "SEND_BATCH";
+}
+/** A held start (`start`, `startKeyed`). */
+export interface DeferredStart<A = HeldStartKeyedAnswer> extends DeferredCall<A> {
+  readonly verb: "START";
+}
+/** A held start batch (`startBatch`, `startBatchKeyed`). */
+export interface DeferredStartBatch<A = HeldStartBatchKeyedAnswer> extends DeferredCall<A> {
+  readonly verb: "START_BATCH";
+}
+/** A held signal. */
+export interface DeferredSignal<A = HeldSignalAnswer> extends DeferredCall<A> {
+  readonly verb: "SIGNAL";
+}
+/** A held signal-or-start. */
+export interface DeferredSignalOrStart<A = HeldSignalOrStartAnswer> extends DeferredCall<A> {
+  readonly verb: "SIGNAL_OR_START";
+}
+/** A held rerun (`rerun`, `rerunKeyed`). */
+export interface DeferredRerun<A = HeldRerunKeyedAnswer> extends DeferredCall<A> {
+  readonly verb: "RERUN";
+}
+/** What `DeferredCall.parse` gives: one of the per-verb deferred calls, with its values left encoded. */
+export type ParsedDeferredCall =
+  | DeferredSend<HeldSendKeyedAnswer<EncodedTaskRunRef>>
+  | DeferredSendBatch<HeldSendBatchKeyedAnswer<EncodedTaskRunRef>>
+  | DeferredStart<HeldStartKeyedAnswer<EncodedWorkflowRunRef>>
+  | DeferredStartBatch<HeldStartBatchKeyedAnswer<EncodedWorkflowRunRef>>
+  | DeferredSignal<HeldSignalAnswer<SignalSent>>
+  | DeferredSignalOrStart<HeldSignalOrStartAnswer<EncodedWorkflowRunRef, SignalSent>>
+  | DeferredRerun<HeldRerunKeyedAnswer<EncodedTaskRunRef | EncodedWorkflowRunRef>>;
+export type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 export type DeferredCallApi = {
-  parse(text: string): Ok<DeferredCall<HeldAnswer>> | Err<InvalidCall<ParseDeferredInvalid>>;
+  parse(text: string): Ok<ParsedDeferredCall> | Err<InvalidCall<ParseDeferredInvalid>>;
 };
-
 
 /** (caller transaction) The keyed send is held; after the commit horsies applies it. `run`: its pre-assigned run. */
 export interface SendHeld<R = AnyTaskRunRef, A = HeldSendKeyedAnswer<R>> extends Outcome<"SEND_HELD"> {
   readonly run: R;
-  readonly call: DeferredCall<A>;
+  readonly call: DeferredSend<A>;
 }
 /** (caller transaction) The start is held; after the commit horsies applies it. `run`: its pre-assigned run. */
 export interface StartHeld<R = AnyWorkflowRunRef, A = HeldStartKeyedAnswer<R>> extends Outcome<"START_HELD"> {
   readonly run: R;
-  readonly call: DeferredCall<A>;
+  readonly call: DeferredStart<A>;
 }
 /** (caller transaction) The batch is held; after the commit horsies applies it. `runs`: the pre-assigned runs. */
 export interface SendBatchHeld<R = AnyTaskRunRef, A = HeldSendBatchKeyedAnswer<R>> extends Outcome<"SEND_BATCH_HELD"> {
   readonly runs: readonly R[];
-  readonly call: DeferredCall<A>;
+  readonly call: DeferredSendBatch<A>;
 }
 /** (caller transaction) The start batch is held; after the commit horsies applies it. */
 export interface StartBatchHeld<R = AnyWorkflowRunRef, A = HeldStartBatchKeyedAnswer<R>> extends Outcome<"START_BATCH_HELD"> {
   readonly runs: readonly R[];
-  readonly call: DeferredCall<A>;
+  readonly call: DeferredStartBatch<A>;
 }
 /** (caller transaction) The signal is held; after the commit horsies applies it and finds its run then. */
 export interface SignalHeld<A = HeldSignalAnswer<SignalSent>> extends Outcome<"SIGNAL_HELD"> {
-  readonly call: DeferredCall<A>;
+  readonly call: DeferredSignal<A>;
 }
 /** (caller transaction) The signal-or-start is held. `run`: the pre-assigned run of a start. */
 export interface SignalOrStartHeld<R = AnyWorkflowRunRef, A = HeldSignalOrStartAnswer<R, SignalSent>>
   extends Outcome<"SIGNAL_OR_START_HELD"> {
   readonly run: R;
-  readonly call: DeferredCall<A>;
+  readonly call: DeferredSignalOrStart<A>;
 }
 /** (caller transaction) The keyed rerun is held. `run`: its pre-assigned run. */
 export interface RerunHeld<R = AnyRunRef, A = HeldRerunKeyedAnswer<R>> extends Outcome<"RERUN_HELD"> {
   readonly run: R;
-  readonly call: DeferredCall<A>;
+  readonly call: DeferredRerun<A>;
 }
 
 /** (`callAnswer`) No record yet, and its id window is open: the caller transaction may still be open. */

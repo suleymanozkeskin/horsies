@@ -16,6 +16,8 @@ import type {
   ChangeToken as ChangeTokenType,
   ChangeTokenApi,
   DeferredCall as DeferredCallType,
+  DeferredVerb,
+  ParsedDeferredCall,
   DeferredCallApi,
   EncodedError,
   EncodedValue,
@@ -69,7 +71,8 @@ export type WorkflowRunRefInternal<I, O, E> = WorkflowRunRefType<I, O, E> & {
 
 export interface DeferredCallInternal<A> extends DeferredCallType<A> {
   readonly _text: string;
-  readonly _decodeAnswer?: ((bytes: Uint8Array) => A) | undefined;
+  /** Turns the applied outcome of the core into the v10 outcome of the held verb (`app.callAnswer`). */
+  readonly _decodeOutcome?: ((outcome: unknown) => A) | undefined;
 }
 
 /** Build a branded `TaskRunId` from its canonical UUID or text form. */
@@ -339,20 +342,33 @@ export function makeWorkflowRunRef<I, O, E>(
   return Object.freeze(ref) as unknown as WorkflowRunRefType<I, O, E>;
 }
 
+/**
+ * A deferred call of one held verb. `verb` absent: the text form of a parsed call carries no verb, so reading `verb`
+ * is a defect until the core text form names it.
+ */
 export function makeDeferredCall<A>(
   text: string,
-  decodeAnswer?: (bytes: Uint8Array) => A,
+  verb: DeferredVerb | undefined,
+  decodeOutcome?: (outcome: unknown) => A,
 ): DeferredCallType<A> {
-  const call: DeferredCallInternal<A> = {
+  const call = {
     kind: "DEFERRED_CALL" as const,
     _text: text,
-    _decodeAnswer: decodeAnswer,
+    _decodeOutcome: decodeOutcome,
     toText(): string {
       return text;
     },
+    get verb(): DeferredVerb {
+      if (verb === undefined) {
+        throw new HorsiesDefect("DeferredCall.verb", "the text form of a parsed deferred call names no verb");
+      }
+
+      return verb;
+    },
   };
 
-  return Object.freeze(call);
+  // SAFETY: the object has the fields of `DeferredCallInternal`; `verb` is a getter.
+  return Object.freeze(call) as unknown as DeferredCallInternal<A>;
 }
 
 function invalidTextCall<C extends string>(
@@ -475,14 +491,15 @@ export const GraphRunRef: GraphRunRefApi = Object.freeze({
 });
 
 export const DeferredCall: DeferredCallApi = Object.freeze({
-  parse(text: string): Ok<DeferredCallType<HeldAnswer>> | Err<InvalidCall<ParseDeferredInvalid>> {
+  parse(text: string): Ok<ParsedDeferredCall> | Err<InvalidCall<ParseDeferredInvalid>> {
     const res = unwrapSync("parseDeferredCall", () => getAddon().parseDeferredCall(text));
 
     if (!res.ok || typeof res.value !== "string") {
       return invalidTextCall(res.code, res.detail);
     }
 
-    return ok(makeDeferredCall<HeldAnswer>(res.value));
+    // SAFETY: a parsed call is one of the per-verb deferred calls; its verb is read when it is needed.
+    return ok(makeDeferredCall<HeldAnswer>(res.value, undefined) as unknown as ParsedDeferredCall);
   },
 });
 
