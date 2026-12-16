@@ -109,6 +109,8 @@ import type {
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
+import { OutcomeLedger } from "../api/outcomes.ts";
+import { failureTextOf, judgeBodyEnd } from "./body_end.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
@@ -514,7 +516,14 @@ export function encodeTaskResultToNativeAnswer(
   result: unknown,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
 ): NativeTaskAnswer {
+  const verdict = judgeBodyEnd(result, ledger);
+
+  if (verdict.kind !== "CLEAN") {
+    return { kind: "UNHANDLED", message: failureTextOf(verdict) };
+  }
+
   if (result === null || typeof result !== "object") {
     return {
       kind: "UNHANDLED",
@@ -555,7 +564,14 @@ function encodeDurableResultToNativeAnswer(
   result: unknown,
   outputSchema: Schema<unknown>,
   declaredErrors: readonly AnyErrorDefinition[],
+  ledger: OutcomeLedger,
 ): NativeDurableAnswer {
+  const verdict = judgeBodyEnd(result, ledger);
+
+  if (verdict.kind !== "CLEAN") {
+    return { kind: "RAISED", errorType: "HorsiesFailedOutcome", message: failureTextOf(verdict) };
+  }
+
   if (result === null || typeof result !== "object") {
     return {
       kind: "RAISED",
@@ -709,7 +725,8 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
-          const attempt = createAttempt(inv.attempt, { valueCodec });
+          const ledger = new OutcomeLedger();
+          const attempt = createAttempt(inv.attempt, { valueCodec, ledger });
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -719,6 +736,7 @@ export function createHostCallbacks(
               result,
               def._signature.output,
               def._signature.errors ?? [],
+              ledger,
             );
           } catch (err) {
             return {
@@ -743,7 +761,8 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
-          const tx = createDatabaseStepCallerTransaction(inv.tx, { valueCodec });
+          const ledger = new OutcomeLedger();
+          const tx = createDatabaseStepCallerTransaction(inv.tx, { valueCodec, ledger });
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -753,6 +772,7 @@ export function createHostCallbacks(
               result,
               def._signature.output,
               def._signature.errors ?? [],
+              ledger,
             );
           } catch (err) {
             return {
@@ -779,7 +799,8 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
-          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
+          const ledger = new OutcomeLedger();
+          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName, ledger });
 
           try {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
@@ -790,6 +811,7 @@ export function createHostCallbacks(
               result,
               def._signature.output,
               def._signature.errors ?? [],
+              ledger,
             );
           } catch (err) {
             if (err instanceof HorsiesSuspendSignal) {
