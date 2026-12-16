@@ -60,6 +60,7 @@ export const noDroppedResult: TSESLint.RuleModule<DroppedResultMessage, []> = cr
           statement.expression.type === AST_NODE_TYPES.UnaryExpression && statement.expression.operator === "void"
             ? statement.expression.argument
             : statement.expression;
+
         const isVoided = dropped !== statement.expression;
         const held = heldResultOf(checker, services.getTypeAtLocation(dropped));
 

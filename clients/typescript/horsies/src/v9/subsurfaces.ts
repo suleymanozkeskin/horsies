@@ -845,6 +845,7 @@ export function failedOutcome(
       // SAFETY: the kind and the reason field are those of the `MAYBE_...` outcome of this call.
       return makeOutcome(maybeKind, { reason }, ledger, subject) as never;
     }
+
     case "SCHEDULE_NAME_TAKEN":
       // SAFETY: only `schedules.create` lists `SCHEDULE_NAME_TAKEN`.
       return makeOutcome("SCHEDULE_NAME_TAKEN", {}, ledger, subject) as never;

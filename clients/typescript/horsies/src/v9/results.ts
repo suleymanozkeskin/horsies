@@ -152,12 +152,14 @@ export interface WireKeyConflict {
   readonly subject: ReasonSubject;
   readonly detail: string;
 }
+
 /** A wire refusal that names a schedule name in use: the call site turns it into `SCHEDULE_NAME_TAKEN`. */
 export interface WireScheduleNameTaken {
   readonly kind: "SCHEDULE_NAME_TAKEN";
   readonly subject: ReasonSubject;
   readonly detail: string;
 }
+
 /** A wire refusal of the v9 core that v10 has no reason for (the type system refuses the call, or v10 handles the
  * event as a defect or a recorded failure): the call site decides. `wireCode` is the code that the core sent. */
 export interface WireDefect {
@@ -166,6 +168,7 @@ export interface WireDefect {
   readonly subject: ReasonSubject;
   readonly detail: string;
 }
+
 /** What `refusalFromWireMeta` decodes: a v10 `Reason`, or one of three wire facts that no v10 reason has. */
 export type WireRefusal = Reason | WireKeyConflict | WireScheduleNameTaken | WireDefect;
 
@@ -176,6 +179,7 @@ export interface ParsedLostCall {
   readonly subtag: string;
   readonly reason: LostReply<"ONLY_AS_REPEAT">;
 }
+
 let parseLostCallFn: ((text: string, expectedSubtag?: string) => Ok<ParsedLostCall> | Err<InvalidCall<ParseLostInvalid>>) | null = null;
 
 export function registerLostCallParser(
@@ -614,6 +618,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         cause,
       };
     }
+
     case "RUN_NOT_FOUND":
       return {
         kind: "RUN_NOT_FOUND",
@@ -973,6 +978,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
 
       return makeLostReply(subject, detail, { keyed: false, text: lostCallText, runs: newRuns });
     }
+
     case "OUTCOME_UNKNOWN_CALL_AGAIN":
       return makeLostReply(subject, detail, { keyed: true });
     case "OUTCOME_UNKNOWABLE": {

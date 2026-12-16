@@ -175,8 +175,11 @@ export const REASON_KINDS = [
 ] as const;
 
 type Missing<T extends string, L extends readonly string[]> = Exclude<T, L[number]>;
+
 type Extra<T extends string, L extends readonly string[]> = Exclude<L[number], T>;
+
 const outcomeKindsAreComplete: [Missing<OutcomeKind, typeof OUTCOME_KINDS>, Extra<OutcomeKind, typeof OUTCOME_KINDS>] extends [never, never] ? true : never = true;
+
 const reasonKindsAreComplete: [
   Missing<Reason["kind"] | RunEndReason["kind"], typeof REASON_KINDS>,
   Extra<Reason["kind"] | RunEndReason["kind"], typeof REASON_KINDS>,

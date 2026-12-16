@@ -39,12 +39,15 @@ const worker = defineTask({
 
 const workerBody = implement(worker, async (attempt, input) => {
   await attempt.publish(Progress, input.n);
+
   if (input.mode === "REJECT") {
     return err(Rejected({ why: "no" }));
   }
+
   if (input.mode === "THROW") {
     throw new Error("boom");
   }
+
   return ok({ n: input.n });
 });
 
@@ -60,6 +63,7 @@ const flow = defineDurableFunction({
 
 const flowBody = implement(flow, async (ctx, input) => {
   await ctx.runStep(worker, { mode: "OK", n: input.n });
+
   return ok({ n: input.n });
 });
 
@@ -76,6 +80,7 @@ const fanBody = implement(fan, {
   checkInputs: [{ n: 1 }],
   build(g, input) {
     const a = g.task("a", worker, { mode: "OK", n: input.n });
+
     return g.end({ output: a, completesWhen: AllOf([a]) });
   },
 });
@@ -85,6 +90,7 @@ const DEFINITIONS = Definitions({ tasks: [workerBody], workflows: [flowBody, fan
 /** The run id of the outcome of a send or a start (v10 `run`, or the engine form `value.run` before the writes fork). */
 function runOf(outcome: unknown): any {
   const rec = outcome as { readonly run?: unknown; readonly value?: { readonly run?: unknown } };
+
   return rec.run ?? rec.value?.run;
 }
 
@@ -93,6 +99,7 @@ async function withRuntime(label: string, body: (rt: any) => Promise<void>): Pro
     const created: any = await TestRuntime.create(DEFINITIONS, { url });
     assert.equal(created.kind, "OK", JSON.stringify(created));
     const rt = created.value;
+
     try {
       await body(rt);
     } finally {

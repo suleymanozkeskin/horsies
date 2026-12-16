@@ -58,21 +58,27 @@ const WORK_BODY = implement(Work, async (attempt, input): Promise<TaskResult<num
       return ok(1);
     case "unlooked":
       await failed();
+
       return ok(2);
     case "looked": {
       const outcome = await failed();
+
       return outcome.kind === "NOT_SENT" ? ok(3) : ok(4);
     }
+
     case "ignored":
       ignoreOutcome(await failed());
+
       return ok(5);
     case "returned":
       return (await failed()) as unknown as TaskResult<number>;
     case "publish": {
       const nothing: void = await attempt.publish(Progress, 7);
       assert.equal(nothing, undefined);
+
       return ok(6);
     }
+
     default:
       return err({ kind: "UNUSED" }) as unknown as TaskResult<number>;
   }
@@ -148,6 +154,7 @@ describe("TestRuntime outcomes", () => {
         retry: Retry.fixed({ maxAttempts: 2, delay: Duration.seconds(1), on: [] }),
         retention: Retention.days(7),
       });
+
       const body = implement(Dup, async (): Promise<TaskResult<null>> => ok(null));
       const created = await TestRuntime.create(Definitions({ tasks: [body] }), { url });
 

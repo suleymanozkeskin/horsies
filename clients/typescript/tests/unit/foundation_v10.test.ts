@@ -244,6 +244,7 @@ describe("definitions", () => {
       execution: "SHARED_ASYNC",
       timeout: Duration.seconds(5),
     });
+
     const definitions = Definitions({ defaultRetention: Retention.days(3) });
 
     assert.equal((definitions as unknown as DefinitionsInternal)._defaultRetention._days, 3);

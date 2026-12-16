@@ -1757,6 +1757,7 @@ function parsedRepeatPlan(maybe: { readonly kind: string }, ledger: LedgerSlot):
   const subject = "app.repeat";
   const refs = ENCODED_WRITE_REFS;
   const maybeKind = maybe.kind;
+
   const spec = specWithPlan(
     {
       kinds: { not: notKindOfMaybe(maybeKind), maybe: maybeKind },
@@ -2271,6 +2272,7 @@ export function createHorsiesApp(
 
   const taskIdOf = (id: TaskRunId | WorkflowRunId): TaskRunId =>
     id.kind === "TASK_RUN_ID" ? id : failWrite("a key names a workflow run id where a task run id is due");
+
   const workflowIdOf = (id: TaskRunId | WorkflowRunId): WorkflowRunId =>
     id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a key names a task run id where a workflow run id is due");
 
@@ -2284,10 +2286,12 @@ export function createHorsiesApp(
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
     const subject = key === undefined ? "app.send" : "app.sendKeyed";
+
     const refs: WriteRefs = {
       task: (id) => task.ref(taskIdOf(id)),
       workflow: () => failWrite("a send names a workflow run"),
     };
+
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SENT", maybe: "MAYBE_SENT" },
@@ -2346,10 +2350,12 @@ export function createHorsiesApp(
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
     const subject = key === undefined ? "app.start" : "app.startKeyed";
+
     const refs: WriteRefs = {
       task: () => failWrite("a start names a task run"),
       workflow: (id) => workflow.ref(workflowIdOf(id)),
     };
+
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_STARTED", maybe: "MAYBE_STARTED" },
@@ -2412,10 +2418,12 @@ export function createHorsiesApp(
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as unknown as TaskDefinitionInternal<I, O, E>;
     const subject = keyed ? "app.sendBatchKeyed" : "app.sendBatch";
+
     const refs: WriteRefs = {
       task: (id) => task.ref(taskIdOf(id)),
       workflow: () => failWrite("a send batch names a workflow run"),
     };
+
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SENT", maybe: "MAYBE_BATCH_SENT" },
@@ -2426,6 +2434,7 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
     const wireItems: SendTaskBatchReqItemsItem[] = [];
 
     for (const item of items) {
@@ -2471,10 +2480,12 @@ export function createHorsiesApp(
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
     const subject = keyed ? "app.startBatchKeyed" : "app.startBatch";
+
     const refs: WriteRefs = {
       task: () => failWrite("a start batch names a task run"),
       workflow: (id) => workflow.ref(workflowIdOf(id)),
     };
+
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_STARTED", maybe: "MAYBE_BATCH_STARTED" },
@@ -2485,6 +2496,7 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
     const wireItems: StartWorkflowBatchReqItemsItem[] = [];
 
     for (const item of items) {
@@ -2511,6 +2523,7 @@ export function createHorsiesApp(
       trace: null,
       items: wireItems,
     });
+
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
@@ -2546,11 +2559,13 @@ export function createHorsiesApp(
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigInternal = signalDef as unknown as SignalDefinitionInternal<N, P, R>;
     const subject = "app.signal";
+
     const refs: WriteRefs = {
       task: () => failWrite("a signal names a task run"),
       workflow: (id) => run.form === "GRAPH" ? GraphRunRefValue.ofId(workflowIdOf(id)) : DurableRunRefValue.ofId(workflowIdOf(id)),
       replySchema: sigInternal._replySchema,
     };
+
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED", maybe: "MAYBE_SIGNALED" },
@@ -2561,6 +2576,7 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
     let payloadBytes: Uint8Array;
 
     try {
@@ -2570,6 +2586,7 @@ export function createHorsiesApp(
     }
 
     const refMeta = getWorkflowRefMeta(run);
+
     const call = encodeSignalWorkflow({
       run: workflowRunIdToUuid(run.id),
       workflow: refMeta.expected ?? "",
@@ -2580,6 +2597,7 @@ export function createHorsiesApp(
         dedupKey: sigOptions?.dedupKey ?? null,
       },
     });
+
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
@@ -2604,11 +2622,13 @@ export function createHorsiesApp(
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const sigInternal = signalDef as unknown as SignalDefinitionInternal<N, P, R>;
     const subject = "app.signalOrStart";
+
     const refs: WriteRefs = {
       task: () => failWrite("a signal-or-start names a task run"),
       workflow: (id) => workflow.ref(workflowIdOf(id)),
       replySchema: sigInternal._replySchema,
     };
+
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
@@ -2620,6 +2640,7 @@ export function createHorsiesApp(
       },
       (repaired) => decodeRepairedWrite(repaired, refs),
     );
+
     let inputBytes: Uint8Array;
     let payloadBytes: Uint8Array;
     let runLimit: SendTaskReqItemRunLimit | null;
@@ -2656,6 +2677,7 @@ export function createHorsiesApp(
         dedupKey: sosOptions.dedupKey ?? null,
       },
     });
+
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
@@ -2677,6 +2699,7 @@ export function createHorsiesApp(
     const isTask = isTaskRunRefValue(source);
     const taskMeta = isTask ? getTaskRefMeta(source) : undefined;
     const workflowMeta = isTask ? undefined : getWorkflowRefMeta(source);
+
     const refs: WriteRefs = {
       task: (id) => {
         const taskId = taskIdOf(id);
@@ -2697,7 +2720,9 @@ export function createHorsiesApp(
             : DurableRunRefValue.ofId(workflowId);
       },
     };
+
     const refOf = (id: TaskRunId | WorkflowRunId): object => (isTask ? refs.task(id) : refs.workflow(id));
+
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_RERUN", maybe: "MAYBE_RERUN" },
@@ -2717,6 +2742,7 @@ export function createHorsiesApp(
         key: encodeOnceOption(rerunOptions.key),
         trace: null,
       });
+
       const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
@@ -2739,6 +2765,7 @@ export function createHorsiesApp(
       key: encodeOnceOption(rerunOptions.key),
       trace: null,
     });
+
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
 
     if (!reply.answered) {
@@ -2906,6 +2933,7 @@ export function createHorsiesApp(
       key: string,
     ): Promise<never> {
       const isTask = definition.kind === "TASK";
+
       const call = isTask
         ? encodeTaskRunForKey({ task: definition.name, key })
         : encodeWorkflowRunForKey({ workflow: definition.name, key });
@@ -2930,6 +2958,7 @@ export function createHorsiesApp(
         definition.kind === "TASK"
           ? definition.ref(makeTaskRunIdFromUuid(ans.run))
           : definition.ref(makeWorkflowRunIdFromUuid(ans.run));
+
       const keyed: KeyedRun<unknown> = { run, ...(ans.end !== null ? { end: ans.end } : {}) };
 
       // SAFETY: the answer is `FOUND` of the overload.
@@ -2982,6 +3011,7 @@ export function createHorsiesApp(
 
       if (target !== undefined && typeof target.ref === "function") {
         const typedRef = target.ref.bind(target);
+
         const typed: WriteRefs = {
           task: (id) => (target.kind === "TASK" ? typedRef(id) : ENCODED_WRITE_REFS.task(id)) as ReturnType<WriteRefs["task"]>,
           workflow: (id) =>
@@ -3120,9 +3150,11 @@ export function createHorsiesApp(
           undefined,
           "app.waitPublished",
         ) as never;
+
       // SAFETY: the answer is `NO_NEW_VALUE_YET` of the overload.
       const noNewValue = (state: TaskRunStateCode | WorkflowRunStateCode): never =>
         makeOutcome("NO_NEW_VALUE_YET", { state }, ledger, "app.waitPublished") as never;
+
       // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
       const refused = (meta: Uint8Array): never => notReadOfRefusal(meta, "app.waitPublished", ledger) as never;
 
@@ -3328,6 +3360,7 @@ export function createHorsiesApp(
         }
 
         const raw = decodeReadTaskInputAnswer(reply.meta, reply.values);
+
         const value =
           meta.isUntyped || meta.inputSchema === undefined
             ? makeEncodedValueV9(raw)
@@ -3347,6 +3380,7 @@ export function createHorsiesApp(
       }
 
       const raw = decodeReadWorkflowInputAnswer(reply.meta, reply.values);
+
       const value =
         meta.isUntyped || meta.inputSchema === undefined
           ? makeEncodedValueV9(raw)
@@ -3527,6 +3561,7 @@ export function createHorsiesApp(
       hookOptions?: { readonly step?: number | undefined; readonly node?: string | undefined },
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
+
       const target =
         hookOptions?.step !== undefined
           ? ({ kind: "number", number: hookOptions.step } as const)
@@ -3609,6 +3644,7 @@ export function createHorsiesApp(
 
       if (isTaskRunRefValue(run)) {
         const meta = getTaskRefMeta(run);
+
         const call = encodeCancelTaskRun({
           run: taskRunIdToUuid(run.id),
           expected: meta.expected,
@@ -3623,6 +3659,7 @@ export function createHorsiesApp(
       }
 
       const meta = getWorkflowRefMeta(run);
+
       const call = encodeCancelWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
@@ -3638,6 +3675,7 @@ export function createHorsiesApp(
 
     async pause(run: AnyWorkflowRunRef, pauseOptions: CommandOptions) {
       const subject = "app.pause";
+
       const call = encodePauseWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
@@ -3652,6 +3690,7 @@ export function createHorsiesApp(
 
     async resume(run: AnyWorkflowRunRef, resumeOptions: CommandOptions) {
       const subject = "app.resume";
+
       const call = encodeResumeWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
@@ -3666,6 +3705,7 @@ export function createHorsiesApp(
 
     async unblock(run: AnyWorkflowRunRef, unblockOptions: CommandOptions & { readonly quarantine: QuarantineId }) {
       const subject = "app.unblock";
+
       const call = encodeUnblockWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
@@ -3681,6 +3721,7 @@ export function createHorsiesApp(
 
     async fail(run: AnyWorkflowRunRef, failOptions: CommandOptions & { readonly runningSteps: RunningSteps }) {
       const subject = "app.fail";
+
       const call = encodeFailWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
@@ -3696,6 +3737,7 @@ export function createHorsiesApp(
 
     async requestEnd(run: AnyDurableRunRef, endOptions: CommandOptions & { readonly window: Duration }) {
       const subject = "app.requestEnd";
+
       const call = encodeRequestWorkflowEnd({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
@@ -3718,6 +3760,7 @@ export function createHorsiesApp(
 
     async moveToVersion(run: AnyDurableRunRef, moveOptions: CommandOptions & { readonly version: number }) {
       const subject = "app.moveToVersion";
+
       const call = encodeMoveWorkflowToVersion({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,

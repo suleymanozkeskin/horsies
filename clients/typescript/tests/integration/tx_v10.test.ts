@@ -322,10 +322,12 @@ describe("app.inTransaction (v10)", () => {
         const signaled = await tx.signal(parked as DurableRunRef<unknown, unknown, unknown>, PING, { note: "n" });
         const orStart = await tx.signalOrStart(FLOW, { tag: "s" }, PING, { note: "m" }, { key: Once("txv10-sos", { keep: DAY_KEY_WINDOW }) });
         const batch = await tx.startBatch(FLOW, [{ input: { tag: "b" } }]);
+
         const keyedRerun = await tx.rerunKeyed(failed as TaskRunRef<unknown, unknown, unknown>, {
           reason: "again",
           key: Once("txv10-rr", { keep: DAY_KEY_WINDOW }),
         });
+
         const plainRerun = await tx.rerun(failed as TaskRunRef<unknown, unknown, unknown>, { reason: "once more" });
 
         kinds.push(signaled.kind, orStart.kind, batch.kind, keyedRerun.kind, plainRerun.kind);

@@ -254,6 +254,7 @@ class TaskAttemptRuntime implements Attempt {
         name: pub.name,
         value: encodedValue,
       });
+
       const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
       if (reply.answered) {
@@ -280,10 +281,12 @@ class TaskAttemptRuntime implements Attempt {
     const pub = published as PublishedValueInternal<V>;
     const retentionClass = this.#resolvedRetention >= 1 ? this.#resolvedRetention : 1;
     const subject = "attempt.readPublished";
+
     const call = encodeReadPublishedFromAttempt({
       run: { id: this.#taskRunUuid, retentionClass },
       name: pub.name,
     });
+
     const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
     if (!reply.answered) {

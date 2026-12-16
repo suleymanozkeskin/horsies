@@ -41,6 +41,7 @@ function runTsc(label: string, targetDirs: readonly string[]): { readonly status
 
   try {
     const tsconfigPath = path.join(tmpDir, "tsconfig.json");
+
     const config = {
       compilerOptions: {
         target: "ES2022",

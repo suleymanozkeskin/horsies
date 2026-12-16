@@ -90,9 +90,11 @@ export function failedWrite(wire: WireRefusal, spec: FailedWriteSpec): object {
   if (isLostReply(wire)) {
     const facts = lostCallOf(wire);
     const text = spec.lostText ?? facts.text;
+
     const reason: LostReply = spec.keyed
       ? makeLostReply(wire.subject, wire.detail, { keyed: true, text, runs: facts.runs })
       : makeLostReply(wire.subject, wire.detail, { keyed: false, text, runs: facts.runs });
+
     const outcome = makeOutcome(
       spec.kinds.maybe,
       { ...spec.maybeFields(facts.runs), reason, toText: (): string => lostCallText(reason) },

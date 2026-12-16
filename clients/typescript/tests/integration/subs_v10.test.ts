@@ -260,6 +260,7 @@ describe("failedOutcome", () => {
 
   test("a lost reply becomes the MAYBE kind with SAME_CALL_AGAIN, and the ledger lists it until its kind is read", () => {
     const ledger = new OutcomeLedger();
+
     const lost: WireRefusal = {
       kind: "LOST_REPLY",
       code: "LOST_REPLY",
@@ -267,6 +268,7 @@ describe("failedOutcome", () => {
       subject,
       detail: "lost",
     };
+
     const outcome = failedOutcome(lost, "NOT_APPLIED", "MAYBE_APPLIED", ledger, "queues.pause") as unknown as {
       readonly kind: string;
       readonly reason: { readonly retry: string };

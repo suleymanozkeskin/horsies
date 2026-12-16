@@ -63,6 +63,7 @@ export async function lintFiles(files: readonly string[]): Promise<LintReport[]>
       overrideConfigFile: true,
       overrideConfig: lintConfig({ kind: "projects", rootDir: tmp, tsconfigFiles: [tsconfig] }),
     });
+
     const results = await eslint.lintFiles([...files]);
     const reports: LintReport[] = [];
 

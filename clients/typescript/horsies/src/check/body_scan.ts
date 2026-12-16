@@ -118,6 +118,7 @@ function pathOf(node: AstNode): string | undefined {
 
       return isNode(inner) ? pathOf(inner) : undefined;
     }
+
     case "MemberExpression": {
       const object = field(node, "object");
       const property = field(node, "property");
@@ -127,6 +128,7 @@ function pathOf(node: AstNode): string | undefined {
       }
 
       const head = pathOf(object);
+
       const tail =
         field(node, "computed") === true
           ? property.type === "Literal" && typeof field(property, "value") === "string"
@@ -138,6 +140,7 @@ function pathOf(node: AstNode): string | undefined {
 
       return head === undefined || tail === undefined ? undefined : `${head}.${tail}`;
     }
+
     default:
       return undefined;
   }
@@ -183,6 +186,7 @@ function walk(root: AstNode, rootMode: Mode, visit: (frame: Frame) => readonly F
     }
 
     const override = visit(frame);
+
     const children =
       override ??
       Object.keys(frame.node)
@@ -205,6 +209,7 @@ function walk(root: AstNode, rootMode: Mode, visit: (frame: Frame) => readonly F
 /** The names that the body text declares anywhere (parameters, variables, functions, classes, catch parameters). */
 function declaredNames(root: AstNode): { readonly names: ReadonlySet<string>; readonly complete: boolean } {
   const names = new Set<string>();
+
   const addPattern = (pattern: unknown): void => {
     const pending: unknown[] = [pattern];
 

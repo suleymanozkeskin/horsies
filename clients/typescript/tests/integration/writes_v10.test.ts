@@ -36,6 +36,7 @@ const echo = defineTask({
   timeout: Duration.seconds(30),
   queue: QUEUE,
 });
+
 const echoBody = implement(echo, async (_attempt, input) => ok({ text: input.text }));
 
 const limited = defineTask({
@@ -47,9 +48,11 @@ const limited = defineTask({
   queue: QUEUE,
   runLimit: ONE_AT_A_TIME,
 });
+
 const limitedBody = implement(limited, async (_attempt, input) => ok({ text: input.text }));
 
 const Boom = defineError("BOOM");
+
 const failing = defineTask({
   name: "writes_failing",
   input: h.object({ text: h.string() }),
@@ -59,6 +62,7 @@ const failing = defineTask({
   timeout: Duration.seconds(30),
   queue: QUEUE,
 });
+
 const failingBody = implement(failing, async () => err(Boom()));
 
 const nudge = defineSignal({ name: "writes_nudge", payload: h.object({ note: h.string() }), bufferLimit: 8 });
@@ -73,6 +77,7 @@ const flow = defineDurableFunction({
   queue: QUEUE,
   signals: [nudge],
 });
+
 const flowBody = implement(flow, async (_ctx, input) => ok({ id: input.id }));
 
 const DEFINITIONS = Definitions({ tasks: [echoBody, limitedBody, failingBody], workflows: [flowBody] });
@@ -244,6 +249,7 @@ describe("batches", () => {
         { input: { text: "a" }, key: Once("writes-bk-a", { keep: Duration.days(1) }) },
         { input: { text: "b" }, key: Once("writes-bk-b", { keep: Duration.days(1) }) },
       ];
+
       const first = await app.sendBatchKeyed(echo, items);
       const again = await app.sendBatchKeyed(echo, items);
 

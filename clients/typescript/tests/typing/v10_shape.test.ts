@@ -50,6 +50,7 @@ function runShape(file: string): { readonly status: number | null; readonly diag
       },
       files: [path.join(SHAPE_DIR, file)],
     };
+
     const configPath = path.join(tmp, "tsconfig.json");
 
     writeFileSync(configPath, JSON.stringify(config), "utf8");

@@ -27,11 +27,13 @@ const reader = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.hours(1),
 });
+
 const readerBody = implement(reader, async (_ctx, _input) => {
   const now = Date.now();
 
   return ok(now > 0 ? null : null);
 });
+
 const definitions = Definitions({ workflows: [readerBody] });
 
 function hostProblems(options?: { readonly parseProgram?: ParseProgram }): readonly { readonly code: string; readonly subject: string }[] {

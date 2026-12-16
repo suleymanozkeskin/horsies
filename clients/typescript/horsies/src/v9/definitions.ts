@@ -737,6 +737,7 @@ function defineTaskImpl<I, O, X extends AnyErrorDefinition>(declaration: {
   const retry = (declaration.retry ?? Retry.none()) as unknown as RetryInternal<AnyErrorDefinition>;
   // SAFETY: a run limit is made by `RunLimit` or `perKey`, which build a `RunLimitInternal`.
   const limit = declaration.runLimit as unknown as RunLimitInternal | undefined;
+
   const signature: Signature<I, O, AnyErrorDefinition> = {
     input: declaration.input,
     output: declaration.output,

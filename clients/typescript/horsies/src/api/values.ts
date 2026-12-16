@@ -4,31 +4,57 @@
 import type * as T from "./types.ts";
 
 export type Duration = T.Duration;
+
 export type TaskRunId = T.TaskRunId;
+
 export type WorkflowRunId = T.WorkflowRunId;
+
 export type QuarantineId = T.QuarantineId;
+
 export type WorkerId = T.WorkerId;
+
 export type FeedPosition = T.FeedPosition;
+
 export type ChangeToken = T.ChangeToken;
+
 export type PageCursor = T.PageCursor;
+
 export type TaskRunRef<I, O, E> = T.TaskRunRef<I, O, E>;
+
 export type DurableRunRef<I, O, E> = T.DurableRunRef<I, O, E>;
+
 export type GraphRunRef<I, O> = T.GraphRunRef<I, O>;
+
 export type DeferredCall<A = unknown> = T.DeferredCall<A>;
+
 export type Cap = T.Cap;
+
 export type Queue = T.Queue;
+
 export type Retention = T.Retention;
+
 export type Retry<X extends T.AnyErrorDefinition> = T.Retry<X>;
+
 export type Deadline = T.Deadline;
+
 export type Once = T.Once;
+
 export type RunLimit = T.RunLimit;
+
 export type Patch = T.Patch;
+
 export type EndHook<H> = T.EndHook<H>;
+
 export type SchedulePattern = T.SchedulePattern;
+
 export type Schedule = T.Schedule;
+
 export type Definitions = T.Definitions;
+
 export type RunFilter = T.RunFilter;
+
 export type Horsies = T.Horsies;
+
 export type TestRuntime = T.TestRuntime;
 
 import { Duration as engine_Duration } from "../v9/units.ts";
@@ -76,6 +102,7 @@ import { check as engine_check } from "../v9/app.ts";
 import { RunFilter as engine_RunFilter } from "../v9/subsurfaces.ts";
 import { Horsies as engine_Horsies } from "../v9/app.ts";
 import { TestRuntime as engine_TestRuntime } from "../v9/test_runtime.ts";
+
 export { HorsiesDefect } from "../v9/results.ts";
 
 export const Duration: T.DurationApi = engine_Duration;
@@ -92,6 +119,7 @@ export const PageCursor: T.PageCursorApi = engine_PageCursor;
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
 export const DeferredCall: T.DeferredCallApi = engine_DeferredCall;
 export const Cap: T.CapApi = engine_Cap;
+
 /** `Queue(name, options)`; `Queue.DEFAULT` is the queue of a definition that names none. */
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
 export const Retention: T.RetentionApi = engine_Retention;
@@ -131,14 +159,18 @@ import { DurableRunRef as engine_DurableRunRef, GraphRunRef as engine_GraphRunRe
 import { ignoreOutcome } from "./outcomes.ts";
 
 export const h: T.hApi = engine_h;
+
 // eslint-disable-next-line @typescript-eslint/no-namespace
 export declare namespace h {
   type infer<S> = T.h.infer<S>;
 }
+
 export const DurableRunRef: T.DurableRunRefApi = engine_DurableRunRef;
 export const GraphRunRef: T.GraphRunRefApi = engine_GraphRunRef;
+
 /** Reads a stored lost write of any call; see `parseLostWrite` for the run ids. */
 export const parseLostCall: T.parseLostCallApi = (text: string): ReturnType<T.parseLostCallApi> =>
   // SAFETY: the outcome has the kind and fields of the `LostCall` member of its operation.
   parseLostWrite(text) as unknown as ReturnType<T.parseLostCallApi>;
+
 export const ignore: T.ignoreApi = ignoreOutcome;

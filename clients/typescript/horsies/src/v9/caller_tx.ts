@@ -905,6 +905,7 @@ function onlyRun(runs: readonly string[], subject: string): string {
 }
 
 type SendOptionsOf = Omit<SendOptions, "key"> & { readonly key?: Once | undefined };
+
 type StartOptionsOf = Omit<StartOptions, "key"> & { readonly key?: Once | undefined };
 
 class HorsiesCallerTransaction<Conn extends CallerConnection> {
