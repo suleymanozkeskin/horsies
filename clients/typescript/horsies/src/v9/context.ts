@@ -82,26 +82,19 @@ import {
 } from "../_catalog/wire_context.ts";
 import type {
   CtxAwaitStepAns,
-  CtxCancelTaskRunAns,
-  CtxCommandWorkflowRunAns,
   CtxCommandWorkflowRunAnsRefusedRefusal,
   CtxCommandWorkflowRunReqAction,
-  CtxReadOtherRunAns,
-  CtxRequestEndAns,
   CtxRunChildAns,
   CtxRunDatabaseStepAns,
   CtxRunInlineStepAns,
   CtxRunStepAns,
-  CtxSendAns,
   CtxSendReqDeadline,
   CtxSendReqDeclaredRunLimit,
   CtxSendReqDue,
   CtxSendReqOnce,
   CtxSignalAns,
   CtxSignalAnsRefusedRefusal,
-  CtxSignalOrStartAns,
   CtxSignalOrStartAnsRefusedRefusal,
-  CtxStartAns,
   CtxStartChildAns,
   CtxStartStepAns,
   CtxStepStatementAns,
@@ -147,7 +140,7 @@ import {
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type { TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
-import { HorsiesDefect, makeInvalidCall, ok } from "./results.ts";
+import { HorsiesDefect, makeInvalidCall } from "./results.ts";
 import {
   decodeSchemaBytes,
   encodeSchemaBytes,
@@ -257,7 +250,6 @@ import type {
   PublishedValue,
   QuarantineId,
   QuarantineNotCurrent,
-  Queue,
   Reason,
   ReasonSubject,
   Retention,
@@ -278,7 +270,6 @@ import type {
   SignalReceived,
   SignalRefusedWorkflowRunEnding,
   SignalSent,
-  StepEndHookInput,
   StepOutcome,
   TaskDefinition,
   TaskRunId,
@@ -299,7 +290,6 @@ import type {
   WorkflowRunState,
   WorkflowRunStateCode,
 } from "./types.ts";
-import type { RunEnd } from "./wire_convert.ts";
 import { makeErr, makeOk, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
 import { durationToMicros } from "./units.ts";
 import {
@@ -2445,6 +2435,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
   ): SignalSent {
     const inner = typedAns.answer;
     const delivery: SignalDelivery = inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
+
     const buffered: number | null =
       inner.kind === "accepted" ? inner.buffered : inner.kind === "already_applied" ? inner.buffered : null;
 
@@ -2570,8 +2561,10 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
 
     const inner = typedAns.answer;
     const delivery: SignalDelivery = inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
+
     const buffered: number | null =
       inner.kind === "accepted" ? inner.buffered : inner.kind === "already_applied" ? inner.buffered : null;
+
     const sent = makeSignalSentOrAwaiting(
       wfId,
       delivery,
@@ -3340,17 +3333,16 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const parsed = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(options.quarantine.toText()));
 
     if (!parsed.ok || parsed.eventSeq === null || parsed.eventSeq === undefined) {
-      return this.#notApplied(
-        makeInvalidCall(
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          (parsed.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
-          "UNBLOCK_WORKFLOW_RUN",
-          parsed.detail ?? "invalid quarantine id",
-          "quarantine",
-        ),
-        "ctx.unblock",
-        // SAFETY: the boundary refusal is one of the reasons of the declared call.
-      ) as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
+      const refused = makeInvalidCall(
+        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+        (parsed.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
+        "UNBLOCK_WORKFLOW_RUN",
+        parsed.detail ?? "invalid quarantine id",
+        "quarantine",
+      );
+
+      // SAFETY: the boundary refusal is one of the reasons of the declared call.
+      return this.#notApplied(refused, "ctx.unblock") as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
     }
 
     // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
@@ -3410,6 +3402,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           ? this.#outcome("END_REQUEST_RECORDED", { windowEndsAt }, subject)
           : this.#outcome("EARLIER_END_REQUEST_KEPT", { windowEndsAt }, subject);
       }
+
       case "absent":
         return notApplied(makeAbsentRefusal(typedAns.reason, "REQUEST_WORKFLOW_END"));
       case "refused": {

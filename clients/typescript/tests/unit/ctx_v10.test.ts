@@ -5,19 +5,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDurableFunction, defineError, defineTask, EndRequest, Queue, Retention } from "../../horsies/src/v9/definitions.ts";
-import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
-import { h } from "../../horsies/src/v9/schema.ts";
-import { Duration } from "../../horsies/src/v9/units.ts";
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { createWorkflowContext, decodeStepOutcome } from "../../horsies/src/v9/context.ts";
 import type { WorkflowContextWithLedger } from "../../horsies/src/v9/context.ts";
+import { defineDurableFunction, defineError, defineTask, EndRequest, Queue } from "../../horsies/src/v9/definitions.ts";
 import { makeTaskRunIdFromUuid } from "../../horsies/src/v9/ids.ts";
+import { HorsiesDefect } from "../../horsies/src/v9/results.ts";
+import { h } from "../../horsies/src/v9/schema.ts";
+import { Duration } from "../../horsies/src/v9/units.ts";
 
 const RUN_UUID = "01990000-0000-7000-8000-000000000001";
 const OTHER_RUN_UUID = "01990000-0000-7000-8000-000000000002";
 const ENDED_AT_MICROS = 1_765_800_000_000_001;
 const QUEUE = Queue("ctx-v10", { priority: 1 });
+const ORIGIN_JSON = JSON.stringify({ kind: "SENT_BY_CALLER" });
 
 const OUT_OF_STOCK = defineError("OUT_OF_STOCK", h.object({ sku: h.string() }));
 
@@ -31,34 +32,78 @@ const reserve = defineTask({
   queue: QUEUE,
 });
 
-const checkout = defineDurableFunction({
+const nextVersion = defineDurableFunction({
   name: "checkout",
+  version: 2,
+  input: h.object({ orderId: h.string() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(10),
+});
+
+const otherWorkflow = defineDurableFunction({
+  name: "refund",
   version: 1,
   input: h.object({ orderId: h.string() }),
   output: h.string(),
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(10),
-  queue: QUEUE,
-  retention: Retention.days(7),
 });
 
 const stepOutput = h.object({ id: h.string() });
-const ORIGIN_JSON = JSON.stringify({ kind: "SENT_BY_CALLER" });
 
-type Answer = Record<string, unknown>;
+type StepValue = { readonly id: string };
+
+type StepError = { readonly kind: "OUT_OF_STOCK"; readonly sku: string };
+
+/** The outcome of a step answer, with a ledger when the test reads it. */
+function decode(
+  answer: never,
+  errors: readonly (typeof OUT_OF_STOCK)[],
+  ledger?: OutcomeLedger,
+): ReturnType<typeof decodeStepOutcome<StepValue, StepError>> {
+  return decodeStepOutcome<StepValue, StepError>(answer, stepOutput, errors, undefined, undefined, ledger);
+}
+
+type Fields = Readonly<Record<string, unknown>>;
+
+/** A wire answer that the test builds by hand; the decoder reads only the members that the test sets. */
+function wire(answer: Fields | string): never {
+  // SAFETY: the test sets every member that the decoder under test reads.
+  return answer as never;
+}
+
+/** The fields of an outcome, for a test that reads one field of a union. */
+function fieldsOf(outcome: object): Fields {
+  // SAFETY: an outcome is a plain object of named fields.
+  return outcome as Fields;
+}
+
+/** The `value` field of an outcome that carries one, as an object. */
+function valueFieldsOf(outcome: object): Fields {
+  // SAFETY: the tests read `value` as an object only from outcomes whose value is one.
+  return fieldsOf(outcome)["value"] as Fields;
+}
+
+/** The reason of an outcome that carries one. */
+function reasonOf(outcome: object): Fields {
+  // SAFETY: the tests read `reason` only from outcomes that carry one.
+  return fieldsOf(outcome)["reason"] as Fields;
+}
+
+type Reply = { readonly answer: Fields } | { readonly unanswered: Fields };
 
 /** A durable context whose core answers each call with the next wire answer (or the next unanswered reply). */
-function contextAnswering(...replies: readonly ({ readonly answer: Answer } | { readonly unanswered: Answer })[]): WorkflowContextWithLedger {
+function contextAnswering(...replies: readonly Reply[]): WorkflowContextWithLedger {
   const queue = [...replies];
+  const encode = (json: Fields): Uint8Array => new TextEncoder().encode(JSON.stringify(json));
 
-  const nextEnvelope = (): { readonly kind: "value"; readonly value: unknown } => {
+  const nextEnvelope = (): { readonly kind: "value"; readonly value: Fields } => {
     const reply = queue.shift();
 
     if (reply === undefined) {
       throw new Error("the fake core has no answer left");
     }
-
-    const encode = (json: unknown): Uint8Array => new TextEncoder().encode(JSON.stringify(json));
 
     return {
       kind: "value",
@@ -79,7 +124,7 @@ function contextAnswering(...replies: readonly ({ readonly answer: Answer } | { 
   return createWorkflowContext(fakeCore, { workflowName: "checkout" });
 }
 
-const invalidCall = (code: string, field: string): { readonly unanswered: Answer } => ({
+const invalidCall = (code: string, field: string): Reply => ({
   unanswered: { reply: "failed", error: { class: "invalid_call", detail: "refused", code, field } },
 });
 
@@ -87,81 +132,67 @@ describe("the outcome of a step", () => {
   const encoded = (text: string): Uint8Array => new TextEncoder().encode(`\u0000${text}`);
 
   it("a succeeded step is COMPLETED with its value", () => {
-    const outcome = decodeStepOutcome(
-      { kind: "succeeded", output: encoded('{"id":"r1"}') } as never,
-      stepOutput,
-      [],
-      undefined,
-      undefined,
-    );
+    const outcome = decode(wire({ kind: "succeeded", output: encoded('{"id":"r1"}') }), []);
 
     assert.equal(outcome.kind, "COMPLETED");
-    assert.deepEqual((outcome as { readonly value: unknown }).value, { id: "r1" });
+    assert.deepEqual(fieldsOf(outcome)["value"], { id: "r1" });
   });
 
   it("a declared error is a flat error whose kind is its code", () => {
-    const outcome = decodeStepOutcome(
-      { kind: "failed", errorCode: "OUT_OF_STOCK", errorMessage: null, errorData: encoded('{"sku":"s1"}'), endedAt: ENDED_AT_MICROS, cancelCause: null, deadlineCause: null } as never,
-      stepOutput,
-      [OUT_OF_STOCK],
-      undefined,
-      undefined,
-    );
+    const failed = wire({
+      kind: "failed",
+      errorCode: "OUT_OF_STOCK",
+      errorMessage: null,
+      errorData: encoded('{"sku":"s1"}'),
+      endedAt: ENDED_AT_MICROS,
+      cancelCause: null,
+      deadlineCause: null,
+    });
+
+    const outcome = decode(failed, [OUT_OF_STOCK]);
 
     assert.equal(outcome.kind, "OUT_OF_STOCK");
-    assert.equal((outcome as unknown as { readonly sku: string }).sku, "s1");
+    assert.equal(fieldsOf(outcome)["sku"], "s1");
   });
 
   it("an undeclared failure is NOT_COMPLETED with a SYSTEM_FAILURE and is tracked in the ledger", () => {
     const ledger = new OutcomeLedger();
-    const outcome = decodeStepOutcome(
-      { kind: "failed", errorCode: "UNHANDLED_EXCEPTION", errorMessage: "boom", errorData: null, endedAt: ENDED_AT_MICROS, cancelCause: null, deadlineCause: null } as never,
-      stepOutput,
-      [],
-      undefined,
-      undefined,
-      ledger,
-    );
+
+    const failed = wire({
+      kind: "failed",
+      errorCode: "UNHANDLED_EXCEPTION",
+      errorMessage: "boom",
+      errorData: null,
+      endedAt: ENDED_AT_MICROS,
+      cancelCause: null,
+      deadlineCause: null,
+    });
+
+    const outcome = decode(failed, [], ledger);
 
     assert.equal(ledger.unlooked().length, 1);
     assert.equal(outcome.kind, "NOT_COMPLETED");
     assert.equal(ledger.unlooked().length, 0, "reading kind marks the outcome as looked at");
-    assert.equal((outcome as unknown as { readonly reason: { readonly kind: string } }).reason.kind, "SYSTEM_FAILURE");
+    assert.equal(reasonOf(outcome)["kind"], "SYSTEM_FAILURE");
   });
 
   it("a cancelled step is NOT_COMPLETED with CANCELLED, and a deadline cause gives DEADLINE_PASSED", () => {
-    const cancelled = decodeStepOutcome(
-      { kind: "cancelled", endedAt: ENDED_AT_MICROS, cancelCause: "STOPPED_BY_WORKFLOW_CODE", deadlineCause: null } as never,
-      stepOutput,
-      [],
-      undefined,
-      undefined,
-    );
-    const late = decodeStepOutcome(
-      { kind: "cancelled", endedAt: ENDED_AT_MICROS, cancelCause: null, deadlineCause: "RUN_DEADLINE_PASSED" } as never,
-      stepOutput,
-      [],
-      undefined,
-      undefined,
-    );
+    const cancelled = wire({ kind: "cancelled", endedAt: ENDED_AT_MICROS, cancelCause: "STOPPED_BY_WORKFLOW_CODE", deadlineCause: null });
 
-    assert.equal((cancelled as unknown as { readonly reason: { readonly kind: string } }).reason.kind, "CANCELLED");
-    assert.equal((late as unknown as { readonly reason: { readonly kind: string } }).reason.kind, "DEADLINE_PASSED");
+    const late = wire({ kind: "cancelled", endedAt: ENDED_AT_MICROS, cancelCause: null, deadlineCause: "RUN_DEADLINE_PASSED" });
+
+    assert.equal(reasonOf(decode(cancelled, []))["kind"], "CANCELLED");
+    assert.equal(reasonOf(decode(late, []))["kind"], "DEADLINE_PASSED");
   });
 
   it("a released child step is NOT_COMPLETED with CHILD_STEP_RELEASED, its child run and its release time", () => {
-    const outcome = decodeStepOutcome(
-      { kind: "released", childRun: RUN_UUID, releasedAt: ENDED_AT_MICROS } as never,
-      stepOutput,
-      [],
-      undefined,
-      undefined,
-    );
-    const reason = (outcome as unknown as { readonly reason: { readonly kind: string; readonly releasedAt: Date } }).reason;
+    const released = wire({ kind: "released", childRun: RUN_UUID, releasedAt: ENDED_AT_MICROS });
+    const outcome = decode(released, []);
+    const reason = reasonOf(outcome);
 
     assert.equal(outcome.kind, "NOT_COMPLETED");
-    assert.equal(reason.kind, "CHILD_STEP_RELEASED");
-    assert.equal(reason.releasedAt.getTime(), Math.floor(ENDED_AT_MICROS / 1000));
+    assert.equal(reason["kind"], "CHILD_STEP_RELEASED");
+    assert.deepEqual(reason["releasedAt"], new Date(Math.floor(ENDED_AT_MICROS / 1000)));
   });
 });
 
@@ -192,10 +223,9 @@ describe("recorded writes", () => {
   });
 
   it("a key conflict gives KEY_CONFLICT with the run that holds the key", async () => {
-    const ctx = contextAnswering({
-      answer: { kind: "refused", refusal: { kind: "key_conflict", key_digest: OTHER_RUN_UUID, existing_run_id: RUN_UUID, existing: { kind: "open" } } },
-    });
-    const sent = await ctx.sendKeyed(reserve, { sku: "s1" }, { key: { } as never });
+    const refusal = { kind: "key_conflict", key_digest: OTHER_RUN_UUID, existing_run_id: RUN_UUID, existing: { kind: "open" } };
+    const ctx = contextAnswering({ answer: { kind: "refused", refusal } });
+    const sent = await ctx.sendKeyed(reserve, { sku: "s1" }, { key: wire({}) });
 
     assert.equal(sent.kind, "KEY_CONFLICT");
   });
@@ -204,7 +234,8 @@ describe("recorded writes", () => {
 describe("calls that give no outcome", () => {
   it("a second reply to one signal is a defect, not an outcome", async () => {
     const ctx = contextAnswering({ answer: { kind: "already_replied", replied_at_micros: ENDED_AT_MICROS } });
-    const received = {
+
+    const received = wire({
       kind: "SIGNAL_RECEIVED",
       signal: "paid",
       payload: {},
@@ -213,21 +244,21 @@ describe("calls that give no outcome", () => {
       _rawPayload: new Uint8Array(),
       _dedupDigest: RUN_UUID,
       _replySchema: h.string(),
-    } as never;
+    });
 
-    await assert.rejects(ctx.reply(received, "ok" as never), HorsiesDefect);
+    await assert.rejects(ctx.reply(received, wire("ok")), HorsiesDefect);
   });
 
   it("a published value over its limit is a defect, not an outcome", async () => {
-    const published = { name: "progress", _schema: h.string() } as never;
+    const published = wire({ name: "progress", _schema: h.string() });
     const ctx = contextAnswering({ answer: { kind: "value_too_large", step_seq: 1, stored_bytes: 10, limit_bytes: 5 } });
 
-    await assert.rejects(ctx.publish(published, "x"), HorsiesDefect);
+    await assert.rejects(ctx.publish(published, wire("x")), HorsiesDefect);
   });
 });
 
 describe("waitFirst answers name their member", () => {
-  const endRequested = (member: number): { readonly answer: Answer } => ({
+  const endRequested = (member: number): Reply => ({
     answer: {
       kind: "end_requested",
       member,
@@ -242,7 +273,7 @@ describe("waitFirst answers name their member", () => {
 
     assert.equal(first.kind, "FIRST");
     assert.equal(second.kind, "SECOND");
-    assert.equal((second as unknown as { readonly value: { readonly kind: string } }).value.kind, "END_REQUESTED");
+    assert.equal(valueFieldsOf(second)["kind"], "END_REQUESTED");
   });
 
   it("the bound reached gives TIME_REACHED", async () => {
@@ -256,36 +287,19 @@ describe("waitFirst answers name their member", () => {
 describe("newSegment", () => {
   it("naming another workflow is a defect before any call to the core", () => {
     const ctx = contextAnswering();
-    const other = defineDurableFunction({
-      name: "refund",
-      version: 1,
-      input: h.object({ orderId: h.string() }),
-      output: h.string(),
-      execution: "SHARED_ASYNC",
-      deadline: Duration.minutes(10),
-    });
 
-    assert.throws(() => ctx.newSegment(other, { orderId: "o-1" }), HorsiesDefect);
+    assert.throws(() => ctx.newSegment(otherWorkflow, { orderId: "o-1" }), HorsiesDefect);
   });
 
   it("gives Ok with the NewSegment value, and Err with NEW_SEGMENT_WITH_OPEN_STEPS while steps are open", () => {
-    const again = defineDurableFunction({
-      name: "checkout",
-      version: 2,
-      input: h.object({ orderId: h.string() }),
-      output: h.string(),
-      execution: "SHARED_ASYNC",
-      deadline: Duration.minutes(10),
-    });
     const okCtx = contextAnswering({ answer: { kind: "yield" } });
-    const segment = okCtx.newSegment(again, { orderId: "o-1" });
+    const segment = okCtx.newSegment(nextVersion, { orderId: "o-1" });
 
     assert.equal(segment.kind, "OK");
 
-    const openCtx = contextAnswering({
-      unanswered: { reply: "failed", error: { class: "new_segment", detail: "open", refusal: { kind: "new_segment_with_open_steps", open_steps: 2 } } },
-    });
-    const refused = openCtx.newSegment(again, { orderId: "o-1" });
+    const open = { class: "new_segment", detail: "open", refusal: { kind: "new_segment_with_open_steps", open_steps: 2 } };
+    const openCtx = contextAnswering({ unanswered: { reply: "failed", error: open } });
+    const refused = openCtx.newSegment(nextVersion, { orderId: "o-1" });
 
     assert.equal(openCtx.ledger.unlooked().length, 1);
     assert.equal(refused.kind, "ERR");
