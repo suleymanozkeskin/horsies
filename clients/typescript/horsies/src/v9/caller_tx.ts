@@ -156,7 +156,8 @@ function createDeferredCall<A>(
   };
 
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  return Object.freeze(deferred) as DeferredCall<A>;
+  // SAFETY: the internal deferred call carries the fields of the public type through the registered decoder.
+  return Object.freeze(deferred) as unknown as DeferredCall<A>;
 }
 
 // ---- Ref & definition encoding helpers ----

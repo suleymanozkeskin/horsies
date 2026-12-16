@@ -29,7 +29,9 @@ import type {
   TaskDefinitionInternal,
 } from "./definitions.ts";
 import { makeWorkflowRunIdFromWire } from "./ids.ts";
-import { makeErr, OutcomeLedger } from "../api/outcomes.ts";
+import type { ReplayTestOutcome } from "./types.ts";
+import { makeErr, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
+import { failedOutcome } from "./subsurfaces.ts";
 import { HorsiesDefect, ok, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
@@ -120,9 +122,7 @@ function buildTestRuntimeInstance(
   nativeRt: NativeCoreTestRuntime,
   definitions: Definitions,
 ): TestRuntimeType {
-  const replayTestFn = async (
-    maxRuns: number,
-  ): Promise<Ok<ReplayReport> | InvalidCall | DeployError | TransientError> => {
+  const replayTestFn = async (maxRuns: number): Promise<ReplayTestOutcome> => {
     const res = await unwrapAsync("CoreTestRuntime.replayTest", () =>
       nativeRt.replayTest(maxRuns),
     );
@@ -132,8 +132,7 @@ function buildTestRuntimeInstance(
         throw new HorsiesDefect("TestRuntime.replayTest", "replayTest failed without refusalMeta");
       }
 
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return refusalFromWireMeta(res.refusalMeta) as InvalidCall | DeployError | TransientError;
+      return failedOutcome(refusalFromWireMeta(res.refusalMeta), "NOT_TESTED", undefined, undefined, "ops.replayTest");
     }
 
     const groups: ReplayQuarantineGroup[] = (res.groups ?? []).map((g) => ({
@@ -155,14 +154,17 @@ function buildTestRuntimeInstance(
 
     const tested = res.tested ?? 0;
     const notTested = res.notTested ?? 0;
+    const firstGroup = groups[0];
 
-    return ok({
-      tested,
-      notTested,
-      groups,
-      couldNotTest,
-      clean: notTested === 0 && groups.length === 0 && couldNotTest.length === 0,
-    });
+    if (firstGroup !== undefined) {
+      return makeOutcome("REPLAY_FOUND_PROBLEMS", { groups: [firstGroup, ...groups.slice(1)] as const }, undefined, "ops.replayTest");
+    }
+
+    const report: ReplayReport = { tested, notTested, couldNotTest };
+
+    return notTested === 0 && couldNotTest.length === 0
+      ? makeOutcome("REPLAY_CLEAN", { report }, undefined, "ops.replayTest")
+      : makeOutcome("REPLAY_INCOMPLETE", { report }, undefined, "ops.replayTest");
   };
 
   const nativeApp = unwrapSync("CoreTestRuntime.app", () => nativeRt.app());

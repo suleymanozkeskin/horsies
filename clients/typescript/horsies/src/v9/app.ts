@@ -109,7 +109,6 @@ import type {
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
 } from "../_catalog/wire_ops.ts";
-import { OutcomeLedger } from "../api/outcomes.ts";
 import { failureTextOf, judgeBodyEnd } from "./body_end.ts";
 import { createAttempt } from "./attempt.ts";
 import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
@@ -168,8 +167,8 @@ import {
   taskRunIdToUuid,
   UTF8_DECODER,
   UTF8_ENCODER,
-  DurableRunRef,
-  GraphRunRef,
+  DurableRunRef as DurableRunRefValue,
+  GraphRunRef as GraphRunRefValue,
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type {
@@ -179,7 +178,8 @@ import type {
 } from "./ids.ts";
 import { invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
-import type { LedgerSlot, OutcomeLedger } from "../api/outcomes.ts";
+import { OutcomeLedger } from "../api/outcomes.ts";
+import type { LedgerSlot } from "../api/outcomes.ts";
 import {
   failedCommand,
   failedWrite,
@@ -217,6 +217,8 @@ import { durationToMicros, durationToMs } from "./units.ts";
 import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
+  ReplayTestOutcome,
+  ServeFaults,
   AnyErrorDefinition,
   AnyRunRef,
   AnyTaskRunRef,
@@ -323,8 +325,6 @@ import type {
   WorkflowRunState,
   WorkflowRunStateCode,
   AnyDurableRunRef,
-  AnyTaskRunRef,
-  AnyWorkflowRunRef,
   CallAnswerPending,
   CancelScope,
   CommandOptions,
@@ -798,8 +798,8 @@ export function createHostCallbacks(
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
-          const ledger = new OutcomeLedger();
-          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName, ledger });
+          const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
+          const ledger = ctx.ledger;
 
           try {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
@@ -2220,7 +2220,7 @@ function decodeRepairedWrite(repairedValue: unknown, refs: WriteRefs): object {
 /** The refs of a lost call that the client parsed from text: the values stay encoded. */
 const ENCODED_WRITE_REFS: WriteRefs = {
   task: (id) => TaskRunRefValue.ofId(id.kind === "TASK_RUN_ID" ? id : failWrite("a task run id is due")),
-  workflow: (id) => DurableRunRef.ofId(id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due")),
+  workflow: (id) => DurableRunRefValue.ofId(id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a workflow run id is due")),
 };
 
 // =============================================================================
@@ -2235,10 +2235,8 @@ export function createHorsiesApp(
     /** The ledger of the body that owns this app (`attempt.app`, the workflow context); absent: an app outside a body. */
     readonly ledger?: LedgerSlot | undefined;
     readonly valueCodec?: ValueCodec | undefined;
-    /** The ledger of the body whose calls these are (`attempt.app`); absent for the app of a process. */
-    readonly ledger?: OutcomeLedger | undefined;
     readonly replayTestFn?:
-      | ((maxRuns: number) => Promise<Ok<ReplayReport> | InvalidCall | DeployError | TransientError>)
+      | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
   },
 ): HorsiesApp {
@@ -2257,7 +2255,6 @@ export function createHorsiesApp(
     },
   });
 
-  const ledger: LedgerSlot = options.ledger;
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const defaultRetention = (definitions as unknown as DefinitionsInternal)._defaultRetention;
 
@@ -2540,7 +2537,7 @@ export function createHorsiesApp(
     const subject = "app.signal";
     const refs: WriteRefs = {
       task: () => failWrite("a signal names a task run"),
-      workflow: (id) => run.form === "GRAPH" ? GraphRunRef.ofId(workflowIdOf(id)) : DurableRunRef.ofId(workflowIdOf(id)),
+      workflow: (id) => run.form === "GRAPH" ? GraphRunRefValue.ofId(workflowIdOf(id)) : DurableRunRefValue.ofId(workflowIdOf(id)),
       replySchema: sigInternal._replySchema,
     };
     const spec = specWithPlan(
@@ -2685,8 +2682,8 @@ export function createHorsiesApp(
           ? // SAFETY: the ref of a typed run names its definition.
             (workflowMeta.definition.ref(workflowId) as AnyWorkflowRunRef)
           : !isTask && source.form === "GRAPH"
-            ? GraphRunRef.ofId(workflowId)
-            : DurableRunRef.ofId(workflowId);
+            ? GraphRunRefValue.ofId(workflowId)
+            : DurableRunRefValue.ofId(workflowId);
       },
     };
     const refOf = (id: TaskRunId | WorkflowRunId): object => (isTask ? refs.task(id) : refs.workflow(id));
@@ -3735,11 +3732,8 @@ export function createHorsiesApp(
             throw new HorsiesDefect("app.serve", "serve returned failure without refusalMeta");
           }
 
-          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-          return decodeWireRefusal(outcome.refusalMeta) as
-            | InvalidCall
-            | DeployError
-            | TransientError;
+          // SAFETY: the refusal of `serve` is one of its transient, deploy or invalid-call reasons.
+          return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
         }
 
         const cause: WorkerStopCause =
@@ -3755,6 +3749,10 @@ export function createHorsiesApp(
     },
 
     async close() {
+      await unwrapAsync("app.close", () => client.close());
+    },
+
+    async [Symbol.asyncDispose]() {
       await unwrapAsync("app.close", () => client.close());
     },
   };
