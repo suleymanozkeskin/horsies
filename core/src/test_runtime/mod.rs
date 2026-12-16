@@ -122,7 +122,7 @@ pub struct TestRuntimeInputs {
     /// with priority 50.
     pub queues: Vec<QueueDeclaration>,
     /// The problems of the checks that only the host can run.
-    pub host_problems: Vec<CheckProblem>,
+    pub host_problems: Vec<crate::check::ClientCheckProblem>,
     pub blueprints: Vec<BuiltBlueprint>,
     pub task_checks: Vec<TaskCheckDeclaration>,
     pub body_scans: Vec<DurableBodyScan>,

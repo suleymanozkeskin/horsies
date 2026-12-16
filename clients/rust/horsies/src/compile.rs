@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use horsies_core::check::{
     BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode, CheckSeverity as CoreSeverity,
-    RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration, CHECK_INPUT_LIST_MAXIMUM,
+    CheckSubject, ClientCheckCode, ClientCheckProblem, RetryCodeDeclaration, RetryDeclaration,
+    TaskCheckDeclaration, CHECK_INPUT_LIST_MAXIMUM,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
@@ -41,7 +42,11 @@ pub(crate) struct Compiled {
     pub(crate) parts: AppCodeParts,
     pub(crate) task_checks: Vec<TaskCheckDeclaration>,
     pub(crate) blueprints: Vec<BuiltBlueprint>,
-    pub(crate) problems: Vec<CheckProblem>,
+    /// Definitions that the core cannot receive because they do not convert to its data (a value out of bound, a name
+    /// repeated). They are listed by this client beside the problems of the core.
+    pub(crate) refusals: Vec<CheckProblem>,
+    /// The problems that only this client finds.
+    pub(crate) client_problems: Vec<ClientCheckProblem>,
 }
 
 fn problem(code: CoreCheckCode, subject: &str, detail: impl AsRef<str>) -> CheckProblem {
@@ -472,6 +477,7 @@ fn compile_workflows(
     value_types: &mut BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>,
     blueprints: &mut Vec<BuiltBlueprint>,
     problems: &mut Vec<CheckProblem>,
+    client_problems: &mut Vec<ClientCheckProblem>,
 ) -> (Vec<WorkflowDeclaration>, Vec<WorkflowVersionDeclaration>) {
     let entries = &registry.workflows;
     let mut all_step_targets: Vec<WaitTarget> = Vec::new();
@@ -691,13 +697,26 @@ fn compile_workflows(
                         ),
                     ));
                 }
-                for (index, input) in spec.check_inputs.iter().enumerate() {
+                for (index, input) in spec
+                    .check_inputs
+                    .iter()
+                    .enumerate()
+                    .take(CHECK_INPUT_LIST_MAXIMUM)
+                {
+                    let Ok(position) = u16::try_from(index) else {
+                        break;
+                    };
+                    let check_input_subject = CheckSubject::CheckInput {
+                        name: entry.name.to_owned(),
+                        version: version_i16,
+                        index: position,
+                    };
                     match input {
                         Err(cause) => {
-                            problems.push(problem(
-                                CoreCheckCode::GraphBuilderRaisedOnCheckInput,
-                                &owner,
-                                format!("check_inputs[{index}] does not encode as JSON: {cause}"),
+                            client_problems.push(ClientCheckProblem::new(
+                                ClientCheckCode::GraphCheckInputDoesNotEncode,
+                                check_input_subject,
+                                &format!("does not encode as JSON: {cause}"),
                             ));
                         }
                         Ok(plain) => {
@@ -747,10 +766,10 @@ fn compile_workflows(
                                     });
                                 }
                                 Err(failure) => {
-                                    problems.push(problem(
-                                        CoreCheckCode::GraphBuilderRaisedOnCheckInput,
-                                        &owner,
-                                        format!("check_inputs[{index}] failed to build: {failure}"),
+                                    client_problems.push(ClientCheckProblem::new(
+                                        ClientCheckCode::GraphBuilderRaisedOnCheckInput,
+                                        check_input_subject,
+                                        &format!("failed to build: {failure}"),
                                     ));
                                 }
                             }
@@ -826,6 +845,7 @@ fn compile_code_schedule(
     entry: &CodeScheduleEntry,
     registry: &Registry,
     problems: &mut Vec<CheckProblem>,
+    client_problems: &mut Vec<ClientCheckProblem>,
 ) -> Option<CodeScheduleDeclaration> {
     let subject = format!("schedule {}", entry.name);
     if !entry.target.forbidden_options.is_empty() {
@@ -841,10 +861,12 @@ fn compile_code_schedule(
     let input = match &entry.target.input {
         Ok(bytes) => bytes.clone(),
         Err(cause) => {
-            problems.push(problem(
-                CoreCheckCode::ScheduleInputDoesNotFit,
-                &subject,
-                format!("schedule input does not encode as JSON: {cause}"),
+            client_problems.push(ClientCheckProblem::new(
+                ClientCheckCode::ScheduleInputDoesNotFit,
+                CheckSubject::Schedule {
+                    name: entry.name.to_owned(),
+                },
+                &format!("schedule input does not encode as JSON: {cause}"),
             ));
             return None;
         }
@@ -1020,6 +1042,7 @@ pub(crate) fn compile(
     child_start: Option<&ChildProcessStart>,
 ) -> Compiled {
     let mut problems: Vec<CheckProblem> = Vec::new();
+    let mut client_problems: Vec<ClientCheckProblem> = Vec::new();
     let mut tasks = Vec::new();
     let mut task_option_texts: std::collections::HashMap<&'static str, String> =
         std::collections::HashMap::new();
@@ -1149,11 +1172,14 @@ pub(crate) fn compile(
         &mut value_types,
         &mut blueprints,
         &mut problems,
+        &mut client_problems,
     );
 
     let mut code_schedules = Vec::new();
     for entry in &registry.schedules {
-        if let Some(schedule) = compile_code_schedule(entry, registry, &mut problems) {
+        if let Some(schedule) =
+            compile_code_schedule(entry, registry, &mut problems, &mut client_problems)
+        {
             code_schedules.push(schedule);
         }
     }
@@ -1182,7 +1208,8 @@ pub(crate) fn compile(
         parts,
         task_checks,
         blueprints,
-        problems,
+        refusals: problems,
+        client_problems,
     }
 }
 

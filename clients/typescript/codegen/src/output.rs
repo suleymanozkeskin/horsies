@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::package_version::{self, PackageVersion};
 use crate::ts_text::GENERATED_HEADER;
 use crate::{
-    catalogs, defaults, events, producer_metrics, wire_common, wire_context, wire_ops,
+    catalogs, check_rules, defaults, events, producer_metrics, wire_common, wire_context, wire_ops,
     wire_test_runtime,
 };
 
@@ -124,6 +124,7 @@ pub struct WriteReport {
 pub fn render_all() -> Vec<GeneratedFile> {
     [
         catalogs::generated_files(),
+        check_rules::generated_files(),
         defaults::generated_files(),
         wire_common::generated_files(),
         wire_ops::generated_files(),
@@ -340,6 +341,7 @@ mod tests {
             .collect();
         let expected: BTreeSet<String> = [
             "catalog",
+            "check_rules",
             "defaults",
             "events",
             "producer_metrics",

@@ -739,7 +739,45 @@ describe("check(definitions) static verification", () => {
 
     assert.equal(res.ok, false);
     assert.ok(res.problems.some((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"));
+    assert.deepEqual(
+      res.problems.filter((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT").map((p) => p.subject),
+      ["workflow throwing_graph version 1 check input 0"],
+    );
     void taskDef;
+  });
+
+  it("reports GRAPH_CHECK_INPUT_DOES_NOT_ENCODE, not a builder error, when a checkInput does not encode", () => {
+    const { impl: taskImpl } = makeBaseTask("graph_step_encode");
+
+    const graph = defineGraph({
+      name: "unencodable_graph",
+      version: 1,
+      signature: { input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }) },
+      execution: WorkflowExecution.sharedAsync(defaultQueue),
+      deadline: Duration.minutes(5),
+      retention: Retention.days(7),
+    });
+
+    const res = check(
+      Definitions({
+        tasks: [taskImpl],
+        workflows: [
+          implement(graph, {
+            // SAFETY: the test gives an input that does not fit the schema, to reach the encode refusal.
+            checkInputs: [{ id: 5 } as unknown as { id: string }],
+            build() {
+              throw new Error("the builder is not reached");
+            },
+          }),
+        ],
+      }),
+    );
+
+    assert.equal(res.ok, false);
+    assert.deepEqual(
+      res.problems.map((p) => [p.code, p.subject]),
+      [["GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "workflow unencodable_graph version 1 check input 0"]],
+    );
   });
 
   it("reports RUN_LIMIT_WAIT_CYCLE when a workflow waits on a task sharing the same WAIT run limit", () => {

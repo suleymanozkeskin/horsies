@@ -572,10 +572,28 @@ export function serializeDefinitions(
       const graphStepTargets: WaitTargetDto[] = graphDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
 
       if (impl._graphBody !== undefined) {
-        for (const checkInput of impl._graphBody.checkInputs) {
-          try {
-            const checkInputBytes = encodeSchemaBytes(graphDef._signature.input, checkInput);
+        for (const [checkInputIndex, checkInput] of impl._graphBody.checkInputs.entries()) {
+          const checkInputSubject = {
+            kind: "CHECK_INPUT",
+            name: graphDef.name,
+            version: graphDef.version,
+            index: checkInputIndex,
+          } as const;
 
+          let checkInputBytes: Uint8Array;
+
+          try {
+            checkInputBytes = encodeSchemaBytes(graphDef._signature.input, checkInput);
+          } catch (err) {
+            hostProblemsDto.push({
+              code: "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
+              subject: checkInputSubject,
+              detail: err instanceof Error ? err.message : String(err),
+            });
+            continue;
+          }
+
+          try {
             const blueprintJson = buildGraphBlueprintJson(
               impl._graphBody,
               checkInput,
@@ -616,8 +634,7 @@ export function serializeDefinitions(
           } catch (err) {
             hostProblemsDto.push({
               code: "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
-              severity: "PROBLEM",
-              subject: `${graphDef.name}@${graphDef.version}`,
+              subject: checkInputSubject,
               detail: err instanceof Error ? err.message : String(err),
             });
           }

@@ -20,6 +20,7 @@ use std::sync::Arc;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::terminalization::truncate_utf8_to_bytes;
 use crate::check::blueprint::BuiltBlueprint;
+use crate::check::client_problem::ClientCheckProblem;
 use crate::check::inputs::{DurableBodyScan, TaskCheckDeclaration};
 use crate::check::problem_code::CheckProblemCode;
 use crate::client::{ClientConfig, ClientConfigData};
@@ -174,8 +175,9 @@ pub struct ClientInputs {
     pub config: ClientConfigData,
     pub definitions: AppDefinitions,
     pub code: AppCode,
-    /// The problems of the checks that only the host can run.
-    pub host_problems: Vec<CheckProblem>,
+    /// The problems of the checks that only the host can run. A problem of
+    /// severity `Finding` does not stop `create`; `check` reports it.
+    pub host_problems: Vec<ClientCheckProblem>,
     /// The graphs that the builders gave for their check inputs.
     pub blueprints: Vec<BuiltBlueprint>,
     /// The retry, timeout and error codes of each task.

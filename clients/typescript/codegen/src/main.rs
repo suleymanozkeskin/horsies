@@ -18,6 +18,7 @@
 //! (`clients/typescript/horsies`). CI runs `check` and fails on a stale file.
 
 mod catalogs;
+mod check_rules;
 mod defaults;
 mod events;
 mod output;
