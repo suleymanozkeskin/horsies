@@ -14,7 +14,14 @@ type NotSuccessKind =
   | "NO_CHANGE_YET"
   | "NO_NEW_VALUE_YET"
   | "NO_OUTPUT_YET"
-  | "REPLY_NOT_COMING";
+  | "REPLY_NOT_COMING"
+  | "NO_RUN_FOR_KEY"
+  | "SUBJECT_NOT_ENDED"
+  | "SCHEDULE_NAME_TAKEN"
+  | "READER_ALREADY_REGISTERED"
+  | "FEED_EMPTY"
+  | "OUTPUT_DONE"
+  | "ALREADY_FIRED";
 
 const NOT_SUCCESS_KINDS: ReadonlySet<string> = new Set([
   ...FAILED_OUTCOME_KINDS,
@@ -24,6 +31,13 @@ const NOT_SUCCESS_KINDS: ReadonlySet<string> = new Set([
   "NO_NEW_VALUE_YET",
   "NO_OUTPUT_YET",
   "REPLY_NOT_COMING",
+  "NO_RUN_FOR_KEY",
+  "SUBJECT_NOT_ENDED",
+  "SCHEDULE_NAME_TAKEN",
+  "READER_ALREADY_REGISTERED",
+  "FEED_EMPTY",
+  "OUTPUT_DONE",
+  "ALREADY_FIRED",
 ]);
 const VALUE_KINDS: ReadonlySet<string> = new Set(["OK", "COMPLETED", "FOUND", "SEEN", "PUBLISHED", "REPLIED"]);
 
@@ -39,8 +53,23 @@ export type Unwrapped<O extends { readonly kind: string }> = O extends { readonl
  * of a fact such as `SENT`. A failure outcome fails the assertion with its text.
  */
 export function assertOk<O extends { readonly kind: string }>(outcome: O): Unwrapped<O> {
-  assert.equal(NOT_SUCCESS_KINDS.has(outcome.kind), false, `expected a success, got ${JSON.stringify(outcome)}`);
+  if (NOT_SUCCESS_KINDS.has(outcome.kind)) {
+    assert.fail(`expected a success, got ${JSON.stringify(outcome)}`);
+  }
 
   // SAFETY: the type `Unwrapped` mirrors this branch.
   return (VALUE_KINDS.has(outcome.kind) ? (outcome as unknown as { value: unknown }).value : outcome) as Unwrapped<O>;
+}
+
+/** Asserts the kind of `outcome` and narrows it to that kind. */
+export function assertKind<O extends { readonly kind: string }, K extends O["kind"]>(
+  outcome: O,
+  kind: K,
+): Extract<O, { readonly kind: K }> {
+  if (outcome.kind !== kind) {
+    assert.fail(`expected ${kind}, got ${JSON.stringify(outcome)}`);
+  }
+
+  // SAFETY: the assertion above checked the kind.
+  return outcome as Extract<O, { readonly kind: K }>;
 }
