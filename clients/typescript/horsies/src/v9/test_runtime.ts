@@ -36,6 +36,7 @@ import { failedOutcome } from "./subsurfaces.ts";
 import { HorsiesDefect, ok, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
+import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { durationToMicros } from "./units.ts";
 import { microsToDate } from "./wire_convert.ts";
@@ -357,7 +358,7 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
     definitions: Definitions,
     options: { readonly url: string; readonly wakeUpCrashLimit?: number | undefined },
   ): Promise<Ok<TestRuntimeType> | Err<InvalidConfig | TestCreateFaults>> {
-    const serialized = serializeDefinitions(definitions);
+    const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
     const callbacks = createHostCallbacks(definitions);
     const crashLimit = options.wakeUpCrashLimit ?? DEFAULT_WAKE_UP_CRASH_LIMIT;
 

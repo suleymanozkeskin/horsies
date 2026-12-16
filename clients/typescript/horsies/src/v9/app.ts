@@ -178,7 +178,7 @@ import type {
 } from "./ids.ts";
 import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
-import { installedBodyParser } from "../check/parser_slot.ts";
+import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { OutcomeLedger } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
 import {
@@ -402,7 +402,7 @@ function convertNativeProblems(
 
 /** Pure synchronous static check of `Definitions` with no I/O. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
-  const serialized = serializeDefinitions(definitions, { parseProgram: installedBodyParser() });
+  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
@@ -3867,6 +3867,7 @@ export const Horsies: HorsiesApi = Object.freeze({
     const serialized = serializeDefinitions(definitions, {
       cluster: config.worker?.cluster,
       valueCodec: config.valueCodec,
+      parseProgram: parseWithAcorn,
     });
 
     let codeManifestJson = serialized.codeManifestJson;

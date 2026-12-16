@@ -5,19 +5,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parse } from "../../node_modules/.bun/acorn@8.19.0/node_modules/acorn/dist/acorn.mjs";
-
-import { installBodyParser, installedBodyParser } from "../../horsies/src/check/parser_slot.ts";
-import type { AstNode, ParseProgram } from "../../horsies/src/check/body_scan.ts";
+import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
+import type { ParseProgram } from "../../horsies/src/check/body_scan.ts";
+import { check } from "../../horsies/src/v9/app.ts";
 import { Definitions, defineDurableFunction, implement } from "../../horsies/src/v9/definitions.ts";
 import { h } from "../../horsies/src/v9/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/v9/serialize.ts";
 import { ok } from "../../horsies/src/v9/results.ts";
 import { Duration } from "../../horsies/src/v9/units.ts";
 
-const parseProgram: ParseProgram = (source) =>
-  // SAFETY: acorn gives an ESTree `Program` whose nodes carry `type` and `loc`.
-  parse(source, { ecmaVersion: "latest", locations: true }) as unknown as AstNode;
+const parseProgram: ParseProgram = parseWithAcorn;
 
 const reader = defineDurableFunction({
   name: "reads_clock",
@@ -65,10 +62,16 @@ describe("body scan wiring", () => {
     assert.deepEqual(problems.map((p) => p.code), ["BODY_SOURCE_NOT_AVAILABLE"]);
   });
 
-  it("the parser slot installs and removes a parser", () => {
-    installBodyParser(parseProgram);
-    assert.equal(installedBodyParser(), parseProgram);
-    installBodyParser(undefined);
-    assert.equal(installedBodyParser(), undefined);
+  it("check scans the durable bodies with acorn: a body that reads the clock fails the check", () => {
+    const result = check(definitions);
+
+    assert.equal(result.ok, false);
+
+    if (!result.ok) {
+      assert.equal(
+        result.error.problems.some((problem) => problem.code === "DURABLE_BODY_READS_CLOCK"),
+        true,
+      );
+    }
   });
 });
