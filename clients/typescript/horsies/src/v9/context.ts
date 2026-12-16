@@ -140,7 +140,7 @@ import {
   workflowRunIdToUuid,
 } from "./ids.ts";
 import type { TaskRunRefInternal, WorkflowRunRefInternal } from "./ids.ts";
-import { HorsiesDefect, makeInvalidCall } from "./results.ts";
+import { HorsiesDefect, makeInvalidCall, makeRunAlreadyEnded } from "./results.ts";
 import {
   decodeSchemaBytes,
   encodeSchemaBytes,
@@ -1458,17 +1458,8 @@ function decodeCtxSignalRefusal(
         detail: "workflow run ending",
       };
     case "run_ended":
-      // The wire answer names neither the end kind nor the end time; the core names them in its run-ended signal
-      // refusal (waits for the semantics package of the core). Until then the end is read as FAILED at the epoch.
-      return {
-        kind: "RUN_ALREADY_ENDED",
-        code: "RUN_ALREADY_ENDED",
-        retry: "NEVER",
-        subject,
-        detail: "workflow run ended",
-        end: "FAILED",
-        endedAt: new Date(0),
-      };
+      // The wire answer names neither the end kind nor the end time; reading them is a defect that names the fact.
+      return makeRunAlreadyEnded({ subject, detail: "workflow run ended", end: undefined, endedAt: undefined });
     case "run_of_another_definition":
       return {
         kind: "RUN_OF_ANOTHER_DEFINITION",

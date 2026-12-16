@@ -162,6 +162,33 @@ describe("reasons of the wire", () => {
     assert.equal(reason.kind, "RUN_ALREADY_ENDED");
   });
 
+  it("an ended-run answer without the end facts throws a defect that names the missing fact when read", () => {
+    const reason = refusalFromRecord(record({ code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED" }));
+
+    assert.equal(reason.kind, "RUN_ALREADY_ENDED");
+
+    if (reason.kind !== "RUN_ALREADY_ENDED") {
+      return;
+    }
+
+    assert.throws(() => reason.end, (error: unknown) => error instanceof HorsiesDefect && error.subject === "RunAlreadyEnded.end");
+    assert.throws(() => reason.endedAt, (error: unknown) => error instanceof HorsiesDefect && error.subject === "RunAlreadyEnded.endedAt");
+    assert.doesNotThrow(() => JSON.stringify(reason));
+  });
+
+  it("an ended-run answer with the end facts gives them", () => {
+    const reason = refusalFromRecord(
+      record({ code: "RUN_ALREADY_ENDED", payload: { end: "CANCELLED", ended_at_us: 1_700_000_000_000_000 } }),
+    );
+
+    assert.equal(reason.kind, "RUN_ALREADY_ENDED");
+
+    if (reason.kind === "RUN_ALREADY_ENDED") {
+      assert.equal(reason.end, "CANCELLED");
+      assert.equal(reason.endedAt.getTime(), 1_700_000_000_000);
+    }
+  });
+
   it("a refusal that v10 handles as a defect decodes to the wire defect fact", () => {
     const fact = refusalFromRecord(record({ code: "ATTEMPT_LOST_CLAIM" }));
 

@@ -23,6 +23,7 @@ import type {
   Reason,
   ReasonSubject,
   QuarantineId,
+  RunAlreadyEnded,
   RunEndKind,
   SchemaVersions,
   TaskRunId,
@@ -43,6 +44,54 @@ export class HorsiesDefect extends Error {
     this.subject = subject;
     this.cause = cause;
   }
+}
+
+/** Facts of `RunAlreadyEnded` that the core may not have sent. */
+export interface RunAlreadyEndedFacts {
+  readonly subject: ReasonSubject;
+  readonly detail: string;
+  /** How the run ended; `undefined` when the core did not send it. */
+  readonly end: RunEndKind | undefined;
+  /** When the run ended; `undefined` when the core did not send it. */
+  readonly endedAt: Date | undefined;
+}
+
+/**
+ * Builds a `RunAlreadyEnded`. A fact that the core did not send is not made up: reading `end` or `endedAt` of that
+ * answer throws a `HorsiesDefect` that names the missing fact. The missing member is not enumerable, so a log of the
+ * answer does not throw.
+ */
+export function makeRunAlreadyEnded(facts: RunAlreadyEndedFacts): RunAlreadyEnded {
+  const answer = {
+    kind: "RUN_ALREADY_ENDED",
+    code: "RUN_ALREADY_ENDED",
+    retry: "NEVER",
+    subject: facts.subject,
+    detail: facts.detail,
+  } as const;
+
+  const withEnd =
+    facts.end === undefined
+      ? Object.defineProperty(answer, "end", {
+          enumerable: false,
+          get(): never {
+            throw new HorsiesDefect("RunAlreadyEnded.end", "the core did not send how the run ended");
+          },
+        })
+      : Object.defineProperty(answer, "end", { enumerable: true, value: facts.end });
+
+  const withEndedAt =
+    facts.endedAt === undefined
+      ? Object.defineProperty(withEnd, "endedAt", {
+          enumerable: false,
+          get(): never {
+            throw new HorsiesDefect("RunAlreadyEnded.endedAt", "the core did not send when the run ended");
+          },
+        })
+      : Object.defineProperty(withEnd, "endedAt", { enumerable: true, value: facts.endedAt });
+
+  // SAFETY: both members are defined above, by value or by a getter that throws.
+  return withEndedAt as unknown as RunAlreadyEnded;
 }
 
 /** `ok(value)`: the call worked, or the body ends with `value`. */
@@ -282,6 +331,30 @@ function dateFromMicrosField(obj: WireJsonObject, ...keys: string[]): Date {
   }
 
   return new Date(0);
+}
+
+function optionalDateFromMicrosField(obj: WireJsonObject, ...keys: string[]): Date | undefined {
+  for (const key of keys) {
+    if (obj[key] !== undefined && obj[key] !== null) {
+      return dateFromMicrosValue(obj[key]);
+    }
+  }
+
+  return undefined;
+}
+
+function optionalRunEndKind(obj: WireJsonObject, key: string): RunEndKind | undefined {
+  const raw = obj[key];
+
+  switch (raw) {
+    case "COMPLETED":
+    case "FAILED":
+    case "CANCELLED":
+    case "DEADLINE_PASSED":
+      return raw;
+    default:
+      return undefined;
+  }
 }
 
 function parseNamedTarget(raw: WireJson | null | undefined): NamedTarget | undefined {
@@ -641,20 +714,13 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         subject,
         detail,
       };
-    case "RUN_ALREADY_ENDED": {
-      const endedAt = dateFromMicrosField(p, "ended_at", "ended_at_us", "endedAt");
-      const end = parseRunEndKind(strField(p, "end") || "COMPLETED");
-
-      return {
-        kind: "RUN_ALREADY_ENDED",
-        code: "RUN_ALREADY_ENDED",
-        retry: "NEVER",
+    case "RUN_ALREADY_ENDED":
+      return makeRunAlreadyEnded({
         subject,
         detail,
-        end,
-        endedAt,
-      };
-    }
+        end: optionalRunEndKind(p, "end"),
+        endedAt: optionalDateFromMicrosField(p, "ended_at", "ended_at_us", "endedAt"),
+      });
 
     case "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING":
       return {
@@ -665,17 +731,13 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         detail,
       };
     case "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED":
-      // The core of this build names an ended run by this code and gives no end kind or time: the end is read from the
-      // payload when it is there. The core package of the v10 semantics replaces the code by RUN_ALREADY_ENDED.
-      return {
-        kind: "RUN_ALREADY_ENDED",
-        code: "RUN_ALREADY_ENDED",
-        retry: "NEVER",
+      // The core of this build names an ended run by this code and sends the end kind and time only when it has them.
+      return makeRunAlreadyEnded({
         subject,
         detail,
-        end: parseRunEndKind(strField(p, "end") || "FAILED"),
-        endedAt: dateFromMicrosField(p, "ended_at", "ended_at_us", "endedAt"),
-      };
+        end: optionalRunEndKind(p, "end"),
+        endedAt: optionalDateFromMicrosField(p, "ended_at", "ended_at_us", "endedAt"),
+      });
     case "ATTEMPT_LOST_CLAIM":
       return { kind: "DEFECT", wireCode: "ATTEMPT_LOST_CLAIM", subject, detail };
     case "OUTPUT_AFTER_LIMIT":
