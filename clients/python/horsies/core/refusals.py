@@ -65,7 +65,6 @@ from horsies._results import (
     SignalAlreadyReplied,
     SignalBufferFull,
     SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded,
     SignalRefusedWorkflowRunEnding,
     StepLimitReached,
     StepNotInGraph,
@@ -188,12 +187,6 @@ def _decode_payload_refusal(
         return RunAlreadyEnded(
             end=RunEndKind(_req_str(payload['end'])),
             ended_at=_parse_micros_dt(payload['ended_at']),
-            subject=subject,
-            detail=detail,
-        )
-    if cls_name == 'SignalRefusedWorkflowRunEnded':
-        return SignalRefusedWorkflowRunEnded(
-            run_key=_parse_run_key(payload['run_key'], subject, detail),
             subject=subject,
             detail=detail,
         )
@@ -322,18 +315,6 @@ def _parse_state_code(raw: object) -> TaskRunStateCode | WorkflowRunStateCode:
     if run_kind == 'workflow':
         return WorkflowRunStateCode(state)
     raise WireDecodeError(f'unknown state run_kind {run_kind!r}')
-
-
-def _parse_run_key(raw: object, subject: RefusalSubject, detail: str) -> str | ValueErased | None:
-    d = _req_dict(raw)
-    kind = _req_str(d.get('kind'))
-    if kind == 'keyed':
-        return _req_str(d.get('key'))
-    if kind == 'unkeyed':
-        return None
-    if kind == 'erased':
-        return ValueErased(subject=subject, detail=detail)
-    raise WireDecodeError(f'unknown run_key kind {kind!r}')
 
 
 def _parse_apply_cause(raw: object, subject: RefusalSubject, detail: str) -> DeployError | InvalidCall:
