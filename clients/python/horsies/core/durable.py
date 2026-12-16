@@ -40,7 +40,16 @@ from horsies._outcomes import (
     StartedWithSignal,
     VersionMoveRecorded,
 )
-from horsies._outcome_support import is_failed_outcome, track_if_failed
+from horsies._outcome_support import (
+    BodyEndClean,
+    FailedOutcomeReturned,
+    LookedAtLedger,
+    UnhandledFailedOutcome,
+    begin_ledger,
+    end_ledger,
+    judge_body_end,
+    track_if_failed,
+)
 from horsies._reasons import (
     CallName,
     CancelRefusedTaskRunning,
@@ -1765,10 +1774,28 @@ def decode_reply_answer(meta: bytes, values: bytes) -> None:
         raise HorsiesDefect('ctx.reply', 'a second reply to one signal')
 
 
+def encode_durable_end(result: object, ledger: LookedAtLedger) -> dict[str, object]:
+    """The end of a durable body: its return value, or a defect for a failed outcome that it left unlooked at
+    (`UNHANDLED_FAILED_OUTCOME`) or returned (`FAILED_OUTCOME_RETURNED`). WAITS FOR the core package that gives both
+    end codes: until then the wake-up raises and the run takes the path of a raised exception."""
+    match judge_body_end(result, ledger):
+        case UnhandledFailedOutcome(calls=calls):
+            raise _core_fact_missing(
+                'durable body',
+                f'the end UNHANDLED_FAILED_OUTCOME for a failed outcome of {", ".join(calls)} that was never looked at'
+                ' (the core gives the code)',
+            )
+        case FailedOutcomeReturned(outcome_type=outcome_type):
+            raise _core_fact_missing(
+                'durable body', f'the end FAILED_OUTCOME_RETURNED for a returned {outcome_type} (the core gives the code)'
+            )
+        case BodyEndClean():
+            return encode_durable_return_dict(result)
+
+
 def encode_durable_return_dict(result: object) -> dict[str, object]:
     """Convert the return value of a durable body (`Ok`, `Err`, `EndRunCancelled`, `NewSegment`) to the bridge dict.
 
-    A failed outcome that the body returns (`FAILED_OUTCOME_RETURNED`) is a defect until the core gives its code.
     """
     from horsies._context import EndRunCancelled, NewSegment
 
@@ -1783,11 +1810,6 @@ def encode_durable_return_dict(result: object) -> dict[str, object]:
         return {'kind': 'NEW_SEGMENT', 'carry': result._carry, 'target_version': result._target_version}
     if isinstance(result, EndRunCancelled):
         return {'kind': 'CANCELLED_BY_END_REQUEST', 'command_id': str(result._command_id)}
-    if is_failed_outcome(result):
-        raise _core_fact_missing(
-            'durable body',
-            f'the end FAILED_OUTCOME_RETURNED for a returned {type(result).__name__} (the core gives the code)',
-        )
     raise HorsiesDefect(
         'durable body', f'a durable body returns Ok, Err, EndRunCancelled, NewSegment or a failed outcome; got {type(result).__name__}'
     )
@@ -1801,14 +1823,17 @@ def wrap_async_durable_body(
 
     async def _runner(core_ctx: _core.CoreDurableContext) -> dict[str, object]:
         ctx = AsyncWorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
+        ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(core_ctx.input_bytes, wf._input_type)
             res = await wf._body(ctx, decoded_in)
-            return encode_durable_return_dict(res)
+            return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
         except Exception as exc:
             return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': str(exc)}
+        finally:
+            end_ledger(token)
 
     return _runner
 
@@ -1821,13 +1846,16 @@ def wrap_blocking_durable_body(
 
     def _runner(core_ctx: _core.CoreDurableContext) -> dict[str, object]:
         ctx = WorkflowContext(DurableContextEngine(core_ctx, wf.name, value_codec=value_codec))
+        ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(core_ctx.input_bytes, wf._input_type)
             res = wf._body(ctx, decoded_in)
-            return encode_durable_return_dict(res)
+            return encode_durable_end(res, ledger)
         except _HorsiesSuspend:
             return {'kind': 'SUSPENDED'}
         except Exception as exc:
             return {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': str(exc)}
+        finally:
+            end_ledger(token)
 
     return _runner

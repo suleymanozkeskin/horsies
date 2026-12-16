@@ -69,14 +69,14 @@ def main(argv: list[str]) -> int:
     except gen.MissingBody as missing:
         print(f'gen_app_calls: no body for {missing}', file=sys.stderr)
         return 2
-    (package / '_app_calls.py').write_text(app_bodies.PRELUDE + '\n\n' + body)
+    (package / '_app_calls.py').write_text(app_bodies.PRELUDE + '\n\n' + body + '\n' + app_bodies.ASYNC_EPILOGUE)
     blocking_bodies, blocking_extras = blocking_tables()
     try:
         blocking = gen.render_classes(stubs / '_blocking.pyi', app_bodies.BLOCKING_CLASSES, blocking_bodies, blocking_extras)
     except gen.MissingBody as missing:
         print(f'gen_app_calls: no blocking body for {missing}', file=sys.stderr)
         return 2
-    (package / '_blocking_calls.py').write_text(to_blocking_prelude() + '\n\n' + blocking)
+    (package / '_blocking_calls.py').write_text(to_blocking_prelude() + '\n\n' + blocking + '\n' + app_bodies.BLOCKING_EPILOGUE)
     return 0
 
 

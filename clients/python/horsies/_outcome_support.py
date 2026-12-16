@@ -98,3 +98,40 @@ def track_if_failed[O](value: O, call: str) -> O:
 _NUMBERED_ANSWERS: frozenset[str] = frozenset(
     {'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth'}
 )
+
+
+@dataclass(frozen=True, slots=True)
+class UnhandledFailedOutcome:
+    """The body ended with failed outcomes that no code of it looked at. `calls` names the calls, in order."""
+
+    calls: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FailedOutcomeReturned:
+    """The body returned a failed outcome (`Not...` or `Maybe...`) of one of its calls."""
+
+    outcome_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class BodyEndClean:
+    """The body ended with no failed outcome left unlooked at and returned none."""
+
+
+type BodyEnd = UnhandledFailedOutcome | FailedOutcomeReturned | BodyEndClean
+
+
+def judge_body_end(returned: object, ledger: LookedAtLedger) -> BodyEnd:
+    """What the end of a body means for its run: failed outcomes that nobody looked at come first, then a returned
+    failed outcome. A returned failed outcome counts as looked at (it is the answer of the body).
+
+    The core codes of the two failures (`UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`) come with a core
+    package; the callers mark that place.
+    """
+    open_calls = tuple(entry.call for entry in ledger.not_looked_at() if entry.outcome is not returned)
+    if open_calls:
+        return UnhandledFailedOutcome(calls=open_calls)
+    if is_failed_outcome(returned):
+        return FailedOutcomeReturned(outcome_type=type(returned).__name__)
+    return BodyEndClean()

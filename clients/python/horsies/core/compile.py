@@ -12,6 +12,15 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import horsies._core as _core
+from horsies._outcome_support import (
+    BodyEndClean,
+    FailedOutcomeReturned,
+    LookedAtLedger,
+    UnhandledFailedOutcome,
+    begin_ledger,
+    end_ledger,
+    judge_body_end,
+)
 from horsies._reasons import BuiltInCode, CheckProblemCode
 from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
@@ -423,22 +432,28 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
     if is_async:
 
         async def _async_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> dict[str, object]:
+            ledger, token = begin_ledger()
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
                 res = await fn(AsyncAttempt(core_attempt), decoded_in)
-                return _encode_task_result(res)
+                return _encode_task_end(res, ledger)
             except Exception as exc:
                 return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+            finally:
+                end_ledger(token)
 
         return _async_runner, False
 
     def _sync_runner(core_attempt: _core.CoreAttempt, raw_input: bytes) -> dict[str, object]:
+        ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
             res = fn(Attempt(core_attempt), decoded_in)
-            return _encode_task_result(res)
+            return _encode_task_end(res, ledger)
         except Exception as exc:
             return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+        finally:
+            end_ledger(token)
 
     return _sync_runner, True
 
@@ -457,26 +472,50 @@ def wrap_database_step_body(
     if is_async:
 
         async def _async_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
+            ledger, token = begin_ledger()
             try:
                 decoded_in = decode_bytes(raw_input, in_tp)
                 tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx), core_tx)
                 res = await fn(tx, decoded_in)
-                return _encode_task_result(res)
+                return _encode_task_end(res, ledger)
             except Exception as exc:
                 return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+            finally:
+                end_ledger(token)
 
         return _async_runner, False
 
     def _sync_runner(core_tx: _core.CoreStepTx, raw_input: bytes) -> dict[str, object]:
+        ledger, token = begin_ledger()
         try:
             decoded_in = decode_bytes(raw_input, in_tp)
             tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx), core_tx)
             res = fn(tx, decoded_in)
-            return _encode_task_result(res)
+            return _encode_task_end(res, ledger)
         except Exception as exc:
             return {'kind': 'UNHANDLED', 'message': f'{type(exc).__name__}: {exc}'}
+        finally:
+            end_ledger(token)
 
     return _sync_runner, True
+
+
+def _encode_task_end(res: object, ledger: LookedAtLedger) -> dict[str, object]:
+    """The end of a task body: the result, or the failure of a failed outcome that the body left unlooked at or returned.
+
+    WAITS FOR the core package that gives the end codes `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED`: the
+    bridge has no kind for them yet, so the body ends `UNHANDLED` with a message that names the intended code.
+    """
+    match judge_body_end(res, ledger):
+        case UnhandledFailedOutcome(calls=calls):
+            return {
+                'kind': 'UNHANDLED',
+                'message': f'UNHANDLED_FAILED_OUTCOME: a failed outcome of {", ".join(calls)} was never looked at',
+            }
+        case FailedOutcomeReturned(outcome_type=outcome_type):
+            return {'kind': 'UNHANDLED', 'message': f'FAILED_OUTCOME_RETURNED: the body returned a {outcome_type}'}
+        case BodyEndClean():
+            return _encode_task_result(res)
 
 
 def _encode_task_result(res: object) -> dict[str, object]:
