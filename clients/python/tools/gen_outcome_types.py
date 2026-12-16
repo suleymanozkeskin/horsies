@@ -1,0 +1,263 @@
+"""Writes horsies/_outcomes.py and horsies/_codes.py from the v10 projection stubs.
+
+The stubs name every outcome class as properties plus `__match_args__`. This tool turns each of them into a frozen
+dataclass with the same fields, and copies the type aliases and enums unchanged. The methods that carry behaviour
+(`to_text`, `parse`, `_answer`, `_sent_type`) and the functions come from `tools/outcome_methods.py` by name.
+
+Usage: python tools/gen_outcome_types.py <stub directory> <package directory>
+Exit 0: files written. Exit 2: a stub construct that the tool does not know (it never skips one).
+"""
+
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import outcome_methods  # noqa: E402  (a module beside this one)
+
+RUNTIME_IMPORTS_OUTCOMES = """\
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Callable, Never, cast, final
+
+from horsies._outcome_support import FailedOutcomeKind, record_looked_at
+from horsies._reasons import HorsiesDefect
+"""
+
+
+FAILURE_NAMES: set[str] = set()
+
+
+def collect_failure_names(tree: ast.Module) -> None:
+    """The classes in the two aliases of failed outcomes that a body may return."""
+    for node in tree.body:
+        if isinstance(node, ast.TypeAlias) and node.name.id in ('AttemptCallFailure', 'WorkflowCallFailure'):
+            for part in ast.walk(node.value):
+                if isinstance(part, ast.Name):
+                    FAILURE_NAMES.add(part.id)
+    FAILURE_NAMES.discard('EndRunCancelled')
+    FAILURE_NAMES.discard('NewSegment')
+
+
+def quote_docstring(doc: str) -> str:
+    """The class docstring as a triple-quoted block."""
+    if '"""' in doc or doc.endswith('"') or '\\' in doc:
+        fail(f'a docstring has a quote or a backslash that the tool cannot quote: {doc[:40]!r}')
+    return f'    """{doc}"""'
+
+
+def is_property(function: ast.FunctionDef) -> bool:
+    return any(isinstance(d, ast.Name) and d.id == 'property' for d in function.decorator_list)
+
+
+def fail(message: str) -> None:
+    print(f'gen_outcome_types: {message}', file=sys.stderr)
+    raise SystemExit(2)
+
+
+def match_args_of(cls: ast.ClassDef) -> tuple[str, ...] | None:
+    for item in cls.body:
+        if isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '__match_args__' for t in item.targets):
+            value = ast.literal_eval(item.value)
+            if not isinstance(value, tuple) or not all(isinstance(v, str) for v in value):  # pyright: ignore[reportUnknownVariableType]
+                fail(f'{cls.name}: __match_args__ is not a tuple of names')
+            return tuple(value)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+    return None
+
+
+def is_enum(cls: ast.ClassDef) -> bool:
+    return any(isinstance(b, ast.Name) and b.id in ('Enum', 'StrEnum') for b in cls.bases)
+
+
+def type_params_text(cls: ast.ClassDef) -> str:
+    if not cls.type_params:
+        return ''
+    return '[' + ', '.join(ast.unparse(p) for p in cls.type_params) + ']'
+
+
+def docstring_of(cls: ast.ClassDef) -> str | None:
+    return ast.get_docstring(cls, clean=False)
+
+
+def render_data_class(cls: ast.ClassDef) -> str:
+    properties: dict[str, str] = {}
+    methods: list[ast.FunctionDef] = []
+    for item in cls.body:
+        match item:
+            case ast.Expr() | ast.Assign():
+                continue
+            case ast.FunctionDef() if is_property(item):
+                properties[item.name] = ast.unparse(item.returns) if item.returns else 'Any'
+            case ast.FunctionDef():
+                methods.append(item)
+            case _:
+                fail(f'{cls.name}: unknown member {type(item).__name__}')
+    declared = match_args_of(cls)
+    order = list(declared or ())
+    for name in properties:
+        if name not in order:
+            order.append(name)
+    for name in order:
+        if name not in properties:
+            fail(f'{cls.name}: __match_args__ names {name}, which is not a property')
+    lines = ['@final', '@dataclass(frozen=True, slots=True, match_args=False, eq=True)']
+    bases = ''
+    meta = ''
+    if cls.name in FAILURE_NAMES:
+        meta = 'metaclass=FailedOutcomeKind'
+    header = f'class {cls.name}{type_params_text(cls)}'
+    if meta:
+        header += f'({meta})'
+    lines.append(header + ':')
+    doc = docstring_of(cls)
+    if doc is not None:
+        lines.append(quote_docstring(doc))
+    lines.append(f'    __match_args__ = {tuple(declared or ())!r}')
+    for name in order:
+        lines.append(f'    {name}: {properties[name]}')
+    for extra in outcome_methods.EXTRA_FIELDS.get(cls.name, ()):
+        lines.append(f'    {extra}')
+    for method in methods:
+        source = outcome_methods.METHODS.get((cls.name, method.name))
+        if source is None:
+            fail(f'{cls.name}.{method.name} has no implementation in outcome_methods.METHODS')
+        lines.append(source)
+    del bases
+    return '\n'.join(lines)
+
+
+RETRY_BASES: dict[str, str] = {
+    '_RetryAfterCallChange': 'AFTER_CALL_CHANGE',
+    '_RetryNever': 'NEVER',
+    '_RetryAfterDeploymentChange': 'AFTER_DEPLOYMENT_CHANGE',
+    '_RetryLater': 'LATER',
+    '_RetryAfterTargetStateChange': 'AFTER_TARGET_STATE_CHANGE',
+    '_RetryReconcileByIds': 'RECONCILE_BY_IDS',
+    '_RetryAfterCallerTransactionRestart': 'AFTER_CALLER_TRANSACTION_RESTART',
+}
+REASON_FIELDS = ('code', 'retry', 'subject', 'detail')
+
+
+def is_reason_class(cls: ast.ClassDef) -> bool:
+    names = [b.id for b in cls.bases if isinstance(b, ast.Name)]
+    return bool(names) and all(n == 'Reason' or n in RETRY_BASES for n in names)
+
+
+def fixed_code_of(function: ast.FunctionDef) -> str | None:
+    """`ReasonCode.X` when the property says `Literal[ReasonCode.X]`, else None (the code is an argument)."""
+    returns = function.returns
+    if isinstance(returns, ast.Subscript) and isinstance(returns.value, ast.Name) and returns.value.id == 'Literal':
+        return ast.unparse(returns.slice)
+    return None
+
+
+def render_reason_class(cls: ast.ClassDef) -> str:
+    properties: dict[str, ast.FunctionDef] = {}
+    for item in cls.body:
+        match item:
+            case ast.Expr() | ast.Assign():
+                continue
+            case ast.FunctionDef() if is_property(item):
+                properties[item.name] = item
+            case _:
+                fail(f'{cls.name}: unknown member in a reason class')
+    base = cls.bases[0]
+    base_name = ast.unparse(base)
+    extras = [n for n in properties if n not in REASON_FIELDS]
+    code_property = properties.get('code')
+    fixed = fixed_code_of(code_property) if code_property is not None else None
+    retry_property = properties.get('retry')
+    lines = ['@final', f'class {cls.name}{type_params_text(cls)}({base_name}):']
+    doc = docstring_of(cls)
+    if doc is not None:
+        lines.append(quote_docstring(doc))
+    lines.append('')
+    lines.append(f'    __slots__ = {tuple("_" + e for e in extras)!r}')
+    arguments: list[str] = []
+    if code_property is not None and fixed is None:
+        arguments.append(f'code: {ast.unparse(code_property.returns)}' if code_property.returns else 'code: AnyCode')
+    if retry_property is not None:
+        arguments.append(f'retry: {ast.unparse(retry_property.returns)}')
+    for name in extras:
+        arguments.append(f'{name}: {ast.unparse(properties[name].returns) if properties[name].returns else "Any"}')
+    arguments += ['subject: ReasonSubject', 'detail: str']
+    lines.append(f"    def __init__(self, *, {', '.join(arguments)}) -> None:")
+    code_value = fixed if fixed is not None else 'code'
+    if retry_property is not None:
+        retry_value = 'retry'
+        lines.append(f'        super().__init__(code={code_value}, retry={retry_value}, subject=subject, detail=detail)')
+    else:
+        lines.append(f'        super().__init__(code={code_value}, subject=subject, detail=detail)')
+    for name in extras:
+        lines.append(f'        self._{name} = {name}')
+    if code_property is not None:
+        returns = ast.unparse(code_property.returns) if code_property.returns else 'AnyCode'
+        lines += ['', '    @property', f'    def code(self) -> {returns}:']
+        lines.append(f'        return {fixed}' if fixed is not None else f"        return cast({returns!r}, self._code)")
+    if retry_property is not None:
+        returns = ast.unparse(retry_property.returns)
+        lines += ['', '    @property', f'    def retry(self) -> {returns}:', f"        return cast({returns!r}, self._retry)"]
+    for name in extras:
+        returns = ast.unparse(properties[name].returns) if properties[name].returns else 'Any'
+        lines += ['', '    @property', f'    def {name}(self) -> {returns}:', f'        return self._{name}']
+    return '\n'.join(lines)
+
+
+def render_module(stub: Path, header: str, runtime_imports: str) -> str:
+    tree = ast.parse(stub.read_text())
+    collect_failure_names(tree)
+    out: list[str] = [header, runtime_imports]
+    type_checking: list[str] = []
+    body: list[str] = []
+    for node in tree.body:
+        match node:
+            case ast.ImportFrom() | ast.Import():
+                type_checking.append(ast.unparse(node))
+            case ast.ClassDef() if is_enum(node):
+                body.append(ast.unparse(node))
+            case ast.ClassDef() if node.name not in outcome_methods.WHOLE_CLASSES and is_reason_class(node):
+                body.append(render_reason_class(node))
+            case ast.ClassDef() if any(ast.unparse(d).startswith('dataclass') for d in node.decorator_list):
+                body.append(ast.unparse(node))
+            case ast.ClassDef():
+                override = outcome_methods.WHOLE_CLASSES.get(node.name)
+                body.append(override if override is not None else render_data_class(node))
+            case ast.FunctionDef():
+                source = outcome_methods.FUNCTIONS.get(node.name)
+                if source is None:
+                    fail(f'function {node.name} has no implementation in outcome_methods.FUNCTIONS')
+                body.append(source)
+            case ast.TypeAlias() | ast.Assign() | ast.AnnAssign() | ast.Expr():
+                body.append(ast.unparse(node))
+            case _:
+                fail(f'unknown top-level node {type(node).__name__} at line {node.lineno}')
+    out.append('if TYPE_CHECKING:\n' + '\n'.join('    ' + line for line in '\n'.join(type_checking).splitlines()))
+    out.append('\n\n'.join(body))
+    return '\n\n'.join(out) + '\n'
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print(__doc__)
+        return 2
+    stubs, package = Path(argv[1]), Path(argv[2])
+    header = '"""Generated by tools/gen_outcome_types.py from the v10 projection stub of the same name. Do not edit."""\n'
+    outcomes = render_module(stubs / '_outcomes.pyi', header, RUNTIME_IMPORTS_OUTCOMES)
+    codes_imports = 'from __future__ import annotations\n\nfrom enum import StrEnum\nfrom typing import TYPE_CHECKING, Literal\n'
+    codes = render_module(stubs / '_codes.pyi', header, codes_imports)
+    reasons_imports = (
+        'from __future__ import annotations\n\nfrom dataclasses import dataclass\n'
+        'from enum import Enum, StrEnum\nfrom typing import TYPE_CHECKING, Any, Literal, cast, final\n'
+    )
+    reasons = render_module(stubs / '_reasons.pyi', header, reasons_imports)
+    (package / '_reasons.py').write_text(reasons)
+    (package / '_outcomes.py').write_text(outcomes)
+    (package / '_codes.py').write_text(codes)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv))

@@ -18,38 +18,39 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Final, Literal, Never, cast, get_args, get_origin
 
 import horsies._core as _core
-from horsies._catalog.catalog import (
+from horsies._outcomes import Completed, Err, NotCompleted, Ok
+from horsies._reasons import (
     BuiltInCode,
+    CallName,
     CancelCause,
+    Cancelled,
     DeadlineCause,
     WorkflowFailureCause,
-)
-from horsies._results import (
-    Err,
-    HorsiesDefect,
-    Ok,
-    RunEndKind,
-    StepEndKind,
-)
-from horsies._runs import (
-    Cancelled,
-    ChangeToken,
     ChildStepReleased,
     DeadlinePassed,
+    EndJoinNotMet,
+    HorsiesDefect,
+    NodeSkipped,
+    ReasonSubject,
+    SystemFailure,
+)
+from horsies._runs import RunEndKind, StepEndKind
+from horsies._runs import (
+    ChangeToken,
+    DurableRunRef,
     EncodedError,
     EncodedValue,
-    EndJoinNotMet,
     FeedPosition,
-    NodeSkipped,
+    GraphRunRef,
     PageCursor,
     QuarantineId,
-    SystemFailure,
     TaskRunId,
     TaskRunRef,
     WorkerId,
     WorkflowRunId,
-    WorkflowRunRef,
 )
+
+_END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 
 MAX_ENCODE_DEPTH: Final[int] = 300
 ERROR_CODE_ATTR: Final[str] = '__horsies_error_code__'
@@ -94,7 +95,7 @@ class NodeBindingPlaceholder:
         self.node_ids = node_ids
 
     def _reject_direct_use(self, op: str) -> Never:
-        from horsies._results import HorsiesDefect
+        from horsies._reasons import HorsiesDefect
 
         raise HorsiesDefect(
             'GraphBuilder',
@@ -262,8 +263,8 @@ def _convert_compound_to_json(value: object, *, depth: int) -> object:
     if isinstance(value, TaskRunRef):
         ref = cast('TaskRunRef[object, object, object]', value)
         return {'id': ref.id.to_text(), 'task_name': ref.task_name}
-    if isinstance(value, WorkflowRunRef):
-        wf_ref = cast('WorkflowRunRef[object, object, object]', value)
+    if isinstance(value, (DurableRunRef, GraphRunRef)):
+        wf_ref = cast('DurableRunRef[object, object, object]', value)
         return {
             'id': wf_ref.id.to_text(),
             'workflow_name': wf_ref.workflow_name,
@@ -342,8 +343,8 @@ def decode_parsed(
         return _decode_literal(value, args)
     if origin is typing.Union or origin is types.UnionType:
         return _decode_union(value, args, error_map=error_map)
-    if origin is Ok:
-        return _decode_ok_wrapper(value, args, error_map=error_map)
+    if origin is Completed:
+        return _decode_completed_wrapper(value, args, error_map=error_map)
 
     hook_result = _try_decode_hook_input(value, tp, origin, args)
     if hook_result is not _NOT_HANDLED:
@@ -361,8 +362,10 @@ def decode_parsed(
         return _decode_dict(value, args, error_map=error_map)
     if origin is TaskRunRef:
         return _decode_task_run_ref(value)
-    if origin is WorkflowRunRef:
-        return _decode_workflow_run_ref(value)
+    if origin is DurableRunRef:
+        return _decode_workflow_run_ref(value, DurableRunRef)
+    if origin is GraphRunRef:
+        return _decode_workflow_run_ref(value, GraphRunRef)
     if isinstance(origin, type) and dataclasses.is_dataclass(origin):
         params = cast('tuple[object, ...]', getattr(origin, '__parameters__', ()))
         type_map = dict(zip(params, args, strict=False))
@@ -387,7 +390,7 @@ def _decode_literal(value: object, allowed: tuple[object, ...]) -> object:
     raise CodecError(f'value {value!r} does not match Literal{allowed!r}')
 
 
-def _decode_ok_wrapper(
+def _decode_completed_wrapper(
     value: object,
     args: tuple[object, ...],
     *,
@@ -397,7 +400,7 @@ def _decode_ok_wrapper(
         d = cast('dict[str, object]', value)
         if d.get('kind') == 'ok' and 'value' in d:
             inner_tp = args[0] if args else object
-            return Ok(decode_parsed(d['value'], inner_tp, error_map=error_map))
+            return Completed(decode_parsed(d['value'], inner_tp, error_map=error_map))
     raise CodecError('expected graph outcome ok object')
 
 
@@ -441,21 +444,26 @@ def _try_decode_graph_outcome_union(
     kind = d.get('kind')
     if not isinstance(kind, str):
         return _NOT_HANDLED
-    outcome_types = cast('tuple[object, ...]', (SystemFailure, Cancelled, DeadlinePassed, NodeSkipped, EndJoinNotMet))
-    has_ok_member = any(get_origin(unwrap_type(m)) is Ok for m in members)
-    has_outcome_member = has_ok_member or any(unwrap_type(m) in outcome_types for m in members)
+    has_ok_member = any(get_origin(unwrap_type(m)) is Completed for m in members)
+    has_outcome_member = has_ok_member or any(get_origin(unwrap_type(m)) is NotCompleted for m in members)
     if not has_outcome_member:
         return _NOT_HANDLED
     if kind == 'ok' and 'value' in d:
         for m in members:
             u = unwrap_type(m)
-            if get_origin(u) is Ok:
+            if get_origin(u) is Completed:
                 ok_args = get_args(u)
                 inner_tp = ok_args[0] if ok_args else object
-                return Ok(decode_parsed(d['value'], inner_tp, error_map=error_map))
+                return Completed(decode_parsed(d['value'], inner_tp, error_map=error_map))
     if kind == 'skipped':
         node_name = d.get('node_id')
-        return NodeSkipped(node=node_name if isinstance(node_name, str) else '')
+        return NotCompleted(
+            NodeSkipped(
+                node=node_name if isinstance(node_name, str) else '',
+                subject=_END_SUBJECT,
+                detail='the node never ran: its join could no longer hold',
+            )
+        )
     if kind == 'cancelled':
         return cancelled_or_deadline_passed(
             'graph.node_outcome',
@@ -662,8 +670,10 @@ def _decode_structured_type(
         raise CodecError(f'invalid {tp.__name__} text: {value!r}')
     if tp is TaskRunRef:
         return _decode_task_run_ref(value)
-    if tp is WorkflowRunRef:
-        return _decode_workflow_run_ref(value)
+    if tp is DurableRunRef:
+        return _decode_workflow_run_ref(value, DurableRunRef)
+    if tp is GraphRunRef:
+        return _decode_workflow_run_ref(value, GraphRunRef)
     if tp is list:
         return _decode_list(value, object, error_map=error_map)
     if tp is tuple:
@@ -701,19 +711,21 @@ def _decode_task_run_ref(value: object) -> TaskRunRef[object, object, object]:
     return TaskRunRef(parsed.value, name if isinstance(name, str) else '', None)
 
 
-def _decode_workflow_run_ref(value: object) -> WorkflowRunRef[object, object, object]:
+def _decode_workflow_run_ref(
+    value: object, ref_type: type[DurableRunRef[object, object, object]] | type[GraphRunRef[object, object]]
+) -> DurableRunRef[object, object, object] | GraphRunRef[object, object]:
     if not isinstance(value, dict):
-        raise CodecError('expected object for WorkflowRunRef')
+        raise CodecError(f'expected object for {ref_type.__name__}')
     d = cast('dict[str, object]', value)
     raw_id = d.get('id')
     if not isinstance(raw_id, str):
-        raise CodecError('WorkflowRunRef missing id')
+        raise CodecError(f'{ref_type.__name__} missing id')
     parsed = WorkflowRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
-        raise CodecError(f'invalid WorkflowRunRef id {raw_id!r}')
+        raise CodecError(f'invalid {ref_type.__name__} id {raw_id!r}')
     name = d.get('workflow_name')
     version = d.get('workflow_version')
-    return WorkflowRunRef(
+    return ref_type(
         parsed.value,
         name if isinstance(name, str) else '',
         version if isinstance(version, int) and not isinstance(version, bool) else 0,
@@ -819,7 +831,7 @@ def _decode_run_end_hook_input(
     if not isinstance(end_kind_str, str):
         raise CodecError('RunEndHookInput missing end_kind')
     run_id = WorkflowRunId._from_uuid(uuid.UUID(run_id_str))
-    run_ref: WorkflowRunRef[object, object, object] = WorkflowRunRef(run_id, wf_name, wf_ver, None)
+    run_ref: DurableRunRef[object, object, object] = DurableRunRef(run_id, wf_name, wf_ver, None)
     decoded_input = decode_parsed(d.get('input'), in_tp)
     end_kind = RunEndKind(end_kind_str)
     ended_at = _required_hook_instant(d, 'RunEndHookInput')
@@ -864,7 +876,14 @@ def _decode_step_end_hook_input(
                 "core fact missing: the hook input of a RELEASED step carries no child run id in its 'work' member",
             )
         child_id = WorkflowRunId._from_uuid(uuid.UUID(child_id_str))
-        end_val: object = ChildStepReleased(child=child_id, released_at=ended_at)
+        end_val: object = NotCompleted(
+            ChildStepReleased(
+                child=child_id,
+                released_at=ended_at,
+                subject=_END_SUBJECT,
+                detail='the parent run ended and released the child run of this step',
+            )
+        )
     else:
         mapped_kind = 'COMPLETED' if step_state == 'SUCCEEDED' else step_state
         if end_kind is StepEndKind.DEADLINE_PASSED:
@@ -908,11 +927,11 @@ def _decode_hook_end_value(
     cause_dict = cast('dict[str, object]', end_cause) if isinstance(end_cause, dict) else {}
     out_dict = cast('dict[str, object]', outcome) if isinstance(outcome, dict) else {}
     if end_kind_str == 'COMPLETED':
-        return Ok(decode_parsed(out_dict.get('value'), out_tp))
+        return Completed(decode_parsed(out_dict.get('value'), out_tp))
     if end_kind_str == 'CANCELLED':
-        return Cancelled(cause=_parse_cancel_cause(cause_dict.get('code')), ended_at=ended_at)
+        return _cancelled(_parse_cancel_cause(cause_dict.get('code')), ended_at)
     if end_kind_str == 'DEADLINE_PASSED':
-        return DeadlinePassed(cause=_parse_deadline_cause(cause_dict.get('code')), ended_at=ended_at)
+        return _deadline_passed(_parse_deadline_cause(cause_dict.get('code')), ended_at)
     if cause_dict.get('kind') == 'WORKFLOW_FAILURE':
         code_str = cause_dict.get('code')
         reason_str = cause_dict.get('reason')
@@ -921,11 +940,7 @@ def _decode_hook_end_value(
             if isinstance(code_str, str) and code_str in _WORKFLOW_FAILURE_VALUES
             else _parse_builtin_code(code_str, fallback=BuiltInCode.UNHANDLED_EXCEPTION)
         )
-        return SystemFailure(
-            code=wf_code,
-            detail=reason_str if isinstance(reason_str, str) else '',
-            ended_at=ended_at,
-        )
+        return _system_failure(wf_code, reason_str if isinstance(reason_str, str) else '', ended_at)
     err_code = out_dict.get('code')
     err_msg = out_dict.get('message')
     err_data = out_dict.get('data')
@@ -937,6 +952,26 @@ def _decode_hook_end_value(
         data_bytes,
         error_map,
         ended_at=ended_at,
+    )
+
+
+def _cancelled(cause: CancelCause, ended_at: datetime) -> NotCompleted[Cancelled]:
+    return NotCompleted(Cancelled[CancelCause](code=cause, ended_at=ended_at, subject=_END_SUBJECT, detail=cause.value))
+
+
+def _deadline_passed(cause: DeadlineCause, ended_at: datetime) -> NotCompleted[DeadlinePassed]:
+    return NotCompleted(
+        DeadlinePassed[DeadlineCause](code=cause, ended_at=ended_at, subject=_END_SUBJECT, detail=cause.value)
+    )
+
+
+def _system_failure(
+    code: BuiltInCode | WorkflowFailureCause, detail: str, ended_at: datetime
+) -> NotCompleted[SystemFailure]:
+    return NotCompleted(
+        SystemFailure[BuiltInCode | WorkflowFailureCause](
+            code=code, ended_at=ended_at, subject=_END_SUBJECT, detail=detail
+        )
     )
 
 
@@ -953,7 +988,7 @@ def cancelled_or_deadline_passed(
     ended_at: datetime | None,
     cancel_cause: str | None,
     deadline_cause: str | None,
-) -> Cancelled | DeadlinePassed:
+) -> NotCompleted[Cancelled] | NotCompleted[DeadlinePassed]:
     """Build the ended-without-value outcome from the facts the core gives.
 
     A `deadline_cause` makes `DeadlinePassed`; a `cancel_cause` makes `Cancelled`. A missing instant, or neither
@@ -961,9 +996,9 @@ def cancelled_or_deadline_passed(
     """
     at = require_ended_at(ended_at, subject, 'of a cancelled step')
     if deadline_cause is not None:
-        return DeadlinePassed(cause=DeadlineCause(deadline_cause), ended_at=at)
+        return _deadline_passed(DeadlineCause(deadline_cause), at)
     if cancel_cause is not None:
-        return Cancelled(cause=CancelCause(cancel_cause), ended_at=at)
+        return _cancelled(CancelCause(cancel_cause), at)
     raise HorsiesDefect(subject, 'core fact missing: a cancelled outcome carries neither cancel_cause nor deadline_cause')
 
 
@@ -1052,15 +1087,23 @@ def decode_error_outcome(
                         total = raw_tot
             except CodecError:
                 pass
-        return EndJoinNotMet(not_completed=not_completed, total=total, ended_at=require_ended_at(ended_at, subject, code))
+        return NotCompleted(
+            EndJoinNotMet(
+                not_completed=not_completed,
+                total=total,
+                ended_at=require_ended_at(ended_at, subject, code),
+                subject=_END_SUBJECT,
+                detail=f'the graph ended and {total} needed nodes did not complete',
+            )
+        )
     if code in _CANCEL_CAUSE_VALUES:
-        return Cancelled(cause=CancelCause(code), ended_at=require_ended_at(ended_at, subject, code))
+        return _cancelled(CancelCause(code), require_ended_at(ended_at, subject, code))
     if code in _DEADLINE_CAUSE_VALUES:
-        return DeadlinePassed(cause=DeadlineCause(code), ended_at=require_ended_at(ended_at, subject, code))
+        return _deadline_passed(DeadlineCause(code), require_ended_at(ended_at, subject, code))
     if code in _WORKFLOW_FAILURE_VALUES:
-        return SystemFailure(code=WorkflowFailureCause(code), detail=message or '', ended_at=require_ended_at(ended_at, subject, code))
+        return _system_failure(WorkflowFailureCause(code), message or '', require_ended_at(ended_at, subject, code))
     if code in _BUILTIN_CODE_VALUES:
-        return SystemFailure(code=BuiltInCode(code), detail=message or '', ended_at=require_ended_at(ended_at, subject, code))
+        return _system_failure(BuiltInCode(code), message or '', require_ended_at(ended_at, subject, code))
     if return_encoded:
         return EncodedError(
             code=code,
@@ -1071,10 +1114,10 @@ def decode_error_outcome(
         if data_bytes is not None:
             return decode_bytes(data_bytes, err_cls)
         return _decode_dataclass({}, err_cls, error_map=None)
-    return SystemFailure(
-        code=BuiltInCode.UNHANDLED_EXCEPTION,
-        detail=message or f'undeclared error code {code}',
-        ended_at=require_ended_at(ended_at, subject, code),
+    return _system_failure(
+        BuiltInCode.UNHANDLED_EXCEPTION,
+        message or f'undeclared error code {code}',
+        require_ended_at(ended_at, subject, code),
     )
 
 
@@ -1151,7 +1194,8 @@ def _walk_wire_type(
             ChangeToken,
             PageCursor,
             TaskRunRef,
-            WorkflowRunRef,
+            DurableRunRef,
+            GraphRunRef,
             SystemFailure,
             Cancelled,
             DeadlinePassed,
@@ -1183,7 +1227,7 @@ def _walk_wire_type(
     from horsies._context import RunEndHookInput, StepEndHookInput
 
     hook_input_types = cast('tuple[object, ...]', (RunEndHookInput, StepEndHookInput))
-    if u in hook_input_types or origin in (RunEndHookInput, StepEndHookInput, TaskRunRef, WorkflowRunRef):
+    if u in hook_input_types or origin in (RunEndHookInput, StepEndHookInput, TaskRunRef, DurableRunRef, GraphRunRef):
         for arg in args:
             _walk_wire_type(arg, subject=subject, seen=seen, problems=problems)
         return

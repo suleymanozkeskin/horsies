@@ -7,15 +7,9 @@ import time
 from typing import Any
 
 from horsies._catalog import producer_metrics as pm
-from horsies._results import (
-    DeployError,
-    InvalidCall,
-    KeyConflict,
-    Ok,
-    OutcomeUnknown,
-    RunLimitFull,
-    TransientError,
-)
+from horsies._reasons import DeployError, InvalidCall, RunLimitFull, TransientError
+from horsies._outcomes import KeyConflict, Ok
+# TODO(v10): removed names OutcomeUnknown
 
 
 def _result_label(outcome: object) -> str:

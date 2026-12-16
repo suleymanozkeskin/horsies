@@ -10,10 +10,8 @@ from typing import Final, Literal, assert_never, cast
 
 from horsies._catalog import events as ev
 from horsies._catalog.catalog import WorkflowStateChangeCause
-from horsies._results import (
-    HorsiesDefect,
-    RefusalCode,
-)
+from horsies._reasons import HorsiesDefect
+# TODO(v10): removed names RefusalCode
 from horsies._runs import (
     AttemptSupersededEvent,
     BuiltInCode,

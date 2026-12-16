@@ -12,45 +12,9 @@ from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies._catalog.defaults import CLUSTER_STORED_VALUE_LIMIT_BYTES
-from horsies._results import (
-    CallName,
-    CancelRefusedTaskRunning,
-    CommandNotAllowedInState,
-    CommandOnOwnRun,
-    Err,
-    GraphRunRefusesEndRequest,
-    HorsiesDefect,
-    InvalidCall,
-    KeyConflict,
-    KeyRunEndedInsideWindow,
-    KeyRunEndedKeyKeptForever,
-    KeyRunEnding,
-    NamedTarget,
-    NameKind,
-    NewSegmentWithOpenSteps,
-    NotQuarantined,
-    Ok,
-    QuarantineNotCurrent,
-    RefusalCode,
-    RefusalSubject,
-    RunAlreadyEnded,
-    RunDroppedByRetention,
-    RunEndKind,
-    RunLimitFull,
-    RunNotFound,
-    RunNotFoundMayStillCommit,
-    RunOfAnotherDefinition,
-    SignalBufferFull,
-    SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded,
-    SignalRefusedWorkflowRunEnding,
-    TaskRunIsStepOfWorkflowRun,
-    ValueErased,
-    VersionMoveChangesRunLimit,
-    VersionMoveDropsBufferedSignal,
-    VersionMoveOfGraphRun,
-    WaitTargetRunsInsideWakeUp,
-)
+from horsies._reasons import CallName, CancelRefusedTaskRunning, CommandNotAllowedInState, CommandOnOwnRun, HorsiesDefect, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, NameKind, NamedTarget, NewSegmentWithOpenSteps, NotQuarantined, QuarantineNotCurrent, RunAlreadyEnded, RunDroppedByRetention, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, TaskRunIsStepOfWorkflowRun, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp
+from horsies._outcomes import Err, KeyConflict, Ok
+# TODO(v10): removed names GraphRunRefusesEndRequest, RefusalCode, RefusalSubject, RunEndKind, SignalRefusedWorkflowRunEnded, VersionMoveOfGraphRun
 from horsies._runs import (
     ChangeToken,
     ChildStepReleased,
@@ -74,7 +38,7 @@ from horsies._runs import (
     TaskRunRef,
     VersionMoveRecorded,
     WorkflowRunId,
-    WorkflowRunRef,
+    AnyWorkflowRunRef,
     WorkflowRunStateCode,
 )
 from horsies.core.codec import (
@@ -112,7 +76,7 @@ if TYPE_CHECKING:
         RunLimit,
         Signal,
         Task,
-        Workflow,
+        WorkflowDefinition,
     )
 
 def encode_ctx_retention[D, F](ret: Retention | None, days_cls: type[D], forever_cls: type[F]) -> D | F:
@@ -134,7 +98,7 @@ def decode_ctx_retention(wire: Any) -> Retention:
     return Retention.days(int(days))
 
 
-def retention_of_ref(ref: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]) -> Retention | None:
+def retention_of_ref(ref: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> Retention | None:
     """Return the declared or explicit `Retention` for a typed run ref, or `None` for `of_id` refs."""
     if ref._retention is not None:
         return ref._retention
@@ -928,7 +892,7 @@ class DurableContextEngine:
 
     def encode_run_child(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         deadline: timedelta | None,
         end_hooks: Sequence[EndHook],
@@ -958,7 +922,7 @@ class DurableContextEngine:
 
     def encode_start_child(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         when_parent_ends: ChildAtParentEnd,
         deadline: timedelta | None,
@@ -1075,7 +1039,7 @@ class DurableContextEngine:
 
     def encode_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         key: Once | None,
         deadline: timedelta | None,
@@ -1124,11 +1088,11 @@ class DurableContextEngine:
         return wc.encode_ctx_start(req)
 
     def decode_start_answer(
-        self, ans: wc.CtxStartAns, workflow: Workflow[Any, Any, Any], *, retention: Retention | None = None
+        self, ans: wc.CtxStartAns, workflow: WorkflowDefinition, *, retention: Retention | None = None
     ) -> Any:
         match ans:
             case wc.CtxStartAnsStarted(workflow_run_id=uid):
-                wf_ref: WorkflowRunRef[Any, Any, Any] = WorkflowRunRef(
+                wf_ref: AnyWorkflowRunRef = WorkflowRunRef(
                     WorkflowRunId._from_uuid(uid), workflow.name, workflow.version, workflow, retention=retention
                 )
                 return Ok(Started(wf_ref, False))
@@ -1156,7 +1120,7 @@ class DurableContextEngine:
 
     def encode_signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         match_key: str | None,
         dedup_key: str | None,
@@ -1189,7 +1153,7 @@ class DurableContextEngine:
     def decode_signal_answer(
         self,
         ans: wc.CtxSignalAns,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
     ) -> Any:
         reply_tp = extract_signal_reply_type(type(payload))
@@ -1223,7 +1187,7 @@ class DurableContextEngine:
 
     def encode_signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         payload: Signal[Any],
         key: Once,
@@ -1278,7 +1242,7 @@ class DurableContextEngine:
     def decode_signal_or_start_answer(
         self,
         ans: wc.CtxSignalOrStartAns,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         payload: Signal[Any],
     ) -> Any:
         from horsies._context import SignaledOrStarted
@@ -1328,7 +1292,7 @@ class DurableContextEngine:
                 assert_never(ans)
 
     def decode_read_state_answer(
-        self, ans: wc.CtxReadOtherRunAns, run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object]
+        self, ans: wc.CtxReadOtherRunAns, run: TaskRunRef[object, object, object] | AnyWorkflowRunRef
     ) -> Any:
         match ans:
             case wc.CtxReadOtherRunAnsWorkflowState(state=st):
@@ -1344,7 +1308,7 @@ class DurableContextEngine:
         self,
         ans: wc.CtxReadOtherRunAns,
         published: PublishedValue[Any],
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
     ) -> Any:
         from horsies._app import CodecRole
 

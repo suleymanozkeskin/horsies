@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import horsies._core as _core
 from horsies._catalog.catalog import BuiltInCode, CheckProblemCode
-from horsies._results import Err, Ok
+from horsies._outcomes import Err, Ok
 from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
 from horsies.core.checks import check_definitions_host
 from horsies.core.codec import (
@@ -53,7 +53,7 @@ if TYPE_CHECKING:
         RunLimit,
         Schedule,
         Task,
-        Workflow,
+        WorkflowDefinition,
     )
 
 
@@ -186,7 +186,7 @@ def _collect_queues(definitions: Definitions) -> list[dict[str, object]]:
             if q.name not in seen:
                 seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
     for wf in definitions._workflows:
-        wf_impl = cast('Workflow[Any, Any, Any]', wf)
+        wf_impl = cast('WorkflowDefinition', wf)
         q = wf_impl._execution.queue
         if q.name not in seen:
             seen[q.name] = {'name': q.name, 'priority': q._priority, 'cap': q._cap._limit}
@@ -299,7 +299,7 @@ def compile_app_definitions(
             )
 
     for wf in definitions._workflows:
-        wf_impl = cast('Workflow[Any, Any, Any]', wf)
+        wf_impl = cast('WorkflowDefinition', wf)
         _add_ret('WORKFLOW', wf_impl._retention)
         _add_run_limit(wf_impl._run_limit)
         error_codes_seen.update(wf_impl._error_map.keys())
@@ -546,7 +546,7 @@ def compile_app_code(
         if wf_key in seen_wf_keys:
             continue
         seen_wf_keys.add(wf_key)
-        wf_impl = cast('Workflow[Any, Any, Any]', wf)
+        wf_impl = cast('WorkflowDefinition', wf)
         value_types.append(
             {'kind': 'WORKFLOW_INPUT', 'name': wf.name, 'version': wf.version, 'check': _make_value_checker(wf_impl._input_type)}
         )

@@ -27,14 +27,9 @@ from horsies._catalog.catalog import (
     WorkflowFailureCause,
     WorkflowRunStateCode,
 )
-from horsies._results import (
-    CallName,
-    HorsiesDefect,
-    InvalidCall,
-    Ok,
-    RefusalSubject,
-    ValueErased,
-)
+from horsies._reasons import CallName, HorsiesDefect, InvalidCall, ValueErased
+from horsies._outcomes import Ok
+# TODO(v10): removed names RefusalSubject
 from horsies._runs import (
     AttemptCancelled,
     AttemptCompleted,
@@ -118,7 +113,7 @@ from horsies._runs import (
     WorkerWithoutSnapshot,
     WorkflowRunEvent,
     WorkflowRunId,
-    WorkflowRunRef,
+    AnyWorkflowRunRef,
     WorkflowRunState,
 )
 from horsies.core.codec import (
@@ -147,7 +142,7 @@ if TYPE_CHECKING:
         Retention,
         SchedulePattern,
         Task,
-        Workflow,
+        WorkflowDefinition,
     )
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -166,7 +161,7 @@ def _value_erased(call: CallName) -> ValueErased:
 
 
 def _ref_types(
-    ref: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any],
+    ref: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
 ) -> tuple[object, object, Mapping[str, type], bool]:
     defn = ref._definition
     if defn is None:
@@ -276,7 +271,7 @@ def decode_task_state_record(ans: Any, call: CallName) -> TaskRunState:
 # --- Reads & Waits
 
 
-def build_state_call(run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]) -> tuple[bytes, bytes]:
+def build_state_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> tuple[bytes, bytes]:
     if isinstance(run, TaskRunRef):
         return wo.encode_read_task_state(wo.ReadTaskStateReq(run=run.id._uuid, expected=_expected_name(run.task_name)))
     return wo.encode_read_workflow_state(
@@ -285,7 +280,7 @@ def build_state_call(run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, A
 
 
 def decode_state_reply(
-    answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]
+    answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef
 ) -> Any:
     if not answered:
         return decode_refusal(meta)
@@ -294,7 +289,7 @@ def decode_state_reply(
     return Ok(decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE))
 
 
-def build_input_call(run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]) -> tuple[bytes, bytes]:
+def build_input_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> tuple[bytes, bytes]:
     if isinstance(run, TaskRunRef):
         return wo.encode_read_task_input(wo.ReadTaskInputReq(run=run.id._uuid, expected=_expected_name(run.task_name)))
     return wo.encode_read_workflow_input(
@@ -303,7 +298,7 @@ def build_input_call(run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, A
 
 
 def decode_input_reply(
-    answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]
+    answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef
 ) -> Any:
     if not answered:
         return decode_refusal(meta)
@@ -319,7 +314,7 @@ def decode_input_reply(
 
 
 def build_published_call(
-    run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], published: PublishedValue[Any]
+    run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, published: PublishedValue[Any]
 ) -> tuple[bytes, bytes]:
     if isinstance(run, TaskRunRef):
         return wo.encode_read_task_published(
@@ -334,7 +329,7 @@ def decode_published_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any],
+    run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
     published: PublishedValue[Any],
 ) -> Any:
     if not answered:
@@ -425,9 +420,9 @@ def decode_steps_reply(answered: bool, meta: bytes, values: bytes) -> Any:
 
 
 def build_step_call(
-    run: WorkflowRunRef[Any, Any, Any],
+    run: AnyWorkflowRunRef,
     step: str | int,
-    definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | Workflow[Any, Any, Any],
+    definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition,
 ) -> tuple[bytes, bytes]:
     from horsies._definitions import AnyWorkflow
 
@@ -448,7 +443,7 @@ def decode_step_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | Workflow[Any, Any, Any],
+    definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition,
 ) -> Any:
     if not answered:
         return decode_refusal(meta)
@@ -506,7 +501,7 @@ def _decode_step_outcome_wire(
             assert_never(out)
 
 
-def build_end_hooks_call(run: WorkflowRunRef[Any, Any, Any], step: str | int | None) -> tuple[bytes, bytes]:
+def build_end_hooks_call(run: AnyWorkflowRunRef, step: str | int | None) -> tuple[bytes, bytes]:
     if step is None:
         return wo.encode_read_run_end_hooks(
             wo.ReadRunEndHooksReq(run=run.id._uuid, expected=_expected_name(run.workflow_name))
@@ -547,7 +542,7 @@ def decode_history_reply(answered: bool, meta: bytes, values: bytes) -> Any:
     return Ok(Page(items, nxt))
 
 
-def build_wait_call(run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], max_wait: timedelta) -> tuple[bytes, bytes]:
+def build_wait_call(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, max_wait: timedelta) -> tuple[bytes, bytes]:
     if isinstance(run, TaskRunRef):
         return wo.encode_wait_task_run(
             wo.WaitTaskRunReq(run=run.id._uuid, expected=_expected_name(run.task_name), max_wait=max_wait)
@@ -558,7 +553,7 @@ def build_wait_call(run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, An
 
 
 def decode_wait_reply_run(
-    answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]
+    answered: bool, meta: bytes, values: bytes, run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef
 ) -> Any:
     if not answered:
         return decode_refusal(meta)
@@ -663,7 +658,7 @@ def _decode_workflow_wait_end(
 
 
 def build_wait_change_call(
-    run: WorkflowRunRef[Any, Any, Any], *, after: ChangeToken | None, max_wait: timedelta
+    run: AnyWorkflowRunRef, *, after: ChangeToken | None, max_wait: timedelta
 ) -> tuple[bytes, bytes]:
     if after is None:
         return wo.encode_wait_change(
@@ -694,7 +689,7 @@ def decode_wait_change_reply(answered: bool, meta: bytes, values: bytes, has_aft
 
 
 def build_wait_published_call(
-    run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any],
+    run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
     published: PublishedValue[Any],
     *,
     after: ChangeToken | None,
@@ -737,7 +732,7 @@ def decode_wait_published_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any],
+    run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
     published: PublishedValue[Any],
     has_after: bool,
 ) -> Any:
@@ -856,7 +851,7 @@ def build_schedule_create_or_change_call(
     *,
     is_change: bool,
     name: str,
-    target: Task[Any, Any, Any] | Workflow[Any, Any, Any],
+    target: Task[Any, Any, Any] | WorkflowDefinition,
     input_val: object,
     pattern: SchedulePattern,
     timezone_val: ZoneInfo,

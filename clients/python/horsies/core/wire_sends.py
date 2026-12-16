@@ -9,16 +9,9 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, assert_never, cast
 
 from horsies._catalog import wire_ops as wo
-from horsies._results import (
-    CallName,
-    HorsiesDefect,
-    InvalidCall,
-    Ok,
-    OutcomeUnknown,
-    RefusalCode,
-    RefusalSubject,
-    RunEndKind,
-)
+from horsies._reasons import CallName, HorsiesDefect, InvalidCall
+from horsies._outcomes import Ok
+# TODO(v10): removed names OutcomeUnknown, RefusalCode, RefusalSubject, RunEndKind
 from horsies._runs import (
     BatchSent,
     CallNotCommitted,
@@ -42,7 +35,7 @@ from horsies._runs import (
     TaskRunRef,
     VersionMoveRecorded,
     WorkflowRunId,
-    WorkflowRunRef,
+    AnyWorkflowRunRef,
 )
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
@@ -68,7 +61,7 @@ if TYPE_CHECKING:
         RunLimit,
         Signal,
         Task,
-        Workflow,
+        WorkflowDefinition,
     )
 
 
@@ -265,7 +258,7 @@ def decode_send_batch_reply(answered: bool, meta: bytes, values: bytes, task: Ta
 
 
 def build_start_workflow_call(
-    workflow: Workflow[Any, Any, Any],
+    workflow: WorkflowDefinition,
     input_val: object,
     *,
     key: Once | None,
@@ -302,7 +295,7 @@ def build_start_workflow_call(
     return wo.encode_start_workflow(req)
 
 
-def decode_start_workflow_reply(answered: bool, meta: bytes, values: bytes, workflow: Workflow[Any, Any, Any]) -> Any:
+def decode_start_workflow_reply(answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition) -> Any:
     if not answered:
         return decode_refusal(meta, lost_decoder=lambda raw: decode_repeat_workflow_start(raw, workflow))
     ans = wo.decode_start_workflow_answer(meta, values)
@@ -311,7 +304,7 @@ def decode_start_workflow_reply(answered: bool, meta: bytes, values: bytes, work
     return Ok(Started(workflow.ref(WorkflowRunId._from_uuid(item.run)), replayed))
 
 
-def build_start_batch_call(workflow: Workflow[Any, Any, Any], items: Sequence[StartItem[Any]]) -> tuple[bytes, bytes] | InvalidCall:
+def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.StartWorkflowBatchReqItemsItem] = []
     for it in items:
         try:
@@ -345,7 +338,7 @@ def build_start_batch_call(workflow: Workflow[Any, Any, Any], items: Sequence[St
     return wo.encode_start_workflow_batch(req)
 
 
-def decode_start_batch_reply(answered: bool, meta: bytes, values: bytes, workflow: Workflow[Any, Any, Any]) -> Any:
+def decode_start_batch_reply(answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition) -> Any:
     if not answered:
         return decode_refusal(meta, lost_decoder=lambda raw: _decode_repeat_wf_batch(raw, workflow))
     ans = wo.decode_start_workflow_batch_answer(meta, values)
@@ -357,7 +350,7 @@ def decode_start_batch_reply(answered: bool, meta: bytes, values: bytes, workflo
 
 
 def build_signal_call(
-    run: WorkflowRunRef[object, object, object],
+    run: AnyWorkflowRunRef,
     payload: Signal[Any],
     *,
     match_key: str | None,
@@ -387,7 +380,7 @@ def decode_signal_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    run: WorkflowRunRef[object, object, object],
+    run: AnyWorkflowRunRef,
     payload: Signal[Any],
 ) -> Any:
     reply_tp = extract_signal_reply_type(type(payload))
@@ -411,7 +404,7 @@ def _signal_from_wire_ans(ans: Any, run_id: WorkflowRunId, reply_tp: object) -> 
 
 
 def build_signal_or_start_call(
-    workflow: Workflow[Any, Any, Any],
+    workflow: WorkflowDefinition,
     input_val: object,
     payload: Signal[Any],
     *,
@@ -460,7 +453,7 @@ def decode_signal_or_start_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    workflow: Workflow[Any, Any, Any],
+    workflow: WorkflowDefinition,
     payload: Signal[Any],
 ) -> Any:
     reply_tp = extract_signal_reply_type(type(payload))
@@ -470,7 +463,7 @@ def decode_signal_or_start_reply(
     return Ok(_sos_from_wire_ans(ans, workflow, reply_tp))
 
 
-def _sos_from_wire_ans(ans: Any, workflow: Workflow[Any, Any, Any], reply_tp: object) -> SignaledOrStarted[Any, Any]:
+def _sos_from_wire_ans(ans: Any, workflow: WorkflowDefinition, reply_tp: object) -> SignaledOrStarted[Any, Any]:
     from horsies._context import SignaledOrStarted
 
     wf_id = WorkflowRunId._from_uuid(ans.run)
@@ -490,7 +483,7 @@ def _sos_from_wire_ans(ans: Any, workflow: Workflow[Any, Any, Any], reply_tp: ob
 
 
 def build_rerun_call(
-    source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any],
+    source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
     *,
     reason: str,
     key: Once | None,
@@ -516,7 +509,7 @@ def _ref_for_rerun_task(source: TaskRunRef[Any, Any, Any], new_id: uuid.UUID) ->
     return TaskRunRef(TaskRunId._from_uuid(new_id), source.task_name, source._definition)
 
 
-def _ref_for_rerun_wf(source: WorkflowRunRef[Any, Any, Any], new_id: uuid.UUID) -> WorkflowRunRef[Any, Any, Any]:
+def _ref_for_rerun_wf(source: AnyWorkflowRunRef, new_id: uuid.UUID) -> AnyWorkflowRunRef:
     return WorkflowRunRef(WorkflowRunId._from_uuid(new_id), source.workflow_name, source.workflow_version, source._definition)
 
 
@@ -524,7 +517,7 @@ def decode_rerun_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any],
+    source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
 ) -> Any:
     if isinstance(source, TaskRunRef):
         if not answered:
@@ -545,7 +538,7 @@ def decode_rerun_reply(
     return Ok(Started(_ref_for_rerun_wf(source, wf_ans.run), wf_ans.replayed))
 
 
-def build_run_for_key_call(definition: Task[Any, Any, Any] | Workflow[Any, Any, Any], key: str) -> tuple[bytes, bytes]:
+def build_run_for_key_call(definition: Task[Any, Any, Any] | WorkflowDefinition, key: str) -> tuple[bytes, bytes]:
     from horsies._definitions import Task
 
     if isinstance(definition, Task):
@@ -557,7 +550,7 @@ def decode_run_for_key_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    definition: Task[Any, Any, Any] | Workflow[Any, Any, Any],
+    definition: Task[Any, Any, Any] | WorkflowDefinition,
 ) -> Any:
     from horsies._definitions import Task
 
@@ -597,7 +590,7 @@ def _decode_deferred_task_batch(out: wo.CallAnswerAnsAppliedOutcome, task: Task[
     raise HorsiesDefect('call_answer', f'unexpected outcome {type(out).__name__} for task batch')
 
 
-def _decode_deferred_wf_start(out: wo.CallAnswerAnsAppliedOutcome, wf: Workflow[Any, Any, Any]) -> Started[WorkflowRunRef[Any, Any, Any]]:
+def _decode_deferred_wf_start(out: wo.CallAnswerAnsAppliedOutcome, wf: WorkflowDefinition) -> Started[AnyWorkflowRunRef]:
     if isinstance(out, wo.CallAnswerAnsAppliedOutcomeWorkflowStarted):
         return Started(wf.ref(WorkflowRunId._from_uuid(out.run)), False)
     if isinstance(out, wo.CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed):
@@ -605,7 +598,7 @@ def _decode_deferred_wf_start(out: wo.CallAnswerAnsAppliedOutcome, wf: Workflow[
     raise HorsiesDefect('call_answer', f'unexpected outcome {type(out).__name__} for workflow start')
 
 
-def _decode_deferred_wf_batch(out: wo.CallAnswerAnsAppliedOutcome, wf: Workflow[Any, Any, Any]) -> BatchSent[Started[WorkflowRunRef[Any, Any, Any]]]:
+def _decode_deferred_wf_batch(out: wo.CallAnswerAnsAppliedOutcome, wf: WorkflowDefinition) -> BatchSent[Started[AnyWorkflowRunRef]]:
     if isinstance(out, wo.CallAnswerAnsAppliedOutcomeWorkflowBatchApplied):
         return BatchSent(tuple(Started(wf.ref(WorkflowRunId._from_uuid(it.run)), it.replayed) for it in out.items))
     raise HorsiesDefect('call_answer', f'unexpected outcome {type(out).__name__} for workflow batch')
@@ -619,7 +612,7 @@ def _decode_deferred_task_rerun(out: wo.CallAnswerAnsAppliedOutcome, src: TaskRu
     raise HorsiesDefect('call_answer', f'unexpected outcome {type(out).__name__} for task rerun')
 
 
-def _decode_deferred_wf_rerun(out: wo.CallAnswerAnsAppliedOutcome, src: WorkflowRunRef[Any, Any, Any]) -> Started[WorkflowRunRef[Any, Any, Any]]:
+def _decode_deferred_wf_rerun(out: wo.CallAnswerAnsAppliedOutcome, src: AnyWorkflowRunRef) -> Started[AnyWorkflowRunRef]:
     if isinstance(out, wo.CallAnswerAnsAppliedOutcomeWorkflowRerunApplied):
         return Started(_ref_for_rerun_wf(src, out.run), False)
     if isinstance(out, wo.CallAnswerAnsAppliedOutcomeWorkflowKeyReplayed):
@@ -633,7 +626,7 @@ def _decode_deferred_signal(out: wo.CallAnswerAnsAppliedOutcome, run_id: Workflo
     raise HorsiesDefect('call_answer', f'unexpected outcome {type(out).__name__} for signal')
 
 
-def _decode_deferred_sos(out: wo.CallAnswerAnsAppliedOutcome, wf: Workflow[Any, Any, Any], reply_tp: object) -> SignaledOrStarted[Any, Any]:
+def _decode_deferred_sos(out: wo.CallAnswerAnsAppliedOutcome, wf: WorkflowDefinition, reply_tp: object) -> SignaledOrStarted[Any, Any]:
     from horsies._context import SignaledOrStarted
 
     if isinstance(out, wo.CallAnswerAnsAppliedOutcomeRunStartedWithSignal):
@@ -779,7 +772,7 @@ def decode_send_batch_in_caller_reply(answered: bool, meta: bytes, values: bytes
 
 def build_start_in_caller_call(
     database: str | None,
-    workflow: Workflow[Any, Any, Any],
+    workflow: WorkflowDefinition,
     input_val: object,
     *,
     key: Once | None,
@@ -819,7 +812,7 @@ def build_start_in_caller_call(
     return wo.encode_start_workflow_in_caller(req)
 
 
-def decode_start_in_caller_reply(answered: bool, meta: bytes, values: bytes, workflow: Workflow[Any, Any, Any]) -> Any:
+def decode_start_in_caller_reply(answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition) -> Any:
     if not answered:
         return decode_refusal(meta)
     ans = wo.decode_start_workflow_in_caller_answer(meta, values)
@@ -827,7 +820,7 @@ def decode_start_in_caller_reply(answered: bool, meta: bytes, values: bytes, wor
 
 
 def build_start_batch_in_caller_call(
-    database: str | None, workflow: Workflow[Any, Any, Any], items: Sequence[StartItem[Any]]
+    database: str | None, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]
 ) -> tuple[bytes, bytes] | InvalidCall:
     wire_items: list[wo.StartWorkflowBatchInCallerReqCallItemsItem] = []
     for it in items:
@@ -865,7 +858,7 @@ def build_start_batch_in_caller_call(
     return wo.encode_start_workflow_batch_in_caller(req)
 
 
-def decode_start_batch_in_caller_reply(answered: bool, meta: bytes, values: bytes, workflow: Workflow[Any, Any, Any]) -> Any:
+def decode_start_batch_in_caller_reply(answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition) -> Any:
     if not answered:
         return decode_refusal(meta)
     ans = wo.decode_start_workflow_batch_in_caller_answer(meta, values)
@@ -874,7 +867,7 @@ def decode_start_batch_in_caller_reply(answered: bool, meta: bytes, values: byte
 
 def build_signal_in_caller_call(
     database: str | None,
-    run: WorkflowRunRef[object, object, object],
+    run: AnyWorkflowRunRef,
     payload: Signal[Any],
     *,
     match_key: str | None,
@@ -901,7 +894,7 @@ def build_signal_in_caller_call(
 
 
 def decode_signal_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, run: WorkflowRunRef[object, object, object], payload: Signal[Any]
+    answered: bool, meta: bytes, values: bytes, run: AnyWorkflowRunRef, payload: Signal[Any]
 ) -> Any:
     if not answered:
         return decode_refusal(meta)
@@ -912,7 +905,7 @@ def decode_signal_in_caller_reply(
 
 def build_signal_or_start_in_caller_call(
     database: str | None,
-    workflow: Workflow[Any, Any, Any],
+    workflow: WorkflowDefinition,
     input_val: object,
     payload: Signal[Any],
     *,
@@ -958,7 +951,7 @@ def build_signal_or_start_in_caller_call(
 
 
 def decode_signal_or_start_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, workflow: Workflow[Any, Any, Any], payload: Signal[Any]
+    answered: bool, meta: bytes, values: bytes, workflow: WorkflowDefinition, payload: Signal[Any]
 ) -> Any:
     if not answered:
         return decode_refusal(meta)
@@ -969,7 +962,7 @@ def decode_signal_or_start_in_caller_reply(
 
 def build_rerun_in_caller_call(
     database: str | None,
-    source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any],
+    source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef,
     *,
     reason: str,
     key: Once | None,
@@ -998,7 +991,7 @@ def build_rerun_in_caller_call(
 
 
 def decode_rerun_in_caller_reply(
-    answered: bool, meta: bytes, values: bytes, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]
+    answered: bool, meta: bytes, values: bytes, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef
 ) -> Any:
     if not answered:
         return decode_refusal(meta)
@@ -1046,7 +1039,7 @@ def decode_repeat_task_send(raw: object, task: Task[Any, Any, Any]) -> Sent[Task
     return Sent(task.ref(TaskRunId._from_uuid(item.run)), isinstance(item, wo.RepeatAnsRepairedSendTaskAnswerItemReplayed))
 
 
-def decode_repeat_workflow_start(raw: object, workflow: Workflow[Any, Any, Any]) -> Started[WorkflowRunRef[Any, Any, Any]]:
+def decode_repeat_workflow_start(raw: object, workflow: WorkflowDefinition) -> Started[AnyWorkflowRunRef]:
     rep = cast('wo.RepeatAnsRepairedStartWorkflow', raw)
     item = rep.answer.answer.item
     return Started(
@@ -1068,7 +1061,7 @@ def _decode_repeat_task_batch(raw: object, task: Task[Any, Any, Any]) -> BatchSe
     )
 
 
-def _decode_repeat_wf_batch(raw: object, wf: Workflow[Any, Any, Any]) -> BatchSent[Started[WorkflowRunRef[Any, Any, Any]]]:
+def _decode_repeat_wf_batch(raw: object, wf: WorkflowDefinition) -> BatchSent[Started[AnyWorkflowRunRef]]:
     rep = cast('wo.RepeatAnsRepairedStartWorkflowBatch', raw)
     return BatchSent(
         tuple(
@@ -1086,7 +1079,7 @@ def _decode_repeat_signal(raw: object, run_id: WorkflowRunId, reply_tp: object) 
     return _signal_from_wire_ans(rep.answer, run_id, reply_tp)
 
 
-def _decode_repeat_sos(raw: object, wf: Workflow[Any, Any, Any], reply_tp: object) -> SignaledOrStarted[Any, Any]:
+def _decode_repeat_sos(raw: object, wf: WorkflowDefinition, reply_tp: object) -> SignaledOrStarted[Any, Any]:
     rep = cast('wo.RepeatAnsRepairedSignalOrStartWorkflow', raw)
     return _sos_from_wire_ans(rep.answer, wf, reply_tp)
 
@@ -1101,7 +1094,7 @@ def _decode_repeat_task_rerun(raw: object, src: TaskRunRef[Any, Any, Any]) -> Se
     return Sent(_ref_for_rerun_task(src, inner.run), inner.replayed)
 
 
-def _decode_repeat_wf_rerun(raw: object, src: WorkflowRunRef[Any, Any, Any]) -> Started[WorkflowRunRef[Any, Any, Any]]:
+def _decode_repeat_wf_rerun(raw: object, src: AnyWorkflowRunRef) -> Started[AnyWorkflowRunRef]:
     rep = cast('wo.RepeatAnsRepairedRerunWorkflowRun', raw)
     inner = rep.answer.answer
     if isinstance(inner, wo.RepeatAnsRepairedRerunWorkflowRunAnswerAnswerStarted):

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
-from horsies._results import HorsiesDefect
+from horsies._reasons import HorsiesDefect
 from horsies._runs import Origin, SentByCaller
 from horsies.core.codec import (
     SIGNAL_NAME_ATTR,
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
         KeyedRunLimit,
         RunLimit,
         Task,
-        Workflow,
+        WorkflowDefinition,
     )
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -293,7 +293,7 @@ class GraphBuildState:
     def add_child(
         self,
         node_id: str,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input_val: object,
         *,
         waits_for: Join | None,

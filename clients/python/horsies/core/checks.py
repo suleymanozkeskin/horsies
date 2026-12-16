@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Final, cast, get_origin
 
 import horsies._core as _core
 from horsies._catalog.catalog import CheckProblemCode
-from horsies._results import HorsiesDefect
+from horsies._reasons import HorsiesDefect
 from horsies.core.codec import (
     CodecError,
     check_wire_type,

@@ -16,7 +16,8 @@ from horsies._catalog import wire_test_runtime as wt
 from horsies._catalog.catalog import CrashPoint as CrashPoint
 from horsies._context import AsyncAttempt, Attempt
 from horsies._definitions import DatabaseStepTask, Definitions, Task
-from horsies._results import CallName, DeployError, InvalidCall, Ok, StepLimitReached, TaskResult, TransientError
+from horsies._reasons import CallName, DeployError, InvalidCall, StepLimitReached, TransientError
+from horsies._outcomes import Ok, TaskResult
 from horsies.core.compile import (
     compile_test_runtime_inputs,
     decode_invalid_config,

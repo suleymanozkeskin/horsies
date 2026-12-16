@@ -26,57 +26,12 @@ from horsies._definitions import (
     Retention,
     Signal,
     Task,
-    Workflow,
+    WorkflowDefinition,
 )
-from horsies._results import (
-    AttemptLostClaim,
-    CallName,
-    CancelRefusedTaskRunning,
-    CommandNotAllowedInState,
-    CommandOnOwnRun,
-    DeployError,
-    Err,
-    GraphRunRefusesEndRequest,
-    HorsiesDefect,
-    InlineStepHasNoOutput,
-    InvalidCall,
-    KeyConflict,
-    KeyRunEndedInsideWindow,
-    KeyRunEndedKeyKeptForever,
-    KeyRunEnding,
-    NewSegmentWithOpenSteps,
-    NotQuarantined,
-    Ok,
-    OutcomeUnknowable,
-    OutcomeUnknown,
-    OutcomeUnknownCallAgain,
-    OutputAfterLimit,
-    QuarantineNotCurrent,
-    RefusalCode,
-    RefusalSubject,
-    RepeatRefusedFirstCallNotCommitted,
-    RunAlreadyEnded,
-    RunDroppedByRetention,
-    RunEndKind,
-    RunLimitFull,
-    RunNotFound,
-    RunNotFoundMayStillCommit,
-    RunOfAnotherDefinition,
-    SignalAlreadyReplied,
-    SignalBufferFull,
-    SignalDedupKeyConflict,
-    SignalRefusedWorkflowRunEnded,
-    SignalRefusedWorkflowRunEnding,
-    StepEndKind,
-    TaskRunIsStepOfWorkflowRun,
-    TokenOfAnotherRun,
-    TransientError,
-    ValueErased,
-    VersionMoveChangesRunLimit,
-    VersionMoveDropsBufferedSignal,
-    VersionMoveOfGraphRun,
-    WaitTargetRunsInsideWakeUp,
-)
+# TODO(v10): removed names AttemptLostClaim, GraphRunRefusesEndRequest, InlineStepHasNoOutput, OutcomeUnknown, OutcomeUnknownCallAgain, OutputAfterLimit, RefusalCode, RefusalSubject, RunEndKind, SignalAlreadyReplied, SignalRefusedWorkflowRunEnded, VersionMoveOfGraphRun
+from horsies._reasons import CallName, CancelRefusedTaskRunning, CommandNotAllowedInState, CommandOnOwnRun, DeployError, HorsiesDefect, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding, NewSegmentWithOpenSteps, NotQuarantined, OutcomeUnknowable, QuarantineNotCurrent, RepeatRefusedFirstCallNotCommitted, RunAlreadyEnded, RunDroppedByRetention, RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, SignalBufferFull, SignalDedupKeyConflict, SignalRefusedWorkflowRunEnding, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WaitTargetRunsInsideWakeUp
+from horsies._outcomes import Err, KeyConflict, Ok
+from horsies._runs import StepEndKind
 from horsies._runs import (
     Cancelled,
     CancelScope,
@@ -109,7 +64,7 @@ from horsies._runs import (
     VersionMoveRecorded,
     WorkerId,
     WorkflowRunId,
-    WorkflowRunRef,
+    AnyWorkflowRunRef,
     WorkflowRunState,
 )
 from horsies.core.codec import CodecError, NodeBindingPlaceholder, decode_bytes, encode_value
@@ -522,7 +477,7 @@ class ChangeOf:
         run: WorkflowRunRef[In, T, E],
     ) -> _WaitAllMember[RunEnd[T, E] | RunEndedValueTooLarge | ValueErased | RecordedRefusal]: ...
     @staticmethod
-    def end(run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any]) -> _WaitAllMember[Any]:
+    def end(run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef) -> _WaitAllMember[Any]:
         defn = run._definition
         ok_tp = getattr(defn, '_ok_type', object) if defn is not None else object
         err_map: Mapping[str, type] = getattr(defn, '_error_map', {}) if defn is not None else {}
@@ -551,7 +506,7 @@ class ChangeOf:
 
     @staticmethod
     def state(
-        run: WorkflowRunRef[object, object, object], after: ChangeToken | None = None
+        run: AnyWorkflowRunRef, after: ChangeToken | None = None
     ) -> _WaitAllMember[Ok[Seen[WorkflowRunState]] | TokenOfAnotherRun | RecordedRefusal]:
         """Waits for a workflow run's state (`after=None` returns the current state immediately; non-None waits for a newer token)."""
         return _ChangeMember(
@@ -566,7 +521,7 @@ class ChangeOf:
 
     @staticmethod
     def published[V](
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         published: PublishedValue[V],
         after: ChangeToken | None = None,
     ) -> _WaitAllMember[Ok[Seen[V]] | TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | RecordedRefusal]:
@@ -771,7 +726,7 @@ class AsyncNoWaitApp:
     ) -> KeyedStartResult[WorkflowRunRef[In, T, E]]: ...
     async def start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         *,
         key: Once | None = None,
@@ -791,7 +746,7 @@ class AsyncNoWaitApp:
     @overload
     async def signal(  # pyright: ignore[reportOverlappingOverload]
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Never],
         *,
         match_key: str | None = None,
@@ -800,7 +755,7 @@ class AsyncNoWaitApp:
     @overload
     async def signal[R](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[R],
         *,
         match_key: str | None = None,
@@ -808,7 +763,7 @@ class AsyncNoWaitApp:
     ) -> SignalResult[SignalAwaitingReply[R]]: ...
     async def signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         *,
         match_key: str | None = None,
@@ -844,7 +799,7 @@ class AsyncNoWaitApp:
     ) -> _SignalOrStartResult[SignaledOrStarted[WorkflowRunRef[In, T, E], SignalAwaitingReply[R]]]: ...
     async def signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         payload: Signal[Any],
         *,
@@ -863,15 +818,15 @@ class AsyncNoWaitApp:
     @overload
     async def state(self, run: TaskRunRef[object, object, object]) -> Ok[TaskRunState] | ReadRefusal: ...
     @overload
-    async def state(self, run: WorkflowRunRef[object, object, object]) -> Ok[WorkflowRunState] | ReadRefusal: ...
-    async def state(self, run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object]) -> Any:
+    async def state(self, run: AnyWorkflowRunRef) -> Ok[WorkflowRunState] | ReadRefusal: ...
+    async def state(self, run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> Any:
         meta, values = build_state_call(run)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_state_reply(answered, ans_meta, ans_values, run)
 
     async def published[V](
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         published: PublishedValue[V],
     ) -> Ok[V] | NotPublishedYet | ValueErased | ReadRefusal:
         meta, values = build_published_call(run, published)
@@ -899,11 +854,11 @@ class AsyncNoWaitApp:
     ) -> CommandResult[CommandApplied, CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun | CommandOnOwnRun]: ...
     @overload
     async def cancel(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState | CommandOnOwnRun]: ...
     async def cancel(
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         *,
         scope: CancelScope | None = None,
         running_steps: RunningSteps | None = None,
@@ -940,7 +895,7 @@ class AsyncNoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
     async def pause(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState | CommandOnOwnRun]:
         meta, values = wo.encode_pause_workflow_run(
             wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
@@ -949,7 +904,7 @@ class AsyncNoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
     async def resume(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState | CommandOnOwnRun]:
         meta, values = wo.encode_resume_workflow_run(
             wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
@@ -958,7 +913,7 @@ class AsyncNoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)
 
     async def unblock(
-        self, run: WorkflowRunRef[object, object, object], *, quarantine: QuarantineId, reason: str
+        self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str
     ) -> CommandResult[CommandApplied, UnblockRefusal | CommandOnOwnRun]:
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
@@ -972,7 +927,7 @@ class AsyncNoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_unblock_workflow_run_answer)
 
     async def fail(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState | CommandOnOwnRun]:
         rs: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH'
@@ -988,7 +943,7 @@ class AsyncNoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)
 
     async def request_end(
-        self, run: WorkflowRunRef[object, object, object], *, window: timedelta, reason: str
+        self, run: AnyWorkflowRunRef, *, window: timedelta, reason: str
     ) -> CommandResult[EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest | CommandOnOwnRun]:
         meta, values = wo.encode_request_workflow_end(
             wo.RequestWorkflowEndReq(
@@ -999,7 +954,7 @@ class AsyncNoWaitApp:
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
     async def move_to_version(
-        self, run: WorkflowRunRef[object, object, object], *, version: int, reason: str
+        self, run: AnyWorkflowRunRef, *, version: int, reason: str
     ) -> CommandResult[VersionMoveRecorded, VersionMoveRefusal | CommandOnOwnRun]:
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(
@@ -1235,7 +1190,7 @@ class NoWaitApp:
     ) -> KeyedStartResult[WorkflowRunRef[In, T, E]]: ...
     def start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         *,
         key: Once | None = None,
@@ -1255,7 +1210,7 @@ class NoWaitApp:
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Never],
         *,
         match_key: str | None = None,
@@ -1264,7 +1219,7 @@ class NoWaitApp:
     @overload
     def signal[R](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[R],
         *,
         match_key: str | None = None,
@@ -1272,7 +1227,7 @@ class NoWaitApp:
     ) -> SignalResult[SignalAwaitingReply[R]]: ...
     def signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         *,
         match_key: str | None = None,
@@ -1308,7 +1263,7 @@ class NoWaitApp:
     ) -> _SignalOrStartResult[SignaledOrStarted[WorkflowRunRef[In, T, E], SignalAwaitingReply[R]]]: ...
     def signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         payload: Signal[Any],
         *,
@@ -1327,15 +1282,15 @@ class NoWaitApp:
     @overload
     def state(self, run: TaskRunRef[object, object, object]) -> Ok[TaskRunState] | ReadRefusal: ...
     @overload
-    def state(self, run: WorkflowRunRef[object, object, object]) -> Ok[WorkflowRunState] | ReadRefusal: ...
-    def state(self, run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object]) -> Any:
+    def state(self, run: AnyWorkflowRunRef) -> Ok[WorkflowRunState] | ReadRefusal: ...
+    def state(self, run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> Any:
         meta, values = build_state_call(run)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_state_reply(answered, ans_meta, ans_values, run)
 
     def published[V](
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         published: PublishedValue[V],
     ) -> Ok[V] | NotPublishedYet | ValueErased | ReadRefusal:
         meta, values = build_published_call(run, published)
@@ -1363,11 +1318,11 @@ class NoWaitApp:
     ) -> CommandResult[CommandApplied, CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun | CommandOnOwnRun]: ...
     @overload
     def cancel(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState | CommandOnOwnRun]: ...
     def cancel(
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         *,
         scope: CancelScope | None = None,
         running_steps: RunningSteps | None = None,
@@ -1404,7 +1359,7 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
     def pause(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState | CommandOnOwnRun]:
         meta, values = wo.encode_pause_workflow_run(
             wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
@@ -1413,7 +1368,7 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
     def resume(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState | CommandOnOwnRun]:
         meta, values = wo.encode_resume_workflow_run(
             wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
@@ -1422,7 +1377,7 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)
 
     def unblock(
-        self, run: WorkflowRunRef[object, object, object], *, quarantine: QuarantineId, reason: str
+        self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str
     ) -> CommandResult[CommandApplied, UnblockRefusal | CommandOnOwnRun]:
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
@@ -1436,7 +1391,7 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_unblock_workflow_run_answer)
 
     def fail(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState | CommandOnOwnRun]:
         rs: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH'
@@ -1452,7 +1407,7 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)
 
     def request_end(
-        self, run: WorkflowRunRef[object, object, object], *, window: timedelta, reason: str
+        self, run: AnyWorkflowRunRef, *, window: timedelta, reason: str
     ) -> CommandResult[EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest | CommandOnOwnRun]:
         meta, values = wo.encode_request_workflow_end(
             wo.RequestWorkflowEndReq(
@@ -1463,7 +1418,7 @@ class NoWaitApp:
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
     def move_to_version(
-        self, run: WorkflowRunRef[object, object, object], *, version: int, reason: str
+        self, run: AnyWorkflowRunRef, *, version: int, reason: str
     ) -> CommandResult[VersionMoveRecorded, VersionMoveRefusal | CommandOnOwnRun]:
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(
@@ -1609,7 +1564,7 @@ def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     return wc.CtxSleepReqTargetUntil(instant=until)
 
 
-def _encode_read_other_state(run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object]) -> tuple[bytes, bytes]:
+def _encode_read_other_state(run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> tuple[bytes, bytes]:
     if isinstance(run, WorkflowRunRef):
         return wc.encode_ctx_read_other_run(
             wc.CtxReadOtherRunReq(
@@ -1646,7 +1601,7 @@ def _encode_read_other_state(run: TaskRunRef[object, object, object] | WorkflowR
 
 
 def _encode_read_other_published(
-    run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+    run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
     published: PublishedValue[Any],
 ) -> tuple[bytes, bytes]:
     if isinstance(run, WorkflowRunRef):
@@ -1685,7 +1640,7 @@ def _encode_read_other_published(
 
 
 def _encode_cmd_wf(
-    run: WorkflowRunRef[object, object, object],
+    run: AnyWorkflowRunRef,
     action: wc.CtxCommandWorkflowRunReqAction,
     reason: str,
 ) -> tuple[bytes, bytes]:
@@ -1927,7 +1882,7 @@ class AsyncWorkflowContext:
     ) -> Ok[Started[WorkflowRunRef[In, T, E]]] | KeyConflict | RunLimitFull | InvalidCall: ...
     async def start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         *,
         key: Once | None = None,
@@ -1951,7 +1906,7 @@ class AsyncWorkflowContext:
     @overload
     async def signal(  # pyright: ignore[reportOverlappingOverload]
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Never],
         *,
         match_key: str | None = None,
@@ -1960,7 +1915,7 @@ class AsyncWorkflowContext:
     @overload
     async def signal[R](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[R],
         *,
         match_key: str | None = None,
@@ -1968,7 +1923,7 @@ class AsyncWorkflowContext:
     ) -> Ok[SignalAwaitingReply[R]] | _RecordedSignalRefusal: ...
     async def signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         *,
         match_key: str | None = None,
@@ -2010,7 +1965,7 @@ class AsyncWorkflowContext:
     ) -> Ok[SignaledOrStarted[WorkflowRunRef[In, T, E], SignalAwaitingReply[R]]] | _RecordedSignalOrStartRefusal: ...
     async def signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         payload: Signal[Any],
         *,
@@ -2035,8 +1990,8 @@ class AsyncWorkflowContext:
     @overload
     async def state(self, run: TaskRunRef[object, object, object]) -> Ok[TaskRunState] | RecordedRefusal: ...
     @overload
-    async def state(self, run: WorkflowRunRef[object, object, object]) -> Ok[WorkflowRunState] | RecordedRefusal: ...
-    async def state(self, run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object]) -> Any:
+    async def state(self, run: AnyWorkflowRunRef) -> Ok[WorkflowRunState] | RecordedRefusal: ...
+    async def state(self, run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> Any:
         meta, values = _encode_read_other_state(run)
         return await self._eng._call_async(
             meta,
@@ -2048,7 +2003,7 @@ class AsyncWorkflowContext:
 
     async def published[V](
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         published: PublishedValue[V],
     ) -> Ok[V] | NotPublishedYet | ValueErased | RecordedRefusal:
         meta, values = _encode_read_other_published(run, published)
@@ -2433,11 +2388,11 @@ class AsyncWorkflowContext:
     ) -> RecordedCommandResult[CommandApplied, CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun]: ...
     @overload
     async def cancel(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> RecordedCommandResult[CommandApplied, CommandNotAllowedInState]: ...
     async def cancel(
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         *,
         scope: CancelScope | None = None,
         running_steps: RunningSteps | None = None,
@@ -2482,7 +2437,7 @@ class AsyncWorkflowContext:
         )
 
     async def pause(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> RecordedCommandResult[CommandApplied, CommandNotAllowedInState]:
         meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionPause(), reason)
         return await self._eng._call_async(
@@ -2496,7 +2451,7 @@ class AsyncWorkflowContext:
         )
 
     async def resume(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> RecordedCommandResult[CommandApplied, CommandNotAllowedInState]:
         meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionResume(), reason)
         return await self._eng._call_async(
@@ -2510,7 +2465,7 @@ class AsyncWorkflowContext:
         )
 
     async def unblock(
-        self, run: WorkflowRunRef[object, object, object], *, quarantine: QuarantineId, reason: str
+        self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str
     ) -> RecordedCommandResult[CommandApplied, UnblockRefusal]:
         meta, values = _encode_cmd_wf(
             run, wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq), reason
@@ -2526,7 +2481,7 @@ class AsyncWorkflowContext:
         )
 
     async def fail(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> RecordedCommandResult[CommandApplied, CommandNotAllowedInState]:
         meta, values = _encode_cmd_wf(
             run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps)), reason
@@ -2542,7 +2497,7 @@ class AsyncWorkflowContext:
         )
 
     async def request_end(
-        self, run: WorkflowRunRef[object, object, object], *, window: timedelta, reason: str
+        self, run: AnyWorkflowRunRef, *, window: timedelta, reason: str
     ) -> RecordedCommandResult[EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest]:
         meta, values = wc.encode_ctx_request_end(
             wc.CtxRequestEndReq(
@@ -2567,7 +2522,7 @@ class AsyncWorkflowContext:
         )
 
     async def move_to_version(
-        self, run: WorkflowRunRef[object, object, object], *, version: int, reason: str
+        self, run: AnyWorkflowRunRef, *, version: int, reason: str
     ) -> RecordedCommandResult[VersionMoveRecorded, VersionMoveRefusal]:
         meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionMoveToVersion(version=version), reason)
         return await self._eng._call_async(
@@ -2778,7 +2733,7 @@ class WorkflowContext:
     ) -> Ok[Started[WorkflowRunRef[In, T, E]]] | KeyConflict | RunLimitFull | InvalidCall: ...
     def start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         *,
         key: Once | None = None,
@@ -2802,7 +2757,7 @@ class WorkflowContext:
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Never],
         *,
         match_key: str | None = None,
@@ -2811,7 +2766,7 @@ class WorkflowContext:
     @overload
     def signal[R](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[R],
         *,
         match_key: str | None = None,
@@ -2819,7 +2774,7 @@ class WorkflowContext:
     ) -> Ok[SignalAwaitingReply[R]] | _RecordedSignalRefusal: ...
     def signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         *,
         match_key: str | None = None,
@@ -2861,7 +2816,7 @@ class WorkflowContext:
     ) -> Ok[SignaledOrStarted[WorkflowRunRef[In, T, E], SignalAwaitingReply[R]]] | _RecordedSignalOrStartRefusal: ...
     def signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         payload: Signal[Any],
         *,
@@ -2886,8 +2841,8 @@ class WorkflowContext:
     @overload
     def state(self, run: TaskRunRef[object, object, object]) -> Ok[TaskRunState] | RecordedRefusal: ...
     @overload
-    def state(self, run: WorkflowRunRef[object, object, object]) -> Ok[WorkflowRunState] | RecordedRefusal: ...
-    def state(self, run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object]) -> Any:
+    def state(self, run: AnyWorkflowRunRef) -> Ok[WorkflowRunState] | RecordedRefusal: ...
+    def state(self, run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> Any:
         meta, values = _encode_read_other_state(run)
         return self._eng._call_blocking(
             meta,
@@ -2899,7 +2854,7 @@ class WorkflowContext:
 
     def published[V](
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         published: PublishedValue[V],
     ) -> Ok[V] | NotPublishedYet | ValueErased | RecordedRefusal:
         meta, values = _encode_read_other_published(run, published)
@@ -3284,11 +3239,11 @@ class WorkflowContext:
     ) -> RecordedCommandResult[CommandApplied, CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun]: ...
     @overload
     def cancel(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> RecordedCommandResult[CommandApplied, CommandNotAllowedInState]: ...
     def cancel(
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         *,
         scope: CancelScope | None = None,
         running_steps: RunningSteps | None = None,
@@ -3333,7 +3288,7 @@ class WorkflowContext:
         )
 
     def pause(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> RecordedCommandResult[CommandApplied, CommandNotAllowedInState]:
         meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionPause(), reason)
         return self._eng._call_blocking(
@@ -3347,7 +3302,7 @@ class WorkflowContext:
         )
 
     def resume(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> RecordedCommandResult[CommandApplied, CommandNotAllowedInState]:
         meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionResume(), reason)
         return self._eng._call_blocking(
@@ -3361,7 +3316,7 @@ class WorkflowContext:
         )
 
     def unblock(
-        self, run: WorkflowRunRef[object, object, object], *, quarantine: QuarantineId, reason: str
+        self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str
     ) -> RecordedCommandResult[CommandApplied, UnblockRefusal]:
         meta, values = _encode_cmd_wf(
             run, wc.CtxCommandWorkflowRunReqActionUnblock(quarantine=quarantine._event_seq), reason
@@ -3377,7 +3332,7 @@ class WorkflowContext:
         )
 
     def fail(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> RecordedCommandResult[CommandApplied, CommandNotAllowedInState]:
         meta, values = _encode_cmd_wf(
             run, wc.CtxCommandWorkflowRunReqActionFail(running_steps=_running_steps_ctx(running_steps)), reason
@@ -3393,7 +3348,7 @@ class WorkflowContext:
         )
 
     def request_end(
-        self, run: WorkflowRunRef[object, object, object], *, window: timedelta, reason: str
+        self, run: AnyWorkflowRunRef, *, window: timedelta, reason: str
     ) -> RecordedCommandResult[EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest]:
         meta, values = wc.encode_ctx_request_end(
             wc.CtxRequestEndReq(
@@ -3418,7 +3373,7 @@ class WorkflowContext:
         )
 
     def move_to_version(
-        self, run: WorkflowRunRef[object, object, object], *, version: int, reason: str
+        self, run: AnyWorkflowRunRef, *, version: int, reason: str
     ) -> RecordedCommandResult[VersionMoveRecorded, VersionMoveRefusal]:
         meta, values = _encode_cmd_wf(run, wc.CtxCommandWorkflowRunReqActionMoveToVersion(version=version), reason)
         return self._eng._call_blocking(

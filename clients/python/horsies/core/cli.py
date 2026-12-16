@@ -14,7 +14,8 @@ import horsies._core as _core
 from horsies._app import AsyncHorsies, CheckPassed, InvalidConfig, LiveCheckProblems, WorkerStopped, check
 from horsies._blocking import Horsies
 from horsies._definitions import Definitions
-from horsies._results import DeployError, InvalidCall, Ok, TransientError
+from horsies._reasons import DeployError, InvalidCall, TransientError
+from horsies._outcomes import Ok
 from horsies.core.compile import compile_database_config
 from horsies.core.worker import load_app_object
 

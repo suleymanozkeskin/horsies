@@ -83,45 +83,11 @@ from horsies._definitions import (
     SchedulePattern,
     Signal,
     Task,
-    Workflow,
+    WorkflowDefinition,
 )
-from horsies._results import (
-    ApplyRefused,
-    BatchItemRefused,
-    BatchItemRunLimitFull,
-    CancelRefusedTaskRunning,
-    CommandNotAllowedInState,
-    DeployError,
-    FeedGap,
-    FeedPositionAheadOfReader,
-    FeedReaderNotRegistered,
-    FireTimeTakenByAnotherRun,
-    GraphNotBuiltYet,
-    GraphRunRefusesEndRequest,
-    HorsiesDefect,
-    IdRangeClosed,
-    InvalidCall,
-    Ok,
-    OutcomeUnknowable,
-    OutcomeUnknown,
-    RepeatRefusedFirstCallNotCommitted,
-    RerunRefusedSourceCompleted,
-    RerunRefusedSourceNotEnded,
-    RerunSourceIsChild,
-    RunDroppedByRetention,
-    RunLimitFull,
-    ScheduleNameTaken,
-    ScheduleOwnedByCode,
-    ScheduleWasRemoved,
-    StepNotInGraph,
-    StepNotRecordedYet,
-    TaskRunIsStepOfWorkflowRun,
-    TokenOfAnotherRun,
-    TransientError,
-    ValueErased,
-    WorkerAlreadyDeclaredDead,
-    WorkerNotFound,
-)
+from horsies._reasons import ApplyRefused, BatchItemRefused, BatchItemRunLimitFull, CancelRefusedTaskRunning, CommandNotAllowedInState, DeployError, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun, GraphNotBuiltYet, HorsiesDefect, IdRangeClosed, InvalidCall, OutcomeUnknowable, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted, RerunRefusedSourceNotEnded, RerunSourceIsChild, RunDroppedByRetention, RunLimitFull, ScheduleOwnedByCode, ScheduleWasRemoved, StepNotInGraph, StepNotRecordedYet, TaskRunIsStepOfWorkflowRun, TokenOfAnotherRun, TransientError, ValueErased, WorkerAlreadyDeclaredDead, WorkerNotFound
+# TODO(v10): removed names GraphRunRefusesEndRequest, OutcomeUnknown
+from horsies._outcomes import Ok, ScheduleNameTaken
 from horsies._runs import (
     AttemptFacts,
     BatchSent,
@@ -182,7 +148,7 @@ from horsies._runs import (
     WorkerId,
     WorkflowRunEvent,
     WorkflowRunId,
-    WorkflowRunRef,
+    AnyWorkflowRunRef,
     WorkflowRunState,
     WorkflowRunStateCode,
 )
@@ -419,7 +385,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     ) -> Ok[DeferredCall[Started[WorkflowRunRef[In, T, E]], _KeyedStartApplyRefusal]] | _CallerTransactionRefusal: ...
     def start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         *,
         key: Once | None = None,
@@ -446,7 +412,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Never],
         *,
         match_key: str | None = None,
@@ -455,7 +421,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     @overload
     def signal[R](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[R],
         *,
         match_key: str | None = None,
@@ -463,7 +429,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     ) -> Ok[DeferredCall[SignalAwaitingReply[R], _SignalApplyRefusal]] | _CallerTransactionRefusal: ...
     def signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         *,
         match_key: str | None = None,
@@ -501,7 +467,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     ) -> Ok[DeferredCall[SignaledOrStarted[WorkflowRunRef[In, T, E], SignalAwaitingReply[R]], _SignalOrStartApplyRefusal]] | _CallerTransactionRefusal: ...
     def signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         payload: Signal[Any],
         *,
@@ -525,7 +491,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
     def rerun[In, T, E](
         self, source: WorkflowRunRef[In, T, E], *, reason: str
     ) -> Ok[Started[WorkflowRunRef[In, T, E]]] | RerunRefusedSourceCompleted | RerunRefusedSourceNotEnded | RerunSourceIsChild | RecordedRefusal | _CallerTransactionRefusal: ...
-    def rerun(self, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, reason: str) -> Any:
+    def rerun(self, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, reason: str) -> Any:
         meta, values = build_rerun_in_caller_call(self._database, source, reason=reason, key=None)
         answered, ans_meta, ans_values = self._run_caller_wire(meta, values)
         return decode_rerun_in_caller_reply(answered, ans_meta, ans_values, source)
@@ -539,7 +505,7 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         self, source: WorkflowRunRef[In, T, E], *, reason: str, key: Once
     ) -> Ok[DeferredCall[Started[WorkflowRunRef[In, T, E]], _WorkflowRerunApplyRefusal]] | _CallerTransactionRefusal: ...
     def rerun_keyed(
-        self, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, reason: str, key: Once
+        self, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, reason: str, key: Once
     ) -> Any:
         meta, values = build_rerun_in_caller_call(self._database, source, reason=reason, key=key)
         answered, ans_meta, ans_values = self._run_caller_wire(meta, values)
@@ -654,7 +620,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     ) -> Ok[DeferredCall[Started[WorkflowRunRef[In, T, E]], _KeyedStartApplyRefusal]] | _CallerTransactionRefusal: ...
     def start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         *,
         key: Once | None = None,
@@ -670,7 +636,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Never],
         *,
         match_key: str | None = None,
@@ -679,7 +645,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     @overload
     def signal[R](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[R],
         *,
         match_key: str | None = None,
@@ -687,7 +653,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     ) -> Ok[DeferredCall[SignalAwaitingReply[R], _SignalApplyRefusal]] | _CallerTransactionRefusal: ...
     def signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         *,
         match_key: str | None = None,
@@ -719,7 +685,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     ) -> Ok[DeferredCall[SignaledOrStarted[WorkflowRunRef[In, T, E], SignalAwaitingReply[R]], _SignalOrStartApplyRefusal]] | _CallerTransactionRefusal: ...
     def signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         payload: Signal[Any],
         *,
@@ -739,7 +705,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
     def rerun[In, T, E](
         self, source: WorkflowRunRef[In, T, E], *, reason: str
     ) -> Ok[DeferredCall[Started[WorkflowRunRef[In, T, E]], _UnkeyedWorkflowRerunApplyRefusal]] | _CallerTransactionRefusal: ...
-    def rerun(self, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, reason: str) -> Any:
+    def rerun(self, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, reason: str) -> Any:
         return self._inner.rerun(source, reason=reason)
 
     @overload
@@ -751,7 +717,7 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
         self, source: WorkflowRunRef[In, T, E], *, reason: str, key: Once
     ) -> Ok[DeferredCall[Started[WorkflowRunRef[In, T, E]], _WorkflowRerunApplyRefusal]] | _CallerTransactionRefusal: ...
     def rerun_keyed(
-        self, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, reason: str, key: Once
+        self, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, reason: str, key: Once
     ) -> Any:
         return self._inner.rerun_keyed(source, reason=reason, key=key)
 
@@ -807,7 +773,7 @@ class Schedules:
     def create(
         self,
         name: str,
-        target: Task[Any, Any, Any] | Workflow[Any, Any, Any],
+        target: Task[Any, Any, Any] | WorkflowDefinition,
         input: Any,
         *,
         pattern: SchedulePattern,
@@ -867,7 +833,7 @@ class Schedules:
     def change(
         self,
         name: str,
-        target: Task[Any, Any, Any] | Workflow[Any, Any, Any],
+        target: Task[Any, Any, Any] | WorkflowDefinition,
         input: Any,
         *,
         pattern: SchedulePattern,
@@ -1316,7 +1282,7 @@ class Horsies:
     ) -> KeyedStartResult[WorkflowRunRef[In, T, E]]: ...
     def start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         *,
         key: Once | None = None,
@@ -1374,7 +1340,7 @@ class Horsies:
     @overload
     def signal(  # pyright: ignore[reportOverlappingOverload]
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Never],
         *,
         match_key: str | None = None,
@@ -1383,7 +1349,7 @@ class Horsies:
     @overload
     def signal[R](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[R],
         *,
         match_key: str | None = None,
@@ -1391,7 +1357,7 @@ class Horsies:
     ) -> SignalResult[SignalAwaitingReply[R]]: ...
     def signal(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         payload: Signal[Any],
         *,
         match_key: str | None = None,
@@ -1427,7 +1393,7 @@ class Horsies:
     ) -> _SignalOrStartResult[SignaledOrStarted[WorkflowRunRef[In, T, E], SignalAwaitingReply[R]]]: ...
     def signal_or_start(
         self,
-        workflow: Workflow[Any, Any, Any],
+        workflow: WorkflowDefinition,
         input: Any,
         payload: Signal[Any],
         *,
@@ -1451,7 +1417,7 @@ class Horsies:
     def rerun[In, T, E](
         self, source: WorkflowRunRef[In, T, E], *, reason: str
     ) -> Ok[Started[WorkflowRunRef[In, T, E]]] | _WorkflowRerunRepeatRefusal | OutcomeUnknown[Started[WorkflowRunRef[In, T, E]], _WorkflowRerunRepeatRefusal] | InvalidCall | DeployError | TransientError: ...
-    def rerun(self, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, reason: str) -> Any:
+    def rerun(self, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, reason: str) -> Any:
         meta, values = build_rerun_call(source, reason=reason, key=None)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values, _has_running_loop())
         return decode_rerun_reply(answered, ans_meta, ans_values, source)
@@ -1465,7 +1431,7 @@ class Horsies:
         self, source: WorkflowRunRef[In, T, E], *, reason: str, key: Once
     ) -> Ok[Started[WorkflowRunRef[In, T, E]]] | RerunRefusal | RerunSourceIsChild | OutcomeUnknown[Started[WorkflowRunRef[In, T, E]], _KeyedWorkflowRerunRepeatRefusal]: ...
     def rerun_keyed(
-        self, source: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, reason: str, key: Once
+        self, source: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, reason: str, key: Once
     ) -> Any:
         meta, values = build_rerun_call(source, reason=reason, key=key)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values, _has_running_loop())
@@ -1494,7 +1460,7 @@ class Horsies:
     def run_for_key[In, T, E](
         self, definition: Workflow[In, T, E], key: str
     ) -> Ok[KeyedRun[WorkflowRunRef[In, T, E]]] | NoKeyRow | InvalidCall | DeployError | TransientError: ...
-    def run_for_key(self, definition: Task[Any, Any, Any] | Workflow[Any, Any, Any], key: str) -> Any:
+    def run_for_key(self, definition: Task[Any, Any, Any] | WorkflowDefinition, key: str) -> Any:
         meta, values = build_run_for_key_call(definition, key)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values, _has_running_loop())
         return decode_run_for_key_reply(answered, ans_meta, ans_values, definition)
@@ -1530,22 +1496,22 @@ class Horsies:
     def wait[In, T, E](self, run: TaskRunRef[In, T, E], *, max_wait: timedelta) -> TaskWaitResult[T, E]: ...
     @overload
     def wait[In, T, E](self, run: WorkflowRunRef[In, T, E], *, max_wait: timedelta) -> WorkflowWaitResult[T, E]: ...
-    def wait(self, run: TaskRunRef[Any, Any, Any] | WorkflowRunRef[Any, Any, Any], *, max_wait: timedelta) -> Any:
+    def wait(self, run: TaskRunRef[Any, Any, Any] | AnyWorkflowRunRef, *, max_wait: timedelta) -> Any:
         meta, values = build_wait_call(run, max_wait)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values, _has_running_loop())
         return decode_wait_reply_run(answered, ans_meta, ans_values, run)
 
     @overload
     def wait_change(
-        self, run: WorkflowRunRef[object, object, object], *, after: None = None, max_wait: timedelta
+        self, run: AnyWorkflowRunRef, *, after: None = None, max_wait: timedelta
     ) -> Ok[Seen[WorkflowRunState]] | WaitTimedOut[WorkflowRunStateCode] | ReadRefusal: ...
     @overload
     def wait_change(
-        self, run: WorkflowRunRef[object, object, object], *, after: ChangeToken, max_wait: timedelta
+        self, run: AnyWorkflowRunRef, *, after: ChangeToken, max_wait: timedelta
     ) -> Ok[Seen[WorkflowRunState]] | WaitTimedOut[WorkflowRunStateCode] | TokenOfAnotherRun | ReadRefusal: ...
     def wait_change(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         *,
         after: ChangeToken | None = None,
         max_wait: timedelta,
@@ -1575,7 +1541,7 @@ class Horsies:
     @overload
     def wait_published[V](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         published: PublishedValue[V],
         *,
         after: None = None,
@@ -1584,7 +1550,7 @@ class Horsies:
     @overload
     def wait_published[V](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         published: PublishedValue[V],
         *,
         after: ChangeToken,
@@ -1592,7 +1558,7 @@ class Horsies:
     ) -> Ok[Seen[V]] | WaitTimedOut[WorkflowRunStateCode] | TokenOfAnotherRun | ValueErased | ReadRefusal: ...
     def wait_published(
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         published: PublishedValue[Any],
         *,
         after: ChangeToken | None = None,
@@ -1628,8 +1594,8 @@ class Horsies:
     @overload
     def state(self, run: TaskRunRef[object, object, object]) -> Ok[TaskRunState] | ReadRefusal: ...
     @overload
-    def state(self, run: WorkflowRunRef[object, object, object]) -> Ok[WorkflowRunState] | ReadRefusal: ...
-    def state(self, run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object]) -> Any:
+    def state(self, run: AnyWorkflowRunRef) -> Ok[WorkflowRunState] | ReadRefusal: ...
+    def state(self, run: TaskRunRef[object, object, object] | AnyWorkflowRunRef) -> Any:
         meta, values = build_state_call(run)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values, _has_running_loop())
         return decode_state_reply(answered, ans_meta, ans_values, run)
@@ -1643,7 +1609,7 @@ class Horsies:
 
     def published[V](
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         published: PublishedValue[V],
     ) -> Ok[V] | NotPublishedYet | ValueErased | ReadRefusal:
         meta, values = build_published_call(run, published)
@@ -1658,7 +1624,7 @@ class Horsies:
         return decode_attempts_reply(answered, ans_meta, ans_values)
 
     def steps(
-        self, run: WorkflowRunRef[object, object, object], *, page_size: int, after: PageCursor | None = None
+        self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCursor | None = None
     ) -> Ok[Page[StepFacts]] | GraphNotBuiltYet | ReadRefusal:
         meta, values = wo.encode_read_steps(
             wo.ReadStepsReq(
@@ -1673,22 +1639,22 @@ class Horsies:
     @overload
     def step[In, T, E](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         step: str | int,
         definition: Task[In, T, E] | DatabaseStepTask[In, T, E],
     ) -> Ok[StepState[T, E]] | _StepReadRefusal: ...
     @overload
     def step[In, T, E](
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         step: str | int,
         definition: Workflow[In, T, E],
     ) -> Ok[StepState[T, E, EndJoinNotMet | ChildStepReleased]] | _StepReadRefusal: ...
     def step(
         self,
-        run: WorkflowRunRef[object, object, object],
+        run: AnyWorkflowRunRef,
         step: str | int,
-        definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | Workflow[Any, Any, Any],
+        definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition,
     ) -> Any:
         meta, values = build_step_call(run, step, definition)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values, _has_running_loop())
@@ -1696,21 +1662,21 @@ class Horsies:
 
     @overload
     def end_hooks(
-        self, run: WorkflowRunRef[object, object, object], *, step: None = None
+        self, run: AnyWorkflowRunRef, *, step: None = None
     ) -> Ok[EndHooksStarted] | SubjectNotEnded | ReadRefusal: ...
     @overload
     def end_hooks(
-        self, run: WorkflowRunRef[object, object, object], *, step: str | int
+        self, run: AnyWorkflowRunRef, *, step: str | int
     ) -> Ok[EndHooksStarted] | SubjectNotEnded | StepNotRecordedYet | StepNotInGraph | GraphNotBuiltYet | ReadRefusal: ...
     def end_hooks(
-        self, run: WorkflowRunRef[object, object, object], *, step: str | int | None = None
+        self, run: AnyWorkflowRunRef, *, step: str | int | None = None
     ) -> Any:
         meta, values = build_end_hooks_call(run, step)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values, _has_running_loop())
         return decode_end_hooks_reply(answered, ans_meta, ans_values, step is not None)
 
     def history(
-        self, run: WorkflowRunRef[object, object, object], *, page_size: int, after: PageCursor | None = None
+        self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCursor | None = None
     ) -> Ok[Page[tuple[datetime, WorkflowRunEvent]]] | ReadRefusal:
         meta, values = wo.encode_read_history(
             wo.ReadHistoryReq(
@@ -1728,11 +1694,11 @@ class Horsies:
     ) -> CommandResult[CommandApplied, CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun]: ...
     @overload
     def cancel(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState]: ...
     def cancel(
         self,
-        run: TaskRunRef[object, object, object] | WorkflowRunRef[object, object, object],
+        run: TaskRunRef[object, object, object] | AnyWorkflowRunRef,
         *,
         scope: CancelScope | None = None,
         running_steps: RunningSteps | None = None,
@@ -1763,7 +1729,7 @@ class Horsies:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
     def pause(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState]:
         meta, values = wo.encode_pause_workflow_run(
             wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
@@ -1772,7 +1738,7 @@ class Horsies:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
     def resume(
-        self, run: WorkflowRunRef[object, object, object], *, reason: str
+        self, run: AnyWorkflowRunRef, *, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState]:
         meta, values = wo.encode_resume_workflow_run(
             wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run.workflow_name or None, reason=reason)
@@ -1781,7 +1747,7 @@ class Horsies:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)
 
     def unblock(
-        self, run: WorkflowRunRef[object, object, object], *, quarantine: QuarantineId, reason: str
+        self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str
     ) -> CommandResult[CommandApplied, UnblockRefusal]:
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
@@ -1795,7 +1761,7 @@ class Horsies:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_unblock_workflow_run_answer)
 
     def fail(
-        self, run: WorkflowRunRef[object, object, object], *, running_steps: RunningSteps, reason: str
+        self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str
     ) -> CommandResult[CommandApplied, CommandNotAllowedInState]:
         rs: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH'
@@ -1811,7 +1777,7 @@ class Horsies:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)
 
     def request_end(
-        self, run: WorkflowRunRef[object, object, object], *, window: timedelta, reason: str
+        self, run: AnyWorkflowRunRef, *, window: timedelta, reason: str
     ) -> CommandResult[EndRequestRecorded, CommandNotAllowedInState | GraphRunRefusesEndRequest]:
         meta, values = wo.encode_request_workflow_end(
             wo.RequestWorkflowEndReq(
@@ -1822,7 +1788,7 @@ class Horsies:
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
     def move_to_version(
-        self, run: WorkflowRunRef[object, object, object], *, version: int, reason: str
+        self, run: AnyWorkflowRunRef, *, version: int, reason: str
     ) -> CommandResult[VersionMoveRecorded, VersionMoveRefusal]:
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(

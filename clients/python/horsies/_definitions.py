@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Never, Self, cast, final, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Never, Self, cast, dataclass_transform, final, overload
 from zoneinfo import ZoneInfo
 
 import horsies._core as _core
@@ -16,26 +18,25 @@ from horsies._catalog.catalog import (
     Weekday as Weekday,
     WhenFull as WhenFull,
 )
-from horsies._results import (
+from horsies._outcomes import Err, MaybeSent, MaybeStarted, Ok, TaskResult, WorkflowResult
+from horsies._outcome_support import record_looked_at
+from horsies._reasons import (
+    BuiltInCode,
+    LostReplyOnlyAsRepeat,
     CallName,
     HorsiesDefect,
     InvalidCall,
-    KeyConflict,
-    Ok,
-    OutcomeUnknown,
-    RefusalCode,
-    RefusalSubject,
-    RunLimitFull,
-    TaskResult,
+    InvalidCallCode,
+    LostReply,
+    ReasonSubject,
+    RetryCondition,
 )
 from horsies._runs import (
-    BuiltInCode,
-    Sent,
-    Started,
+    DurableRunRef,
+    GraphRunRef,
     TaskRunId,
     TaskRunRef,
     WorkflowRunId,
-    WorkflowRunRef,
 )
 from horsies.core.codec import (
     ERROR_CODE_ATTR,
@@ -48,6 +49,7 @@ from horsies.core.codec import (
 if TYPE_CHECKING:
     from horsies._app import AsyncCallerTransaction
     from horsies._blocking import CallerTransaction
+    from horsies._codes import FireTimesInvalid, ParseLostInvalid
     from horsies._context import (
         AsyncAttempt,
         AsyncWorkflowContext,
@@ -55,10 +57,9 @@ if TYPE_CHECKING:
         EndRequested,
         GraphBuilder,
         GraphEnd,
+        SignalArrival,
         SignalReceived,
         WorkflowContext,
-        WorkflowResult,
-        _SignalArrival,
     )
 
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -80,16 +81,18 @@ def _to_epoch_micros(dt: datetime) -> int | None:
     return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
 
-def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> InvalidCall:
+def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> Err[InvalidCall[ParseLostInvalid]]:
     try:
-        code = RefusalCode(code_text)
+        code = InvalidCallCode(code_text)
     except ValueError:
-        code = RefusalCode.TEXT_FORM_MALFORMED
-    return InvalidCall(
-        code=cast('Any', code),
-        field=field,
-        subject=RefusalSubject(call=call, target=None),
-        detail=detail,
+        code = InvalidCallCode.TEXT_FORM_MALFORMED
+    return Err(
+        InvalidCall(
+            code=cast('ParseLostInvalid', code),
+            field=field,
+            subject=ReasonSubject(call=call, target=None),
+            detail=detail,
+        )
     )
 
 
@@ -158,6 +161,7 @@ class Queue:
     _name: str
     _priority: int
     _cap: Cap
+    DEFAULT: ClassVar[Queue]
 
     def __init__(self, name: str, *, priority: int, cap: Cap = Cap.UNLIMITED) -> None:
         """`cap`: maximum task attempts and workflow wake-ups of this queue claimed or running at once (`Cap.UNLIMITED` by default)."""
@@ -171,6 +175,10 @@ class Queue:
 
     def __repr__(self) -> str:
         return f'Queue({self._name!r}, priority={self._priority!r}, cap={self._cap!r})'
+
+
+Queue.DEFAULT = Queue('default', priority=50)
+"""The queue of a definition that names none: `default`, priority 50, `Cap.UNLIMITED`."""
 
 
 @final
@@ -202,16 +210,6 @@ class Retention:
         return 'Retention.forever()' if self._days is None else f'Retention.days({self._days!r})'
 
 
-@final
-class AsyncBody:
-    """Type marker for `async def` task and durable function bodies."""
-
-
-@final
-class BlockingBody:
-    """Type marker for blocking `def` task and durable function bodies."""
-
-
 class OnStopRequest(Enum):
     """What an isolated task does at a stop request: killed after `cancel_grace`, or left to the body."""
 
@@ -222,13 +220,25 @@ class OnStopRequest(Enum):
 SUPPORTED_EXECUTION_KINDS: Final[frozenset[ExecutionKind]] = frozenset(
     {ExecutionKind.ISOLATED, ExecutionKind.SHARED_ASYNC, ExecutionKind.SHARED_THREAD}
 )
-"""Execution modes supported by this client (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`)."""
+"""The kinds of seat that this client runs (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`)."""
+
+DEFAULT_CANCEL_GRACE: Final[timedelta] = timedelta(seconds=5)
+"""The `cancel_grace` of a task that names none."""
+
+
+class Execution(Enum):
+    """Where runs execute: one required word. The body says async or blocking."""
+
+    SHARED = 'SHARED'
+    """A seat in a shared child process: an async seat for an `async def` body, a thread seat for a `def` body."""
+    ISOLATED = 'ISOLATED'
+    """Alone in its own child process (an `async def` or a `def` body)."""
 
 
 @final
-class Execution[B]:
-    """Where and how runs execute: their `queue` and the mode of the seat (one concurrent async task slot or thread
-    in a worker child process) that runs them. Required on every task and workflow; `B` checks the body form."""
+class ResolvedExecution:
+    """What a definition runs on, after the word and the body form are read: its `queue`, the kind of seat and, for a
+    task, the cancel grace and the stop request choice."""
 
     __slots__ = ('_queue', '_kind', '_cancel_grace', '_on_stop_request')
     _queue: Queue
@@ -249,23 +259,6 @@ class Execution[B]:
         self._cancel_grace = cancel_grace
         self._on_stop_request = on_stop_request
 
-    @staticmethod
-    def shared_async(queue: Queue, *, cancel_grace: timedelta) -> Execution[AsyncBody]:
-        """Async seat in a shared child process. `cancel_grace`: time after a stop request before the child drains (> 0, no maximum)."""
-        return Execution(queue, ExecutionKind.SHARED_ASYNC, cancel_grace=cancel_grace)
-
-    @staticmethod
-    def shared_thread(queue: Queue) -> Execution[BlockingBody]:
-        """Thread seat in a shared child process (`def` body). A thread cannot be cancelled: it takes no `cancel_grace`; the worker's `SharedThreadProcesses.max_drain_time` bounds the drain."""
-        return Execution(queue, ExecutionKind.SHARED_THREAD)
-
-    @staticmethod
-    def isolated(
-        queue: Queue, *, cancel_grace: timedelta, on_stop_request: OnStopRequest
-    ) -> Execution[AsyncBody | BlockingBody]:
-        """Alone in its own child process (`def` or `async def`). `cancel_grace` (> 0, no maximum) applies when `KILL_AFTER_GRACE` is set."""
-        return Execution(queue, ExecutionKind.ISOLATED, cancel_grace=cancel_grace, on_stop_request=on_stop_request)
-
     @property
     def queue(self) -> Queue:
         return self._queue
@@ -274,13 +267,27 @@ class Execution[B]:
     def kind(self) -> ExecutionKind:
         return self._kind
 
-    def _accepts(self, body: B) -> None:
-        _ = body
+
+def resolve_execution(
+    word: Execution,
+    body: Callable[..., Any],
+    queue: Queue,
+    *,
+    cancel_grace: timedelta | None = None,
+    on_stop_request: OnStopRequest | None = None,
+) -> ResolvedExecution:
+    """The seat kind of a body: `SHARED` with an `async def` is `SHARED_ASYNC`, with a `def` it is `SHARED_THREAD`."""
+    match word:
+        case Execution.SHARED:
+            kind = ExecutionKind.SHARED_ASYNC if inspect.iscoroutinefunction(body) else ExecutionKind.SHARED_THREAD
+        case Execution.ISOLATED:
+            kind = ExecutionKind.ISOLATED
+    return ResolvedExecution(queue, kind, cancel_grace=cancel_grace, on_stop_request=on_stop_request)
 
 
 @final
-class WorkflowExecution[B]:
-    """Where the wake-ups of a workflow (durable function or graph) run: their `queue` and the mode of the seat."""
+class ResolvedWorkflowExecution:
+    """Where the wake-ups of a workflow run: the queue and the kind of seat."""
 
     __slots__ = ('_queue', '_kind')
     _queue: Queue
@@ -290,18 +297,6 @@ class WorkflowExecution[B]:
         self._queue = queue
         self._kind = kind
 
-    @staticmethod
-    def shared_async(queue: Queue) -> WorkflowExecution[AsyncBody]:
-        return WorkflowExecution(queue, ExecutionKind.SHARED_ASYNC)
-
-    @staticmethod
-    def shared_thread(queue: Queue) -> WorkflowExecution[BlockingBody]:
-        return WorkflowExecution(queue, ExecutionKind.SHARED_THREAD)
-
-    @staticmethod
-    def isolated(queue: Queue) -> WorkflowExecution[AsyncBody | BlockingBody]:
-        return WorkflowExecution(queue, ExecutionKind.ISOLATED)
-
     @property
     def queue(self) -> Queue:
         return self._queue
@@ -310,8 +305,11 @@ class WorkflowExecution[B]:
     def kind(self) -> ExecutionKind:
         return self._kind
 
-    def _accepts(self, body: B) -> None:
-        _ = body
+
+def resolve_workflow_execution(word: Execution, body: Callable[..., Any], queue: Queue) -> ResolvedWorkflowExecution:
+    """The seat kind of a workflow body: as for a task (`SHARED` with `async def` is `SHARED_ASYNC`)."""
+    resolved = resolve_execution(word, body, queue)
+    return ResolvedWorkflowExecution(queue, resolved.kind)
 
 
 @final
@@ -325,7 +323,7 @@ class Retry:
     _max_delay: timedelta | None
     _delay: timedelta | None
     _jitter_pct: int
-    _on: tuple[type | BuiltInCode, ...]
+    _on: tuple[type[Error] | BuiltInCode, ...]
 
     def __init__(
         self,
@@ -336,7 +334,7 @@ class Retry:
         max_delay: timedelta | None = None,
         delay: timedelta | None = None,
         jitter_pct: int = 0,
-        on: tuple[type | BuiltInCode, ...] = (),
+        on: tuple[type[Error] | BuiltInCode, ...] = (),
     ) -> None:
         self._kind = kind
         self._max_attempts = max_attempts
@@ -353,7 +351,7 @@ class Retry:
         base: timedelta,
         max_delay: timedelta,
         jitter_pct: int,
-        on: tuple[type | BuiltInCode, ...],
+        on: tuple[type[Error] | BuiltInCode, ...],
     ) -> Retry:
         """`max_attempts` 2 to 32,767 counts all attempts; delay before attempt n is `min(base * 2^(n-2), max_delay)` perturbed symmetrically by up to `±jitter_pct%`."""
         return Retry(
@@ -370,7 +368,7 @@ class Retry:
         *,
         max_attempts: int,
         delay: timedelta,
-        on: tuple[type | BuiltInCode, ...],
+        on: tuple[type[Error] | BuiltInCode, ...],
         jitter_pct: int = 0,
     ) -> Retry:
         """`max_attempts` 2 to 32,767 counts all attempts; constant `delay` (>= 1 s floor) perturbed symmetrically by up to `±jitter_pct%`."""
@@ -528,11 +526,11 @@ class Signal[R = Never](AnySignal):
     """Base of a signal payload dataclass."""
 
     @classmethod
-    def arrival(cls, *, match_key: str | None = None) -> _SignalArrival[SignalReceived[Self]]:
+    def arrival(cls, *, match_key: str | None = None) -> SignalArrival[SignalReceived[Self]]:
         """Wait member for the next signal of this class."""
-        from horsies._context import _SignalArrival
+        from horsies._context import SignalArrival
 
-        return _SignalArrival(signal_cls=cls, match_key=match_key, is_end_request=False)
+        return SignalArrival(signal_cls=cls, match_key=match_key, is_end_request=False)
 
     def _reply(self, reply: R) -> R:
         return reply
@@ -554,10 +552,10 @@ class EndRequest:
     """Built-in end request for durable function runs (`app.request_end`)."""
 
     @staticmethod
-    def arrival() -> _SignalArrival[EndRequested]:
-        from horsies._context import _SignalArrival
+    def arrival() -> SignalArrival[EndRequested]:
+        from horsies._context import SignalArrival
 
-        return _SignalArrival(signal_cls=None, match_key=None, is_end_request=True)
+        return SignalArrival(signal_cls=None, match_key=None, is_end_request=True)
 
 
 @final
@@ -580,14 +578,28 @@ class Patch:
         return f'Patch({self._name!r})'
 
 
-def error[C](code: str) -> Callable[[type[C]], type[C]]:
-    """Declares a task or workflow error dataclass: `code` (`A-Z`, `0-9`, `_`; 1 to 64 bytes) and payload fields."""
+class _DeclaredErrorKind(type):
+    """Metaclass of `Error`: `isinstance(error, DeclaredError)` marks the error as looked at."""
 
-    def _decorate(cls: type[C]) -> type[C]:
+    def __instancecheck__(cls, instance: object) -> bool:
+        matched = super().__instancecheck__(instance)
+        if matched:
+            record_looked_at(instance)
+        return matched
+
+
+@dataclass_transform(frozen_default=True)
+class Error(metaclass=_DeclaredErrorKind):
+    """The base of the declared errors of the author, and only of them (never of a horsies outcome or reason).
+    `class CardDeclined(horsies.Error, code="CARD_DECLINED"): decline_code: str` declares an error: its code
+    (`A-Z`, `0-9`, `_`; 1 to 64 bytes; not a built-in code, an `OutcomeKind` or a `ReasonCode`: `ERROR_CODE_RESERVED`,
+    refused at the definition) and its data, as a frozen dataclass. Never `@final`: horsies
+    gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`)."""
+
+    def __init_subclass__(cls, *, code: str) -> None:
+        super().__init_subclass__()
         setattr(cls, ERROR_CODE_ATTR, code)
-        return cls
-
-    return _decorate
+        _ = dataclass(frozen=True)(cls)
 
 
 # --- Definitions
@@ -626,10 +638,10 @@ class Task[In, T, E](AnyTask):
         '_is_async',
     )
     _body: Callable[..., Any]
-    _execution: Execution[Any]
+    _execution: ResolvedExecution
     _timeout: timedelta
     _retry: Retry
-    _retention: Retention
+    _retention: Retention | None
     _published: tuple[AnyPublishedValue, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
     _input_type: object
@@ -643,10 +655,10 @@ class Task[In, T, E](AnyTask):
         *,
         name: str,
         body: Callable[..., Any],
-        execution: Execution[Any],
+        execution: ResolvedExecution,
         timeout: timedelta,
         retry: Retry,
-        retention: Retention,
+        retention: Retention | None,
         published: tuple[AnyPublishedValue, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> None:
@@ -670,43 +682,15 @@ class Task[In, T, E](AnyTask):
 
     def parse_lost_send(
         self, text: str
-    ) -> Ok[OutcomeUnknown[Sent[TaskRunRef[In, T, E]], KeyConflict | RunLimitFull]] | InvalidCall:
-        """Parses a stored `OutcomeUnknown.to_text()` of a send of this task, typed for `app.repeat`."""
-        try:
-            subtag = _core.lost_call_subtag(text)
-        except ValueError as err:
-            code_text, _, detail = str(err).partition('|')
-            return _invalid_parse(code_text, 'text', CallName.PARSE, detail or str(err))
-        if subtag != 'TASK_SEND':
-            return _invalid_parse(
-                RefusalCode.TEXT_OF_ANOTHER_KIND.value,
-                'text',
-                CallName.PARSE,
-                f'expected TASK_SEND lost call, got {subtag}',
-            )
-        task_self = self
+    ) -> Ok[MaybeSent[TaskRunRef[In, T, E], LostReplyOnlyAsRepeat]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeSent.to_text()` of a send of this task with no key, typed for `app.repeat`."""
+        from horsies.core.lost_calls import parse_lost_send_text
 
-        def _decode_sent(raw: object) -> Sent[TaskRunRef[In, T, E]]:
-            from horsies.core.wire_conv import decode_repeat_task_send
-
-            return cast('Sent[TaskRunRef[In, T, E]]', decode_repeat_task_send(raw, task_self))
-
-        return Ok(
-            cast(
-                'OutcomeUnknown[Sent[TaskRunRef[In, T, E]], KeyConflict | RunLimitFull]',
-                OutcomeUnknown(
-                    new_runs=(),
-                    text=text,
-                    subject=RefusalSubject(call=CallName.SEND, target=None),
-                    detail='parsed lost task send',
-                    decoder=_decode_sent,
-                ),
-            )
-        )
+        return parse_lost_send_text(self, text)
 
     def _types(self, input: In) -> tuple[In, T, E]:
         _ = input
-        raise HorsiesDefect('Task._types', 'type-check marker only')
+        raise HorsiesDefect('Task._types', 'a marker for the type checker; it has no value to give')
 
 
 class AnyWorkflow:
@@ -729,8 +713,8 @@ class AnyWorkflow:
         return self._version
 
 
-class Workflow[In, T, E](AnyWorkflow):
-    """A workflow (graph or durable function); both share `WorkflowRunRef`."""
+class _WorkflowBase(AnyWorkflow):
+    """What a durable function and a graph share: the name, the version and the settings of their runs."""
 
     __slots__ = (
         '_execution',
@@ -746,9 +730,9 @@ class Workflow[In, T, E](AnyWorkflow):
         '_err_type',
         '_error_map',
     )
-    _execution: WorkflowExecution[Any]
+    _execution: ResolvedWorkflowExecution
     _deadline: timedelta | None
-    _retention: Retention
+    _retention: Retention | None
     _signals: tuple[type[AnySignal], ...]
     _published: tuple[AnyPublishedValue, ...]
     _end_hooks: tuple[EndHook, ...]
@@ -764,9 +748,9 @@ class Workflow[In, T, E](AnyWorkflow):
         *,
         name: str,
         version: int,
-        execution: WorkflowExecution[Any],
+        execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention,
+        retention: Retention | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -790,52 +774,9 @@ class Workflow[In, T, E](AnyWorkflow):
         self._err_type = err_type
         self._error_map = extract_error_classes(err_type)
 
-    def ref(self, id: WorkflowRunId) -> WorkflowRunRef[In, T, E]:
-        return WorkflowRunRef(id, self._name, self._version, self)
-
-    def parse_lost_start(
-        self, text: str
-    ) -> Ok[OutcomeUnknown[Started[WorkflowRunRef[In, T, E]], KeyConflict | RunLimitFull]] | InvalidCall:
-        """Parses a stored `OutcomeUnknown.to_text()` of a start of this workflow, typed for `app.repeat`."""
-        try:
-            subtag = _core.lost_call_subtag(text)
-        except ValueError as err:
-            code_text, _, detail = str(err).partition('|')
-            return _invalid_parse(code_text, 'text', CallName.PARSE, detail or str(err))
-        if subtag != 'WORKFLOW_START':
-            return _invalid_parse(
-                RefusalCode.TEXT_OF_ANOTHER_KIND.value,
-                'text',
-                CallName.PARSE,
-                f'expected WORKFLOW_START lost call, got {subtag}',
-            )
-        wf_self = self
-
-        def _decode_started(raw: object) -> Started[WorkflowRunRef[In, T, E]]:
-            from horsies.core.wire_conv import decode_repeat_workflow_start
-
-            return cast('Started[WorkflowRunRef[In, T, E]]', decode_repeat_workflow_start(raw, wf_self))
-
-        return Ok(
-            cast(
-                'OutcomeUnknown[Started[WorkflowRunRef[In, T, E]], KeyConflict | RunLimitFull]',
-                OutcomeUnknown(
-                    new_runs=(),
-                    text=text,
-                    subject=RefusalSubject(call=CallName.START, target=None),
-                    detail='parsed lost workflow start',
-                    decoder=_decode_started,
-                ),
-            )
-        )
-
-    def _types(self, input: In) -> tuple[In, T, E]:
-        _ = input
-        raise HorsiesDefect('Workflow._types', 'type-check marker only')
-
 
 @final
-class DurableFunction[In, T, E](Workflow[In, T, E]):
+class DurableFunction[In, T, E](_WorkflowBase):
     """A durable function whose run suspends and resumes across wake-ups."""
 
     __slots__ = ('_body', '_patches', '_max_steps_per_segment', '_is_async')
@@ -850,9 +791,9 @@ class DurableFunction[In, T, E](Workflow[In, T, E]):
         name: str,
         version: int,
         body: Callable[..., Any],
-        execution: WorkflowExecution[Any],
+        execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention,
+        retention: Retention | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -882,9 +823,24 @@ class DurableFunction[In, T, E](Workflow[In, T, E]):
         self._max_steps_per_segment = max_steps_per_segment
         self._is_async = is_async
 
+    def ref(self, id: WorkflowRunId) -> DurableRunRef[In, T, E]:
+        return DurableRunRef(id, self._name, self._version, self)
+
+    def parse_lost_start(
+        self, text: str
+    ) -> Ok[MaybeStarted[DurableRunRef[In, T, E], LostReplyOnlyAsRepeat]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeStarted.to_text()` of a start of this workflow with no key."""
+        from horsies.core.lost_calls import parse_lost_start_text
+
+        return parse_lost_start_text(self, text)
+
+    def _types(self, input: In) -> tuple[In, T, E]:
+        _ = input
+        raise HorsiesDefect('DurableFunction._types', 'a marker for the type checker; it has no value to give')
+
 
 @final
-class Graph[In, T](Workflow[In, T, Never]):
+class Graph[In, T](_WorkflowBase):
     """A graph of nodes built from the run's input at its first wake-up."""
 
     __slots__ = ('_builder', '_check_inputs')
@@ -897,9 +853,9 @@ class Graph[In, T](Workflow[In, T, Never]):
         name: str,
         version: int,
         builder: Callable[..., Any],
-        execution: WorkflowExecution[Any],
+        execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention,
+        retention: Retention | None,
         check_inputs: tuple[In, ...],
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -926,6 +882,25 @@ class Graph[In, T](Workflow[In, T, Never]):
         self._builder = builder
         self._check_inputs = tuple(check_inputs)
 
+    def ref(self, id: WorkflowRunId) -> GraphRunRef[In, T]:
+        return GraphRunRef(id, self._name, self._version, self)
+
+    def parse_lost_start(
+        self, text: str
+    ) -> Ok[MaybeStarted[GraphRunRef[In, T], LostReplyOnlyAsRepeat]] | Err[InvalidCall[ParseLostInvalid]]:
+        """Reads back a stored `MaybeStarted.to_text()` of a start of this workflow with no key."""
+        from horsies.core.lost_calls import parse_lost_start_text
+
+        return parse_lost_start_text(self, text)
+
+    def _types(self, input: In) -> tuple[In, T]:
+        _ = input
+        raise HorsiesDefect('Graph._types', 'a marker for the type checker; it has no value to give')
+
+
+type WorkflowDefinition = DurableFunction[Any, Any, Any] | Graph[Any, Any]
+"""Either workflow form, for the code of the client that handles both alike."""
+
 
 @final
 class EndHook:
@@ -946,22 +921,45 @@ class EndHook:
         """Task end-hook target. `deadline`: `None` (no deadline) or a positive duration."""
         return EndHook('TASK', target, deadline)
 
+    @overload
     @staticmethod
-    def workflow[In, T, E](target: Workflow[In, T, E]) -> EndHook:
-        """Workflow end-hook target (bounded by its own workflow deadline; takes no hook deadline)."""
+    def workflow[In, T, E](target: DurableFunction[In, T, E]) -> EndHook: ...
+
+    @overload
+    @staticmethod
+    def workflow[In, T](target: Graph[In, T]) -> EndHook:
+        """A workflow target is bounded by its own deadline; it takes no hook deadline."""
+
+    @staticmethod
+    def workflow(target: DurableFunction[Any, Any, Any] | Graph[Any, Any]) -> EndHook:
         return EndHook('WORKFLOW_VERSION', target, None)
 
 
 @final
-class TaskDecorator[B]:
-    """Decorator returned by `@horsies.task(...)`; accepts a body matching execution mode `B`."""
+class TaskDecorator:
+    """What `@horsies.task(...)` returns. It takes an `async def` body (an async seat, or isolated) or a `def` body
+    (a thread seat, or isolated)."""
 
-    __slots__ = ('_name', '_execution', '_timeout', '_retry', '_retention', '_published', '_run_limit')
+    __slots__ = (
+        '_name',
+        '_execution_word',
+        '_queue',
+        '_timeout',
+        '_retry',
+        '_retention',
+        '_cancel_grace',
+        '_on_stop_request',
+        '_published',
+        '_run_limit',
+    )
     _name: str
-    _execution: Execution[B]
+    _execution_word: Execution
+    _queue: Queue
     _timeout: timedelta
     _retry: Retry
-    _retention: Retention
+    _retention: Retention | None
+    _cancel_grace: timedelta | None
+    _on_stop_request: OnStopRequest | None
     _published: tuple[AnyPublishedValue, ...]
     _run_limit: RunLimit | KeyedRunLimit | None
 
@@ -969,36 +967,46 @@ class TaskDecorator[B]:
         self,
         name: str,
         *,
-        execution: Execution[B],
+        execution: Execution,
+        queue: Queue,
         timeout: timedelta,
         retry: Retry,
-        retention: Retention,
+        retention: Retention | None,
+        cancel_grace: timedelta | None,
+        on_stop_request: OnStopRequest | None,
         published: tuple[AnyPublishedValue, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> None:
         self._name = name
-        self._execution = execution
+        self._execution_word = execution
+        self._queue = queue
         self._timeout = timeout
         self._retry = retry
         self._retention = retention
+        self._cancel_grace = cancel_grace
+        self._on_stop_request = on_stop_request
         self._published = published
         self._run_limit = run_limit
 
     @overload
-    def __call__[In, T, E](
-        self: TaskDecorator[AsyncBody], body: Callable[[AsyncAttempt, In], Awaitable[TaskResult[T, E]]]
+    def __call__[In, T, E: Error](
+        self, body: Callable[[AsyncAttempt, In], Awaitable[TaskResult[T, E]]]
     ) -> Task[In, T, E]: ...
 
     @overload
-    def __call__[In, T, E](
-        self: TaskDecorator[BlockingBody], body: Callable[[Attempt, In], TaskResult[T, E]]
-    ) -> Task[In, T, E]: ...
+    def __call__[In, T, E: Error](self, body: Callable[[Attempt, In], TaskResult[T, E]]) -> Task[In, T, E]: ...
 
     def __call__(self, body: Callable[..., Any]) -> Task[Any, Any, Any]:
         return Task(
             name=self._name,
             body=body,
-            execution=self._execution,
+            execution=resolve_execution(
+                self._execution_word,
+                body,
+                self._queue,
+                cancel_grace=self._cancel_grace,
+                on_stop_request=self._on_stop_request,
+            ),
             timeout=self._timeout,
             retry=self._retry,
             retention=self._retention,
@@ -1006,38 +1014,76 @@ class TaskDecorator[B]:
             run_limit=self._run_limit,
         )
 
-    def _accepts(self, body: B) -> None:
-        _ = body
 
-
-def task[B](
+@overload
+def task(
     name: str,
     *,
-    execution: Execution[B],
+    execution: Literal[Execution.SHARED],
     timeout: timedelta,
-    retry: Retry,
-    retention: Retention,
+    queue: Queue = ...,
+    retry: Retry = ...,
+    retention: Retention = ...,
+    cancel_grace: timedelta = ...,
     published: tuple[AnyPublishedValue, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
-) -> TaskDecorator[B]:
-    """Declares a task."""
+) -> TaskDecorator:
+    """Declares a shared task (3 required arguments; `timeout`: 1 s to 49.7 days). `cancel_grace` (5 s by default,
+    > 0, no maximum) is the time after a stop request before the child drains; a thread seat cannot be cancelled, so
+    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`)."""
+
+
+@overload
+def task(
+    name: str,
+    *,
+    execution: Literal[Execution.ISOLATED],
+    timeout: timedelta,
+    queue: Queue = ...,
+    retry: Retry = ...,
+    retention: Retention = ...,
+    cancel_grace: timedelta = ...,
+    on_stop_request: OnStopRequest = ...,
+    published: tuple[AnyPublishedValue, ...] = (),
+    run_limit: RunLimit | KeyedRunLimit | None = None,
+) -> TaskDecorator:
+    """Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task."""
+
+
+def task(
+    name: str,
+    *,
+    execution: Execution,
+    timeout: timedelta,
+    queue: Queue = Queue.DEFAULT,
+    retry: Retry | None = None,
+    retention: Retention | None = None,
+    cancel_grace: timedelta | None = None,
+    on_stop_request: OnStopRequest | None = None,
+    published: tuple[AnyPublishedValue, ...] = (),
+    run_limit: RunLimit | KeyedRunLimit | None = None,
+) -> TaskDecorator:
     return TaskDecorator(
         name,
         execution=execution,
+        queue=queue,
         timeout=timeout,
-        retry=retry,
+        retry=retry if retry is not None else Retry.none(),
         retention=retention,
+        cancel_grace=cancel_grace if cancel_grace is not None else DEFAULT_CANCEL_GRACE,
+        on_stop_request=on_stop_request,
         published=published,
         run_limit=run_limit,
     )
 
 
 @final
-class DurableFunctionDecorator[B]:
+class DurableFunctionDecorator:
     __slots__ = (
         '_name',
         '_version',
-        '_execution',
+        '_execution_word',
+        '_queue',
         '_deadline',
         '_retention',
         '_signals',
@@ -1050,7 +1096,8 @@ class DurableFunctionDecorator[B]:
     )
     _name: str
     _version: int
-    _execution: WorkflowExecution[B]
+    _execution_word: Execution
+    _queue: Queue
     _deadline: timedelta | None
     _retention: Retention
     _signals: tuple[type[AnySignal], ...]
@@ -1068,7 +1115,7 @@ class DurableFunctionDecorator[B]:
         version: int,
         execution: WorkflowExecution[B],
         deadline: timedelta | None,
-        retention: Retention,
+        retention: Retention | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -1079,7 +1126,8 @@ class DurableFunctionDecorator[B]:
     ) -> None:
         self._name = name
         self._version = version
-        self._execution = execution
+        self._execution_word = execution
+        self._queue = queue
         self._deadline = deadline
         self._retention = retention
         self._signals = signals
@@ -1091,14 +1139,13 @@ class DurableFunctionDecorator[B]:
         self._waits_on = waits_on
 
     @overload
-    def __call__[In, T, E](
-        self: DurableFunctionDecorator[AsyncBody],
-        body: Callable[[AsyncWorkflowContext, In], Awaitable[WorkflowResult[T, E]]],
+    def __call__[In, T, E: Error](
+        self, body: Callable[[AsyncWorkflowContext, In], Awaitable[WorkflowResult[T, E]]]
     ) -> DurableFunction[In, T, E]: ...
 
     @overload
-    def __call__[In, T, E](
-        self: DurableFunctionDecorator[BlockingBody], body: Callable[[WorkflowContext, In], WorkflowResult[T, E]]
+    def __call__[In, T, E: Error](
+        self, body: Callable[[WorkflowContext, In], WorkflowResult[T, E]]
     ) -> DurableFunction[In, T, E]: ...
 
     def __call__(self, body: Callable[..., Any]) -> DurableFunction[Any, Any, Any]:
@@ -1106,7 +1153,7 @@ class DurableFunctionDecorator[B]:
             name=self._name,
             version=self._version,
             body=body,
-            execution=self._execution,
+            execution=resolve_workflow_execution(self._execution_word, body, self._queue),
             deadline=self._deadline,
             retention=self._retention,
             signals=self._signals,
@@ -1204,9 +1251,10 @@ def durable_function[B](
     name: str,
     *,
     version: int,
-    execution: WorkflowExecution[B],
+    execution: Execution,
     deadline: timedelta | None,
-    retention: Retention,
+    queue: Queue = Queue.DEFAULT,
+    retention: Retention | None = None,
     signals: tuple[type[AnySignal], ...] = (),
     published: tuple[AnyPublishedValue, ...] = (),
     end_hooks: tuple[EndHook, ...] = (),
@@ -1214,12 +1262,15 @@ def durable_function[B](
     patches: tuple[Patch, ...] = (),
     max_steps_per_segment: int = 1_000,
     waits_on: tuple[AnyTask | AnyWorkflow, ...] = (),
-) -> DurableFunctionDecorator[B]:
-    """Declares a durable function."""
+) -> DurableFunctionDecorator:
+    """Declares a durable function (4 required arguments; `version` 1 to 32,767; `deadline=None` is a written choice;
+    a `WhenFull.WAIT` run limit needs a finite deadline, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). It has no cancel grace:
+    cleanup time belongs on the tasks that do the work. `end_hooks` 0 to 8; `max_steps_per_segment` 1 to 10,000."""
     return DurableFunctionDecorator(
         name,
         version=version,
         execution=execution,
+        queue=queue,
         deadline=deadline,
         retention=retention,
         signals=signals,
@@ -1237,7 +1288,8 @@ class GraphDecorator[In]:
     __slots__ = (
         '_name',
         '_version',
-        '_execution',
+        '_execution_word',
+        '_queue',
         '_deadline',
         '_retention',
         '_check_inputs',
@@ -1264,9 +1316,10 @@ class GraphDecorator[In]:
         name: str,
         *,
         version: int,
-        execution: WorkflowExecution[Any],
+        execution: Execution,
+        queue: Queue,
         deadline: timedelta | None,
-        retention: Retention,
+        retention: Retention | None,
         check_inputs: tuple[In, ...],
         signals: tuple[type[Signal[Never]], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1276,7 +1329,8 @@ class GraphDecorator[In]:
     ) -> None:
         self._name = name
         self._version = version
-        self._execution = execution
+        self._execution_word = execution
+        self._queue = queue
         self._deadline = deadline
         self._retention = retention
         self._check_inputs = check_inputs
@@ -1291,7 +1345,7 @@ class GraphDecorator[In]:
             name=self._name,
             version=self._version,
             builder=builder,
-            execution=self._execution,
+            execution=resolve_workflow_execution(self._execution_word, builder, self._queue),
             deadline=self._deadline,
             retention=self._retention,
             check_inputs=self._check_inputs,
@@ -1303,25 +1357,28 @@ class GraphDecorator[In]:
         )
 
 
-def graph[In, B](
+def graph[In](
     name: str,
     *,
     version: int,
-    execution: WorkflowExecution[B],
+    execution: Execution,
     deadline: timedelta | None,
-    retention: Retention,
     check_inputs: tuple[In, *tuple[In, ...]],
+    queue: Queue = Queue.DEFAULT,
+    retention: Retention | None = None,
     signals: tuple[type[Signal[Never]], ...] = (),
     published: tuple[AnyPublishedValue, ...] = (),
     end_hooks: tuple[EndHook, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
     waits_on: tuple[AnyTask | AnyWorkflow, ...] = (),
 ) -> GraphDecorator[In]:
-    """Declares a graph."""
+    """Declares a graph (5 required arguments). `horsies check` validates the graphs of the `check_inputs` (1 to 100).
+    Graph signals take no reply."""
     return GraphDecorator(
         name,
         version=version,
         execution=execution,
+        queue=queue,
         deadline=deadline,
         retention=retention,
         check_inputs=check_inputs,
