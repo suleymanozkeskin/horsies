@@ -3,11 +3,14 @@
 // `parse_definitions.rs`, `app_code.rs`).
 
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
-import { buildGraphBlueprintJson } from "./graph.ts";
+import { walkChildNesting } from "../check/child_nesting.ts";
+import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
+import { buildGraphBlueprintJson, GraphBuildMistake, staticInputJsonOf } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
-import { encodeSchemaBytes } from "./schema.ts";
+import type { BodyCheckProblem } from "../check/host_problems.ts";
+import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { durationToMicros, durationToMs } from "./units.ts";
 import type {
@@ -305,6 +308,8 @@ export function serializeDefinitions(
     processWorkflowImpl(impl);
   }
 
+  hostProblemsDto.push(...toHostProblemDtos(childNestingProblems(defs._workflows)));
+
   for (const sched of defs._schedules) {
     processSchedule(sched);
   }
@@ -600,7 +605,7 @@ export function serializeDefinitions(
       }
 
       if (impl._graphBody !== undefined) {
-        for (const checkInput of impl._graphBody.checkInputs) {
+        for (const [checkInputIndex, checkInput] of impl._graphBody.checkInputs.entries()) {
           try {
             const checkInputBytes = encodeSchemaBytes(graphDef._signature.input, checkInput);
 
@@ -642,12 +647,15 @@ export function serializeDefinitions(
               blueprint_json: blueprintJson,
             });
           } catch (err) {
-            hostProblemsDto.push({
-              code: "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
-              severity: "PROBLEM",
-              subject: `${graphDef.name}@${graphDef.version}`,
-              detail: err instanceof Error ? err.message : String(err),
-            });
+            hostProblemsDto.push(
+              ...toHostProblemDtos([
+                {
+                  code: err instanceof GraphBuildMistake ? err.code : "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
+                  subject: { kind: "CHECK_INPUT", name: graphDef.name, version: graphDef.version, index: checkInputIndex },
+                  detail: err instanceof Error ? err.message : String(err),
+                },
+              ]),
+            );
           }
         }
       }
@@ -962,4 +970,87 @@ export function serializeClientConfig(
     telemetry: telemetryDto,
     sends_and_starts_allowed: !(config.refuseSendsAndStarts ?? false),
   });
+}
+
+/** The graph version that an implementation is, or `undefined` for a durable function. */
+function graphOf(impl: WorkflowImplementationInternal): GraphDefinitionInternal<unknown, unknown> | undefined {
+  // SAFETY: `_graphBody` is set only by the implementation of a graph; its definition is the graph definition.
+  return impl._graphBody === undefined ? undefined : (impl._definition as GraphDefinitionInternal<unknown, unknown>);
+}
+
+/** The child graphs that the builder of `run` starts with no wait and no bound input. Effects: runs the builder. */
+function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplementationInternal[]): ChildStarts {
+  const impl = impls.find((candidate) => candidate._definition.name === run.workflowName && candidate._definition.version === run.version);
+  const graph = impl === undefined ? undefined : graphOf(impl);
+
+  if (impl === undefined || graph === undefined || impl._graphBody === undefined) {
+    return "NOT_FOLLOWED";
+  }
+
+  try {
+    const blueprint = buildGraphBlueprintJson(
+      impl._graphBody,
+      fromWireJsonValue(graph._signature.input, JSON.parse(run.inputJson)),
+      { kind: "SENT_BY_CALLER" },
+      { kind: "SENT_BY_CALLER" },
+    );
+    // SAFETY: the blueprint is the JSON text that `buildGraphBlueprintJson` wrote.
+    const parsed = JSON.parse(blueprint) as {
+      readonly nodes: readonly {
+        readonly waits_for: unknown;
+        readonly body: {
+          readonly CHILD_WORKFLOW?: {
+            readonly workflow_name: string;
+            readonly version: number;
+            readonly static_input_json: string | null;
+            readonly input_bindings: readonly unknown[];
+          };
+        };
+      }[];
+    };
+    const starts: NestedGraphRun[] = [];
+
+    for (const node of parsed.nodes) {
+      const child = node.body.CHILD_WORKFLOW;
+
+      if (child !== undefined && node.waits_for === null && child.input_bindings.length === 0 && child.static_input_json !== null) {
+        starts.push({ workflowName: child.workflow_name, version: child.version, inputJson: child.static_input_json });
+      }
+    }
+
+    return starts;
+  } catch {
+    // The builder run of the check input reports its own failure.
+    return "NOT_FOLLOWED";
+  }
+}
+
+/** `CHILD_NESTING_CANNOT_END` for each check input of each graph whose child starts never reach an end. */
+function childNestingProblems(impls: readonly WorkflowImplementationInternal[]): readonly BodyCheckProblem[] {
+  const problems: BodyCheckProblem[] = [];
+
+  for (const impl of impls) {
+    const graph = graphOf(impl);
+
+    if (graph === undefined || impl._graphBody === undefined) {
+      continue;
+    }
+
+    for (const [index, checkInput] of impl._graphBody.checkInputs.entries()) {
+      const walked = walkChildNesting(
+        { workflowName: graph.name, version: graph.version, inputJson: staticInputJsonOf(checkInput) },
+        (run) => childStartsOfRun(run, impls),
+      );
+
+      if (walked.kind === "CANNOT_END") {
+        problems.push({
+          code: "CHILD_NESTING_CANNOT_END",
+          subject: { kind: "CHECK_INPUT", name: graph.name, version: graph.version, index },
+          detail: `unbounded child graph nesting at ${walked.at.workflowName} version ${walked.at.version}`,
+        });
+      }
+    }
+  }
+
+  return problems;
 }
