@@ -857,6 +857,19 @@ export function failedOutcome(
   }
 }
 
+/** The command outcome of a core answer, for the commands of `app.ts` that still build their result themselves. */
+export function convertCommandApplied(ans: WireCommandAppliedAns): Applied | AlreadyInTargetState {
+  return appliedOutcome(ans, undefined);
+}
+
+/** The command outcome of a repaired lost command, for `app.repeat` of `app.ts`. */
+export function decodeRepeatCommandApplied(repaired: RepeatAnsRepaired): Applied | AlreadyInTargetState {
+  // SAFETY: a repaired command answer holds the wire command answer.
+  const ans = (repaired as { readonly answer?: WireCommandAppliedAns | undefined }).answer;
+
+  return appliedOutcome(ans ?? { kind: "already_in_target_state" }, undefined);
+}
+
 /** `FOUND` with `value`. */
 export function foundOutcome<V>(value: V, ledger: LedgerSlot): Found<V> {
   return makeOutcome("FOUND", { value }, ledger, "read");
