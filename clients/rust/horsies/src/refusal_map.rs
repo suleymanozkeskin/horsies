@@ -586,6 +586,9 @@ fn caller_cause_of(cause: core_refusal::CallerStatementCause) -> CallerStatement
         core_refusal::CallerStatementCause::Deploy(code) => {
             CallerStatementCause::Deploy(mirror::deploy_code_of_core(code))
         }
+        core_refusal::CallerStatementCause::TransactionAlreadyAborted => {
+            CallerStatementCause::TransactionAlreadyAborted
+        }
     }
 }
 

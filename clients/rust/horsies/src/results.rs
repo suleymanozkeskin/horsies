@@ -301,6 +301,7 @@ pub enum RefusalCode {
     OutcomeUnknownCallAgain,
     OutcomeUnknowable,
     CallerTransactionFailed,
+    TransactionAlreadyAborted,
     OutcomeUnknown,
 }
 
@@ -490,6 +491,9 @@ impl std::fmt::Display for RunStateCode {
 pub enum CallerStatementCause {
     Transient(TransientCode),
     Deploy(DeployCode),
+    /// The caller's transaction was aborted before the call: by an earlier failed call or by a
+    /// failed statement of the caller.
+    TransactionAlreadyAborted,
 }
 
 /// Why a deferred call's apply was refused outside domain refusals: deployment problem or call validation.

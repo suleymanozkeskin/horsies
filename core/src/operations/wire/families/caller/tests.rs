@@ -433,3 +433,94 @@ async fn a_refused_wire_call_in_the_callers_transaction_leaves_it_able_only_to_r
     caller.commit().await;
     assert_eq!(rows(&fixture).await, Vec::<i32>::new());
 }
+
+/// The cause of a `CallerTransactionFailed` refusal record, as its class and
+/// code.
+fn caller_cause_of(record: &Value) -> (String, String) {
+    assert_eq!(record["class"], "CallerTransactionFailed", "{record}");
+    assert_eq!(record["code"], "CALLER_TRANSACTION_FAILED", "{record}");
+    let text = |name: &str| record["cause"][name].as_str().unwrap_or("").to_owned();
+    (text("class"), text("code"))
+}
+
+#[tokio::test]
+async fn a_call_after_a_refused_call_in_the_callers_transaction_answers_transaction_already_aborted(
+) {
+    use crate::operations::caller::rollback_only::tests::{fixture_with_rows_table, insert, rows};
+    let fixture = fixture_with_rows_table().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let refused_args = json!({
+        "database": { "kind": "app", "name": "billing" },
+        "call": send_call(task_item(whole(input))),
+    });
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    insert(&caller, 1).await;
+    let first = refused(
+        call_in(
+            &client,
+            "send_task_in_caller",
+            refused_args,
+            input,
+            &mut caller,
+        )
+        .await,
+    );
+    assert_eq!(first["class"], "InvalidCall", "{first}");
+    let later_args = on_horsies(send_call(task_item(whole(input))));
+    let second = refused(
+        call_in(
+            &client,
+            "send_task_in_caller",
+            later_args,
+            input,
+            &mut caller,
+        )
+        .await,
+    );
+    assert_eq!(
+        caller_cause_of(&second),
+        (
+            "CallerTransaction".to_owned(),
+            "TRANSACTION_ALREADY_ABORTED".to_owned()
+        )
+    );
+    caller.commit().await;
+    assert_eq!(rows(&fixture).await, Vec::<i32>::new());
+}
+
+#[tokio::test]
+async fn a_lock_wait_timeout_on_the_callers_connection_answers_caller_transaction_failed_with_that_code(
+) {
+    use crate::operations::caller::rollback_only::tests::{fixture_with_rows_table, insert, rows};
+    let fixture = fixture_with_rows_table().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    insert(&caller, 1).await;
+    caller
+        .client()
+        .batch_execute("SET LOCAL lock_timeout = '200ms'")
+        .await
+        .expect("set the lock timeout of the caller's transaction");
+    let holder = crate::test_support::connect(fixture.pool.url()).await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("another session holds the table of the runs");
+    let args = on_horsies(send_call(task_item(whole(input))));
+    let record = refused(call_in(&client, "send_task_in_caller", args, input, &mut caller).await);
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the other session releases the table");
+    assert_eq!(
+        caller_cause_of(&record),
+        (
+            "Transient".to_owned(),
+            "DATABASE_LOCK_WAIT_TIMED_OUT".to_owned()
+        )
+    );
+    caller.commit().await;
+    assert_eq!(rows(&fixture).await, Vec::<i32>::new());
+}

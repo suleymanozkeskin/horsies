@@ -140,6 +140,10 @@ fn caller_cause_json(cause: &CallerStatementCause) -> Value {
             json!({"class": "Transient", "code": code.as_str()})
         }
         CallerStatementCause::Deploy(code) => json!({"class": "Deploy", "code": code.as_str()}),
+        CallerStatementCause::TransactionAlreadyAborted => json!({
+            "class": "CallerTransaction",
+            "code": cause.code().wire_value(),
+        }),
     }
 }
 

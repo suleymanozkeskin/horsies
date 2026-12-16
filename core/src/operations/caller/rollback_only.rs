@@ -27,7 +27,7 @@ use crate::core::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType,
     SqlStateOf,
 };
-use crate::db::TypedStatement;
+use crate::db::{TypedStatement, IN_FAILED_SQL_TRANSACTION};
 use crate::refusal::RefusalSubject;
 
 /// The statement that fails on purpose.
@@ -42,9 +42,6 @@ const ABORT_COLUMNS: &[CallerColumn] = &[CallerColumn {
 
 /// The SQLSTATE of the division by zero that the statement raises.
 const DIVISION_BY_ZERO: &str = "22012";
-
-/// The SQLSTATE of a statement in an aborted transaction.
-const IN_FAILED_TRANSACTION: &str = "25P02";
 
 /// Where the caller's transaction is after the failed call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +77,7 @@ fn rollback_only_of(state: SqlStateOf) -> RollbackOnly {
     match state {
         SqlStateOf::Database(code) => match code.as_str() {
             DIVISION_BY_ZERO => RollbackOnly::AbortedByStatement,
-            IN_FAILED_TRANSACTION => RollbackOnly::AbortedBefore,
+            IN_FAILED_SQL_TRANSACTION => RollbackOnly::AbortedBefore,
             _ => RollbackOnly::NotConfirmed(NotConfirmed::OtherDriverFailure(state)),
         },
         SqlStateOf::ConnectionLost => RollbackOnly::ConnectionGone,

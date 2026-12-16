@@ -2300,6 +2300,9 @@ pub(crate) fn refusal_code_to_core(value: RefusalCode) -> horsies_core::refusal:
         RefusalCode::CallerTransactionFailed => {
             horsies_core::refusal::RefusalCode::CallerTransactionFailed
         }
+        RefusalCode::TransactionAlreadyAborted => {
+            horsies_core::refusal::RefusalCode::TransactionAlreadyAborted
+        }
         RefusalCode::OutcomeUnknown => horsies_core::refusal::RefusalCode::OutcomeUnknown,
     }
 }

@@ -31,9 +31,9 @@ use crate::operations::wire::read::{
 use crate::operations::{CallName, LostCallRecord, LostCallText};
 use crate::refusal::{
     ApplyRefusedCause, BatchIndex, BatchItemCause, BoundedRunIds, CallField, CallerStatementCause,
-    CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalDetail,
-    RefusalKind, RefusalSubject, RegisteredName, RunId, RunKey, RunStateCode, RunsToReconcile,
-    SchemaVersions, SubjectTarget, WorkflowRunId,
+    CurrentQuarantine, KeyText, NameKind, NamedTarget, NonEmptyRunIds, Refusal, RefusalCode,
+    RefusalDetail, RefusalKind, RefusalSubject, RegisteredName, RunId, RunKey, RunStateCode,
+    RunsToReconcile, SchemaVersions, SubjectTarget, WorkflowRunId,
 };
 use crate::workflow_engine::quarantine::QuarantineId;
 
@@ -350,6 +350,12 @@ fn apply_cause_of(from: &Reader<'_>) -> Result<ApplyRefusedCause, ReadFailure> {
     }
 }
 
+/// `Some` when `text` is the code of the cause "the transaction was aborted
+/// before the call".
+fn transaction_already_aborted_of(text: &str) -> Option<()> {
+    (text == RefusalCode::TransactionAlreadyAborted.wire_value()).then_some(())
+}
+
 fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailure> {
     let class = from.member("class")?;
     match class.text()? {
@@ -359,6 +365,8 @@ fn caller_cause_of(from: &Reader<'_>) -> Result<CallerStatementCause, ReadFailur
         "Deploy" => {
             code_of(from, "code", DeployCode::from_str_code).map(CallerStatementCause::Deploy)
         }
+        "CallerTransaction" => code_of(from, "code", transaction_already_aborted_of)
+            .map(|()| CallerStatementCause::TransactionAlreadyAborted),
         _ => Err(class.shape(ShapeCause::VariantUnknown)),
     }
 }

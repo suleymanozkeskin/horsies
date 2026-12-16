@@ -28,6 +28,12 @@ use crate::process_runtime::ProcessRuntimeRefusal;
 /// intervention (57).
 pub const TRANSIENT_SQLSTATE_CLASSES: [&str; 5] = ["08", "40", "53", "55", "57"];
 
+/// The SQLSTATE of a statement that the server refuses because its
+/// transaction is aborted (`in_failed_sql_transaction`). Only a transaction
+/// that the caller owns reaches it: the core's own transactions end at their
+/// first failed statement.
+pub(crate) const IN_FAILED_SQL_TRANSACTION: &str = "25P02";
+
 /// The SQLSTATEs of a permanent class that a server answers for its own
 /// state, not for the statement: the same statement can succeed once the
 /// state of the server clears, with no change to the statement, the schema
