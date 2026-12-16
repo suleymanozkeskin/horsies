@@ -1,0 +1,65 @@
+"""`give_up_after` of `create`: sent to the core as whole milliseconds; zero is one try and is not refused; a value
+that the core cannot store is refused with `VALUE_OUT_OF_BOUND`."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+import horsies
+from horsies.core.compile import GIVE_UP_AFTER_MAXIMUM_MILLISECONDS, compile_client_inputs, give_up_after_problem
+
+_DATABASE = horsies.Database(url='postgresql://postgres@127.0.0.1:55433/gua_never_connected')
+
+
+def _wire_of(give_up_after: timedelta | None) -> object:
+    inputs = compile_client_inputs(
+        horsies.Definitions(),
+        database=_DATABASE,
+        worker=None,
+        scheduler=None,
+        app_databases=(),
+        telemetry=horsies.Telemetry(),
+        value_codec=None,
+        refuse_sends_and_starts=False,
+        give_up_after=give_up_after,
+    )
+    config = inputs['config']
+    assert isinstance(config, dict)
+    return config['give_up_after_ms']
+
+
+@pytest.mark.parametrize(
+    ('give_up_after', 'milliseconds'),
+    [
+        pytest.param(None, None, id='default_of_the_core'),
+        pytest.param(timedelta(0), 0, id='zero_is_one_try'),
+        pytest.param(timedelta(milliseconds=1500), 1500, id='whole_milliseconds'),
+        pytest.param(timedelta(milliseconds=GIVE_UP_AFTER_MAXIMUM_MILLISECONDS), GIVE_UP_AFTER_MAXIMUM_MILLISECONDS, id='the_most'),
+    ],
+)
+def test_give_up_after_goes_to_the_core_as_whole_milliseconds(give_up_after: timedelta | None, milliseconds: int | None) -> None:
+    assert give_up_after_problem(give_up_after) is None
+    assert _wire_of(give_up_after) == milliseconds
+
+
+@pytest.mark.parametrize(
+    'give_up_after',
+    [
+        pytest.param(timedelta(milliseconds=-1), id='negative'),
+        pytest.param(timedelta(microseconds=1500), id='part_below_a_millisecond'),
+        pytest.param(timedelta(milliseconds=GIVE_UP_AFTER_MAXIMUM_MILLISECONDS + 1), id='above_the_most'),
+    ],
+)
+def test_a_give_up_after_that_the_core_cannot_store_is_refused_at_create(give_up_after: timedelta) -> None:
+    created = horsies.AsyncHorsies.create(horsies.Definitions(), database=_DATABASE, give_up_after=give_up_after)
+    assert isinstance(created, horsies.Err)
+    [problem] = created.error.problems
+    assert problem.code is horsies.CheckProblemCode.VALUE_OUT_OF_BOUND
+    assert problem.subject.text == 'give_up_after'
+
+
+def test_a_give_up_after_of_zero_is_not_refused_at_create() -> None:
+    created = horsies.AsyncHorsies.create(horsies.Definitions(), database=_DATABASE, give_up_after=timedelta(0))
+    assert isinstance(created, horsies.Ok), created
