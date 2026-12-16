@@ -359,14 +359,20 @@ export function makeDeferredCall<A>(
     toText(): string {
       return text;
     },
-    get verb(): DeferredVerb {
+  };
+
+  // `verb` is a getter that is not listed when the object is read as data (`JSON.stringify`, a spread): a parsed call
+  // has no verb, and listing a getter that throws would make every dump of the call a defect.
+  Object.defineProperty(call, "verb", {
+    enumerable: verb !== undefined,
+    get(): DeferredVerb {
       if (verb === undefined) {
         throw new HorsiesDefect("DeferredCall.verb", "the text form of a parsed deferred call names no verb");
       }
 
       return verb;
     },
-  };
+  });
 
   // SAFETY: the object has the fields of `DeferredCallInternal`; `verb` is a getter.
   return Object.freeze(call) as unknown as DeferredCallInternal<A>;

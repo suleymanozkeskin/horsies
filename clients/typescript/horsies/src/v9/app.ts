@@ -2973,6 +2973,22 @@ export function createHorsiesApp(
         return internal._decodeOutcome(ans.outcome);
       }
 
+      // A held call of the caller transaction names its definition: its answer holds refs typed by it.
+      const target = (callRef as unknown as { readonly _targetDef?: unknown })._targetDef as
+        | { readonly kind?: string; ref?(id: TaskRunId | WorkflowRunId): unknown }
+        | undefined;
+
+      if (target !== undefined && typeof target.ref === "function") {
+        const typedRef = target.ref.bind(target);
+        const typed: WriteRefs = {
+          task: (id) => (target.kind === "TASK" ? typedRef(id) : ENCODED_WRITE_REFS.task(id)) as ReturnType<WriteRefs["task"]>,
+          workflow: (id) =>
+            (target.kind === "TASK" ? ENCODED_WRITE_REFS.workflow(id) : typedRef(id)) as ReturnType<WriteRefs["workflow"]>,
+        };
+
+        return decodeAppliedHeldOutcome(ans.outcome, typed) as A;
+      }
+
       // SAFETY: the applied outcome of a parsed call is decoded with encoded refs; its type is the held answer.
       return decodeAppliedHeldOutcome(ans.outcome, ENCODED_WRITE_REFS) as A;
     },
