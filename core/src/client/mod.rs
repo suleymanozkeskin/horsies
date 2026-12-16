@@ -69,8 +69,8 @@ pub use connected::{Connected, RegisteredNameCache, RegistryId, Remembered};
 pub(crate) use connected::{ConnectedScope, ListenerAccess};
 pub use creating::{run_creation_of, RunCreation};
 pub use defaults::{
-    CallDefaults, ClientDefaults, ClusterDefaults, DatabaseDefaults, SchedulerDefaults, WorkerDefaults,
-    WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
+    CallDefaults, ClientDefaults, ClusterDefaults, DatabaseDefaults, SchedulerDefaults,
+    WorkerDefaults, WorkflowDefaults, WorkflowPolicyDefaults, CLIENT_DEFAULTS,
 };
 pub use faults::{
     AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
