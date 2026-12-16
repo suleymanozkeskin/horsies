@@ -101,7 +101,7 @@ impl Bounded {
 
 fn bound(milliseconds: u32) -> Bounded {
     Bounded {
-        bound: GiveUpAfter::from_micros(milliseconds * 1_000),
+        bound: GiveUpAfter::from_micros(u64::from(milliseconds) * 1_000),
         counts: RepairCounts::default(),
     }
 }
