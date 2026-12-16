@@ -220,17 +220,41 @@ fn a_wire_text_of_a_core_code_or_of_no_code_is_not_a_client_check_code() {
 #[test]
 fn each_subject_has_one_rendering() {
     let named = |name: &str| name.to_owned();
-    assert_eq!(CheckSubject::Task { name: named("send") }.rendered(), "task send");
     assert_eq!(
-        CheckSubject::WorkflowVersion { name: named("bill"), version: 3 }.rendered(),
+        CheckSubject::Task {
+            name: named("send")
+        }
+        .rendered(),
+        "task send"
+    );
+    assert_eq!(
+        CheckSubject::WorkflowVersion {
+            name: named("bill"),
+            version: 3
+        }
+        .rendered(),
         "workflow bill version 3"
     );
     assert_eq!(
-        CheckSubject::CheckInput { name: named("bill"), version: 3, index: 1 }.rendered(),
+        CheckSubject::CheckInput {
+            name: named("bill"),
+            version: 3,
+            index: 1
+        }
+        .rendered(),
         "workflow bill version 3 check input 1"
     );
-    assert_eq!(CheckSubject::Schedule { name: named("nightly") }.rendered(), "schedule nightly");
-    assert_eq!(CheckSubject::AppModule { name: named("app") }.rendered(), "app module app");
+    assert_eq!(
+        CheckSubject::Schedule {
+            name: named("nightly")
+        }
+        .rendered(),
+        "schedule nightly"
+    );
+    assert_eq!(
+        CheckSubject::AppModule { name: named("app") }.rendered(),
+        "app module app"
+    );
     assert_eq!(CheckSubject::Program.rendered(), "program");
 }
 
@@ -238,7 +262,10 @@ fn each_subject_has_one_rendering() {
 fn a_client_problem_is_listed_with_the_severity_of_its_code() {
     let blocking = ClientCheckProblem::new(
         ClientCheckCode::DurableBodyReadsClock,
-        CheckSubject::WorkflowVersion { name: "w".to_owned(), version: 1 },
+        CheckSubject::WorkflowVersion {
+            name: "w".to_owned(),
+            version: 1,
+        },
         "calls now()",
     )
     .listed();
@@ -246,7 +273,10 @@ fn a_client_problem_is_listed_with_the_severity_of_its_code() {
     assert_eq!(blocking.subject.as_str(), "workflow w version 1");
     let finding = ClientCheckProblem::new(
         ClientCheckCode::BodySourceNotAvailable,
-        CheckSubject::WorkflowVersion { name: "w".to_owned(), version: 1 },
+        CheckSubject::WorkflowVersion {
+            name: "w".to_owned(),
+            version: 1,
+        },
         "no source",
     )
     .listed();
@@ -261,7 +291,10 @@ fn the_body_scan_bounds_are_the_named_values() {
 
 #[test]
 fn the_rule_table_holds_a_rule_for_each_client_check_code_and_for_no_other() {
-    let mut in_table: Vec<&str> = horsies_check_rules::RULES.iter().map(|rule| rule.code).collect();
+    let mut in_table: Vec<&str> = horsies_check_rules::RULES
+        .iter()
+        .map(|rule| rule.code)
+        .collect();
     let mut in_type: Vec<&str> = ClientCheckCode::ALL
         .iter()
         .map(|code| code.code().as_text())

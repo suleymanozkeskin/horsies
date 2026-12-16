@@ -15,8 +15,8 @@ use std::time::Duration;
 use horsies_core::catalog::{BuiltInCode, CodeEnum};
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckProblem, CheckSeverity, CheckSubject, ClientCheckCode,
-    ClientCheckProblem, DurableBodyScan,
-    RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration,
+    ClientCheckProblem, DurableBodyScan, RetryCodeDeclaration, RetryDeclaration,
+    TaskCheckDeclaration,
 };
 use horsies_core::definitions::{
     parse_schedule_pattern, AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration,

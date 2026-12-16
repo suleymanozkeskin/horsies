@@ -11,7 +11,10 @@ pub const CHECK_RULES_MODULE: &str = "check_rules";
 
 /// The generated `check_rules.ts` module. Pure.
 pub fn generated_files() -> Vec<GeneratedFile> {
-    vec![catalog_file(CHECK_RULES_MODULE, render_check_rules_module())]
+    vec![catalog_file(
+        CHECK_RULES_MODULE,
+        render_check_rules_module(),
+    )]
 }
 
 const TYPES: &str = r#"export type FloorEntry =
@@ -54,10 +57,7 @@ fn floor_text(floor: Floor) -> String {
         Floor::NotAMistake => "{ kind: \"NOT_A_MISTAKE\" }".to_owned(),
         Floor::Refuses(entries) => {
             let items: Vec<String> = entries.iter().map(|entry| entry_text(*entry)).collect();
-            format!(
-                "{{ kind: \"REFUSES\", entries: [{}] }}",
-                items.join(", ")
-            )
+            format!("{{ kind: \"REFUSES\", entries: [{}] }}", items.join(", "))
         }
     }
 }

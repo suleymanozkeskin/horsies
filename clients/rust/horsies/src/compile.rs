@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use horsies_core::check::{
     BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode, CheckSeverity as CoreSeverity,
-    CheckSubject, ClientCheckCode, ClientCheckProblem, RetryCodeDeclaration, RetryDeclaration, TaskCheckDeclaration, CHECK_INPUT_LIST_MAXIMUM,
+    CheckSubject, ClientCheckCode, ClientCheckProblem, RetryCodeDeclaration, RetryDeclaration,
+    TaskCheckDeclaration, CHECK_INPUT_LIST_MAXIMUM,
 };
 use horsies_core::definitions::{
     AppDefinitions, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
@@ -1192,7 +1193,9 @@ pub(crate) fn compile(
 
     let mut code_schedules = Vec::new();
     for entry in &registry.schedules {
-        if let Some(schedule) = compile_code_schedule(entry, registry, &mut problems, &mut client_problems) {
+        if let Some(schedule) =
+            compile_code_schedule(entry, registry, &mut problems, &mut client_problems)
+        {
             code_schedules.push(schedule);
         }
     }

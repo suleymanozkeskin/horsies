@@ -235,7 +235,10 @@ fn core_bound_sections() -> Vec<String> {
             "BODY_SCAN_SOURCE_MAXIMUM_BYTES",
             BODY_SCAN_SOURCE_MAXIMUM_BYTES as i128,
         ),
-        int_const("BODY_SCAN_DEPTH_MAXIMUM", i128::from(BODY_SCAN_DEPTH_MAXIMUM)),
+        int_const(
+            "BODY_SCAN_DEPTH_MAXIMUM",
+            i128::from(BODY_SCAN_DEPTH_MAXIMUM),
+        ),
         int_const(
             "CHILD_NESTING_WALK_DEPTH_MAXIMUM",
             i128::from(CHILD_NESTING_WALK_DEPTH_MAXIMUM),

@@ -267,11 +267,24 @@ pub struct BlueprintDto {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum CheckSubjectDto {
-    Task { name: String },
-    WorkflowVersion { name: String, version: i16 },
-    CheckInput { name: String, version: i16, index: u16 },
-    Schedule { name: String },
-    AppModule { name: String },
+    Task {
+        name: String,
+    },
+    WorkflowVersion {
+        name: String,
+        version: i16,
+    },
+    CheckInput {
+        name: String,
+        version: i16,
+        index: u16,
+    },
+    Schedule {
+        name: String,
+    },
+    AppModule {
+        name: String,
+    },
     Program,
 }
 

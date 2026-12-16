@@ -116,18 +116,14 @@ impl ClientCheckCode {
                 CheckProblemCode::RunLimitKeyOfAnotherInput
             }
             ClientCheckCode::ScheduleInputDoesNotFit => CheckProblemCode::ScheduleInputDoesNotFit,
-            ClientCheckCode::EndHookInputTypeMismatch => {
-                CheckProblemCode::EndHookInputTypeMismatch
-            }
+            ClientCheckCode::EndHookInputTypeMismatch => CheckProblemCode::EndHookInputTypeMismatch,
             ClientCheckCode::ChildNestingCannotEnd => CheckProblemCode::ChildNestingCannotEnd,
             ClientCheckCode::DurableBodyReadsClock => CheckProblemCode::DurableBodyReadsClock,
             ClientCheckCode::DurableBodyReadsRandomness => {
                 CheckProblemCode::DurableBodyReadsRandomness
             }
             ClientCheckCode::DurableBodyCallsNetwork => CheckProblemCode::DurableBodyCallsNetwork,
-            ClientCheckCode::DurableBodyCallsDatabase => {
-                CheckProblemCode::DurableBodyCallsDatabase
-            }
+            ClientCheckCode::DurableBodyCallsDatabase => CheckProblemCode::DurableBodyCallsDatabase,
             ClientCheckCode::DurableBodyReadsEnvironment => {
                 CheckProblemCode::DurableBodyReadsEnvironment
             }

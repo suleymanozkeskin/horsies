@@ -1739,7 +1739,9 @@ fn a_workflow_declared_in_two_forms_is_one_mismatch_and_no_repeated_name() {
     assert!(!found.contains(&CheckProblemCode::WorkflowNameRepeated));
 }
 
-fn unreadable_body_problem(code: crate::check::ClientCheckCode) -> crate::check::ClientCheckProblem {
+fn unreadable_body_problem(
+    code: crate::check::ClientCheckCode,
+) -> crate::check::ClientCheckProblem {
     crate::check::ClientCheckProblem::new(
         code,
         crate::check::CheckSubject::WorkflowVersion {
@@ -1756,7 +1758,10 @@ fn a_blocking_client_problem_stops_create_and_is_listed_with_its_subject() {
     fixture.host_problems = vec![unreadable_body_problem(
         crate::check::ClientCheckCode::DurableBodyReadsClock,
     )];
-    let invalid = fixture.checked().err().expect("a blocking problem stops create");
+    let invalid = fixture
+        .checked()
+        .err()
+        .expect("a blocking problem stops create");
     let listed = &invalid.problems.problems()[0];
     assert_eq!(listed.code, CheckProblemCode::DurableBodyReadsClock);
     assert_eq!(listed.subject.as_str(), "workflow wf.g version 1");

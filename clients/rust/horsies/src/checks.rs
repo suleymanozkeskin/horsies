@@ -1,8 +1,8 @@
 //! The check of a config and its definitions, and the conversion of its problems to the v9 types.
 
 use horsies_core::check::{
-    check_client, check_definitions, merge_problems, CheckProblem, CheckSeverity as CoreSeverity, CheckedClient,
-    ClientInputs, DefinitionInputs, InvalidConfig as CoreInvalidConfig,
+    check_client, check_definitions, merge_problems, CheckProblem, CheckSeverity as CoreSeverity,
+    CheckedClient, ClientInputs, DefinitionInputs, InvalidConfig as CoreInvalidConfig,
 };
 use horsies_core::client::ClientFamily;
 use horsies_core::host::{AppCode, ChildCommand};

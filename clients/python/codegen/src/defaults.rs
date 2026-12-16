@@ -130,7 +130,10 @@ fn wire_bound_entries() -> Vec<ConstEntry> {
         ),
         int_const("CHECK_TEXT_MAXIMUM_BYTES", CHECK_TEXT_MAXIMUM_BYTES),
         int_const("CHECK_PROBLEM_LIST_MAXIMUM", CHECK_PROBLEM_LIST_MAXIMUM),
-        int_const("BODY_SCAN_SOURCE_MAXIMUM_BYTES", BODY_SCAN_SOURCE_MAXIMUM_BYTES),
+        int_const(
+            "BODY_SCAN_SOURCE_MAXIMUM_BYTES",
+            BODY_SCAN_SOURCE_MAXIMUM_BYTES,
+        ),
         int_const("BODY_SCAN_DEPTH_MAXIMUM", BODY_SCAN_DEPTH_MAXIMUM),
         int_const(
             "CHILD_NESTING_WALK_DEPTH_MAXIMUM",
