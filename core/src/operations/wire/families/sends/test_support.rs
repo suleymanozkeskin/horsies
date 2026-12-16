@@ -47,6 +47,21 @@ pub(crate) fn client_with_faults(
     app_databases: AppDatabasesManifest,
     faults: FaultSeam,
 ) -> ClientCore {
+    client_giving_up_after(
+        url,
+        app_databases,
+        faults,
+        crate::client::GiveUpAfter::default(),
+    )
+}
+
+/// The client of [`client_with_faults`] with the bound `give_up_after`.
+pub(crate) fn client_giving_up_after(
+    url: &str,
+    app_databases: AppDatabasesManifest,
+    faults: FaultSeam,
+    give_up_after: crate::client::GiveUpAfter,
+) -> ClientCore {
     let config = small_config(url);
     let data = ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
@@ -63,6 +78,7 @@ pub(crate) fn client_with_faults(
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: crate::process_exit::ProcessExit::default(),
+        give_up_after,
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");

@@ -18,6 +18,7 @@ pub mod connected;
 pub mod creating;
 pub mod defaults;
 pub mod faults;
+pub mod give_up;
 pub mod guards;
 pub mod serve;
 pub mod worker_settings;
@@ -73,6 +74,10 @@ pub use defaults::{
 pub use faults::{
     AnyAnswer, CrashOr, FaultSeam, IdClock, LostReplyArm, RecoveryFailure, RecoveryFuture,
     TestFaultHooks,
+};
+pub use give_up::{
+    GiveUpAfter, GiveUpAfterRefused, RepairCounts, RepairCountsSnapshot, RepairEvent,
+    DEFAULT_GIVE_UP_AFTER_MILLISECONDS,
 };
 pub use guards::{check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread};
 pub use serve::{ServeStopped, WorkerStopCause};

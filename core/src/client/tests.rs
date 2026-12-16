@@ -309,6 +309,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         codec: AppCodec::PlainValues,
         sends_and_starts,
         process_exit: crate::process_exit::ProcessExit::default(),
+        give_up_after: crate::client::GiveUpAfter::default(),
     }
 }
 
@@ -427,6 +428,32 @@ async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before
         refused.kind
     );
     assert_eq!(client.close().await, CloseOutcome::NeverConnected);
+}
+
+/// A refusal of `build_caller` inside `run_caller_request` leaves the caller's
+/// transaction able only to roll back, with one abort statement.
+#[tokio::test]
+async fn a_typed_caller_request_that_fails_to_build_runs_the_abort_statement_once() {
+    use crate::client::client_core::tests::RecordsStatements;
+    use crate::operations::caller::task_send::SendTaskInCaller;
+    use crate::operations::wire::families::caller::database::CallerDatabaseWire;
+    use crate::operations::wire::families::caller::InCaller;
+    let client = unconnected_client();
+    let request = InCaller {
+        database: CallerDatabaseWire::Horsies,
+        call: echo_send(500),
+    };
+    let mut caller = RecordsStatements::default();
+    let refused = client
+        .run_caller_request::<SendTaskInCaller, _>(request, &mut caller, CallForm::Async)
+        .await
+        .expect_err("the priority is outside 1..=100");
+    assert!(
+        matches!(refused.kind, RefusalKind::InvalidCall { .. }),
+        "{:?}",
+        refused.kind
+    );
+    assert_eq!(caller.ran, vec!["caller_transaction_abort"]);
 }
 
 /// The database settings of v9 `Database(url)` with no other value.

@@ -14,8 +14,9 @@ use super::handler::GrantedAccess;
 use super::spa::MemoryAssets;
 use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BODY_BYTES};
 use crate::client::Connected;
+use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
-use crate::operations::wire::families::sends::test_support::client_on;
+use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -59,6 +60,22 @@ fn state_on(url: &str) -> WebState {
         stream_limits: super::feed_stream::StreamLimits::DESIGN,
         sequencer_watch: Arc::default(),
         fleet: Arc::default(),
+    }
+}
+
+/// A state whose client makes one try for each call: a scripted transient
+/// refusal is answered at once, with no retry.
+fn state_with_one_try(url: &str) -> WebState {
+    let client = client_giving_up_after(
+        url,
+        AppDatabasesManifest::try_from(std::collections::BTreeMap::new())
+            .expect("no app database is a valid set"),
+        crate::client::FaultSeam::Production,
+        crate::client::GiveUpAfter::from_millis(0),
+    );
+    WebState {
+        client: Arc::new(client),
+        ..state_on(url)
     }
 }
 
@@ -272,12 +289,14 @@ async fn a_queue_and_a_schedule_that_are_not_registered_answer_404() {
 // ---- a call that meets a defect or a refusal ----
 
 /// What a scripted call does.
+#[derive(Clone)]
 enum Script {
     Refuses(RefusalKind),
     MeetsDefect(DefectCause),
 }
 
 /// A call that answers its script, whatever the request.
+#[derive(Clone)]
 struct ScriptedCall(Script);
 
 impl sealed::Sealed for ScriptedCall {}
@@ -402,7 +421,7 @@ async fn a_refused_command_statement_answers_by_its_sqlstate_class() {
     use crate::refusal::convert::database::database_failure;
 
     let database = TestDatabase::create().await;
-    let state = state_on(database.url());
+    let state = state_with_one_try(database.url());
     for call in [
         CallName::CancelRun,
         CallName::PauseWorkflowRun,
