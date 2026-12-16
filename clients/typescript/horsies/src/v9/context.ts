@@ -153,6 +153,8 @@ import {
   encodeSchemaBytes,
   reviveCancelledStep,
   reviveDeclaredOrSystemError,
+  completed,
+  notCompleted,
   reviveFailedStep,
   SchemaValidationError,
   unwrapStoredValueBytes,
@@ -160,16 +162,73 @@ import {
 import type { EndedFacts } from "./schema.ts";
 import { brand } from "./types.ts";
 import type {
+  AlreadyInTargetState,
+  AnySignal,
+  AnyWorkflowDefinition,
+  AnswerOf,
+  AnyDurableRunRef,
+  AnyTaskRunRef,
+  Applied,
+  ChildOptions,
+  ChildStepEndReason,
+  CommandFaults,
+  CommandOptions,
+  CommandOutcomeOf,
+  CommandReasonOf,
+  DurableChildOutcome,
+  DurableRunRef,
+  Eighth,
+  Err,
+  Fifth,
+  First,
+  Found,
+  Fourth,
+  GraphChildOutcome,
+  GraphDefinition,
+  GraphRunRef,
+  KeyedSendOptions,
+  KeyedStartOptions,
+  NotApplied,
+  NotSent,
+  NotSignaled,
+  NotSignaledOrStarted,
+  NotStarted,
+  RecordedCommandFaults,
+  RecordedKeyedSendOutcome,
+  RecordedKeyedStartOutcome,
+  RecordedPublishedOutcome,
+  RecordedSendOutcome,
+  RecordedSignalOrStartOutcome,
+  RecordedSignalOutcome,
+  RecordedStartOutcome,
+  RecordedStateReason,
+  RecordedValueInvalid,
+  RunCommands,
+  RunCommandTargetReason,
+  RunEndKind,
+  Second,
+  SendOptions,
+  SentAnswer,
+  Seventh,
+  SignalOptions,
+  SignalOrStartOptions,
+  Sixth,
+  StartOptions,
+  StepOptions,
+  TakesReply,
+  Third,
+  WaitMemberCount,
   AnyErrorDefinition,
+  AnyRunRef,
+  AnyWorkflowRunRef,
   CallName,
   CancelCause,
   CancelRefusedTaskRunning,
-  ChildStepReleased,
   CancelScope,
   ChangeOfApi,
   ChangeToken,
   ChildAtParentEnd,
-  CommandApplied,
+  ChildStepReleased,
   CommandNotAllowedInState,
   CommandOnOwnRun,
   DatabaseStepTaskDefinition,
@@ -180,18 +239,15 @@ import type {
   EndHook,
   EndJoinNotMet,
   EndRequested,
-  EndRequestRecorded,
   EndRunCancelled,
-  GraphRunRefusesEndRequest,
   InvalidCall,
   InvalidCallCode,
-  KeyConflict,
   KeyRunEndedInsideWindow,
   KeyRunEndedKeyKeptForever,
   KeyRunEnding,
   NewSegment,
   NewSegmentWithOpenSteps,
-  NotPublishedYet,
+  NotRead,
   NotQuarantined,
   Ok,
   Once,
@@ -202,33 +258,26 @@ import type {
   QuarantineId,
   QuarantineNotCurrent,
   Queue,
-  RefusalSubject,
-  ReplyNotComing,
+  Reason,
+  ReasonSubject,
   Retention,
   RunAlreadyEnded,
   RunDroppedByRetention,
-  RunEnd,
-  RunEndKind,
   RunLimitFull,
-  RunningSteps,
   RunNotFound,
   RunNotFoundMayStillCommit,
   RunOfAnotherDefinition,
+  RunningSteps,
   Schema,
   Seen,
-  Sent,
-  SignalAlreadyReplied,
   SignalAwaitingReply,
   SignalBufferFull,
   SignalDedupKeyConflict,
   SignalDefinition,
   SignalDelivery,
   SignalReceived,
-  SignalRefusedWorkflowRunEnded,
   SignalRefusedWorkflowRunEnding,
   SignalSent,
-  SignaledOrStarted,
-  Started,
   StepEndHookInput,
   StepOutcome,
   TaskDefinition,
@@ -237,13 +286,10 @@ import type {
   TaskRunRef,
   TaskRunState,
   TimeReached,
-  TokenOfAnotherRun,
   ValueCodec,
   ValueErased,
   VersionMoveChangesRunLimit,
   VersionMoveDropsBufferedSignal,
-  VersionMoveOfGraphRun,
-  VersionMoveRecorded,
   WaitMember,
   WaitTargetRunsInsideWakeUp,
   WorkflowContext,
@@ -253,6 +299,8 @@ import type {
   WorkflowRunState,
   WorkflowRunStateCode,
 } from "./types.ts";
+import type { RunEnd } from "./wire_convert.ts";
+import { makeErr, makeOk, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
 import { durationToMicros } from "./units.ts";
 import {
   dateToMicros,
@@ -378,21 +426,8 @@ type CtxWaitStepOutcome = CtxWaitAllAnsAllEndedMembersItemStepOutcome;
 
 // ---- Pure encoding helpers ----
 
-function isWorkflowRunRef(
-  run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-): run is WorkflowRunRef<unknown, unknown, unknown> {
-  if ("workflowName" in run && typeof run.workflowName === "string") {
-    return true;
-  }
-
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const raw = run as unknown as { readonly kind?: string | undefined; readonly id: { readonly kind?: string; toText(): string } };
-
-  return (
-    raw.kind === "WORKFLOW_RUN" ||
-    raw.id.kind === "WORKFLOW_RUN_ID" ||
-    raw.id.toText().startsWith("wf_")
-  );
+function isWorkflowRunRef(run: AnyRunRef): run is AnyWorkflowRunRef {
+  return "form" in run;
 }
 
 function getRefDefinition(
@@ -637,63 +672,52 @@ function mapWfWireStateToEndKind(raw: string): RunEndKind {
   return "FAILED";
 }
 
-function makeSubject(call: CallName): RefusalSubject {
+function makeSubject(call: CallName): ReasonSubject {
   return { call };
 }
 
+/** The reason of a target that a recorded call or wait cannot read: the run is absent, in one of three ways. */
 function makeAbsentRefusal(
   reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT",
   call: CallName,
 ): RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit {
   const subject = makeSubject(call);
 
-  if (reason === "RUN_DROPPED_BY_RETENTION") {
-    return {
-      ok: false,
-      kind: "RUN_DROPPED_BY_RETENTION",
-      code: "RUN_DROPPED_BY_RETENTION",
-      retry: "NEVER",
-      subject,
-      detail: reason,
-    };
+  switch (reason) {
+    case "RUN_DROPPED_BY_RETENTION":
+      return { kind: "RUN_DROPPED_BY_RETENTION", code: "RUN_DROPPED_BY_RETENTION", retry: "NEVER", subject, detail: reason };
+    case "RUN_NOT_FOUND_MAY_STILL_COMMIT":
+      return {
+        kind: "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+        code: "RUN_NOT_FOUND_MAY_STILL_COMMIT",
+        retry: "AFTER_TARGET_STATE_CHANGE",
+        subject,
+        detail: reason,
+      };
+    case "RUN_NOT_FOUND":
+      return { kind: "RUN_NOT_FOUND", code: "RUN_NOT_FOUND", retry: "NEVER", subject, detail: reason };
   }
+}
 
-  if (reason === "RUN_NOT_FOUND_MAY_STILL_COMMIT") {
-    return {
-      ok: false,
-      kind: "RUN_NOT_FOUND_MAY_STILL_COMMIT",
-      code: "RUN_NOT_FOUND_MAY_STILL_COMMIT",
-      retry: "AFTER_TARGET_STATE_CHANGE",
-      subject,
-      detail: reason,
-    };
-  }
-
+/** The run of the ref has another definition than the ref names (`found` is not known from the wire answer). */
+function makeRunOfAnotherDefinition(call: CallName, detail: string, isWorkflow: boolean): RunOfAnotherDefinition {
   return {
-    ok: false,
-    kind: "RUN_NOT_FOUND",
-    code: "RUN_NOT_FOUND",
-    retry: "NEVER",
-    subject,
-    detail: reason,
+    kind: "RUN_OF_ANOTHER_DEFINITION",
+    code: "RUN_OF_ANOTHER_DEFINITION",
+    retry: "AFTER_CALL_CHANGE",
+    subject: makeSubject(call),
+    detail,
+    found: { kind: isWorkflow ? "WORKFLOW" : "TASK", name: "" },
   };
 }
 
 function makeValueErased(call: CallName, detail: string): ValueErased {
-  return {
-    ok: false,
-    kind: "VALUE_ERASED",
-    code: "VALUE_ERASED",
-    retry: "NEVER",
-    subject: makeSubject(call),
-    detail,
-  };
+  return { kind: "VALUE_ERASED", code: "VALUE_ERASED", retry: "NEVER", subject: makeSubject(call), detail };
 }
 
 function makeNewSegment(carry: Uint8Array, targetVersion: number): NewSegmentInternal {
   return Object.freeze({
     [brand]: "NewSegment" as const,
-    ok: false as const,
     kind: "NEW_SEGMENT" as const,
     _carry: carry,
     _targetVersion: targetVersion,
@@ -703,7 +727,6 @@ function makeNewSegment(carry: Uint8Array, targetVersion: number): NewSegmentInt
 function makeEndRunCancelled(commandId: string): EndRunCancelledInternal {
   return Object.freeze({
     [brand]: "EndRunCancelled" as const,
-    ok: false as const,
     kind: "END_RUN_CANCELLED" as const,
     _commandId: commandId,
   });
@@ -715,15 +738,19 @@ function makeEndRequested(
   reason: string,
   commandId: string,
 ): EndRequested {
-  return Object.freeze({
-    kind: "END_REQUESTED" as const,
-    requestedAt: microsToDate(requestedAt),
-    windowEndsAt: microsToDate(windowEndsAt),
-    reason,
-    endRunCancelled(): EndRunCancelled {
-      return makeEndRunCancelled(commandId);
+  return makeOutcome(
+    "END_REQUESTED",
+    {
+      requestedAt: microsToDate(requestedAt),
+      windowEndsAt: microsToDate(windowEndsAt),
+      reason,
+      endRunCancelled(): EndRunCancelled {
+        return makeEndRunCancelled(commandId);
+      },
     },
-  });
+    undefined,
+    "ctx.wait",
+  );
 }
 
 function makeSignalSentOrAwaiting<R>(
@@ -794,7 +821,6 @@ function handleUnanswered(
       if (err.class === "new_segment") {
         if (allowNewSegmentRefusal && err.refusal.kind === "new_segment_with_open_steps") {
           return {
-            ok: false,
             kind: "NEW_SEGMENT_WITH_OPEN_STEPS",
             code: "NEW_SEGMENT_WITH_OPEN_STEPS",
             retry: "AFTER_CALL_CHANGE",
@@ -831,6 +857,7 @@ export function decodeStepOutcome<O, E>(
   declaredErrors: readonly AnyErrorDefinition[],
   valueCodec: ValueCodec | undefined,
   codecRoot: TaskRunId | WorkflowRunId | undefined,
+  ledger?: OutcomeLedger | undefined,
 ): StepOutcome<O, E> {
   switch (ans.kind) {
     case "succeeded": {
@@ -843,7 +870,7 @@ export function decodeStepOutcome<O, E>(
         throw new HorsiesDefect("ctx.step", "step output was erased by value codec");
       }
 
-      return ok(decodeSchemaBytes(outputSchema, raw.bytes));
+      return completed(decodeSchemaBytes(outputSchema, raw.bytes));
     }
 
     case "failed": {
@@ -868,23 +895,27 @@ export function decodeStepOutcome<O, E>(
         parsedData,
         declaredErrors,
         endedFactsOf(ans),
+        ledger,
       ) as StepOutcome<O, E>;
     }
 
     case "cancelled":
       // SAFETY: the cancelled or deadline outcome belongs to the step outcome union.
-      return reviveCancelledStep("ctx.step", endedFactsOf(ans)) as StepOutcome<O, E>;
+      return reviveCancelledStep("ctx.step", endedFactsOf(ans), ledger) as StepOutcome<O, E>;
 
     case "released": {
       const released: ChildStepReleased = {
-        ok: false,
         kind: "CHILD_STEP_RELEASED",
+        code: "CHILD_STEP_RELEASED",
+        retry: "NEVER",
+        subject: makeSubject("WAIT"),
+        detail: "the parent run ended and released the child run of the step",
         child: makeWorkflowRunIdFromUuid(ans.childRun),
         releasedAt: microsToDate(ans.releasedAt),
       };
 
       // SAFETY: a released child step belongs to the step outcome union of a child workflow step.
-      return released as unknown as StepOutcome<O, E>;
+      return notCompleted(released, ledger) as unknown as StepOutcome<O, E>;
     }
   }
 }
@@ -920,16 +951,40 @@ export function failureMessageText(message: EndedFailure["message"]): string {
   return message.kind === "given" ? message.text : "";
 }
 
+/** `NOT_READ` of a wait member: the wait could not read, for `reason`. */
+function notReadOf<Why extends Reason>(reason: Why, ledger: OutcomeLedger | undefined, call: string): NotRead<Why> {
+  return makeOutcome("NOT_READ", { reason }, ledger, call);
+}
+
+/** The value of a stored slot of the run `root`, or the `NOT_READ` outcome when the value codec erased it. */
+function unwrapOrErased(
+  stored: Uint8Array,
+  valueCodec: ValueCodec | undefined,
+  role: Parameters<typeof unwrapStoredValueBytes>[2],
+  root: TaskRunId | WorkflowRunId,
+  call: CallName,
+  what: string,
+  ledger: OutcomeLedger | undefined,
+): { readonly erased: false; readonly bytes: Uint8Array } | { readonly erased: true; readonly outcome: NotRead<ValueErased> } {
+  const unwrapped = unwrapStoredValueBytes(stored, valueCodec, role, root);
+
+  if (!unwrapped.ok) {
+    return { erased: true, outcome: notReadOf(makeValueErased(call, `${what} erased by value codec`), ledger, "ChangeOf") };
+  }
+
+  return { erased: false, bytes: unwrapped.bytes };
+}
+
 function decodeChangeAnswer(
   answer: CtxWaitFirstAnsChangedAnswer | CtxWaitAllAnsAllEndedMembersItemChangeAnswer,
   cm: ChangeMemberInternal<unknown>,
   valueCodec: ValueCodec | undefined,
+  ledger: OutcomeLedger | undefined,
 ): unknown {
   switch (answer.kind) {
     case "refused": {
       if (answer.refusal === "WAIT_TARGET_RUNS_INSIDE_WAKE_UP") {
         const refusal: WaitTargetRunsInsideWakeUp = {
-          ok: false,
           kind: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
           code: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
           retry: "AFTER_CALL_CHANGE",
@@ -937,275 +992,220 @@ function decodeChangeAnswer(
           detail: answer.refusal,
         };
 
-        return refusal;
+        return notReadOf(refusal, ledger, "ChangeOf");
       }
 
-      return makeAbsentRefusal(answer.refusal, "WAIT");
+      return notReadOf(makeAbsentRefusal(answer.refusal, "WAIT"), ledger, "ChangeOf");
     }
 
-    case "reply_signal_not_found": {
-      const refusal: RunDroppedByRetention = {
-        ok: false,
-        kind: "RUN_DROPPED_BY_RETENTION",
-        code: "RUN_DROPPED_BY_RETENTION",
-        retry: "NEVER",
-        subject: makeSubject("WAIT_REPLY"),
-        detail: "signal not found",
-      };
+    case "reply_signal_not_found":
+      return notReadOf(
+        {
+          kind: "RUN_DROPPED_BY_RETENTION",
+          code: "RUN_DROPPED_BY_RETENTION",
+          retry: "NEVER",
+          subject: makeSubject("WAIT_REPLY"),
+          detail: "signal not found",
+        } satisfies RunDroppedByRetention,
+        ledger,
+        "ChangeOf.reply",
+      );
 
-      return refusal;
-    }
-
-    case "reply_not_coming": {
-      const replyNotComing: ReplyNotComing = {
-        ok: false,
-        kind: "REPLY_NOT_COMING",
-        cause: answer.cause,
-        receiverEnd: mapWfWireStateToEndKind(answer.receiverEnd),
-      };
-
-      return replyNotComing;
-    }
+    case "reply_not_coming":
+      return makeOutcome(
+        "REPLY_NOT_COMING",
+        { cause: answer.cause, receiverEnd: mapWfWireStateToEndKind(answer.receiverEnd) },
+        undefined,
+        "ChangeOf.reply",
+      );
 
     case "replied": {
-      const unwrapped = unwrapStoredValueBytes(
+      const unwrapped = unwrapOrErased(
         answer.storedValue,
         valueCodec,
         "REPLY",
         makeWorkflowRunIdFromUuid(answer.codecRoot),
+        "WAIT_REPLY",
+        "signal reply",
+        ledger,
       );
 
-      if (!unwrapped.ok) {
-        return makeValueErased("WAIT_REPLY", "signal reply erased by value codec");
+      if (unwrapped.erased) {
+        return unwrapped.outcome;
       }
 
-      if (cm._schema === undefined) {
-        return ok(makeEncodedValue(unwrapped.bytes));
-      }
-
-      return ok(decodeSchemaBytes(cm._schema, unwrapped.bytes));
+      return makeOutcome(
+        "REPLIED",
+        { value: cm._schema === undefined ? makeEncodedValue(unwrapped.bytes) : decodeSchemaBytes(cm._schema, unwrapped.bytes) },
+        undefined,
+        "ChangeOf.reply",
+      );
     }
 
-    case "observed": {
-      const fact = answer.fact;
+    case "observed":
+      return decodeObservedFact(answer.fact, cm, valueCodec, ledger);
+  }
+}
 
-      switch (fact.kind) {
-        case "workflow_state": {
-          const seen: Seen<WorkflowRunState> = {
-            value: decodeWorkflowRunState(fact.state),
-            token: makeChangeToken(String(fact.stateChangeSeq)),
-            skipped: 0,
-          };
+function seenOf<V>(value: V, token: ChangeToken): Seen<V> {
+  return makeOutcome("SEEN", { value, token, skipped: 0 }, undefined, "ChangeOf");
+}
 
-          return ok(seen);
-        }
+/** The declared error data of a failed run (`ERROR_DATA` slot), parsed; `undefined` when the slot is empty. */
+function parseErrorData(bytes: Uint8Array): unknown {
+  return bytes.byteLength > 0 ? JSON.parse(UTF8_DECODER.decode(bytes)) : undefined;
+}
 
-        case "workflow_published": {
-          const unwrapped = unwrapStoredValueBytes(
-            fact.storedValue,
-            valueCodec,
-            "PUBLISHED_VALUE",
-            makeWorkflowRunIdFromUuid(fact.codecRoot),
-          );
+function decodeObservedFact(
+  fact: Extract<CtxWaitFirstAnsChangedAnswer, { readonly kind: "observed" }>["fact"],
+  cm: ChangeMemberInternal<unknown>,
+  valueCodec: ValueCodec | undefined,
+  ledger: OutcomeLedger | undefined,
+): unknown {
+  switch (fact.kind) {
+    case "workflow_state":
+      return seenOf(decodeWorkflowRunState(fact.state), makeChangeToken(String(fact.stateChangeSeq)));
 
-          if (!unwrapped.ok) {
-            return makeValueErased("WAIT_PUBLISHED", "published value erased by value codec");
-          }
+    case "workflow_published":
+    case "task_published": {
+      const root = fact.kind === "workflow_published" ? makeWorkflowRunIdFromUuid(fact.codecRoot) : makeTaskRunIdFromUuid(cm._runUuid);
+      const unwrapped = unwrapOrErased(fact.storedValue, valueCodec, "PUBLISHED_VALUE", root, "WAIT_PUBLISHED", "published value", ledger);
 
-          const val =
-            cm._schema !== undefined
-              ? decodeSchemaBytes(cm._schema, unwrapped.bytes)
-              : makeEncodedValue(unwrapped.bytes);
-
-          const seen: Seen<unknown> = {
-            value: val,
-            token: makeChangeToken(String(fact.publishCount)),
-            skipped: 0,
-          };
-
-          return ok(seen);
-        }
-
-        case "task_published": {
-          const unwrapped = unwrapStoredValueBytes(
-            fact.storedValue,
-            valueCodec,
-            "PUBLISHED_VALUE",
-            makeTaskRunIdFromUuid(cm._runUuid),
-          );
-
-          if (!unwrapped.ok) {
-            return makeValueErased("WAIT_PUBLISHED", "published value erased by value codec");
-          }
-
-          const val =
-            cm._schema !== undefined
-              ? decodeSchemaBytes(cm._schema, unwrapped.bytes)
-              : makeEncodedValue(unwrapped.bytes);
-
-          const seen: Seen<unknown> = {
-            value: val,
-            token: makeChangeToken(String(fact.publishCount)),
-            skipped: 0,
-          };
-
-          return ok(seen);
-        }
-
-        case "workflow_ended": {
-          if (fact.state === "COMPLETED") {
-            const root = makeWorkflowRunIdFromUuid(fact.codecRoot);
-
-            if (fact.storedResult === null) {
-              return ok(
-                cm._isUntyped || cm._schema === undefined
-                  ? makeEncodedValue(UTF8_ENCODER.encode("null"))
-                  : decodeSchemaBytes(cm._schema, UTF8_ENCODER.encode("null")),
-              );
-            }
-
-            const unwrapped = unwrapStoredValueBytes(fact.storedResult, valueCodec, "OUTPUT", root);
-
-            if (!unwrapped.ok) {
-              return makeValueErased("WAIT", "workflow output erased by value codec");
-            }
-
-            return ok(
-              cm._isUntyped || cm._schema === undefined
-                ? makeEncodedValue(unwrapped.bytes)
-                : decodeSchemaBytes(cm._schema, unwrapped.bytes),
-            );
-          }
-
-          switch (fact.state) {
-            case "CANCELLED":
-            case "EXPIRED":
-              return reviveCancelledStep("ChangeOf.end", endedFactsOf(fact));
-            case "FAILED": {
-              const failure = requireEndedFailure("workflow_ended", fact.failure);
-              const root = makeWorkflowRunIdFromUuid(fact.codecRoot);
-              let parsedData: unknown = undefined;
-
-              if (fact.storedResult !== null && fact.storedResult.byteLength > 0) {
-                const unwrapped = unwrapStoredValueBytes(fact.storedResult, valueCodec, "ERROR_DATA", root);
-
-                if (!unwrapped.ok) {
-                  return makeValueErased("WAIT", "workflow error data erased by value codec");
-                }
-
-                if (unwrapped.bytes.byteLength > 0) {
-                  parsedData = JSON.parse(UTF8_DECODER.decode(unwrapped.bytes));
-                }
-              }
-
-              return reviveFailedStep(
-                "ChangeOf.end",
-                failure.errorCode,
-                failureMessageText(failure.message),
-                parsedData,
-                cm._declaredErrors,
-                endedFactsOf(fact),
-              );
-            }
-
-            case "ACTIVE":
-            case "PAUSED":
-            case "QUARANTINED":
-            case "ENDING":
-            case "QUARANTINED_WHILE_ENDING":
-            case "QUARANTINED_WHILE_PAUSED":
-              throw new HorsiesDefect(
-                "ChangeOf.end",
-                `core ObservedFact::WorkflowEnded holds the state ${fact.state}, which is not an end`,
-              );
-          }
-        }
-
-        case "task_ended": {
-          if (fact.outcome === "COMPLETED") {
-            const root = makeTaskRunIdFromUuid(cm._runUuid);
-
-            if (fact.storedResult === null) {
-              return ok(
-                cm._isUntyped || cm._schema === undefined
-                  ? makeEncodedValue(UTF8_ENCODER.encode("null"))
-                  : decodeSchemaBytes(cm._schema, UTF8_ENCODER.encode("null")),
-              );
-            }
-
-            const unwrapped = unwrapStoredValueBytes(fact.storedResult, valueCodec, "OUTPUT", root);
-
-            if (!unwrapped.ok) {
-              return makeValueErased("WAIT", "task output erased by value codec");
-            }
-
-            return ok(
-              cm._isUntyped || cm._schema === undefined
-                ? makeEncodedValue(unwrapped.bytes)
-                : decodeSchemaBytes(cm._schema, unwrapped.bytes),
-            );
-          }
-
-          const taskFailure = fact.outcome === "FAILED" ? requireEndedFailure("task_ended", fact.failure) : null;
-
-          if (taskFailure !== null) {
-            const root = makeTaskRunIdFromUuid(cm._runUuid);
-            const matchedDeclared = cm._declaredErrors.some((e) => e.code === taskFailure.errorCode);
-
-            if (matchedDeclared) {
-              let parsedData: unknown = undefined;
-
-              if (fact.storedResult !== null && fact.storedResult.byteLength > 0) {
-                const unwrapped = unwrapStoredValueBytes(fact.storedResult, valueCodec, "ERROR_DATA", root);
-
-                if (!unwrapped.ok) {
-                  return makeValueErased("WAIT", "task error data erased by value codec");
-                }
-
-                if (unwrapped.bytes.byteLength > 0) {
-                  parsedData = JSON.parse(UTF8_DECODER.decode(unwrapped.bytes));
-                }
-              }
-
-              return reviveDeclaredOrSystemError(
-                taskFailure.errorCode,
-                failureMessageText(taskFailure.message),
-                parsedData,
-                cm._declaredErrors,
-              );
-            }
-
-            if (cm._isUntyped && cm._declaredErrors.length === 0) {
-              let errBytes: Uint8Array | undefined = undefined;
-
-              if (fact.storedResult !== null && fact.storedResult.byteLength > 0) {
-                const unwrapped = unwrapStoredValueBytes(fact.storedResult, valueCodec, "ERROR_DATA", root);
-
-                if (!unwrapped.ok) {
-                  return makeValueErased("WAIT", "task error data erased by value codec");
-                }
-
-                errBytes = unwrapped.bytes;
-              }
-
-              return { ok: false as const, ...makeEncodedError(taskFailure.errorCode, "", errBytes) };
-            }
-
-            return reviveFailedStep(
-              "ChangeOf.end",
-              taskFailure.errorCode,
-              failureMessageText(taskFailure.message),
-              undefined,
-              cm._declaredErrors,
-              endedFactsOf(fact),
-            );
-          }
-
-          return reviveCancelledStep("ChangeOf.end", endedFactsOf(fact));
-        }
+      if (unwrapped.erased) {
+        return unwrapped.outcome;
       }
+
+      const value = cm._schema !== undefined ? decodeSchemaBytes(cm._schema, unwrapped.bytes) : makeEncodedValue(unwrapped.bytes);
+
+      return seenOf(value, makeChangeToken(String(fact.publishCount)));
+    }
+
+    case "workflow_ended": {
+      const root = makeWorkflowRunIdFromUuid(fact.codecRoot);
+
+      if (fact.state === "COMPLETED") {
+        return completedValue(fact.storedResult, cm, valueCodec, root, ledger, "workflow output");
+      }
+
+      switch (fact.state) {
+        case "CANCELLED":
+        case "EXPIRED":
+          return reviveCancelledStep("ChangeOf.end", endedFactsOf(fact), ledger);
+        case "FAILED": {
+          const failure = requireEndedFailure("workflow_ended", fact.failure);
+          let parsedData: unknown = undefined;
+
+          if (fact.storedResult !== null && fact.storedResult.byteLength > 0) {
+            const unwrapped = unwrapOrErased(fact.storedResult, valueCodec, "ERROR_DATA", root, "WAIT", "workflow error data", ledger);
+
+            if (unwrapped.erased) {
+              return unwrapped.outcome;
+            }
+
+            parsedData = parseErrorData(unwrapped.bytes);
+          }
+
+          return reviveFailedStep(
+            "ChangeOf.end",
+            failure.errorCode,
+            failureMessageText(failure.message),
+            parsedData,
+            cm._declaredErrors,
+            endedFactsOf(fact),
+            ledger,
+          );
+        }
+
+        case "ACTIVE":
+        case "PAUSED":
+        case "QUARANTINED":
+        case "ENDING":
+        case "QUARANTINED_WHILE_ENDING":
+        case "QUARANTINED_WHILE_PAUSED":
+          throw new HorsiesDefect(
+            "ChangeOf.end",
+            `core ObservedFact::WorkflowEnded holds the state ${fact.state}, which is not an end`,
+          );
+      }
+    }
+
+    case "task_ended": {
+      const root = makeTaskRunIdFromUuid(cm._runUuid);
+
+      if (fact.outcome === "COMPLETED") {
+        return completedValue(fact.storedResult, cm, valueCodec, root, ledger, "task output");
+      }
+
+      if (fact.outcome !== "FAILED") {
+        return reviveCancelledStep("ChangeOf.end", endedFactsOf(fact), ledger);
+      }
+
+      const taskFailure = requireEndedFailure("task_ended", fact.failure);
+      const matchedDeclared = cm._declaredErrors.some((e) => e.code === taskFailure.errorCode);
+      let errorBytes: Uint8Array | undefined = undefined;
+
+      if (fact.storedResult !== null && fact.storedResult.byteLength > 0 && (matchedDeclared || (cm._isUntyped && cm._declaredErrors.length === 0))) {
+        const unwrapped = unwrapOrErased(fact.storedResult, valueCodec, "ERROR_DATA", root, "WAIT", "task error data", ledger);
+
+        if (unwrapped.erased) {
+          return unwrapped.outcome;
+        }
+
+        errorBytes = unwrapped.bytes;
+      }
+
+      if (matchedDeclared) {
+        return reviveDeclaredOrSystemError(
+          taskFailure.errorCode,
+          failureMessageText(taskFailure.message),
+          errorBytes !== undefined ? parseErrorData(errorBytes) : undefined,
+          cm._declaredErrors,
+          undefined,
+          ledger,
+        );
+      }
+
+      if (cm._isUntyped && cm._declaredErrors.length === 0) {
+        return makeEncodedError(taskFailure.errorCode, "", errorBytes);
+      }
+
+      return reviveFailedStep(
+        "ChangeOf.end",
+        taskFailure.errorCode,
+        failureMessageText(taskFailure.message),
+        undefined,
+        cm._declaredErrors,
+        endedFactsOf(fact),
+        ledger,
+      );
     }
   }
+}
+
+/** `COMPLETED` of a run end: the stored value decoded with the schema of the member, or left encoded. */
+function completedValue(
+  storedResult: Uint8Array | null,
+  cm: ChangeMemberInternal<unknown>,
+  valueCodec: ValueCodec | undefined,
+  root: TaskRunId | WorkflowRunId,
+  ledger: OutcomeLedger | undefined,
+  what: string,
+): unknown {
+  if (storedResult === null) {
+    const nullBytes = UTF8_ENCODER.encode("null");
+
+    return completed(cm._isUntyped || cm._schema === undefined ? makeEncodedValue(nullBytes) : decodeSchemaBytes(cm._schema, nullBytes));
+  }
+
+  const unwrapped = unwrapOrErased(storedResult, valueCodec, "OUTPUT", root, "WAIT", what, ledger);
+
+  if (unwrapped.erased) {
+    return unwrapped.outcome;
+  }
+
+  return completed(
+    cm._isUntyped || cm._schema === undefined ? makeEncodedValue(unwrapped.bytes) : decodeSchemaBytes(cm._schema, unwrapped.bytes),
+  );
 }
 
 // ---- Wait member encoding ----
@@ -1446,7 +1446,7 @@ function decodeCtxSignalRefusal(
   | RunNotFoundMayStillCommit
   | RunOfAnotherDefinition
   | SignalRefusedWorkflowRunEnding
-  | SignalRefusedWorkflowRunEnded
+  | RunAlreadyEnded
   | SignalBufferFull
   | SignalDedupKeyConflict
   | InvalidCall {
@@ -1461,7 +1461,6 @@ function decodeCtxSignalRefusal(
   switch (sig.kind) {
     case "run_ending":
       return {
-        ok: false,
         kind: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
         code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
         retry: "NEVER",
@@ -1469,17 +1468,19 @@ function decodeCtxSignalRefusal(
         detail: "workflow run ending",
       };
     case "run_ended":
+      // The wire answer names neither the end kind nor the end time; the core names them in its run-ended signal
+      // refusal (waits for the semantics package of the core). Until then the end is read as FAILED at the epoch.
       return {
-        ok: false,
-        kind: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
-        code: "SIGNAL_REFUSED_WORKFLOW_RUN_ENDED",
+        kind: "RUN_ALREADY_ENDED",
+        code: "RUN_ALREADY_ENDED",
         retry: "NEVER",
         subject,
         detail: "workflow run ended",
+        end: "FAILED",
+        endedAt: new Date(0),
       };
     case "run_of_another_definition":
       return {
-        ok: false,
         kind: "RUN_OF_ANOTHER_DEFINITION",
         code: "RUN_OF_ANOTHER_DEFINITION",
         retry: "AFTER_CALL_CHANGE",
@@ -1491,7 +1492,6 @@ function decodeCtxSignalRefusal(
       return makeInvalidCall("SIGNAL_NOT_DECLARED", call, "signal not declared on target workflow", "payload");
     case "buffer_full":
       return {
-        ok: false,
         kind: "SIGNAL_BUFFER_FULL",
         code: "SIGNAL_BUFFER_FULL",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -1501,7 +1501,6 @@ function decodeCtxSignalRefusal(
       };
     case "dedup_key_conflict":
       return {
-        ok: false,
         kind: "SIGNAL_DEDUP_KEY_CONFLICT",
         code: "SIGNAL_DEDUP_KEY_CONFLICT",
         retry: "AFTER_CALL_CHANGE",
@@ -1519,11 +1518,16 @@ function decodeCtxSignalRefusal(
   }
 }
 
+/** The wire refusal of a signal-or-start that names a key conflict: the run that holds the key. */
+interface WireKeyConflict {
+  readonly keyConflict: WorkflowRunId;
+}
+
 function decodeCtxSignalOrStartRefusal(
   ref: CtxSignalOrStartAnsRefusedRefusal,
   runLimit: RunLimitInternal | undefined,
 ):
-  | KeyConflict
+  | WireKeyConflict
   | KeyRunEnding
   | KeyRunEndedInsideWindow
   | KeyRunEndedKeyKeptForever
@@ -1536,7 +1540,6 @@ function decodeCtxSignalOrStartRefusal(
   switch (ref.kind) {
     case "key_run_ending":
       return {
-        ok: false,
         kind: "KEY_RUN_ENDING",
         code: "KEY_RUN_ENDING",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -1549,7 +1552,6 @@ function decodeCtxSignalOrStartRefusal(
 
       if (ref.windowEndsAt === null) {
         return {
-          ok: false,
           kind: "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
           code: "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
           retry: "AFTER_CALL_CHANGE",
@@ -1560,7 +1562,6 @@ function decodeCtxSignalOrStartRefusal(
       }
 
       return {
-        ok: false,
         kind: "KEY_RUN_ENDED_INSIDE_WINDOW",
         code: "KEY_RUN_ENDED_INSIDE_WINDOW",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -1577,7 +1578,6 @@ function decodeCtxSignalOrStartRefusal(
       switch (sig.kind) {
         case "buffer_full":
           return {
-            ok: false,
             kind: "SIGNAL_BUFFER_FULL",
             code: "SIGNAL_BUFFER_FULL",
             retry: "AFTER_TARGET_STATE_CHANGE",
@@ -1587,7 +1587,6 @@ function decodeCtxSignalOrStartRefusal(
           };
         case "dedup_key_conflict":
           return {
-            ok: false,
             kind: "SIGNAL_DEDUP_KEY_CONFLICT",
             code: "SIGNAL_DEDUP_KEY_CONFLICT",
             retry: "AFTER_CALL_CHANGE",
@@ -1616,18 +1615,9 @@ function decodeCtxSignalOrStartRefusal(
 
       switch (st.kind) {
         case "key_conflict":
-          return {
-            ok: false,
-            kind: "KEY_CONFLICT",
-            code: "KEY_CONFLICT",
-            retry: "AFTER_CALL_CHANGE",
-            subject,
-            detail: "key conflict",
-            existing: makeWorkflowRunIdFromUuid(st.existingRunId),
-          };
+          return { keyConflict: makeWorkflowRunIdFromUuid(st.existingRunId) };
         case "run_limit_full":
           return {
-            ok: false,
             kind: "RUN_LIMIT_FULL",
             code: "RUN_LIMIT_FULL",
             retry: "AFTER_TARGET_STATE_CHANGE",
@@ -1653,7 +1643,6 @@ function decodeCtxWorkflowCommandRefusal(
   | QuarantineNotCurrent
   | CommandOnOwnRun
   | RunDroppedByRetention
-  | VersionMoveOfGraphRun
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal
   | InvalidCall {
@@ -1662,7 +1651,6 @@ function decodeCtxWorkflowCommandRefusal(
   switch (ref.kind) {
     case "not_allowed_in_state":
       return {
-        ok: false,
         kind: "COMMAND_NOT_ALLOWED_IN_STATE",
         code: "COMMAND_NOT_ALLOWED_IN_STATE",
         retry: "AFTER_TARGET_STATE_CHANGE",
@@ -1672,7 +1660,6 @@ function decodeCtxWorkflowCommandRefusal(
       };
     case "run_already_ended":
       return {
-        ok: false,
         kind: "RUN_ALREADY_ENDED",
         code: "RUN_ALREADY_ENDED",
         retry: "NEVER",
@@ -1683,7 +1670,6 @@ function decodeCtxWorkflowCommandRefusal(
       };
     case "not_quarantined":
       return {
-        ok: false,
         kind: "NOT_QUARANTINED",
         code: "NOT_QUARANTINED",
         retry: "NEVER",
@@ -1692,7 +1678,6 @@ function decodeCtxWorkflowCommandRefusal(
       };
     case "quarantine_not_current":
       return {
-        ok: false,
         kind: "QUARANTINE_NOT_CURRENT",
         code: "QUARANTINE_NOT_CURRENT",
         retry: "NEVER",
@@ -1702,7 +1687,6 @@ function decodeCtxWorkflowCommandRefusal(
       };
     case "command_on_own_run":
       return {
-        ok: false,
         kind: "COMMAND_ON_OWN_RUN",
         code: "COMMAND_ON_OWN_RUN",
         retry: "AFTER_CALL_CHANGE",
@@ -1711,7 +1695,6 @@ function decodeCtxWorkflowCommandRefusal(
       };
     case "request_record_lost_to_retention":
       return {
-        ok: false,
         kind: "RUN_DROPPED_BY_RETENTION",
         code: "RUN_DROPPED_BY_RETENTION",
         retry: "NEVER",
@@ -1719,19 +1702,12 @@ function decodeCtxWorkflowCommandRefusal(
         detail: "request record lost to retention",
       };
     case "version_move_of_graph_run":
-      return {
-        ok: false,
-        kind: "VERSION_MOVE_OF_GRAPH_RUN",
-        code: "VERSION_MOVE_OF_GRAPH_RUN",
-        retry: "AFTER_CALL_CHANGE",
-        subject,
-        detail: "graph run cannot move version",
-      };
+      // The type of `moveToVersion` refuses a graph ref; a graph run reached through an untyped ref is a defect.
+      throw new HorsiesDefect(`ctx.${call}`, "VERSION_MOVE_OF_GRAPH_RUN: a graph run cannot move to another version");
     case "version_not_registered":
       return makeInvalidCall("COUNT_OUT_OF_RANGE", call, `version ${ref.version} is not registered`, "version");
     case "version_move_changes_run_limit":
       return {
-        ok: false,
         kind: "VERSION_MOVE_CHANGES_RUN_LIMIT",
         code: "VERSION_MOVE_CHANGES_RUN_LIMIT",
         retry: "AFTER_CALL_CHANGE",
@@ -1740,7 +1716,6 @@ function decodeCtxWorkflowCommandRefusal(
       };
     case "version_move_drops_buffered_signal":
       return {
-        ok: false,
         kind: "VERSION_MOVE_DROPS_BUFFERED_SIGNAL",
         code: "VERSION_MOVE_DROPS_BUFFERED_SIGNAL",
         retry: "AFTER_CALL_CHANGE",
@@ -1753,21 +1728,7 @@ function decodeCtxWorkflowCommandRefusal(
 
 // ---- ChangeOf public namespace ----
 
-function makeChangeOfEnd<I, O, E>(
-  run: TaskRunRef<I, O, E>,
-): WaitMember<
-  StepOutcome<O, E> | { readonly ok: false; readonly kind: "RUN_ENDED_VALUE_TOO_LARGE"; readonly end: RunEndKind } | WaitTargetRunsInsideWakeUp | ValueErased | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall,
-  "ChangeOf"
->;
-function makeChangeOfEnd<I, O, E>(
-  run: WorkflowRunRef<I, O, E>,
-): WaitMember<
-  RunEnd<O, E> | { readonly ok: false; readonly kind: "RUN_ENDED_VALUE_TOO_LARGE"; readonly end: RunEndKind } | ValueErased | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall,
-  "ChangeOf"
->;
-function makeChangeOfEnd(
-  run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-): WaitMember<unknown, "ChangeOf"> {
+function makeChangeOfEnd(run: AnyRunRef): WaitMember<unknown, "ChangeOf"> {
   const isWf = isWorkflowRunRef(run);
 
   // SAFETY: declared/system error union matches the validated error payload.
@@ -1798,18 +1759,10 @@ function makeChangeOfEnd(
 }
 
 /** Wait members on another run; each answers as the matching app wait. */
-export const ChangeOf: ChangeOfApi = Object.freeze({
+const changeOfMembers = {
   end: makeChangeOfEnd,
-  state(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    after?: ChangeToken | undefined,
-  ): WaitMember<
-    Ok<Seen<WorkflowRunState>> | TokenOfAnotherRun | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall,
-    "ChangeOf"
-  > {
-    const member: ChangeMemberInternal<
-      Ok<Seen<WorkflowRunState>> | TokenOfAnotherRun | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall
-    > = {
+  state(run: AnyWorkflowRunRef, after?: ChangeToken | undefined): WaitMember<unknown, "ChangeOf"> {
+    const member: ChangeMemberInternal<unknown> = {
       [brand]: "ChangeOf",
       _waitKind: "CHANGE",
       _changeKind: "STATE",
@@ -1825,21 +1778,12 @@ export const ChangeOf: ChangeOfApi = Object.freeze({
 
     return Object.freeze(member);
   },
-  published<V>(
-    run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-    published: PublishedValue<V>,
-    after?: ChangeToken | undefined,
-  ): WaitMember<
-    Ok<Seen<V>> | TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall,
-    "ChangeOf"
-  > {
+  published<V>(run: AnyRunRef, published: PublishedValue<V>, after?: ChangeToken | undefined): WaitMember<unknown, "ChangeOf"> {
     const isWf = isWorkflowRunRef(run);
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
 
-    const member: ChangeMemberInternal<
-      Ok<Seen<V>> | TokenOfAnotherRun | WaitTargetRunsInsideWakeUp | ValueErased | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall
-    > = {
+    const member: ChangeMemberInternal<unknown> = {
       [brand]: "ChangeOf",
       _waitKind: "CHANGE",
       _changeKind: "PUBLISHED",
@@ -1857,13 +1801,11 @@ export const ChangeOf: ChangeOfApi = Object.freeze({
 
     return Object.freeze(member);
   },
-  reply<R>(
-    sent: SignalAwaitingReply<R>,
-  ): WaitMember<Ok<R> | ReplyNotComing | RunDroppedByRetention | ValueErased, "ChangeOf"> {
+  reply<R>(sent: SignalAwaitingReply<R>): WaitMember<unknown, "ChangeOf"> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const internal = sent as SignalAwaitingReplyInternal<R>;
 
-    const member: ChangeMemberInternal<Ok<R> | ReplyNotComing | RunDroppedByRetention | ValueErased> = {
+    const member: ChangeMemberInternal<unknown> = {
       [brand]: "ChangeOf",
       _waitKind: "CHANGE",
       _changeKind: "REPLY",
@@ -1880,11 +1822,31 @@ export const ChangeOf: ChangeOfApi = Object.freeze({
 
     return Object.freeze(member);
   },
-});
+};
+
+// SAFETY: each member is built with the internal metadata that the wait reads; its answer type is decided by the
+// declaration of `ChangeOfApi`, which the wait decoder (`decodeChangeAnswer`) follows.
+export const ChangeOf: ChangeOfApi = Object.freeze(changeOfMembers) as unknown as ChangeOfApi;
 
 // ---- WorkflowContext implementation ----
 
-class DurableWorkflowContext implements WorkflowContext {
+/** The result of a dispatched call that may be refused at the boundary: the wire answer, or the refusal. */
+type Dispatched<T> = { readonly answered: true; readonly answer: T } | { readonly answered: false; readonly invalid: InvalidCall };
+
+/**
+ * A `WorkflowContext` with the ledger of its body. Every failed outcome that a call of this context makes is
+ * registered in `ledger`; reading its `kind` marks it as looked at. The host that runs the body reads
+ * `ledger.unlooked()` when the body ends and ends the run with `UNHANDLED_FAILED_OUTCOME` for the first one that
+ * nobody looked at; a body that returns a failed outcome ends with `FAILED_OUTCOME_RETURNED`.
+ */
+export interface WorkflowContextWithLedger extends WorkflowContext {
+  readonly ledger: OutcomeLedger;
+}
+
+const WAIT_FIRST_KINDS = ["FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH"] as const;
+
+class DurableWorkflowContext implements WorkflowContextWithLedger {
+  readonly ledger: OutcomeLedger = new OutcomeLedger();
   readonly #native: NativeCoreDurableContext;
   readonly #valueCodec: ValueCodec | undefined;
   readonly #origin: Origin;
@@ -1900,34 +1862,46 @@ class DurableWorkflowContext implements WorkflowContext {
     this.#rootOrigin = parseOriginJson(meta.rootOriginJson);
   }
 
+  /** An outcome of a call of this context, registered in the ledger when it is a failure. */
+  #outcome<K extends string, F extends object>(kind: K, fields: F, subject: string): { readonly kind: K } & F {
+    return makeOutcome(kind, fields, this.ledger, subject);
+  }
+
+  /** Dispatches a call. A wire refusal of the boundary check is not an answer: it is a defect of this call. */
   async #dispatch<T>(
     call: WireCall,
     decode: (meta: Uint8Array, values: Uint8Array) => T,
     callName: CallName,
-    allowInvalidCall: true,
-  ): Promise<T | InvalidCall>;
-  async #dispatch<T>(
-    call: WireCall,
-    decode: (meta: Uint8Array, values: Uint8Array) => T,
-    callName: CallName,
-    allowInvalidCall?: false,
-  ): Promise<T>;
-  async #dispatch<T>(
-    call: WireCall,
-    decode: (meta: Uint8Array, values: Uint8Array) => T,
-    callName: CallName,
-    allowInvalidCall = false,
-  ): Promise<T | InvalidCall> {
+  ): Promise<T> {
     const reply: NativeWireReply = await unwrapAsync("CoreDurableContext.dispatchWire", () =>
       this.#native.dispatchWire(call.meta, call.values),
     );
 
     if (!reply.answered) {
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return handleUnanswered(reply.meta, callName, allowInvalidCall) as InvalidCall;
+      handleUnanswered(reply.meta, callName, false);
+
+      throw new HorsiesDefect(`ctx.${callName}`, "the core gave no answer");
     }
 
     return decode(reply.meta, reply.values);
+  }
+
+  /** Dispatches a call whose boundary check may refuse it (`INVALID_CALL`): the refusal is returned, not thrown. */
+  async #dispatchChecked<T>(
+    call: WireCall,
+    decode: (meta: Uint8Array, values: Uint8Array) => T,
+    callName: CallName,
+  ): Promise<Dispatched<T>> {
+    const reply: NativeWireReply = await unwrapAsync("CoreDurableContext.dispatchWire", () =>
+      this.#native.dispatchWire(call.meta, call.values),
+    );
+
+    if (!reply.answered) {
+      // SAFETY: with `allowInvalidCall` the unanswered reply that returns is an `InvalidCall`.
+      return { answered: false, invalid: handleUnanswered(reply.meta, callName, true) as InvalidCall };
+    }
+
+    return { answered: true, answer: decode(reply.meta, reply.values) };
   }
 
   #makePending<A>(
@@ -1957,15 +1931,15 @@ class DurableWorkflowContext implements WorkflowContext {
 
         const decoded = await this.#dispatch(call, decodeCtxAwaitStepAnswer, "WAIT");
 
-        const codecRoot =
-          ans.taskRunId !== null
-            ? makeTaskRunIdFromUuid(ans.taskRunId)
-            : ans.childWorkflowRunId !== null
-              ? makeWorkflowRunIdFromUuid(ans.childWorkflowRunId)
-              : undefined;
-
         // SAFETY: declared/system error union matches the validated error payload.
-        return decodeStepOutcome(decoded, outputSchema, declaredErrors, this.#valueCodec, codecRoot) as A;
+        return decodeStepOutcome(
+          decoded,
+          outputSchema,
+          declaredErrors,
+          this.#valueCodec,
+          codecRootOf(ans.taskRunId, ans.childWorkflowRunId),
+          this.ledger,
+        ) as A;
       },
     };
 
@@ -1975,11 +1949,7 @@ class DurableWorkflowContext implements WorkflowContext {
   async runStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Deadline | undefined;
-      readonly priority?: number | undefined;
-      readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
-    },
+    options?: StepOptions<I, O, E>,
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
@@ -2004,17 +1974,14 @@ class DurableWorkflowContext implements WorkflowContext {
       def._signature.errors ?? [],
       this.#valueCodec,
       undefined,
+      this.ledger,
     );
   }
 
   async startStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Deadline | undefined;
-      readonly priority?: number | undefined;
-      readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
-    },
+    options?: StepOptions<I, O, E>,
   ): Promise<Pending<StepOutcome<O, E>>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
@@ -2044,9 +2011,7 @@ class DurableWorkflowContext implements WorkflowContext {
   async runInlineStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: {
-      readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
-    },
+    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] },
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
@@ -2071,15 +2036,14 @@ class DurableWorkflowContext implements WorkflowContext {
       def._signature.errors ?? [],
       this.#valueCodec,
       undefined,
+      this.ledger,
     );
   }
 
   async runDatabaseStep<I, O, E>(
     task: DatabaseStepTaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: {
-      readonly endHooks?: readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E>>>[] | undefined;
-    },
+    options?: { readonly endHooks?: StepOptions<I, O, E>["endHooks"] },
   ): Promise<StepOutcome<O, E>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as DatabaseStepTaskDefinitionInternal<I, O, E>;
@@ -2104,20 +2068,29 @@ class DurableWorkflowContext implements WorkflowContext {
       def._signature.errors ?? [],
       this.#valueCodec,
       undefined,
+      this.ledger,
     );
   }
 
+  runChild<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    input: NoInfer<I>,
+    options?: ChildOptions<I, O, E, ChildStepEndReason>,
+  ): Promise<DurableChildOutcome<O, E>>;
+  runChild<I, O>(
+    workflow: GraphDefinition<I, O>,
+    input: NoInfer<I>,
+    options?: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet>,
+  ): Promise<GraphChildOutcome<O>>;
   async runChild<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
     options?: {
       readonly deadline?: Duration | undefined;
       readonly priority?: number | undefined;
-      readonly endHooks?:
-        | readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E> | EndJoinNotMet>>[]
-        | undefined;
+      readonly endHooks?: readonly EndHook<never>[] | undefined;
     },
-  ): Promise<RunEnd<O, E>> {
+  ): Promise<unknown> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodeSchemaBytes(def._signature.input, input);
@@ -2145,9 +2118,20 @@ class DurableWorkflowContext implements WorkflowContext {
       def._signature.errors ?? [],
       this.#valueCodec,
       undefined,
+      this.ledger,
     );
   }
 
+  startChild<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    input: NoInfer<I>,
+    options: ChildOptions<I, O, E, ChildStepEndReason> & { readonly whenParentEnds: ChildAtParentEnd },
+  ): Promise<Pending<DurableChildOutcome<O, E>>>;
+  startChild<I, O>(
+    workflow: GraphDefinition<I, O>,
+    input: NoInfer<I>,
+    options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & { readonly whenParentEnds: ChildAtParentEnd },
+  ): Promise<Pending<GraphChildOutcome<O>>>;
   async startChild<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -2155,11 +2139,9 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly whenParentEnds: ChildAtParentEnd;
       readonly deadline?: Duration | undefined;
       readonly priority?: number | undefined;
-      readonly endHooks?:
-        | readonly EndHook<StepEndHookInput<NoInfer<I>, NoInfer<O>, NoInfer<E> | EndJoinNotMet>>[]
-        | undefined;
+      readonly endHooks?: readonly EndHook<never>[] | undefined;
     },
-  ): Promise<Pending<RunEnd<O, E>>> {
+  ): Promise<Pending<unknown>> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodeSchemaBytes(def._signature.input, input);
@@ -2180,7 +2162,7 @@ class DurableWorkflowContext implements WorkflowContext {
 
     const ans = await this.#dispatch(call, decodeCtxStartChildAnswer, "START");
 
-    return this.#makePending<RunEnd<O, E>>(
+    return this.#makePending<unknown>(
       ans,
       // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
       def._signature.output as Schema<unknown>,
@@ -2188,41 +2170,30 @@ class DurableWorkflowContext implements WorkflowContext {
     );
   }
 
+  // ---- Recorded writes: a recorded call answers no passing fault and no lost reply (a replay handles them) ----
+
   send<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<Ok<Sent<TaskRunRef<I, O, E>>> | RunLimitFull | InvalidCall>;
-  send<I, O, E>(
+    options?: SendOptions,
+  ): Promise<RecordedSendOutcome<TaskRunRef<I, O, E>>> {
+    // SAFETY: with no key the answer never lists `KEY_CONFLICT`.
+    return this.#send(task, input, options) as Promise<RecordedSendOutcome<TaskRunRef<I, O, E>>>;
+  }
+
+  sendKeyed<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<Ok<Sent<TaskRunRef<I, O, E>>> | KeyConflict | RunLimitFull | InvalidCall>;
-  async send<I, O, E>(
+    options: KeyedSendOptions,
+  ): Promise<RecordedKeyedSendOutcome<TaskRunRef<I, O, E>>> {
+    return this.#send(task, input, options);
+  }
+
+  async #send<I, O, E>(
     task: TaskDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Deadline | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly queue?: Queue | undefined;
-    },
-  ): Promise<Ok<Sent<TaskRunRef<I, O, E>>> | KeyConflict | RunLimitFull | InvalidCall> {
+    options: SendOptions | KeyedSendOptions | undefined,
+  ): Promise<RecordedKeyedSendOutcome<TaskRunRef<I, O, E>>> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = task as TaskDefinitionInternal<I, O, E>;
     let plainInput: Uint8Array;
@@ -2231,7 +2202,7 @@ class DurableWorkflowContext implements WorkflowContext {
       plainInput = encodeSchemaBytes(def._signature.input, input);
     } catch (err) {
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input");
+        return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", err.message, "input"));
       }
 
       throw err;
@@ -2247,95 +2218,89 @@ class DurableWorkflowContext implements WorkflowContext {
       plainInput,
       due: encodeCtxDue(options?.delay),
       deadline: encodeStepDeadline(options?.deadline),
-      once: encodeCtxOnce(options?.key),
+      once: encodeCtxOnce(options !== undefined && "key" in options ? options.key : undefined),
       declaredRunLimit: encodeCtxDeclaredLimit(def._runLimit, input),
       trace: null,
       sentAt: null,
     });
 
-    const ans = await this.#dispatch(call, decodeCtxSendAnswer, "SEND", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxSendAnswer, "SEND");
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      return this.#notSent(dispatched.invalid);
     }
 
-    return this.#decodeSendAns(/* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ ans as CtxSendAns, task, def._runLimit);
-  }
+    const ans = dispatched.answer;
 
-  #decodeSendAns<I, O, E>(
-    ans: CtxSendAns,
-    task: TaskDefinition<I, O, E>,
-    runLimit: RunLimitInternal | undefined,
-  ): Ok<Sent<TaskRunRef<I, O, E>>> | KeyConflict | RunLimitFull | InvalidCall {
     switch (ans.kind) {
       case "sent":
-        return ok({ run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)), replayed: false });
       case "key_replayed":
-        return ok({ run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)), replayed: true });
+        return this.#outcome(
+          "SENT",
+          { run: task.ref(makeTaskRunIdFromUuid(ans.taskRunId)), alreadySent: ans.kind === "key_replayed" },
+          "ctx.send",
+        );
       case "refused": {
         const ref = ans.refusal;
 
         switch (ref.kind) {
           case "key_conflict":
-            return {
-              ok: false,
-              kind: "KEY_CONFLICT",
-              code: "KEY_CONFLICT",
-              retry: "AFTER_CALL_CHANGE",
-              subject: makeSubject("SEND"),
-              detail: "key conflict",
-              existing: makeTaskRunIdFromUuid(ref.existingRunId),
-            };
+            return this.#outcome("KEY_CONFLICT", { run: task.ref(makeTaskRunIdFromUuid(ref.existingRunId)) }, "ctx.send");
           case "run_limit_full":
-            return {
-              ok: false,
-              kind: "RUN_LIMIT_FULL",
-              code: "RUN_LIMIT_FULL",
-              retry: "AFTER_TARGET_STATE_CHANGE",
-              subject: makeSubject("SEND"),
-              detail: "run limit full",
-              limit: runLimit !== undefined ? extractRunLimitName(runLimit) : "",
-              maxOpen: runLimit?._initialMaxOpen ?? 0,
-            };
+            return this.#notSent(runLimitFull("SEND", def._runLimit));
           case "input_refused":
-            return makeInvalidCall("INPUT_REFUSED", "SEND", ref.cause, "input");
+            return this.#notSent(makeInvalidCall("INPUT_REFUSED", "SEND", ref.cause, "input"));
         }
       }
     }
   }
 
+  #notSent<Why extends Reason>(reason: Reason): NotSent<Why> {
+    // SAFETY: the caller states the reasons of its call as `Why`; the wire gives only those.
+    return this.#outcome("NOT_SENT", { reason: reason as Why }, "ctx.send");
+  }
+
+  start<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    input: NoInfer<I>,
+    options?: StartOptions,
+  ): Promise<RecordedStartOutcome<DurableRunRef<I, O, E>>>;
+  start<I, O>(
+    workflow: GraphDefinition<I, O>,
+    input: NoInfer<I>,
+    options?: StartOptions,
+  ): Promise<RecordedStartOutcome<GraphRunRef<I, O>>>;
   start<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: {
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<Ok<Started<WorkflowRunRef<I, O, E>>> | RunLimitFull | InvalidCall>;
-  start<I, O, E>(
+    options?: StartOptions,
+  ): Promise<unknown> {
+    return this.#start(workflow, input, options);
+  }
+
+  startKeyed<I, O, E>(
+    workflow: DurableFunctionDefinition<I, O, E>,
+    input: NoInfer<I>,
+    options: KeyedStartOptions,
+  ): Promise<RecordedKeyedStartOutcome<DurableRunRef<I, O, E>>>;
+  startKeyed<I, O>(
+    workflow: GraphDefinition<I, O>,
+    input: NoInfer<I>,
+    options: KeyedStartOptions,
+  ): Promise<RecordedKeyedStartOutcome<GraphRunRef<I, O>>>;
+  startKeyed<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<Ok<Started<WorkflowRunRef<I, O, E>>> | KeyConflict | RunLimitFull | InvalidCall>;
-  async start<I, O, E>(
+    options: KeyedStartOptions,
+  ): Promise<unknown> {
+    return this.#start(workflow, input, options);
+  }
+
+  async #start<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
-    options?: {
-      readonly key?: Once | undefined;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-    },
-  ): Promise<Ok<Started<WorkflowRunRef<I, O, E>>> | KeyConflict | RunLimitFull | InvalidCall> {
+    options: (StartOptions | KeyedStartOptions) | undefined,
+  ): Promise<unknown> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     let plainInput: Uint8Array;
@@ -2344,7 +2309,7 @@ class DurableWorkflowContext implements WorkflowContext {
       plainInput = encodeSchemaBytes(def._signature.input, input);
     } catch (err) {
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "START", err.message, "input");
+        return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", err.message, "input"));
       }
 
       throw err;
@@ -2368,83 +2333,73 @@ class DurableWorkflowContext implements WorkflowContext {
       startedAt: null,
     });
 
-    const ans = await this.#dispatch(call, decodeCtxStartAnswer, "START", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxStartAnswer, "START");
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      return this.#notStarted(dispatched.invalid);
     }
 
-    return this.#decodeStartAns(/* SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer. */ ans as CtxStartAns, workflow, def._runLimit);
-  }
+    const ans = dispatched.answer;
 
-  #decodeStartAns<I, O, E>(
-    ans: CtxStartAns,
-    workflow: WorkflowDefinition<I, O, E>,
-    runLimit: RunLimitInternal | undefined,
-  ): Ok<Started<WorkflowRunRef<I, O, E>>> | KeyConflict | RunLimitFull | InvalidCall {
     switch (ans.kind) {
       case "started":
-        return ok({ run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)), replayed: false });
       case "key_replayed":
-        return ok({ run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)), replayed: true });
+        return this.#outcome(
+          "STARTED",
+          { run: workflow.ref(makeWorkflowRunIdFromUuid(ans.workflowRunId)), alreadyStarted: ans.kind === "key_replayed" },
+          "ctx.start",
+        );
       case "refused": {
         const ref = ans.refusal;
 
         switch (ref.kind) {
           case "key_conflict":
-            return {
-              ok: false,
-              kind: "KEY_CONFLICT",
-              code: "KEY_CONFLICT",
-              retry: "AFTER_CALL_CHANGE",
-              subject: makeSubject("START"),
-              detail: "key conflict",
-              existing: makeWorkflowRunIdFromUuid(ref.existingRunId),
-            };
+            return this.#outcome(
+              "KEY_CONFLICT",
+              { run: workflow.ref(makeWorkflowRunIdFromUuid(ref.existingRunId)) },
+              "ctx.start",
+            );
           case "run_limit_full":
-            return {
-              ok: false,
-              kind: "RUN_LIMIT_FULL",
-              code: "RUN_LIMIT_FULL",
-              retry: "AFTER_TARGET_STATE_CHANGE",
-              subject: makeSubject("START"),
-              detail: "run limit full",
-              limit: runLimit !== undefined ? extractRunLimitName(runLimit) : "",
-              maxOpen: runLimit?._initialMaxOpen ?? 0,
-            };
+            return this.#notStarted(runLimitFull("START", def._runLimit));
           case "input_refused":
-            return makeInvalidCall("INPUT_REFUSED", "START", ref.cause, "input");
+            return this.#notStarted(makeInvalidCall("INPUT_REFUSED", "START", ref.cause, "input"));
         }
       }
     }
   }
 
-  async signal<N extends string, P, R>(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
+  #notStarted<Why extends Reason>(reason: Reason): NotStarted<Why> {
+    // SAFETY: the caller states the reasons of its call as `Why`; the wire gives only those.
+    return this.#outcome("NOT_STARTED", { reason: reason as Why }, "ctx.start");
+  }
+
+  signal<N extends string, P>(
+    run: AnyWorkflowRunRef,
+    signal: SignalDefinition<N, P, never>,
+    payload: NoInfer<P>,
+    options?: SignalOptions,
+  ): Promise<RecordedSignalOutcome<SignalSent>>;
+  signal<N extends string, P, R>(
+    run: AnyDurableRunRef,
     signal: SignalDefinition<N, P, R>,
     payload: NoInfer<P>,
-    options?: { readonly matchKey?: string | undefined; readonly dedupKey?: string | undefined },
-  ): Promise<
-    | Ok<[R] extends [never] ? SignalSent : SignalAwaitingReply<R>>
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | SignalRefusedWorkflowRunEnding
-    | SignalRefusedWorkflowRunEnded
-    | SignalBufferFull
-    | SignalDedupKeyConflict
-    | InvalidCall
-  > {
+    options?: SignalOptions,
+  ): Promise<RecordedSignalOutcome<SentAnswer<R>>>;
+  async signal(
+    run: AnyWorkflowRunRef,
+    signal: AnySignal,
+    payload: unknown,
+    options?: SignalOptions,
+  ): Promise<unknown> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const sigDef = signal as SignalDefinitionInternal<N, P, R>;
+    const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
     let payloadBytes: Uint8Array;
 
     try {
       payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
     } catch (err) {
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", err.message, "payload");
+        return this.#notSignaled(makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", err.message, "payload"));
       }
 
       throw err;
@@ -2465,93 +2420,88 @@ class DurableWorkflowContext implements WorkflowContext {
       requestId: generateUuidV7(),
     });
 
-    const ans = await this.#dispatch(call, decodeCtxSignalAnswer, "SIGNAL", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxSignalAnswer, "SIGNAL");
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      return this.#notSignaled(dispatched.invalid);
     }
 
-    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-    const typedAns = ans as CtxSignalAns;
+    const typedAns = dispatched.answer;
 
     if (typedAns.kind === "refused") {
-      return decodeCtxSignalRefusal(typedAns.refusal, "SIGNAL");
+      return this.#notSignaled(decodeCtxSignalRefusal(typedAns.refusal, "SIGNAL"));
     }
 
+    const sent = this.#signalSent(run.id, typedAns, sigDef._replySchema);
+
+    return this.#outcome("SIGNALED", { sent }, "ctx.signal");
+  }
+
+  /** The `SignalSent` (or `SignalAwaitingReply`) of an accepted signal answer. */
+  #signalSent(
+    run: WorkflowRunId,
+    typedAns: Extract<CtxSignalAns, { readonly kind: "accepted" }>,
+    replySchema: Schema<unknown> | undefined,
+  ): SignalSent {
     const inner = typedAns.answer;
-
-    const delivery: SignalDelivery =
-      inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
-
+    const delivery: SignalDelivery = inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
     const buffered: number | null =
-      inner.kind === "accepted"
-        ? inner.buffered
-        : inner.kind === "already_applied"
-          ? inner.buffered
-          : null;
+      inner.kind === "accepted" ? inner.buffered : inner.kind === "already_applied" ? inner.buffered : null;
 
-    const ret = decodeCtxRetention(typedAns.sent.receiver.retention);
-
-    const sigObj = makeSignalSentOrAwaiting(
-      run.id,
+    return makeSignalSentOrAwaiting(
+      run,
       delivery,
       buffered,
       inner.signalSeq,
       typedAns.sent.dedupDigest,
-      ret,
-      sigDef._replySchema,
+      decodeCtxRetention(typedAns.sent.receiver.retention),
+      replySchema,
     );
-
-    return ok(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>);
   }
 
-  async signalOrStart<I, O, E, N extends string, P, R>(
-    workflow: WorkflowDefinition<I, O, E>,
+  #notSignaled<Why extends Reason>(reason: Reason): NotSignaled<Why> {
+    // SAFETY: the caller states the reasons of its call as `Why`; the wire gives only those.
+    return this.#outcome("NOT_SIGNALED", { reason: reason as Why }, "ctx.signal");
+  }
+
+  signalOrStart<I, O, E, N extends string, P, R>(
+    workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     signal: SignalDefinition<N, P, R>,
     payload: NoInfer<P>,
-    options: {
-      readonly key: Once;
-      readonly deadline?: Duration | undefined;
-      readonly delay?: Duration | Date | undefined;
-      readonly priority?: number | undefined;
-      readonly retention?: Retention | undefined;
-      readonly matchKey?: string | undefined;
-      readonly dedupKey?: string | undefined;
-    },
-  ): Promise<
-    | Ok<SignaledOrStarted<WorkflowRunRef<I, O, E>, [R] extends [never] ? SignalSent : SignalAwaitingReply<R>>>
-    | KeyConflict
-    | KeyRunEnding
-    | KeyRunEndedInsideWindow
-    | KeyRunEndedKeyKeptForever
-    | RunLimitFull
-    | SignalBufferFull
-    | SignalDedupKeyConflict
-    | InvalidCall
-  > {
+    options: SignalOrStartOptions,
+  ): Promise<RecordedSignalOrStartOutcome<DurableRunRef<I, O, E>, SentAnswer<R>>>;
+  signalOrStart<I, O, N extends string, P>(
+    workflow: GraphDefinition<I, O>,
+    input: NoInfer<I>,
+    signal: SignalDefinition<N, P, never>,
+    payload: NoInfer<P>,
+    options: SignalOrStartOptions,
+  ): Promise<RecordedSignalOrStartOutcome<GraphRunRef<I, O>, SignalSent>>;
+  async signalOrStart(
+    workflow: AnyWorkflowDefinition,
+    input: unknown,
+    signal: AnySignal,
+    payload: unknown,
+    options: SignalOrStartOptions,
+  ): Promise<unknown> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
-    const sigDef = signal as SignalDefinitionInternal<N, P, R>;
+    const sigDef = signal as SignalDefinitionInternal<string, unknown, unknown>;
     let plainInput: Uint8Array;
     let payloadBytes: Uint8Array;
 
     try {
       plainInput = encodeSchemaBytes(def._signature.input, input);
-    } catch (err) {
-      if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", err.message, "input");
-      }
-
-      throw err;
-    }
-
-    try {
       payloadBytes = encodeSchemaBytes(sigDef._payloadSchema, payload);
     } catch (err) {
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", err.message, "payload");
+        const refused = err.message.includes("payload")
+          ? makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", err.message, "payload")
+          : makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", err.message, "input");
+
+        return this.#notSignaledOrStarted(refused);
       }
 
       throw err;
@@ -2583,24 +2533,29 @@ class DurableWorkflowContext implements WorkflowContext {
         options.dedupKey !== undefined ? { kind: "by_key", key: options.dedupKey } : { kind: "by_request_id" },
     });
 
-    const ans = await this.#dispatch(call, decodeCtxSignalOrStartAnswer, "SIGNAL_OR_START", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxSignalOrStartAnswer, "SIGNAL_OR_START");
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      return this.#notSignaledOrStarted(dispatched.invalid);
     }
 
-    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-    const typedAns = ans as CtxSignalOrStartAns;
+    const typedAns = dispatched.answer;
 
     if (typedAns.kind === "refused") {
-      return decodeCtxSignalOrStartRefusal(typedAns.refusal, def._runLimit);
+      const refusal = decodeCtxSignalOrStartRefusal(typedAns.refusal, def._runLimit);
+
+      if ("keyConflict" in refusal) {
+        return this.#outcome("KEY_CONFLICT", { run: workflow.ref(refusal.keyConflict) }, "ctx.signalOrStart");
+      }
+
+      return this.#notSignaledOrStarted(refusal);
     }
 
-    if (typedAns.kind === "started_with_signal") {
-      const wfId = makeWorkflowRunIdFromUuid(typedAns.workflowRunId);
-      const ret = decodeCtxRetention(typedAns.sent.receiver.retention);
+    const wfId = makeWorkflowRunIdFromUuid(typedAns.workflowRunId);
+    const ret = decodeCtxRetention(typedAns.sent.receiver.retention);
 
-      const sigObj = makeSignalSentOrAwaiting(
+    if (typedAns.kind === "started_with_signal") {
+      const sent = makeSignalSentOrAwaiting(
         wfId,
         typedAns.delivery,
         typedAns.buffered,
@@ -2610,27 +2565,14 @@ class DurableWorkflowContext implements WorkflowContext {
         sigDef._replySchema,
       );
 
-      return ok({
-        run: workflow.ref(wfId),
-        started: true,
-        signal: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
-      });
+      return this.#outcome("STARTED_WITH_SIGNAL", { run: workflow.ref(wfId), sent }, "ctx.signalOrStart");
     }
 
-    const wfId = makeWorkflowRunIdFromUuid(typedAns.workflowRunId);
     const inner = typedAns.answer;
     const delivery: SignalDelivery = inner.kind === "duplicate" ? "DUPLICATE" : inner.delivery;
-
     const buffered: number | null =
-      inner.kind === "accepted"
-        ? inner.buffered
-        : inner.kind === "already_applied"
-          ? inner.buffered
-          : null;
-
-    const ret = decodeCtxRetention(typedAns.sent.receiver.retention);
-
-    const sigObj = makeSignalSentOrAwaiting(
+      inner.kind === "accepted" ? inner.buffered : inner.kind === "already_applied" ? inner.buffered : null;
+    const sent = makeSignalSentOrAwaiting(
       wfId,
       delivery,
       buffered,
@@ -2640,192 +2582,126 @@ class DurableWorkflowContext implements WorkflowContext {
       sigDef._replySchema,
     );
 
-    return ok({
-      run: workflow.ref(wfId),
-      started: false,
-      signal: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ sigObj as [R] extends [never] ? SignalSent : SignalAwaitingReply<R>,
-    });
+    return this.#outcome("SIGNALED_OPEN_RUN", { run: workflow.ref(wfId), sent }, "ctx.signalOrStart");
   }
 
-  state(
-    run: TaskRunRef<unknown, unknown, unknown>,
-  ): Promise<Ok<TaskRunState> | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall>;
-  state(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-  ): Promise<Ok<WorkflowRunState> | RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition | InvalidCall>;
-  async state(
-    run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-  ): Promise<
-    | Ok<TaskRunState>
-    | Ok<WorkflowRunState>
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
+  #notSignaledOrStarted<Why extends Reason>(reason: Reason): NotSignaledOrStarted<Why> {
+    // SAFETY: the caller states the reasons of its call as `Why`; the wire gives only those.
+    return this.#outcome("NOT_SIGNALED_OR_STARTED", { reason: reason as Why }, "ctx.signalOrStart");
+  }
+
+  // ---- Recorded reads ----
+
+  state(run: AnyTaskRunRef): Promise<Found<TaskRunState> | NotRead<RecordedStateReason>>;
+  state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunState> | NotRead<RecordedStateReason>>;
+  async state(run: AnyRunRef): Promise<unknown> {
     const isWf = isWorkflowRunRef(run);
 
     const call = encodeCtxReadOtherRun({
-      target: isWf
-        ? {
-            kind: "workflow_run",
-            run: {
-              workflowRunId: workflowRunIdToUuid(run.id),
-              retention: encodeCtxRetention(getRefRetention(run)),
-            },
-            workflowName: getWorkflowRefName(run),
-          }
-        : {
-            kind: "task_run",
-            run: {
-              taskRunId: taskRunIdToUuid(run.id),
-              retention: encodeCtxRetention(getRefRetention(run)),
-            },
-            taskName: getTaskRefName(run),
-          },
+      target: this.#readTarget(run),
       what: { kind: "state" },
     });
 
-    const ans = await this.#dispatch(call, decodeCtxReadOtherRunAnswer, "STATE", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxReadOtherRunAnswer, "STATE");
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      return this.#notRead(dispatched.invalid, "ctx.state");
     }
 
-    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-    const typedAns = ans as CtxReadOtherRunAns;
+    const typedAns = dispatched.answer;
 
-    if (typedAns.kind === "refused") {
-      if (typedAns.refusal === "RUN_OF_ANOTHER_DEFINITION") {
-        return {
-          ok: false,
-          kind: "RUN_OF_ANOTHER_DEFINITION",
-          code: "RUN_OF_ANOTHER_DEFINITION",
-          retry: "AFTER_CALL_CHANGE",
-          subject: makeSubject("STATE"),
-          detail: typedAns.refusal,
-          found: { kind: isWf ? "WORKFLOW" : "TASK", name: "" },
-        };
-      }
-
-      return makeAbsentRefusal(typedAns.refusal, "STATE");
+    switch (typedAns.kind) {
+      case "refused":
+        return this.#notRead(this.#readRefusal(typedAns.refusal, "STATE", isWf), "ctx.state");
+      case "workflow_state":
+        return this.#outcome("FOUND", { value: decodeWorkflowRunState(typedAns.state) }, "ctx.state");
+      case "task_state":
+        return this.#outcome("FOUND", { value: decodeTaskRunState(typedAns.state) }, "ctx.state");
+      default:
+        throw new HorsiesDefect("ctx.state", `unexpected state read answer kind ${typedAns.kind}`);
     }
-
-    if (typedAns.kind === "workflow_state") {
-      return ok(decodeWorkflowRunState(typedAns.state));
-    }
-
-    if (typedAns.kind === "task_state") {
-      return ok(decodeTaskRunState(typedAns.state));
-    }
-
-    throw new HorsiesDefect("ctx.state", `unexpected state read answer kind ${typedAns.kind}`);
   }
 
-  async published<V>(
-    run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-    published: PublishedValue<V>,
-  ): Promise<
-    | Ok<V>
-    | NotPublishedYet
-    | ValueErased
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
+  #notRead<Why extends Reason>(reason: Reason, subject: string): NotRead<Why> {
+    // SAFETY: the caller states the reasons of its call as `Why`; the wire gives only those.
+    return this.#outcome("NOT_READ", { reason: reason as Why }, subject);
+  }
+
+  /** The read target of a ref: the run id with its retention, and the definition name that the core checks. */
+  #readTarget(run: AnyRunRef): Parameters<typeof encodeCtxReadOtherRun>[0]["target"] {
+    return isWorkflowRunRef(run)
+      ? {
+          kind: "workflow_run",
+          run: {
+            workflowRunId: workflowRunIdToUuid(run.id),
+            retention: encodeCtxRetention(getRefRetention(run)),
+          },
+          workflowName: getWorkflowRefName(run),
+        }
+      : {
+          kind: "task_run",
+          run: {
+            taskRunId: taskRunIdToUuid(run.id),
+            retention: encodeCtxRetention(getRefRetention(run)),
+          },
+          taskName: getTaskRefName(run),
+        };
+  }
+
+  #readRefusal(
+    refusal: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT" | "RUN_OF_ANOTHER_DEFINITION",
+    call: CallName,
+    isWorkflow: boolean,
+  ): RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit | RunOfAnotherDefinition {
+    return refusal === "RUN_OF_ANOTHER_DEFINITION"
+      ? makeRunOfAnotherDefinition(call, refusal, isWorkflow)
+      : makeAbsentRefusal(refusal, call);
+  }
+
+  async published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>> {
     const isWf = isWorkflowRunRef(run);
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
 
     const call = encodeCtxReadOtherRun({
-      target: isWf
-        ? {
-            kind: "workflow_run",
-            run: {
-              workflowRunId: workflowRunIdToUuid(run.id),
-              retention: encodeCtxRetention(getRefRetention(run)),
-            },
-            workflowName: getWorkflowRefName(run),
-          }
-        : {
-            kind: "task_run",
-            run: {
-              taskRunId: taskRunIdToUuid(run.id),
-              retention: encodeCtxRetention(getRefRetention(run)),
-            },
-            taskName: getTaskRefName(run),
-          },
+      target: this.#readTarget(run),
       what: { kind: "published_value", valueName: pub.name },
     });
 
-    const ans = await this.#dispatch(call, decodeCtxReadOtherRunAnswer, "PUBLISHED", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxReadOtherRunAnswer, "PUBLISHED");
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      return this.#notRead(dispatched.invalid, "ctx.published");
     }
 
-    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-    const typedAns = ans as CtxReadOtherRunAns;
+    const typedAns = dispatched.answer;
 
     switch (typedAns.kind) {
-      case "workflow_published": {
-        const unwrapped = unwrapStoredValueBytes(
-          typedAns.storedValue,
-          this.#valueCodec,
-          "PUBLISHED_VALUE",
-          makeWorkflowRunIdFromUuid(typedAns.codecRoot),
-        );
-
-        if (!unwrapped.ok) {
-          return makeValueErased("PUBLISHED", "published value erased by value codec");
-        }
-
-        return ok(decodeSchemaBytes(pub._schema, unwrapped.bytes));
-      }
-
+      case "workflow_published":
       case "task_published": {
-        const unwrapped = unwrapStoredValueBytes(
-          typedAns.storedValue,
-          this.#valueCodec,
-          "PUBLISHED_VALUE",
-          run.id,
-        );
+        const root = typedAns.kind === "workflow_published" ? makeWorkflowRunIdFromUuid(typedAns.codecRoot) : run.id;
+        const unwrapped = unwrapStoredValueBytes(typedAns.storedValue, this.#valueCodec, "PUBLISHED_VALUE", root);
 
         if (!unwrapped.ok) {
-          return makeValueErased("PUBLISHED", "published value erased by value codec");
+          return this.#notRead(makeValueErased("PUBLISHED", "published value erased by value codec"), "ctx.published");
         }
 
-        return ok(decodeSchemaBytes(pub._schema, unwrapped.bytes));
+        return this.#outcome("PUBLISHED", { value: decodeSchemaBytes(pub._schema, unwrapped.bytes) }, "ctx.published");
       }
 
       case "not_published":
-        return { ok: false, kind: "NOT_PUBLISHED_YET" };
-      case "refused": {
-        if (typedAns.refusal === "RUN_OF_ANOTHER_DEFINITION") {
-          return {
-            ok: false,
-            kind: "RUN_OF_ANOTHER_DEFINITION",
-            code: "RUN_OF_ANOTHER_DEFINITION",
-            retry: "AFTER_CALL_CHANGE",
-            subject: makeSubject("PUBLISHED"),
-            detail: typedAns.refusal,
-            found: { kind: isWf ? "WORKFLOW" : "TASK", name: "" },
-          };
-        }
-
-        return makeAbsentRefusal(typedAns.refusal, "PUBLISHED");
-      }
-
+        return this.#outcome("NOT_PUBLISHED_YET", {}, "ctx.published");
+      case "refused":
+        return this.#notRead(this.#readRefusal(typedAns.refusal, "PUBLISHED", isWf), "ctx.published");
       case "task_state":
       case "workflow_state":
         throw new HorsiesDefect("ctx.published", `unexpected published read answer kind ${typedAns.kind}`);
     }
   }
 
-  async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<Ok<null> | InvalidCall> {
+  // ---- Progress writes: no outcome ----
+
+  async publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
     let plainValue: Uint8Array;
@@ -2834,36 +2710,31 @@ class DurableWorkflowContext implements WorkflowContext {
       plainValue = encodeSchemaBytes(pub._schema, value);
     } catch (err) {
       if (err instanceof SchemaValidationError) {
-        return makeInvalidCall("INPUT_REFUSED", "PUBLISH", err.message, "value");
+        throw new HorsiesDefect("ctx.publish", `the value of \`${pub.name}\` does not match its schema: ${err.message}`);
       }
 
       throw err;
     }
 
     const call = encodeCtxPublish({ name: pub.name, plainValue });
-    const ans = await this.#dispatch(call, decodeCtxPublishAnswer, "PUBLISH", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxPublishAnswer, "PUBLISH");
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      throw new HorsiesDefect("ctx.publish", `${dispatched.invalid.code}: ${dispatched.invalid.detail}`);
     }
 
-    if (ans.kind === "value_too_large") {
-      return makeInvalidCall(
-        "VALUE_TOO_LARGE",
-        "PUBLISH",
-        `published value ${ans.storedBytes} bytes exceeds limit ${ans.limitBytes}`,
-        "value",
+    if (dispatched.answer.kind === "value_too_large") {
+      throw new HorsiesDefect(
+        "ctx.publish",
+        `VALUE_TOO_LARGE: the published value ${dispatched.answer.storedBytes} bytes exceeds the limit ${dispatched.answer.limitBytes}`,
       );
     }
-
-    return ok(null);
   }
 
   async reply<R>(
-    received: SignalReceived<string, unknown, R> &
-      ([R] extends [never] ? { readonly "a signal with no reply type has no reply": never } : unknown),
+    received: SignalReceived<string, unknown, R> & TakesReply<R>,
     value: NoInfer<R>,
-  ): Promise<Ok<null> | SignalAlreadyReplied> {
+  ): Promise<void> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const rec = received as unknown as SignalReceivedInternal<string, unknown, R>;
 
@@ -2887,24 +2758,64 @@ class DurableWorkflowContext implements WorkflowContext {
     const ans = await this.#dispatch(call, decodeCtxReplyAnswer, "REPLY");
 
     if (ans.kind === "already_replied") {
-      return {
-        ok: false,
-        kind: "SIGNAL_ALREADY_REPLIED",
-        code: "SIGNAL_ALREADY_REPLIED",
-        retry: "NEVER",
-        subject: makeSubject("REPLY"),
-        detail: "signal already replied",
-        repliedAt: microsToDate(ans.repliedAtMicros),
-      };
+      throw new HorsiesDefect(
+        "ctx.reply",
+        `SIGNAL_ALREADY_REPLIED: the signal was replied to at ${microsToDate(ans.repliedAtMicros).toISOString()}`,
+      );
     }
-
-    return ok(null);
   }
 
-  async waitFirst<const M extends readonly WaitMember<unknown>[]>(
-    members: M & { readonly length: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 },
-    options: { readonly until: Duration | Date },
-  ): Promise<(M[number] extends WaitMember<infer A> ? A : never) | TimeReached> {
+  // ---- Waits ----
+
+  waitFirst<A1>(members: readonly [WaitMember<A1>], options: WaitFirstOptions): Promise<First<A1> | TimeReached>;
+  waitFirst<A1, A2>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>],
+    options: WaitFirstOptions,
+  ): Promise<First<A1> | Second<A2> | TimeReached>;
+  waitFirst<A1, A2, A3>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>],
+    options: WaitFirstOptions,
+  ): Promise<First<A1> | Second<A2> | Third<A3> | TimeReached>;
+  waitFirst<A1, A2, A3, A4>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>],
+    options: WaitFirstOptions,
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | TimeReached>;
+  waitFirst<A1, A2, A3, A4, A5>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>, WaitMember<A5>],
+    options: WaitFirstOptions,
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | TimeReached>;
+  waitFirst<A1, A2, A3, A4, A5, A6>(
+    members: readonly [WaitMember<A1>, WaitMember<A2>, WaitMember<A3>, WaitMember<A4>, WaitMember<A5>, WaitMember<A6>],
+    options: WaitFirstOptions,
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | TimeReached>;
+  waitFirst<A1, A2, A3, A4, A5, A6, A7>(
+    members: readonly [
+      WaitMember<A1>,
+      WaitMember<A2>,
+      WaitMember<A3>,
+      WaitMember<A4>,
+      WaitMember<A5>,
+      WaitMember<A6>,
+      WaitMember<A7>,
+    ],
+    options: WaitFirstOptions,
+  ): Promise<First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | TimeReached>;
+  waitFirst<A1, A2, A3, A4, A5, A6, A7, A8>(
+    members: readonly [
+      WaitMember<A1>,
+      WaitMember<A2>,
+      WaitMember<A3>,
+      WaitMember<A4>,
+      WaitMember<A5>,
+      WaitMember<A6>,
+      WaitMember<A7>,
+      WaitMember<A8>,
+    ],
+    options: WaitFirstOptions,
+  ): Promise<
+    First<A1> | Second<A2> | Third<A3> | Fourth<A4> | Fifth<A5> | Sixth<A6> | Seventh<A7> | Eighth<A8> | TimeReached
+  >;
+  async waitFirst(members: readonly WaitMember<unknown>[], options: WaitFirstOptions): Promise<unknown> {
     const call = encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
@@ -2912,68 +2823,56 @@ class DurableWorkflowContext implements WorkflowContext {
 
     const ans: CtxWaitFirstAns = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
 
+    if (ans.kind === "time_reached") {
+      return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.waitFirst");
+    }
+
+    const position = ans.member;
+    const kind = WAIT_FIRST_KINDS[position];
+
+    if (kind === undefined || members[position] === undefined) {
+      throw new HorsiesDefect("ctx.waitFirst", `member index ${position} out of bounds`);
+    }
+
+    return makeOutcome(kind, { value: this.#firstAnswer(ans, members) }, undefined, "ctx.waitFirst");
+  }
+
+  /** The answer of the member that came first. */
+  #firstAnswer(ans: Exclude<CtxWaitFirstAns, { readonly kind: "time_reached" }>, members: readonly WaitMember<unknown>[]): unknown {
     switch (ans.kind) {
-      case "time_reached":
-        return { kind: "TIME_REACHED", reachedAt: microsToDate(ans.reachedAt) };
       case "step_ended": {
         // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        const pending = members[ans.member] as unknown as PendingInternal<unknown> | undefined;
+        const pending = members[ans.member] as unknown as PendingInternal<unknown>;
 
-        if (pending === undefined) {
-          throw new HorsiesDefect("ctx.waitFirst", `member index ${ans.member} out of bounds`);
-        }
-
-        const codecRoot =
-          pending._taskRunId !== null
-            ? makeTaskRunIdFromUuid(pending._taskRunId)
-            : pending._childWorkflowRunId !== null
-              ? makeWorkflowRunIdFromUuid(pending._childWorkflowRunId)
-              : undefined;
-
-        // SAFETY: declared/system error union matches the validated error payload.
         return decodeStepOutcome(
           ans.outcome,
           pending._outputSchema,
           pending._declaredErrors,
           this.#valueCodec,
-          codecRoot,
-        ) as (M[number] extends WaitMember<infer A> ? A : never) | TimeReached;
+          codecRootOf(pending._taskRunId, pending._childWorkflowRunId),
+          this.ledger,
+        );
       }
 
       case "signal_received": {
         // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        const arr = members[ans.member] as unknown as SignalArrivalInternal | undefined;
+        const arr = members[ans.member] as unknown as SignalArrivalInternal;
 
-        if (arr === undefined) {
-          throw new HorsiesDefect("ctx.waitFirst", `signal member index ${ans.member} out of bounds`);
-        }
-
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return decodeSignalReceived(arr, ans.signal) as unknown as
-          | (M[number] extends WaitMember<infer A> ? A : never)
-          | TimeReached;
+        return decodeSignalReceived(arr, ans.signal);
       }
 
       case "end_requested":
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
         return makeEndRequested(
           ans.requested.requestedAt,
           ans.requested.windowEndsAt,
           ans.requested.reason,
           ans.requested.commandId,
-        ) as unknown as (M[number] extends WaitMember<infer A> ? A : never) | TimeReached;
+        );
       case "changed": {
         // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        const cm = members[ans.member] as unknown as ChangeMemberInternal<unknown> | undefined;
+        const cm = members[ans.member] as unknown as ChangeMemberInternal<unknown>;
 
-        if (cm === undefined) {
-          throw new HorsiesDefect("ctx.waitFirst", `change member index ${ans.member} out of bounds`);
-        }
-
-        // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-        return decodeChangeAnswer(ans.answer, cm, this.#valueCodec) as (M[number] extends WaitMember<infer A>
-          ? A
-          : never) | TimeReached;
+        return decodeChangeAnswer(ans.answer, cm, this.#valueCodec, this.ledger);
       }
     }
   }
@@ -2999,11 +2898,8 @@ class DurableWorkflowContext implements WorkflowContext {
     const ans: CtxWaitAllAns = await this.#dispatch(call, decodeCtxWaitAllAnswer, "WAIT");
 
     switch (ans.kind) {
-      case "time_reached": {
-        const tr: TimeReached = { kind: "TIME_REACHED", reachedAt: microsToDate(ans.reachedAt) };
-
-        return tr;
-      }
+      case "time_reached":
+        return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.waitAll");
 
       case "early_signal": {
         // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -3038,27 +2934,21 @@ class DurableWorkflowContext implements WorkflowContext {
             // SAFETY: runtime check and wire contract guarantee this narrowed type.
             const pending = member as unknown as PendingInternal<unknown>;
 
-            const codecRoot =
-              pending._taskRunId !== null
-                ? makeTaskRunIdFromUuid(pending._taskRunId)
-                : pending._childWorkflowRunId !== null
-                  ? makeWorkflowRunIdFromUuid(pending._childWorkflowRunId)
-                  : undefined;
-
             results.push(
               decodeStepOutcome(
                 item.outcome,
                 pending._outputSchema,
                 pending._declaredErrors,
                 this.#valueCodec,
-                codecRoot,
+                codecRootOf(pending._taskRunId, pending._childWorkflowRunId),
+                this.ledger,
               ),
             );
           } else {
             // SAFETY: runtime check and wire contract guarantee this narrowed type.
             const cm = member as unknown as ChangeMemberInternal<unknown>;
 
-            results.push(decodeChangeAnswer(item.answer, cm, this.#valueCodec));
+            results.push(decodeChangeAnswer(item.answer, cm, this.#valueCodec, this.ledger));
           }
         }
 
@@ -3068,22 +2958,15 @@ class DurableWorkflowContext implements WorkflowContext {
   }
 
   waitAll<const M extends readonly Pending<unknown>[]>(
-    members: M & { readonly length: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 },
-  ): Promise<{ readonly [K in keyof M]: M[K] extends WaitMember<infer A> ? A : never }>;
+    members: M & { readonly length: WaitMemberCount },
+  ): Promise<{ readonly [K in keyof M]: AnswerOf<M[K]> }>;
   waitAll<
     const M extends readonly WaitMember<unknown, "Pending" | "ChangeOf">[],
     const S extends readonly WaitMember<unknown, "SignalArrival">[] = readonly [],
   >(
-    members: M & { readonly length: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 },
-    options: {
-      readonly until: Duration | Date;
-      readonly onSignal?: S | undefined;
-    },
-  ): Promise<
-    | { readonly [K in keyof M]: M[K] extends WaitMember<infer A> ? A : never }
-    | (S[number] extends WaitMember<infer A> ? A : never)
-    | TimeReached
-  >;
+    members: M & { readonly length: WaitMemberCount },
+    options: { readonly until: Duration | Date; readonly onSignal?: S | undefined },
+  ): Promise<{ readonly [K in keyof M]: AnswerOf<M[K]> } | AnswerOf<S[number]> | TimeReached>;
   async waitAll(
     members: readonly WaitMember<unknown>[],
     options?: {
@@ -3091,18 +2974,15 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
+    // SAFETY: the overloads above give the answer type that the wait decoder builds.
     return (await this.#runWaitAll(members, options)) as never;
   }
 
   waitAllList<A>(pending: readonly Pending<A>[]): Promise<readonly A[]>;
   waitAllList<A, const S extends readonly WaitMember<unknown, "SignalArrival">[] = readonly []>(
     members: readonly WaitMember<A, "Pending" | "ChangeOf">[],
-    options: {
-      readonly until: Duration | Date;
-      readonly onSignal?: S | undefined;
-    },
-  ): Promise<readonly A[] | (S[number] extends WaitMember<infer B> ? B : never) | TimeReached>;
+    options: { readonly until: Duration | Date; readonly onSignal?: S | undefined },
+  ): Promise<readonly A[] | AnswerOf<S[number]> | TimeReached>;
   async waitAllList(
     members: readonly WaitMember<unknown>[],
     options?: {
@@ -3110,7 +2990,7 @@ class DurableWorkflowContext implements WorkflowContext {
       readonly onSignal?: readonly WaitMember<unknown, "SignalArrival">[] | undefined;
     },
   ): Promise<never> {
-    // SAFETY: runtime check and wire contract guarantee this narrowed type.
+    // SAFETY: the overloads above give the answer type that the wait decoder builds.
     return (await this.#runWaitAll(members, options)) as never;
   }
 
@@ -3136,29 +3016,20 @@ class DurableWorkflowContext implements WorkflowContext {
     await this.#dispatch(call, decodeCtxSleepAnswer, "WAIT");
   }
 
-  async record<V>(value: Schema<V>, compute: () => V): Promise<Ok<V> | InvalidCall> {
-    const beginCall = encodeCtxRecordBegin({});
-    const beginAns = await this.#dispatch(beginCall, decodeCtxRecordBeginAnswer, "WAIT", true);
+  // ---- Records, ids, time ----
 
-    if ("ok" in beginAns && beginAns.ok === false) {
-      return beginAns;
+  async record<V>(value: Schema<V>, compute: () => V): Promise<Ok<V> | Err<InvalidCall<RecordedValueInvalid>>> {
+    const beginCall = encodeCtxRecordBegin({});
+    const begin = await this.#dispatchChecked(beginCall, decodeCtxRecordBeginAnswer, "WAIT");
+
+    if (!begin.answered) {
+      return this.#recordRefused(begin.invalid);
     }
 
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    const typedBegin = beginAns as Exclude<typeof beginAns, InvalidCall>;
+    const typedBegin = begin.answer;
 
     if (typedBegin.kind === "recorded") {
-      const out = typedBegin.outcome;
-
-      if (out.kind === "succeeded") {
-        return ok(decodeSchemaBytes(value, stripPlainHeader(out.output)));
-      }
-
-      if (out.kind === "failed" && out.errorCode === "VALUE_TOO_LARGE") {
-        return makeInvalidCall("VALUE_TOO_LARGE", "WAIT", out.errorMessage ?? "recorded value too large", "value");
-      }
-
-      throw new HorsiesDefect("ctx.record", `recorded step ended unexpectedly: ${out.kind}`);
+      return this.#recordedValue(value, typedBegin.outcome);
     }
 
     let computedVal: V;
@@ -3174,7 +3045,7 @@ class DurableWorkflowContext implements WorkflowContext {
         computed: { kind: "raised", errorType, message },
       });
 
-      void (await this.#dispatch(finishCall, decodeCtxRecordFinishAnswer, "WAIT", true));
+      void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "WAIT"));
       throw err;
     }
 
@@ -3189,9 +3060,9 @@ class DurableWorkflowContext implements WorkflowContext {
           computed: { kind: "raised", errorType: err.name, message: err.message },
         });
 
-        void (await this.#dispatch(finishCall, decodeCtxRecordFinishAnswer, "WAIT", true));
+        void (await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "WAIT"));
 
-        return makeInvalidCall("INPUT_REFUSED", "WAIT", err.message, "value");
+        return this.#recordRefused(makeInvalidCall("INPUT_REFUSED", "WAIT", err.message, "value"));
       }
 
       throw err;
@@ -3202,24 +3073,34 @@ class DurableWorkflowContext implements WorkflowContext {
       computed: { kind: "value", value: encodedBytes },
     });
 
-    const finAns = await this.#dispatch(finishCall, decodeCtxRecordFinishAnswer, "WAIT", true);
+    const finished = await this.#dispatchChecked(finishCall, decodeCtxRecordFinishAnswer, "WAIT");
 
-    if ("ok" in finAns && finAns.ok === false) {
-      return finAns;
+    if (!finished.answered) {
+      return this.#recordRefused(finished.invalid);
     }
 
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    const typedFin = finAns as Exclude<typeof finAns, InvalidCall>;
+    return this.#recordedValue(value, finished.answer);
+  }
 
-    if (typedFin.kind === "succeeded") {
-      return ok(decodeSchemaBytes(value, stripPlainHeader(typedFin.output)));
+  /** The value of a finished record slot, or the refusal that the slot recorded. */
+  #recordedValue<V>(
+    value: Schema<V>,
+    out: { readonly kind: string; readonly output?: Uint8Array; readonly errorCode?: string; readonly errorMessage?: string | null },
+  ): Ok<V> | Err<InvalidCall<RecordedValueInvalid>> {
+    if (out.kind === "succeeded" && out.output !== undefined) {
+      return makeOk(decodeSchemaBytes(value, stripPlainHeader(out.output)));
     }
 
-    if (typedFin.kind === "failed" && typedFin.errorCode === "VALUE_TOO_LARGE") {
-      return makeInvalidCall("VALUE_TOO_LARGE", "WAIT", typedFin.errorMessage ?? "recorded value too large", "value");
+    if (out.kind === "failed" && out.errorCode === "VALUE_TOO_LARGE") {
+      return this.#recordRefused(makeInvalidCall("VALUE_TOO_LARGE", "WAIT", out.errorMessage ?? "recorded value too large", "value"));
     }
 
-    throw new HorsiesDefect("ctx.record", `record finish ended unexpectedly: ${typedFin.kind}`);
+    throw new HorsiesDefect("ctx.record", `recorded step ended unexpectedly: ${out.kind}`);
+  }
+
+  #recordRefused(reason: InvalidCall): Err<InvalidCall<RecordedValueInvalid>> {
+    // SAFETY: the boundary of a recorded value gives only the codes of `RecordedValueInvalid`.
+    return makeErr(reason as InvalidCall<RecordedValueInvalid>, this.ledger, "ctx.record");
   }
 
   async now(): Promise<Date> {
@@ -3254,7 +3135,7 @@ class DurableWorkflowContext implements WorkflowContext {
   newSegment<I>(
     workflow: DurableFunctionDefinition<I, unknown, unknown>,
     input: NoInfer<I>,
-  ): Ok<NewSegment> | NewSegmentWithOpenSteps {
+  ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps> {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const def = workflow as DurableFunctionDefinitionInternal<I, unknown, unknown>;
 
@@ -3273,17 +3154,17 @@ class DurableWorkflowContext implements WorkflowContext {
     );
 
     if (!reply.answered) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return handleUnanswered(reply.meta, "START", false, true) as NewSegmentWithOpenSteps;
+      // SAFETY: with `allowNewSegmentRefusal` the unanswered reply that returns is `NewSegmentWithOpenSteps`.
+      return makeErr(handleUnanswered(reply.meta, "START", false, true) as NewSegmentWithOpenSteps, this.ledger, "ctx.newSegment");
     }
 
     const ans = decodeCtxNewSegmentAnswer(reply.meta, reply.values);
 
     if (ans.kind === "new_segment") {
-      return ok(makeNewSegment(ans.carry, ans.targetVersion ?? def.version));
+      return makeOk(makeNewSegment(ans.carry, ans.targetVersion ?? def.version));
     }
 
-    return ok(makeNewSegment(carry, def.version));
+    return makeOk(makeNewSegment(carry, def.version));
   }
 
   origin(): Origin {
@@ -3296,28 +3177,18 @@ class DurableWorkflowContext implements WorkflowContext {
 
   // ---- Recorded RunCommands ----
 
+  #notApplied<Why extends Reason>(reason: Reason, subject: string): NotApplied<Why> {
+    // SAFETY: the caller states the reasons of its call as `Why`; the wire gives only those.
+    return this.#outcome("NOT_APPLIED", { reason: reason as Why }, subject);
+  }
+
+  /** The outcome of a command on a workflow run: `Applied`, `AlreadyInTargetState`, `VersionMoveRecorded` or `NotApplied`. */
   async #commandWorkflow(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
+    run: AnyWorkflowRunRef,
     action: CtxCommandWorkflowRunReqAction,
     reason: string,
     callName: CallName,
-  ): Promise<
-    | Ok<CommandApplied>
-    | Ok<VersionMoveRecorded>
-    | RunAlreadyEnded
-    | CommandNotAllowedInState
-    | NotQuarantined
-    | QuarantineNotCurrent
-    | VersionMoveOfGraphRun
-    | VersionMoveChangesRunLimit
-    | VersionMoveDropsBufferedSignal
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
+  ): Promise<unknown> {
     const call = encodeCtxCommandWorkflowRun({
       target: {
         workflowRunId: workflowRunIdToUuid(run.id),
@@ -3327,14 +3198,14 @@ class DurableWorkflowContext implements WorkflowContext {
       reason,
     });
 
-    const ans = await this.#dispatch(call, decodeCtxCommandWorkflowRunAnswer, callName, true);
+    const subject = `ctx.${callName}`;
+    const dispatched = await this.#dispatchChecked(call, decodeCtxCommandWorkflowRunAnswer, callName);
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      return this.#notApplied(dispatched.invalid, subject);
     }
 
-    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-    const typedAns = ans as CtxCommandWorkflowRunAns;
+    const typedAns = dispatched.answer;
 
     switch (typedAns.kind) {
       case "answered": {
@@ -3343,95 +3214,40 @@ class DurableWorkflowContext implements WorkflowContext {
         switch (inner.kind) {
           case "applied":
           case "already_applied":
-            return ok<CommandApplied>({
-              kind: "COMMAND_COMMITTED",
-              appliedAt: microsToDate(inner.appliedAt),
-            });
+            return this.#outcome("APPLIED", { appliedAt: microsToDate(inner.appliedAt) }, subject);
           case "already_in_target_state":
-            return ok<CommandApplied>({ kind: "COMMAND_ALREADY_IN_TARGET_STATE" });
+            return this.#outcome("ALREADY_IN_TARGET_STATE", {}, subject);
           case "version_move_recorded":
-            return ok<VersionMoveRecorded>({ version: inner.version });
+            return this.#outcome("VERSION_MOVE_RECORDED", { version: inner.version }, subject);
         }
       }
 
       case "absent":
-        return makeAbsentRefusal(typedAns.reason, callName);
+        return this.#notApplied(makeAbsentRefusal(typedAns.reason, callName), subject);
       case "refused":
-        return decodeCtxWorkflowCommandRefusal(typedAns.refusal, callName);
+        return this.#notApplied(decodeCtxWorkflowCommandRefusal(typedAns.refusal, callName), subject);
     }
   }
 
   cancel(
-    run: TaskRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly scope: CancelScope },
-  ): Promise<
-    | Ok<CommandApplied>
-    | RunAlreadyEnded
-    | CancelRefusedTaskRunning
-    | TaskRunIsStepOfWorkflowRun
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  >;
+    run: AnyTaskRunRef,
+    options: CommandOptions & { readonly scope: CancelScope },
+  ): Promise<CommandOutcomeOf<"RECORDED", Applied | AlreadyInTargetState, CommandReasonOf<"RECORDED", RunCommandTargetReason | CancelRefusedTaskRunning | TaskRunIsStepOfWorkflowRun, CommandFaults, RecordedCommandFaults>>>;
   cancel(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly runningSteps: RunningSteps },
-  ): Promise<
-    | Ok<CommandApplied>
-    | RunAlreadyEnded
-    | CommandNotAllowedInState
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  >;
+    run: AnyWorkflowRunRef,
+    options: CommandOptions & { readonly runningSteps: RunningSteps },
+  ): Promise<CommandOutcomeOf<"RECORDED", Applied | AlreadyInTargetState, CommandReasonOf<"RECORDED", RunCommandTargetReason | CommandNotAllowedInState, CommandFaults, RecordedCommandFaults>>>;
   async cancel(
-    run: TaskRunRef<unknown, unknown, unknown> | WorkflowRunRef<unknown, unknown, unknown>,
-    options: {
-      readonly reason: string;
-      readonly scope?: CancelScope | undefined;
-      readonly runningSteps?: RunningSteps | undefined;
-    },
-  ): Promise<
-    | Ok<CommandApplied>
-    | RunAlreadyEnded
-    | CancelRefusedTaskRunning
-    | TaskRunIsStepOfWorkflowRun
-    | CommandNotAllowedInState
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
+    run: AnyRunRef,
+    options: CommandOptions & { readonly scope?: CancelScope | undefined; readonly runningSteps?: RunningSteps | undefined },
+  ): Promise<unknown> {
     if (isWorkflowRunRef(run)) {
-      const res = await this.#commandWorkflow(
+      return this.#commandWorkflow(
         run,
-        {
-          kind: "cancel",
-          runningSteps: mapRunningStepsToWire(options.runningSteps ?? "STOP_RUNNING_STEPS"),
-        },
+        { kind: "cancel", runningSteps: mapRunningStepsToWire(options.runningSteps ?? "STOP_RUNNING_STEPS") },
         options.reason,
         "CANCEL_RUN",
       );
-
-      // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-      return res as
-        | Ok<CommandApplied>
-        | RunAlreadyEnded
-        | CommandNotAllowedInState
-        | CommandOnOwnRun
-        | RunNotFound
-        | RunDroppedByRetention
-        | RunNotFoundMayStillCommit
-        | RunOfAnotherDefinition
-        | InvalidCall;
     }
 
     const call = encodeCtxCancelTaskRun({
@@ -3443,224 +3259,126 @@ class DurableWorkflowContext implements WorkflowContext {
       reason: options.reason,
     });
 
-    const ans = await this.#dispatch(call, decodeCtxCancelTaskRunAnswer, "CANCEL_RUN", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxCancelTaskRunAnswer, "CANCEL_RUN");
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    if (!dispatched.answered) {
+      return this.#notApplied(dispatched.invalid, "ctx.cancel");
     }
 
-    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-    const typedAns = ans as CtxCancelTaskRunAns;
+    const typedAns = dispatched.answer;
     const subject = makeSubject("CANCEL_RUN");
 
     switch (typedAns.kind) {
       case "applied":
-        return ok({ kind: "COMMAND_COMMITTED", appliedAt: microsToDate(typedAns.appliedAt) });
+        return this.#outcome("APPLIED", { appliedAt: microsToDate(typedAns.appliedAt) }, "ctx.cancel");
       case "already_cancelling":
-        return ok({ kind: "COMMAND_ALREADY_IN_TARGET_STATE" });
+        return this.#outcome("ALREADY_IN_TARGET_STATE", {}, "ctx.cancel");
       case "already_ended":
-        return {
-          ok: false,
-          kind: "RUN_ALREADY_ENDED",
-          code: "RUN_ALREADY_ENDED",
-          retry: "NEVER",
-          subject,
-          detail: "task run already ended",
-          end: typedAns.outcome,
-          endedAt: microsToDate(typedAns.endedAt),
-        };
+        return this.#notApplied(
+          {
+            kind: "RUN_ALREADY_ENDED",
+            code: "RUN_ALREADY_ENDED",
+            retry: "NEVER",
+            subject,
+            detail: "task run already ended",
+            end: typedAns.outcome,
+            endedAt: microsToDate(typedAns.endedAt),
+          } satisfies RunAlreadyEnded,
+          "ctx.cancel",
+        );
       case "refused_task_running":
-        return {
-          ok: false,
-          kind: "CANCEL_REFUSED_TASK_RUNNING",
-          code: "CANCEL_REFUSED_TASK_RUNNING",
-          retry: "AFTER_TARGET_STATE_CHANGE",
-          subject,
-          detail: "task is running",
-        };
+        return this.#notApplied(
+          {
+            kind: "CANCEL_REFUSED_TASK_RUNNING",
+            code: "CANCEL_REFUSED_TASK_RUNNING",
+            retry: "AFTER_TARGET_STATE_CHANGE",
+            subject,
+            detail: "task is running",
+          } satisfies CancelRefusedTaskRunning,
+          "ctx.cancel",
+        );
       case "task_run_is_step_of_workflow_run":
-        return {
-          ok: false,
-          kind: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
-          code: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
-          retry: "AFTER_CALL_CHANGE",
-          subject,
-          detail: "task run is a step of a workflow run",
-          workflowRun: makeWorkflowRunIdFromUuid(typedAns.workflowRunId),
-        };
+        return this.#notApplied(
+          {
+            kind: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
+            code: "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
+            retry: "AFTER_CALL_CHANGE",
+            subject,
+            detail: "task run is a step of a workflow run",
+            workflowRun: makeWorkflowRunIdFromUuid(typedAns.workflowRunId),
+          } satisfies TaskRunIsStepOfWorkflowRun,
+          "ctx.cancel",
+        );
       case "absent":
-        return {
-          ok: false,
-          kind: "RUN_NOT_FOUND",
-          code: "RUN_NOT_FOUND",
-          retry: "NEVER",
-          subject,
-          detail: "task run not found",
-        };
+        return this.#notApplied(
+          {
+            kind: "RUN_NOT_FOUND",
+            code: "RUN_NOT_FOUND",
+            retry: "NEVER",
+            subject,
+            detail: "task run not found",
+          } satisfies RunNotFound,
+          "ctx.cancel",
+        );
     }
   }
 
-  async pause(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string },
-  ): Promise<
-    | Ok<CommandApplied>
-    | RunAlreadyEnded
-    | CommandNotAllowedInState
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    return (await this.#commandWorkflow(
-      run,
-      { kind: "pause" },
-      options.reason,
-      "PAUSE_WORKFLOW_RUN",
-    )) as
-      | Ok<CommandApplied>
-      | RunAlreadyEnded
-      | CommandNotAllowedInState
-      | CommandOnOwnRun
-      | RunNotFound
-      | RunDroppedByRetention
-      | RunNotFoundMayStillCommit
-      | RunOfAnotherDefinition
-      | InvalidCall;
+  pause(run: AnyWorkflowRunRef, options: CommandOptions): ReturnType<RunCommands<"RECORDED">["pause"]> {
+    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+    return this.#commandWorkflow(run, { kind: "pause" }, options.reason, "PAUSE_WORKFLOW_RUN") as ReturnType<RunCommands<"RECORDED">["pause"]>;
   }
 
-  async resume(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string },
-  ): Promise<
-    | Ok<CommandApplied>
-    | RunAlreadyEnded
-    | CommandNotAllowedInState
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    return (await this.#commandWorkflow(
-      run,
-      { kind: "resume" },
-      options.reason,
-      "RESUME_WORKFLOW_RUN",
-    )) as
-      | Ok<CommandApplied>
-      | RunAlreadyEnded
-      | CommandNotAllowedInState
-      | CommandOnOwnRun
-      | RunNotFound
-      | RunDroppedByRetention
-      | RunNotFoundMayStillCommit
-      | RunOfAnotherDefinition
-      | InvalidCall;
+  resume(run: AnyWorkflowRunRef, options: CommandOptions): ReturnType<RunCommands<"RECORDED">["resume"]> {
+    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+    return this.#commandWorkflow(run, { kind: "resume" }, options.reason, "RESUME_WORKFLOW_RUN") as ReturnType<RunCommands<"RECORDED">["resume"]>;
   }
 
   async unblock(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly quarantine: QuarantineId },
-  ): Promise<
-    | Ok<CommandApplied>
-    | RunAlreadyEnded
-    | CommandNotAllowedInState
-    | NotQuarantined
-    | QuarantineNotCurrent
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
-    const parsed = unwrapSync("parseQuarantineId", () =>
-      getAddon().parseQuarantineId(options.quarantine.toText()),
-    );
+    run: AnyWorkflowRunRef,
+    options: CommandOptions & { readonly quarantine: QuarantineId },
+  ): ReturnType<RunCommands<"RECORDED">["unblock"]> {
+    const parsed = unwrapSync("parseQuarantineId", () => getAddon().parseQuarantineId(options.quarantine.toText()));
 
     if (!parsed.ok || parsed.eventSeq === null || parsed.eventSeq === undefined) {
-      return makeInvalidCall(
-        // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-        (parsed.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
-        "UNBLOCK_WORKFLOW_RUN",
-        parsed.detail ?? "invalid quarantine id",
-        "quarantine",
-      );
+      return this.#notApplied(
+        makeInvalidCall(
+          // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+          (parsed.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
+          "UNBLOCK_WORKFLOW_RUN",
+          parsed.detail ?? "invalid quarantine id",
+          "quarantine",
+        ),
+        "ctx.unblock",
+        // SAFETY: the boundary refusal is one of the reasons of the declared call.
+      ) as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
     }
 
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
+    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
     return (await this.#commandWorkflow(
       run,
       { kind: "unblock", quarantine: parsed.eventSeq },
       options.reason,
       "UNBLOCK_WORKFLOW_RUN",
-    )) as
-      | Ok<CommandApplied>
-      | RunAlreadyEnded
-      | CommandNotAllowedInState
-      | NotQuarantined
-      | QuarantineNotCurrent
-      | CommandOnOwnRun
-      | RunNotFound
-      | RunDroppedByRetention
-      | RunNotFoundMayStillCommit
-      | RunOfAnotherDefinition
-      | InvalidCall;
+    )) as Awaited<ReturnType<RunCommands<"RECORDED">["unblock"]>>;
   }
 
-  async fail(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly runningSteps: RunningSteps },
-  ): Promise<
-    | Ok<CommandApplied>
-    | RunAlreadyEnded
-    | CommandNotAllowedInState
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    return (await this.#commandWorkflow(
+  fail(
+    run: AnyWorkflowRunRef,
+    options: CommandOptions & { readonly runningSteps: RunningSteps },
+  ): ReturnType<RunCommands<"RECORDED">["fail"]> {
+    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+    return this.#commandWorkflow(
       run,
       { kind: "fail", runningSteps: mapRunningStepsToWire(options.runningSteps) },
       options.reason,
       "FAIL_WORKFLOW_RUN",
-    )) as
-      | Ok<CommandApplied>
-      | RunAlreadyEnded
-      | CommandNotAllowedInState
-      | CommandOnOwnRun
-      | RunNotFound
-      | RunDroppedByRetention
-      | RunNotFoundMayStillCommit
-      | RunOfAnotherDefinition
-      | InvalidCall;
+    ) as ReturnType<RunCommands<"RECORDED">["fail"]>;
   }
 
   async requestEnd(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly window: Duration },
-  ): Promise<
-    | Ok<EndRequestRecorded>
-    | RunAlreadyEnded
-    | CommandNotAllowedInState
-    | GraphRunRefusesEndRequest
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
+    run: AnyDurableRunRef,
+    options: CommandOptions & { readonly window: Duration },
+  ): ReturnType<RunCommands<"RECORDED">["requestEnd"]> {
     const call = encodeCtxRequestEnd({
       target: {
         workflowRunId: workflowRunIdToUuid(run.id),
@@ -3670,127 +3388,122 @@ class DurableWorkflowContext implements WorkflowContext {
       reason: options.reason,
     });
 
-    const ans = await this.#dispatch(call, decodeCtxRequestEndAnswer, "REQUEST_WORKFLOW_END", true);
+    const dispatched = await this.#dispatchChecked(call, decodeCtxRequestEndAnswer, "REQUEST_WORKFLOW_END");
+    const subject = "ctx.requestEnd";
 
-    if ("ok" in ans && ans.ok === false) {
-      return ans;
+    // SAFETY: each outcome below is one of the outcomes of the declared call.
+    const notApplied = (reason: Reason): Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>> =>
+      this.#notApplied(reason, subject) as Awaited<ReturnType<RunCommands<"RECORDED">["requestEnd"]>>;
+
+    if (!dispatched.answered) {
+      return notApplied(dispatched.invalid);
     }
 
-    // SAFETY: unanswered/refusal branch returned earlier; remaining value matches the wire answer.
-    const typedAns = ans as CtxRequestEndAns;
-    const subject = makeSubject("REQUEST_WORKFLOW_END");
+    const typedAns = dispatched.answer;
+    const reasonSubject = makeSubject("REQUEST_WORKFLOW_END");
 
     switch (typedAns.kind) {
-      case "answered":
-        return ok({
-          windowEndsAt: microsToDate(typedAns.answer.windowEndsAt),
-          earlierRequestKept: typedAns.answer.kind !== "recorded",
-        });
+      case "answered": {
+        const windowEndsAt = microsToDate(typedAns.answer.windowEndsAt);
+
+        return typedAns.answer.kind === "recorded"
+          ? this.#outcome("END_REQUEST_RECORDED", { windowEndsAt }, subject)
+          : this.#outcome("EARLIER_END_REQUEST_KEPT", { windowEndsAt }, subject);
+      }
       case "absent":
-        return makeAbsentRefusal(typedAns.reason, "REQUEST_WORKFLOW_END");
+        return notApplied(makeAbsentRefusal(typedAns.reason, "REQUEST_WORKFLOW_END"));
       case "refused": {
         const ref = typedAns.refusal;
 
         switch (ref.kind) {
           case "graph_run_refuses_end_request":
-            return {
-              ok: false,
-              kind: "GRAPH_RUN_REFUSES_END_REQUEST",
-              code: "GRAPH_RUN_REFUSES_END_REQUEST",
-              retry: "AFTER_CALL_CHANGE",
-              subject,
-              detail: "graph run refuses end request",
-            };
+            // The type of `requestEnd` refuses a graph ref; a graph run reached through an untyped ref is a defect.
+            throw new HorsiesDefect(subject, "GRAPH_RUN_REFUSES_END_REQUEST: a graph run takes no end request");
           case "not_allowed_in_state":
-            return {
-              ok: false,
+            return notApplied({
               kind: "COMMAND_NOT_ALLOWED_IN_STATE",
               code: "COMMAND_NOT_ALLOWED_IN_STATE",
               retry: "AFTER_TARGET_STATE_CHANGE",
-              subject,
+              subject: reasonSubject,
               detail: `not allowed in ${ref.state}`,
               state: mapWfWireStateCode(ref.state),
-            };
+            } satisfies CommandNotAllowedInState);
           case "run_already_ended":
-            return {
-              ok: false,
+            return notApplied({
               kind: "RUN_ALREADY_ENDED",
               code: "RUN_ALREADY_ENDED",
               retry: "NEVER",
-              subject,
+              subject: reasonSubject,
               detail: "workflow run already ended",
               end: mapWfWireStateToEndKind(ref.state),
               endedAt: microsToDate(ref.endedAt),
-            };
+            } satisfies RunAlreadyEnded);
           case "command_on_own_run":
-            return {
-              ok: false,
+            return notApplied({
               kind: "COMMAND_ON_OWN_RUN",
               code: "COMMAND_ON_OWN_RUN",
               retry: "AFTER_CALL_CHANGE",
-              subject,
+              subject: reasonSubject,
               detail: "command on own run",
-            };
+            } satisfies CommandOnOwnRun);
           case "request_record_lost_to_retention":
-            return {
-              ok: false,
+            return notApplied({
               kind: "RUN_DROPPED_BY_RETENTION",
               code: "RUN_DROPPED_BY_RETENTION",
               retry: "NEVER",
-              subject,
+              subject: reasonSubject,
               detail: "request record lost to retention",
-            };
+            } satisfies RunDroppedByRetention);
         }
       }
     }
   }
 
-  async moveToVersion(
-    run: WorkflowRunRef<unknown, unknown, unknown>,
-    options: { readonly reason: string; readonly version: number },
-  ): Promise<
-    | Ok<VersionMoveRecorded>
-    | RunAlreadyEnded
-    | CommandNotAllowedInState
-    | VersionMoveOfGraphRun
-    | VersionMoveChangesRunLimit
-    | VersionMoveDropsBufferedSignal
-    | CommandOnOwnRun
-    | RunNotFound
-    | RunDroppedByRetention
-    | RunNotFoundMayStillCommit
-    | RunOfAnotherDefinition
-    | InvalidCall
-  > {
-    // SAFETY: core refusal envelope narrows to the declared refusal union for this operation.
-    return (await this.#commandWorkflow(
+  moveToVersion(
+    run: AnyDurableRunRef,
+    options: CommandOptions & { readonly version: number },
+  ): ReturnType<RunCommands<"RECORDED">["moveToVersion"]> {
+    // SAFETY: `#commandWorkflow` gives the outcomes of the declared call.
+    return this.#commandWorkflow(
       run,
       { kind: "move_to_version", version: options.version },
       options.reason,
       "MOVE_WORKFLOW_TO_VERSION",
-    )) as
-      | Ok<VersionMoveRecorded>
-      | RunAlreadyEnded
-      | CommandNotAllowedInState
-      | VersionMoveOfGraphRun
-      | VersionMoveChangesRunLimit
-      | VersionMoveDropsBufferedSignal
-      | CommandOnOwnRun
-      | RunNotFound
-      | RunDroppedByRetention
-      | RunNotFoundMayStillCommit
-      | RunOfAnotherDefinition
-      | InvalidCall;
+    ) as ReturnType<RunCommands<"RECORDED">["moveToVersion"]>;
   }
 }
 
-/** Build a v9 `WorkflowContext` backed by a native `CoreDurableContext`. */
+/** The codec root of a step or child: the task run, or the child workflow run, or none for an inline step. */
+function codecRootOf(taskRunId: string | null, childWorkflowRunId: string | null): TaskRunId | WorkflowRunId | undefined {
+  if (taskRunId !== null) {
+    return makeTaskRunIdFromUuid(taskRunId);
+  }
+
+  return childWorkflowRunId !== null ? makeWorkflowRunIdFromUuid(childWorkflowRunId) : undefined;
+}
+
+/** `RUN_LIMIT_FULL` of a call with a declared run limit. */
+function runLimitFull(call: CallName, runLimit: RunLimitInternal | undefined): RunLimitFull {
+  return {
+    kind: "RUN_LIMIT_FULL",
+    code: "RUN_LIMIT_FULL",
+    retry: "AFTER_TARGET_STATE_CHANGE",
+    subject: makeSubject(call),
+    detail: "run limit full",
+    limit: runLimit !== undefined ? extractRunLimitName(runLimit) : "",
+    maxOpen: runLimit?._initialMaxOpen ?? 0,
+  };
+}
+
+/** The options of `waitFirst`: the bound of the wait (a length of time > 0, or a time). */
+interface WaitFirstOptions {
+  readonly until: Duration | Date;
+}
+
+/** Build a `WorkflowContext` backed by a native `CoreDurableContext`. It carries the ledger of its body. */
 export function createWorkflowContext(
   nativeCtx: NativeCoreDurableContext,
   options: { readonly valueCodec?: ValueCodec | undefined; readonly workflowName: string },
-): WorkflowContext {
+): WorkflowContextWithLedger {
   return new DurableWorkflowContext(nativeCtx, options.valueCodec, options.workflowName);
 }
-
-// Keep unused type alias referenced cleanly.
-export type _ContextWireAlign = _UnusedStepAns;
