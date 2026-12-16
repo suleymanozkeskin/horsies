@@ -1,0 +1,489 @@
+// The body scan of the TypeScript client: it reads the source text of a durable body, of a `record` compute or of a
+// graph builder (`Function.prototype.toString()`), and lists the findings of the floor lists of `body_rules.ts`.
+//
+// The module is pure. It does no I/O and holds no state. The parser is a parameter: the caller gives a function that
+// parses JavaScript text to an ESTree `Program` with locations. (The production parser of the design is the native
+// bridge; this module reads only the ESTree shape, so any ESTree parser can serve.)
+//
+// What the scan does not do: it follows no call into a helper, no alias (`const now = Date.now`), no computed callee.
+// What it cannot see passes with no warning (rule 2 of section 6.1 of the check design). A body that it cannot read is
+// an `UNREADABLE` outcome, never a pass.
+
+import {
+  BODY_SCAN_DEPTH_MAXIMUM,
+  BODY_SCAN_SOURCE_MAXIMUM_BYTES,
+  BUILDER_RULES,
+  DURABLE_BODY_RULES,
+  INLINE_STEP_METHODS,
+  RECORD_IO_RULES,
+  STEP_CALL_METHODS,
+  type BodyFindingCode,
+  type PathRule,
+  type SiteForm,
+} from "./body_rules.ts";
+
+/** An ESTree node: a `type`, optional `loc`, and its other fields. Read through `field`. */
+export interface AstNode {
+  readonly type: string;
+  readonly loc?: { readonly start: { readonly line: number; readonly column: number } } | undefined;
+}
+
+/** Parses JavaScript text to an ESTree `Program` with `loc` on each node. Throws on a syntax error. */
+export type ParseProgram = (source: string) => AstNode;
+
+/** What the scan reads: the source text and the kind of body. */
+export interface BodyScanInput {
+  readonly source: string;
+  /** `DURABLE_BODY`: a durable function body. `GRAPH_BUILDER`: the `build` method of a graph. */
+  readonly bodyKind: "DURABLE_BODY" | "GRAPH_BUILDER";
+}
+
+/** Where a finding is, in the source text of the body (line from 1, column from 0). */
+export type SourcePosition =
+  | { readonly kind: "AT"; readonly line: number; readonly column: number }
+  | { readonly kind: "NOT_KNOWN" };
+
+/** One finding: one code at one site. The same call written twice is two findings. */
+export interface BodyFinding {
+  readonly code: BodyFindingCode;
+  readonly position: SourcePosition;
+  /** The path text of the construct, for the detail of the problem (`Date.now`). */
+  readonly construct: string;
+}
+
+/** Why a body cannot be read. Both are findings of `horsies check`. */
+export type UnreadableCode = "BODY_SOURCE_NOT_AVAILABLE" | "BODY_SCAN_BOUND_REACHED";
+
+export interface UnreadableBody {
+  readonly code: UnreadableCode;
+  readonly detail: string;
+}
+
+/** A context call that names a step target by its first argument. `target` is the path text of the argument, or none. */
+export interface ContextTargetCall {
+  readonly method: string;
+  readonly target: string | undefined;
+  readonly position: SourcePosition;
+}
+
+/** The context calls of the body that the core scan facts are made from. */
+export interface BodyCallFacts {
+  readonly stepCalls: readonly ContextTargetCall[];
+  readonly inlineStepCalls: readonly ContextTargetCall[];
+}
+
+export type BodyScanOutcome =
+  | { readonly kind: "SCANNED"; readonly findings: readonly BodyFinding[]; readonly facts: BodyCallFacts }
+  | { readonly kind: "UNREADABLE"; readonly reason: UnreadableBody };
+
+const NATIVE_CODE_MARK = "[native code]";
+const WRAPPERS: readonly string[] = ["(", "({"];
+const WRAPPER_CLOSERS: readonly string[] = [")", "})"];
+const SKIPPED_FIELDS: ReadonlySet<string> = new Set(["type", "loc", "start", "end", "range"]);
+
+type Mode = "BODY" | "RECORD";
+
+interface Frame {
+  readonly node: AstNode;
+  readonly depth: number;
+  readonly mode: Mode;
+}
+
+/** A named field of a node, or undefined. */
+function field(node: AstNode, name: string): unknown {
+  return (node as unknown as Readonly<Record<string, unknown>>)[name];
+}
+
+function isNode(value: unknown): value is AstNode {
+  return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string";
+}
+
+function nodesOf(value: unknown): readonly AstNode[] {
+  return Array.isArray(value) ? value.filter(isNode) : isNode(value) ? [value] : [];
+}
+
+function stringField(node: AstNode, name: string): string | undefined {
+  const value = field(node, name);
+
+  return typeof value === "string" ? value : undefined;
+}
+
+/** The dotted path of a callee or member chain (`process.hrtime.bigint`), or none when a part is not a name. Pure. */
+function pathOf(node: AstNode): string | undefined {
+  switch (node.type) {
+    case "Identifier":
+      return stringField(node, "name");
+    case "ChainExpression": {
+      const inner = field(node, "expression");
+
+      return isNode(inner) ? pathOf(inner) : undefined;
+    }
+    case "MemberExpression": {
+      const object = field(node, "object");
+      const property = field(node, "property");
+
+      if (!isNode(object) || !isNode(property)) {
+        return undefined;
+      }
+
+      const head = pathOf(object);
+      const tail =
+        field(node, "computed") === true
+          ? property.type === "Literal" && typeof field(property, "value") === "string"
+            ? (field(property, "value") as string)
+            : undefined
+          : property.type === "Identifier"
+            ? stringField(property, "name")
+            : undefined;
+
+      return head === undefined || tail === undefined ? undefined : `${head}.${tail}`;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function headOf(path: string): string {
+  const dot = path.indexOf(".");
+
+  return dot < 0 ? path : path.slice(0, dot);
+}
+
+function ruleMatches(rule: PathRule, path: string): boolean {
+  return rule.match === "EXACT" ? path === rule.path : path.startsWith(`${rule.path}.`);
+}
+
+function formAllows(rule: SiteForm, site: SiteForm): boolean {
+  return rule === site || (rule === "CALL_OR_NEW" && (site === "CALL" || site === "NEW"));
+}
+
+function positionOf(node: AstNode, firstLineShift: number): SourcePosition {
+  const start = node.loc?.start;
+
+  if (start === undefined) {
+    return { kind: "NOT_KNOWN" };
+  }
+
+  return { kind: "AT", line: start.line, column: start.line === 1 ? Math.max(0, start.column - firstLineShift) : start.column };
+}
+
+/** Walks `root` with an explicit stack, calling `visit` on each node. Returns false when the depth bound was reached. */
+function walk(root: AstNode, rootMode: Mode, visit: (frame: Frame) => readonly Frame[] | undefined): boolean {
+  const stack: Frame[] = [{ node: root, depth: 0, mode: rootMode }];
+
+  while (stack.length > 0) {
+    const frame = stack.pop();
+
+    if (frame === undefined) {
+      break;
+    }
+
+    if (frame.depth > BODY_SCAN_DEPTH_MAXIMUM) {
+      return false;
+    }
+
+    const override = visit(frame);
+    const children =
+      override ??
+      Object.keys(frame.node)
+        .filter((key) => !SKIPPED_FIELDS.has(key))
+        .flatMap((key) => nodesOf(field(frame.node, key)))
+        .map((child): Frame => ({ node: child, depth: frame.depth + 1, mode: frame.mode }));
+
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      const child = children[index];
+
+      if (child !== undefined) {
+        stack.push(child);
+      }
+    }
+  }
+
+  return true;
+}
+
+/** The names that the body text declares anywhere (parameters, variables, functions, classes, catch parameters). */
+function declaredNames(root: AstNode): { readonly names: ReadonlySet<string>; readonly complete: boolean } {
+  const names = new Set<string>();
+  const addPattern = (pattern: unknown): void => {
+    const pending: unknown[] = [pattern];
+
+    while (pending.length > 0) {
+      const next = pending.pop();
+
+      if (!isNode(next)) {
+        continue;
+      }
+
+      switch (next.type) {
+        case "Identifier":
+          names.add(stringField(next, "name") ?? "");
+          break;
+        case "ObjectPattern":
+          pending.push(...nodesOf(field(next, "properties")));
+          break;
+        case "Property":
+          pending.push(field(next, "value"));
+          break;
+        case "ArrayPattern":
+          pending.push(...nodesOf(field(next, "elements")));
+          break;
+        case "RestElement":
+          pending.push(field(next, "argument"));
+          break;
+        case "AssignmentPattern":
+          pending.push(field(next, "left"));
+          break;
+        default:
+          break;
+      }
+    }
+  };
+
+  const complete = walk(root, "BODY", ({ node }) => {
+    switch (node.type) {
+      case "VariableDeclarator":
+        addPattern(field(node, "id"));
+        break;
+      case "FunctionDeclaration":
+      case "FunctionExpression":
+      case "ArrowFunctionExpression":
+        addPattern(field(node, "id"));
+        nodesOf(field(node, "params")).forEach(addPattern);
+        break;
+      case "ClassDeclaration":
+      case "ClassExpression":
+        addPattern(field(node, "id"));
+        break;
+      case "CatchClause":
+        addPattern(field(node, "param"));
+        break;
+      default:
+        break;
+    }
+
+    return undefined;
+  });
+
+  return { names, complete };
+}
+
+/** The function node of the body text: the function, the arrow, or the method of a shorthand `build(g, input) {...}`. */
+function functionOf(program: AstNode, wrapperIndex: number): AstNode | undefined {
+  const statement = nodesOf(field(program, "body"))[0];
+  const expression = statement === undefined ? undefined : field(statement, "expression");
+
+  if (!isNode(expression)) {
+    return undefined;
+  }
+
+  if (wrapperIndex === 0) {
+    return expression.type === "FunctionExpression" || expression.type === "ArrowFunctionExpression" ? expression : undefined;
+  }
+
+  const property = nodesOf(field(expression, "properties"))[0];
+  const value = property === undefined ? undefined : field(property, "value");
+
+  return isNode(value) && value.type === "FunctionExpression" ? value : undefined;
+}
+
+/** The first parameter name of the function (the context or the builder `g`), or none when it is not a plain name. */
+function firstParameterName(fn: AstNode): string | undefined {
+  const first = nodesOf(field(fn, "params"))[0];
+
+  return first !== undefined && first.type === "Identifier" ? stringField(first, "name") : undefined;
+}
+
+type Parsed =
+  | { readonly kind: "PARSED"; readonly fn: AstNode; readonly shift: number }
+  | { readonly kind: "FAILED"; readonly detail: string };
+
+/** Parses the body text as a function, an arrow or a method shorthand. Effects: runs the injected parser. */
+function parseBody(source: string, parse: ParseProgram): Parsed {
+  let lastError = "the text is not a function";
+
+  for (let index = 0; index < WRAPPERS.length; index += 1) {
+    const opener = WRAPPERS[index] ?? "";
+    const closer = WRAPPER_CLOSERS[index] ?? "";
+
+    try {
+      const fn = functionOf(parse(`${opener}${source}\n${closer}`), index);
+
+      if (fn !== undefined) {
+        return { kind: "PARSED", fn, shift: opener.length };
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  return { kind: "FAILED", detail: lastError };
+}
+
+function unreadable(code: UnreadableCode, detail: string): BodyScanOutcome {
+  return { kind: "UNREADABLE", reason: { code, detail } };
+}
+
+/** The first rule group (by code) that matches the site, or none. */
+function matchRules(
+  groups: ReadonlyArray<{ readonly code: BodyFindingCode; readonly rules: readonly PathRule[] }>,
+  path: string,
+  site: SiteForm,
+): BodyFindingCode | undefined {
+  return groups.find((group) => group.rules.some((rule) => formAllows(rule.form, site) && ruleMatches(rule, path)))?.code;
+}
+
+function isNewDateWithoutArgument(node: AstNode, path: string): boolean {
+  return node.type === "NewExpression" && path === "Date" && nodesOf(field(node, "arguments")).length === 0;
+}
+
+/**
+ * Scans the source text of one body.
+ *
+ * Outcomes:
+ * - `SCANNED`: the findings (one per site, in source order) and the context calls.
+ * - `UNREADABLE` with `BODY_SOURCE_NOT_AVAILABLE`: the text is `[native code]`, empty, or not a function.
+ * - `UNREADABLE` with `BODY_SCAN_BOUND_REACHED`: the text is above `BODY_SCAN_SOURCE_MAXIMUM_BYTES`, or the nesting is
+ *   deeper than `BODY_SCAN_DEPTH_MAXIMUM`.
+ *
+ * Effects: calls `parse`. Does not throw for a body text of any content.
+ */
+export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOutcome {
+  const bytes = new TextEncoder().encode(input.source).length;
+
+  if (bytes > BODY_SCAN_SOURCE_MAXIMUM_BYTES) {
+    return unreadable("BODY_SCAN_BOUND_REACHED", `the body source has ${bytes} bytes; the most is ${BODY_SCAN_SOURCE_MAXIMUM_BYTES}`);
+  }
+
+  if (input.source.trim() === "" || input.source.includes(NATIVE_CODE_MARK)) {
+    return unreadable("BODY_SOURCE_NOT_AVAILABLE", "the function has no source text (native or bound function)");
+  }
+
+  const parsed = parseBody(input.source, parse);
+
+  if (parsed.kind === "FAILED") {
+    return unreadable("BODY_SOURCE_NOT_AVAILABLE", `the body source does not parse: ${parsed.detail}`);
+  }
+
+  const declared = declaredNames(parsed.fn);
+  const contextName = firstParameterName(parsed.fn);
+  const groups = input.bodyKind === "GRAPH_BUILDER" ? BUILDER_RULES : DURABLE_BODY_RULES;
+  const findings: BodyFinding[] = [];
+  const stepCalls: ContextTargetCall[] = [];
+  const inlineStepCalls: ContextTargetCall[] = [];
+
+  const report = (code: BodyFindingCode, node: AstNode, construct: string): void => {
+    findings.push({ code, position: positionOf(node, parsed.shift), construct });
+  };
+
+  const visitCall = (frame: Frame): readonly Frame[] | undefined => {
+    const { node, mode } = frame;
+    const callee = field(node, "callee");
+    const path = isNode(callee) ? pathOf(callee) : undefined;
+
+    if (path === undefined) {
+      return undefined;
+    }
+
+    const site: SiteForm = node.type === "NewExpression" ? "NEW" : "CALL";
+    const head = headOf(path);
+    const isContextCall = contextName !== undefined && head === contextName && !path.includes("[");
+
+    if (mode === "RECORD") {
+      if (isContextCall) {
+        report("RECORD_FUNCTION_CALLS_HORSIES", node, path);
+      } else if (!declared.names.has(head) && RECORD_IO_RULES.some((rule) => formAllows(rule.form, site) && ruleMatches(rule, path))) {
+        report("RECORD_FUNCTION_DOES_IO", node, path);
+      }
+
+      return undefined;
+    }
+
+    if (isContextCall && input.bodyKind === "DURABLE_BODY") {
+      return visitContextCall(frame, path);
+    }
+
+    if (declared.names.has(head)) {
+      return undefined;
+    }
+
+    const code = isNewDateWithoutArgument(node, path) ? groups[0]?.code : matchRules(groups, path, site);
+
+    if (code !== undefined) {
+      report(code, node, path);
+    }
+
+    return undefined;
+  };
+
+  const visitContextCall = (frame: Frame, path: string): readonly Frame[] | undefined => {
+    const { node } = frame;
+    const method = path.slice(path.indexOf(".") + 1);
+    const args = nodesOf(field(node, "arguments"));
+    const first = args[0];
+    const target = first === undefined ? undefined : pathOf(first);
+    const fact: ContextTargetCall = { method, target, position: positionOf(node, parsed.shift) };
+
+    if (STEP_CALL_METHODS.has(method)) {
+      stepCalls.push(fact);
+    } else if (INLINE_STEP_METHODS.has(method)) {
+      inlineStepCalls.push(fact);
+    }
+
+    if (method !== "record") {
+      return undefined;
+    }
+
+    // The compute (second argument) is read with the rules of a `record` compute; the other parts as the body.
+    const depth = frame.depth + 1;
+    const callee = nodesOf(field(node, "callee"));
+    const frames: Frame[] = [...callee, ...args.slice(0, 1)].map((child): Frame => ({ node: child, depth, mode: "BODY" }));
+
+    args.slice(1).forEach((child) => frames.push({ node: child, depth, mode: "RECORD" }));
+
+    return frames;
+  };
+
+  const visitMember = (frame: Frame): void => {
+    const path = pathOf(frame.node);
+    const node = frame.node;
+
+    if (frame.mode === "BODY" && path !== undefined && !declared.names.has(headOf(path)) && input.bodyKind === "DURABLE_BODY") {
+      const code = matchRules(DURABLE_BODY_RULES, path, "MEMBER_READ");
+
+      if (code !== undefined) {
+        report(code, node, path);
+      }
+    }
+  };
+
+  const complete = walk(parsed.fn, "BODY", (frame) => {
+    switch (frame.node.type) {
+      case "CallExpression":
+      case "NewExpression":
+        return visitCall(frame);
+      case "MemberExpression":
+        visitMember(frame);
+
+        return undefined;
+      default:
+        return undefined;
+    }
+  });
+
+  if (!complete || !declared.complete) {
+    return unreadable("BODY_SCAN_BOUND_REACHED", `the body nests deeper than ${BODY_SCAN_DEPTH_MAXIMUM}`);
+  }
+
+  findings.sort(comparePositions);
+
+  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls } };
+}
+
+function comparePositions(left: BodyFinding, right: BodyFinding): number {
+  if (left.position.kind === "AT" && right.position.kind === "AT") {
+    return left.position.line - right.position.line || left.position.column - right.position.column;
+  }
+
+  return 0;
+}
