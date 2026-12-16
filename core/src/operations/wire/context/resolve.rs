@@ -21,7 +21,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
 use crate::host::{ContextAnswer, ContextCall};
 use crate::operations::wire::context::answers::{
-    PublishOutcomeWire, RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire,
+    RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire,
     RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
 };
 use crate::operations::wire::context::calls::WireContextCall;
@@ -362,7 +362,6 @@ pub(crate) async fn prepare_answer(
         ContextAnswer::Time(at) => encode_answer(&at),
         ContextAnswer::Id(id) => encode_answer(&id),
         ContextAnswer::RecordBegun(begun) => return Ok(PreparedAnswer::RecordBegun(begun)),
-        ContextAnswer::Publish(outcome) => encode_answer(&PublishOutcomeWire::from(outcome)),
         ContextAnswer::Sent(sent) => encode_answer(&RecordedSendWire::from(sent)),
         ContextAnswer::Started(started) => encode_answer(&RecordedStartWire::from(started)),
         ContextAnswer::Signalled(signal) => {

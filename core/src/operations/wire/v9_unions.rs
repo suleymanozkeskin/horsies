@@ -863,25 +863,11 @@ pub(crate) const V9_UNIONS: &[(&str, &[&str])] = &[
     ("CheckLive", &["DeployError", "TransientError"]),
     (
         "WriteOutput",
-        &[
-            "AttemptLostClaim",
-            "OutputAfterLimit",
-            "InlineStepHasNoOutput",
-            "InvalidCall",
-            "DeployError",
-            "TransientError",
-            "OutcomeUnknownCallAgain",
-        ],
+        &["InvalidCall"],
     ),
     (
         "PublishFromAttempt",
-        &[
-            "AttemptLostClaim",
-            "InvalidCall",
-            "DeployError",
-            "TransientError",
-            "OutcomeUnknownCallAgain",
-        ],
+        &["InvalidCall", "DeployError"],
     ),
     (
         "ReadPublishedFromAttempt",

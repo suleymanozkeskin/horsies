@@ -47,7 +47,7 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurablePublishOutcome,
-    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, InlineStepBodyError,
+    DurableSleepRequest, InvalidDurableCall, DurableStepOutcome, DurableTaskRequest, InlineStepBodyError,
     InlineStepConfig, RecordBegun, RecordComputed, RecordSlot,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
@@ -138,7 +138,6 @@ pub enum ContextAnswer {
     Time(DateTime<Utc>),
     Id(Uuid),
     RecordBegun(RecordBegun),
-    Publish(DurablePublishOutcome),
     Sent(RecordedSend),
     Started(RecordedStart),
     Signalled(RecordedSignal),
@@ -215,7 +214,8 @@ pub(crate) fn execute(
             ContextCall::Publish { name, plain_value } => context
                 .publish(&name, &plain_value)
                 .await
-                .map(ContextAnswer::Publish),
+                .and_then(published_without_outcome)
+                .map(|()| ContextAnswer::Done),
             ContextCall::Send(item) => context.send(item).await.map(ContextAnswer::Sent),
             ContextCall::Start(item) => context.start(item).await.map(ContextAnswer::Started),
             ContextCall::Signal(r) => context.signal(r).await.map(ContextAnswer::Signalled),
@@ -320,6 +320,26 @@ impl ContextReply {
 /// the core.
 fn answer_of_another_call(call: &str, answer: &ContextAnswer) -> ! {
     panic!("the context call {call} answered {answer:?}, which is the answer of another call")
+}
+
+/// A publish gives the body no outcome: a value over the stored limit is a
+/// defect of the code, and any other publish is done.
+///
+/// Errors: `InvalidCall(PublishedValueTooLarge)` for a value over its limit.
+fn published_without_outcome(outcome: DurablePublishOutcome) -> Result<(), DurableBodyError> {
+    match outcome {
+        DurablePublishOutcome::Published { .. } => Ok(()),
+        DurablePublishOutcome::ValueTooLarge {
+            stored_bytes,
+            limit_bytes,
+            ..
+        } => Err(DurableBodyError::InvalidCall(
+            InvalidDurableCall::PublishedValueTooLarge {
+                actual: stored_bytes,
+                limit: limit_bytes,
+            },
+        )),
+    }
 }
 
 macro_rules! typed_call {
@@ -569,12 +589,11 @@ impl DurableContextHandle {
         &self,
         name: String,
         plain_value: Vec<u8>,
-    ) -> Result<DurablePublishOutcome, DurableBodyError> {
+    ) -> Result<(), DurableBodyError> {
         typed_call!(
             self,
             ContextCall::Publish { name, plain_value },
-            "publish",
-            Publish
+            "publish"
         )
     }
 

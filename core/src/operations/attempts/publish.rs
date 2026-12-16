@@ -16,7 +16,7 @@ use crate::broker::attempt_writes::{
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::published_values::PublishTaskValueRequest;
 use crate::client::Connected;
-use crate::operations::attempts::convert::{lost_claim, not_declared, publish_answer};
+use crate::operations::attempts::convert::{acknowledged, lost_claim, not_declared, publish_answer};
 use crate::operations::attempts::facts::{AttemptRun, PublishedBytes, PublishedValueName};
 use crate::operations::attempts::refusals::PUBLISH_REFUSALS;
 use crate::operations::attempts::scope::{queued_attempt, QueuedOnly};
@@ -52,6 +52,7 @@ impl CoreOperation for PublishFromAttempt {
     const CALL: CallName = CallName::Publish;
     const REFUSALS: &'static [RefusalCode] = PUBLISH_REFUSALS;
     type Answer = ();
+    const PROGRESS_WRITE_ANSWER: Option<fn() -> ()> = Some(acknowledged);
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Task(self.run.run))
