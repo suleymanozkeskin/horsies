@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 134 codes of the closed catalog"
+        reason = "one arm for each of the 131 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -48,7 +48,6 @@ impl CheckProblemCode {
             CheckProblemCode::RunLimitWaitCycle => CheckOrigin::CoreStatic,
             CheckProblemCode::LimitedWorkflowWithoutDeadline => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalNameReserved => CheckOrigin::CoreStatic,
-            CheckProblemCode::SignalReplyOnGraph => CheckOrigin::Client,
             CheckProblemCode::GraphSignalWaitOfEndRequest => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeTextInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeRepeated => CheckOrigin::CoreStatic,
@@ -91,8 +90,6 @@ impl CheckProblemCode {
             CheckProblemCode::ImplementationNotListed => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepTimeoutNotBelowWakeUpTimeLimit => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepOfLimitedTask => CheckOrigin::CoreStatic,
-            CheckProblemCode::InlineStepHasDeadline => CheckOrigin::Client,
-            CheckProblemCode::InlineStepHasPriority => CheckOrigin::Client,
             CheckProblemCode::RetryPolicyHasNoCodes => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalBufferLimitConflict => CheckOrigin::CoreStatic,
             CheckProblemCode::StepCallNotInDefinitions => CheckOrigin::CoreStatic,
@@ -102,13 +99,11 @@ impl CheckProblemCode {
             CheckProblemCode::EndHookCycle => CheckOrigin::CoreStatic,
             CheckProblemCode::RunLimitKeyOnEndHookTarget => CheckOrigin::CoreStatic,
             CheckProblemCode::InlineStepTaskPublishesValue => CheckOrigin::CoreStatic,
-            CheckProblemCode::SignalPayloadIsEndRequest => CheckOrigin::Client,
-            CheckProblemCode::NodeInputTypeMismatch => CheckOrigin::Client,
             CheckProblemCode::NodeValueUsedOutsideInput => CheckOrigin::Client,
             CheckProblemCode::NodeOfAnotherBuilder => CheckOrigin::Client,
             CheckProblemCode::GraphBuilderReadsClock => CheckOrigin::Client,
             CheckProblemCode::GraphBuilderRaisedOnCheckInput => CheckOrigin::Client,
-            CheckProblemCode::BuilderBranchNotRunByCheckInputs => CheckOrigin::Client,
+            CheckProblemCode::GraphCheckInputDoesNotEncode => CheckOrigin::Client,
             CheckProblemCode::TypeCannotCrossWire => CheckOrigin::Client,
             CheckProblemCode::RunLimitKeyOfAnotherInput => CheckOrigin::Client,
             CheckProblemCode::ScheduleInputDoesNotFit => CheckOrigin::Client,
@@ -121,11 +116,13 @@ impl CheckProblemCode {
             CheckProblemCode::DurableBodyReadsFile => CheckOrigin::Client,
             CheckProblemCode::DurableBodyUnorderedIteration => CheckOrigin::Client,
             CheckProblemCode::DurableBodyConcurrencyPrimitive => CheckOrigin::Client,
+            CheckProblemCode::BodySourceNotAvailable => CheckOrigin::Client,
+            CheckProblemCode::BodyScanBoundReached => CheckOrigin::Client,
             CheckProblemCode::DurableBodySwallowsSuspend => CheckOrigin::Client,
             CheckProblemCode::RecordFunctionCallsHorsies => CheckOrigin::Client,
             CheckProblemCode::RecordFunctionDoesIo => CheckOrigin::Client,
-            CheckProblemCode::AppCallInsideWorkerChildProcess => CheckOrigin::Client,
             CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind => CheckOrigin::Client,
+            CheckProblemCode::PanicStrategyIsAbort => CheckOrigin::Client,
             CheckProblemCode::PatchNotDeclared => CheckOrigin::Client,
             CheckProblemCode::NewSegmentOfAnotherWorkflow => CheckOrigin::Client,
             CheckProblemCode::AppImportRaised => CheckOrigin::Client,

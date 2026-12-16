@@ -20,8 +20,6 @@ pub enum CheckProblemCode {
     NodeIdRepeated,
     /// The check problem `NODE_ID_INVALID`.
     NodeIdInvalid,
-    /// The check problem `NODE_INPUT_TYPE_MISMATCH`.
-    NodeInputTypeMismatch,
     /// The check problem `NODE_VALUE_USED_OUTSIDE_INPUT`.
     NodeValueUsedOutsideInput,
     /// The check problem `NODE_INPUT_NOT_A_DEPENDENCY`.
@@ -46,8 +44,8 @@ pub enum CheckProblemCode {
     GraphBuilderReadsClock,
     /// The check problem `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`.
     GraphBuilderRaisedOnCheckInput,
-    /// The check problem `BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS`.
-    BuilderBranchNotRunByCheckInputs,
+    /// A check input of a graph builder does not encode, so the builder cannot run on it.
+    GraphCheckInputDoesNotEncode,
     /// The check problem `SINK_NODE_NOT_IN_END_JOIN`.
     SinkNodeNotInEndJoin,
     /// The check problem `OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`.
@@ -60,8 +58,6 @@ pub enum CheckProblemCode {
     LimitedWorkflowWithoutDeadline,
     /// The check problem `SIGNAL_NAME_RESERVED`.
     SignalNameReserved,
-    /// The check problem `SIGNAL_REPLY_ON_GRAPH`.
-    SignalReplyOnGraph,
     /// The check problem `GRAPH_SIGNAL_WAIT_OF_END_REQUEST`.
     GraphSignalWaitOfEndRequest,
     /// The check problem `ERROR_CODE_TEXT_INVALID`.
@@ -146,8 +142,6 @@ pub enum CheckProblemCode {
     PublishedValueNotDeclared,
     /// The check problem `SLEEP_LONGER_THAN_DEADLINE`.
     SleepLongerThanDeadline,
-    /// The check problem `APP_CALL_INSIDE_WORKER_CHILD_PROCESS`.
-    AppCallInsideWorkerChildProcess,
     /// The check problem `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.
     ExecutionModeNotSupportedByClient,
     /// The check problem `NODE_DEFINITION_NOT_IN_DEFINITIONS`.
@@ -176,14 +170,12 @@ pub enum CheckProblemCode {
     ImplementationNotListed,
     /// The check problem `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`.
     BlockingDurableBodyNeedsPanicUnwind,
+    /// A Rust program is built with the panic strategy `abort`: a panic ends the process instead of failing the task or the call.
+    PanicStrategyIsAbort,
     /// The check problem `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`.
     InlineStepTimeoutNotBelowWakeUpTimeLimit,
     /// The check problem `INLINE_STEP_OF_LIMITED_TASK`.
     InlineStepOfLimitedTask,
-    /// The check problem `INLINE_STEP_HAS_DEADLINE`.
-    InlineStepHasDeadline,
-    /// The check problem `INLINE_STEP_HAS_PRIORITY`.
-    InlineStepHasPriority,
     /// The check problem `DURABLE_BODY_READS_ENVIRONMENT`.
     DurableBodyReadsEnvironment,
     /// The check problem `DURABLE_BODY_READS_FILE`.
@@ -192,6 +184,10 @@ pub enum CheckProblemCode {
     DurableBodyUnorderedIteration,
     /// The check problem `DURABLE_BODY_CONCURRENCY_PRIMITIVE`.
     DurableBodyConcurrencyPrimitive,
+    /// The body of a durable function or the builder of a graph has no readable source, so the body scan could not run on it.
+    BodySourceNotAvailable,
+    /// The scan of a body reached a bound of the scan, so the scan could not finish on it.
+    BodyScanBoundReached,
     /// The check problem `DURABLE_BODY_SWALLOWS_SUSPEND`.
     DurableBodySwallowsSuspend,
     /// The check problem `STEP_CALL_NOT_IN_DEFINITIONS`.
@@ -222,8 +218,6 @@ pub enum CheckProblemCode {
     AppImportRaised,
     /// The check problem `SCHEDULE_INPUT_TOO_LARGE`.
     ScheduleInputTooLarge,
-    /// The check problem `SIGNAL_PAYLOAD_IS_END_REQUEST`.
-    SignalPayloadIsEndRequest,
     /// The check problem `VERSION_DEFINITION_CONFLICT`.
     VersionDefinitionConflict,
     /// The check problem `VERSION_WITH_OPEN_RUNS_REMOVED`.

@@ -30,6 +30,16 @@ pub const CHECK_INPUT_LIST_MAXIMUM: usize = 1_000;
 /// nesting depth that a run can reach (`CHILD_DEPTH_LIMIT_REACHED`).
 pub const CHILD_NESTING_WALK_DEPTH_MAXIMUM: u32 = 32;
 
+/// The most bytes of source that the scan of one body reads. A client that
+/// finds a longer source reports `BODY_SCAN_BOUND_REACHED` and does not scan
+/// it. The bound limits the memory and the time of one scan.
+pub const BODY_SCAN_SOURCE_MAXIMUM_BYTES: usize = 1_048_576;
+
+/// The deepest nesting that the scan of one body follows. A client that
+/// finds a deeper body reports `BODY_SCAN_BOUND_REACHED`. The bound limits
+/// the depth of the walk over the syntax tree of the body.
+pub const BODY_SCAN_DEPTH_MAXIMUM: u32 = 256;
+
 /// One code that the retry policy of a task names. The client knows which of
 /// the two it is, so the core does not guess it from the text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
