@@ -42,6 +42,7 @@ from horsies._outcomes import (
     NotChecked,
     NotCompleted,
     NotPublishedYet,
+    Published,
     NotRead,
     NotTested,
     OutputDone,
@@ -446,7 +447,7 @@ def decode_published_reply(
     )
     if isinstance(ans, (wo.ReadTaskPublishedAnsNotPublishedYet, wo.ReadWorkflowPublishedAnsNotPublishedYet)):
         return NotPublishedYet()
-    return Found(decode_bytes(ans.value, published._value_type))
+    return Published(decode_bytes(ans.value, published._value_type))
 
 
 def decode_attempts_reply(answered: bool, meta: bytes, values: bytes) -> Any:

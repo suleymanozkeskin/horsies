@@ -66,8 +66,9 @@ def record_looked_at(outcome: object) -> None:
         ledger.mark_looked_at(outcome)
 
 
-class FailedOutcomeKind(type):
-    """Metaclass of the failed outcome classes: `isinstance(outcome, Cls)` marks the outcome as looked at.
+class LookedAtKind(type):
+    """Metaclass of the classes whose instances a body must look at: the failed outcome classes and the declared
+    errors. `isinstance(value, Cls)` marks the value as looked at.
 
     Python answers `isinstance(x, Cls)` with `True` at once, without calling `__instancecheck__`, when `type(x)` is
     exactly `Cls`. So an instance is made of a hidden subclass of `Cls` that has the name and the fields of `Cls`
@@ -75,8 +76,12 @@ class FailedOutcomeKind(type):
     `is_instance_of_class_without_marking` to ask for the class without marking.
     """
 
+    def hidden_subclass_keywords(cls) -> dict[str, object]:
+        """Class keywords that the hidden subclass is made with (none, unless the base class asks for some)."""
+        return {}
+
     def __call__[Instance](cls: type[Instance], *args: Any, **kwargs: Any) -> Instance:
-        kind = typing_cast('FailedOutcomeKind', cls)
+        kind = typing_cast('LookedAtKind', cls)
         return typing_cast('Instance', type.__call__(_looked_at_subclass(kind), *args, **kwargs))
 
     def __instancecheck__(cls, instance: object) -> bool:
@@ -86,21 +91,26 @@ class FailedOutcomeKind(type):
         return matched
 
 
+class FailedOutcomeKind(LookedAtKind):
+    """Metaclass of the failed outcome classes (`Not...`, `Maybe...`, `NotCompleted`, `NotRead`)."""
+
+
 _SUBCLASS_ATTRIBUTE = '_looked_at_subclass'
 
 
-def _looked_at_subclass(cls: 'FailedOutcomeKind') -> 'FailedOutcomeKind':
+def _looked_at_subclass(cls: 'LookedAtKind') -> 'LookedAtKind':
     """The hidden subclass of `cls` that instances are made of; made once per class."""
     if cls.__dict__.get('_is_looked_at_subclass', False):
         return cls
     existing = cls.__dict__.get(_SUBCLASS_ATTRIBUTE)
     if existing is not None:
-        return typing_cast('FailedOutcomeKind', existing)
+        return typing_cast('LookedAtKind', existing)
     made = type.__new__(
-        FailedOutcomeKind,
+        type(cls),
         cls.__name__,
         (cls,),
         {'__slots__': (), '__module__': cls.__module__, '__qualname__': cls.__qualname__, '_is_looked_at_subclass': True},
+        **cls.hidden_subclass_keywords(),
     )
     type.__setattr__(cls, _SUBCLASS_ATTRIBUTE, made)
     return made
@@ -112,8 +122,8 @@ def is_instance_of_class_without_marking(value: object, cls: type) -> bool:
 
 
 def is_failed_outcome(value: object) -> bool:
-    """True when `value` is an object of a failed outcome class (`Not...`, `Maybe...`); the check does not mark it."""
-    return isinstance(type(value), FailedOutcomeKind)
+    """True when `value` is an object of a failed outcome class (`Not...`, `Maybe...`) or a declared error; the check does not mark it."""
+    return isinstance(type(value), LookedAtKind)
 
 
 def track_if_failed[O](value: O, call: str) -> O:
