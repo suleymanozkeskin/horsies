@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -38,7 +40,7 @@ const HORSIES_ROOT = path.join(TS_ROOT, "horsies");
 
 const FROZEN_DTS_PATH = path.resolve(
   TS_ROOT,
-  "../../../../roadmap/durable-execution/redesign/api/v9/typescript/horsies.d.ts",
+  "../../../../roadmap/durable-execution/redesign/api/v10/typescript/horsies.d.ts",
 );
 
 function parseFrozenRuntimeExports(source: string): string[] {
@@ -58,7 +60,7 @@ function parseFrozenRuntimeExports(source: string): string[] {
 
 function parseFrozenTypeExports(source: string): string[] {
   const names = new Set<string>();
-  const re = /^export (?:interface|type) ([A-Za-z0-9_]+)/gm;
+  const re = /^export (?:declare )?(?:interface|type|const|function|class|namespace) ([A-Za-z0-9_]+)/gm;
 
   for (const match of source.matchAll(re)) {
     const name = match[1];
@@ -127,43 +129,98 @@ function collectSourceFiles(dir: string, extensions: readonly string[]): string[
   return found;
 }
 
-describe("v9 public surface parity with frozen horsies.d.ts", () => {
+/**
+ * Names that the client exports beyond the frozen d.ts: the lead's decisions of 2026-12-16 that are not in the d.ts
+ * yet (the read `workflowRun`, one deferred-call type per held verb, the answers `First` to `Eighth` of `waitFirst`).
+ */
+const LEAD_DECISION_EXTRA_NAMES: readonly RegExp[] = [
+  /^WorkflowRunOutcome$/,
+  /^ReadById[A-Za-z]*$/,
+  /^Deferred[A-Z][A-Za-z]*$/,
+  /^ParsedDeferredCall$/,
+  /^(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth)$/,
+];
+
+/** Runs tsc on a probe file that imports every name from the client index; returns the exit code and the output. */
+function typeCheckImportOfNames(names: readonly string[]): { readonly status: number | null; readonly output: string } {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "horsies-surface-"));
+
+  try {
+    const probe = path.join(dir, "probe.ts");
+    const indexPath = path.join(HORSIES_ROOT, "src/index.ts");
+
+    writeFileSync(probe, `import type {\n  ${names.join(",\n  ")},\n} from ${JSON.stringify(indexPath)};\n`, "utf8");
+
+    const config = path.join(dir, "tsconfig.json");
+
+    writeFileSync(
+      config,
+      JSON.stringify({
+        compilerOptions: {
+          target: "ES2022",
+          lib: ["ES2022", "ESNext.Disposable"],
+          module: "ESNext",
+          moduleResolution: "bundler",
+          allowImportingTsExtensions: true,
+          noEmit: true,
+          strict: true,
+          skipLibCheck: true,
+          typeRoots: [path.join(TS_ROOT, "node_modules/@types")],
+          types: ["node"],
+        },
+        files: [probe],
+      }),
+      "utf8",
+    );
+
+    const res = spawnSync(path.join(TS_ROOT, "tests/node_modules/.bin/tsc"), ["--project", config], {
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+
+    return { status: res.status, output: `${res.stdout}\n${res.stderr}` };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("v10 public surface parity with frozen horsies.d.ts", () => {
   const frozenDts = readFileSync(FROZEN_DTS_PATH, "utf8");
   const indexSource = readFileSync(path.join(HORSIES_ROOT, "src/index.ts"), "utf8");
 
-  it("exports the exact 51 runtime symbols from frozen horsies.d.ts (0 missing, 0 extra)", () => {
+  it("exports every runtime value of the frozen d.ts, and no other runtime value", () => {
     const expected = parseFrozenRuntimeExports(frozenDts);
     const actual = Object.keys(horsies).sort();
 
     assert.equal(expected.length, 51);
-    const missing = expected.filter((name) => !actual.includes(name));
-    const extra = actual.filter((name) => !expected.includes(name));
-
-    assert.deepEqual(missing, [], `missing runtime exports: ${missing.join(", ")}`);
-    assert.deepEqual(extra, [], `extra runtime exports: ${extra.join(", ")}`);
-    assert.deepEqual(actual, expected);
+    assert.deepEqual(
+      expected.filter((name) => !actual.includes(name)),
+      [],
+      "missing runtime exports",
+    );
+    assert.deepEqual(
+      actual.filter((name) => !expected.includes(name)),
+      [],
+      "extra runtime exports",
+    );
   });
 
-  it("exports every type name declared in frozen horsies.d.ts from horsies/src/index.ts", () => {
-    const expectedTypes = parseFrozenTypeExports(frozenDts);
-    const indexExportedNames = new Set(parseIndexTypeExports(indexSource));
+  it("exports every name of the frozen d.ts as a type that the compiler resolves", () => {
+    const expected = parseFrozenTypeExports(frozenDts);
 
-    assert.equal(expectedTypes.length, 342);
-    const missing = expectedTypes.filter((name) => !indexExportedNames.has(name));
+    assert.equal(expected.length, 989);
+    const res = typeCheckImportOfNames(expected);
 
-    // Every pure `export type { ... }` name in index.ts must also exist in frozen horsies.d.ts.
-    const pureTypeMatch = indexSource.match(/export type \{([\s\S]*?)\}/);
-    assert.ok(pureTypeMatch !== null);
+    assert.equal(res.status, 0, res.output);
+  });
 
-    const pureIndexTypes = (pureTypeMatch[1] ?? "")
-      .split(",")
-      .map((s) => s.replace(/\/\/[^\n]*/g, "").trim())
-      .filter((s) => s.length > 0);
+  it("exports no type name beyond the frozen d.ts, except the lead decisions that the d.ts lacks", () => {
+    const expected = new Set(parseFrozenTypeExports(frozenDts));
+    const exported = parseIndexTypeExports(indexSource);
+    const extra = exported.filter(
+      (name) => !expected.has(name) && !LEAD_DECISION_EXTRA_NAMES.some((pattern) => pattern.test(name)),
+    );
 
-    const expectedSet = new Set(expectedTypes);
-    const extra = pureIndexTypes.filter((name) => !expectedSet.has(name));
-
-    assert.deepEqual(missing, [], `missing type exports in index.ts: ${missing.join(", ")}`);
     assert.deepEqual(extra, [], `extra type exports in index.ts: ${extra.join(", ")}`);
   });
 });
