@@ -63,7 +63,8 @@ pub use step_statements::{
     StepStatementOutcome, StepStatementRefusal, StepValue, STEP_STATEMENT_ROWS_MAXIMUM,
 };
 pub use unhandled_failed_outcome::{
-    UnhandledFailedOutcome, UnhandledFailedOutcomeName, UnhandledFailedOutcomeRefused,
+    ReturnedFailedOutcome, UnhandledFailedOutcome, UnhandledFailedOutcomeName,
+    UnhandledFailedOutcomeRefused,
 };
 
 // The task bodies of an app: the registry that `AppCode` holds, the two body
