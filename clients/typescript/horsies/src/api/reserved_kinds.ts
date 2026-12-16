@@ -20,7 +20,6 @@ export const OUTCOME_KINDS = [
   "EIGHTH",
   "END_REQUESTED",
   "END_REQUEST_RECORDED",
-  "END_RUN_CANCELLED",
   "ERR",
   "FEED_EMPTY",
   "FEED_WINDOW",
@@ -47,7 +46,6 @@ export const OUTCOME_KINDS = [
   "MAYBE_SIGNALED",
   "MAYBE_SIGNALED_OR_STARTED",
   "MAYBE_STARTED",
-  "NEW_SEGMENT",
   "NOT_APPLIED",
   "NOT_CHECKED",
   "NOT_COMMITTED",
@@ -174,6 +172,13 @@ export const REASON_KINDS = [
   "WORKER_NOT_FOUND",
 ] as const;
 
+/**
+ * The kinds of the two values that a durable body returns to end (`endRunCancelled()`, `newSegment`'s result). The d.ts
+ * does not list them as outcome kinds; the body-result decoder reads them by `kind`, so a declared error may not take
+ * them either.
+ */
+export const BODY_RETURN_KINDS = ["END_RUN_CANCELLED", "NEW_SEGMENT"] as const;
+
 type Missing<T extends string, L extends readonly string[]> = Exclude<T, L[number]>;
 
 type Extra<T extends string, L extends readonly string[]> = Exclude<L[number], T>;
@@ -193,5 +198,9 @@ export function isReservedKind(code: string): boolean {
   void reasonKindsAreComplete;
 
   // SAFETY: the kind lists are string literal unions; widening them to `string` only lets `includes` take any text.
-  return (OUTCOME_KINDS as readonly string[]).includes(code) || (REASON_KINDS as readonly string[]).includes(code);
+  return (
+    (OUTCOME_KINDS as readonly string[]).includes(code) ||
+    (REASON_KINDS as readonly string[]).includes(code) ||
+    (BODY_RETURN_KINDS as readonly string[]).includes(code)
+  );
 }

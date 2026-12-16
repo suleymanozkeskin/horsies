@@ -1,6 +1,7 @@
 // Sub-surfaces of Horsies: RunFilter, Schedules, Queues, Limits, Feed, WebUi, Ops,
 // plus shared event/summary/lost-call wire conversion helpers.
 
+import { checkSubject } from "../api/invalid_config.ts";
 import { decodeEvent, isEventDecodeError } from "../_catalog/events.ts";
 import type {
   CommandNotice,
@@ -116,7 +117,7 @@ import { HorsiesDefect, makeInvalidCall, makeLostReply, refusalFromWireMeta } fr
 import type { WireRefusal } from "./results.ts";
 import { encodeSchemaBytes } from "./schema.ts";
 import { durationToMicros } from "./units.ts";
-import { dateToMicros, microsToDate, nanosToDate } from "./wire_convert.ts";
+import { dateToMicros, microsToDate, nanosToDate, taskRunStatus, workflowRunStatus } from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
   BuiltInCode,
@@ -742,11 +743,6 @@ export function workflowFormLookup(definitions: Definitions | undefined): Workfl
 }
 
 function decodeRunSummary(item: WireRunSummaryLike, formOf: WorkflowFormLookup): RunSummary {
-  const run: TaskRunId | WorkflowRunId =
-    item.run.kind === "task"
-      ? makeTaskRunIdFromUuid(item.run.id)
-      : makeWorkflowRunIdFromUuid(item.run.id);
-
   let quarantine: Quarantine | undefined;
 
   if (item.quarantine !== null) {
@@ -761,15 +757,34 @@ function decodeRunSummary(item: WireRunSummaryLike, formOf: WorkflowFormLookup):
     };
   }
 
+  if (item.run.kind === "task" && item.state.kind === "task") {
+    return {
+      kind: "TASK",
+      run: makeTaskRunIdFromUuid(item.run.id),
+      form: "TASK",
+      name: item.name,
+      state: taskRunStatus(item.state.state, item.end ?? undefined, "ops.listRuns"),
+      sentAt: microsToDate(item.sentAt),
+    };
+  }
+
+  if (item.run.kind !== "workflow" || item.state.kind !== "workflow" || item.workflowVersion === null) {
+    throw new HorsiesDefect("ops.listRuns", "the core listed a run whose kind, state and version do not agree");
+  }
+
+  // The core's run summary names no pause reason: a paused row is a defect until the core gives it.
   return {
-    run,
+    kind: "WORKFLOW",
+    run: makeWorkflowRunIdFromUuid(item.run.id),
+    form: formOf(item.name, item.workflowVersion) ?? "DURABLE_FUNCTION",
     name: item.name,
-    ...(item.workflowVersion !== null ? { workflowVersion: item.workflowVersion } : {}),
-    form: item.run.kind === "task" ? "TASK" : (formOf(item.name, item.workflowVersion) ?? "DURABLE_FUNCTION"),
-    state: item.state.state,
+    workflowVersion: item.workflowVersion,
+    state: workflowRunStatus(
+      item.state.state,
+      { end: item.end ?? undefined, pauseReason: undefined, quarantine },
+      "ops.listRuns",
+    ),
     sentAt: microsToDate(item.sentAt),
-    ...(item.end !== null ? { end: item.end } : {}),
-    ...(quarantine !== undefined ? { quarantine } : {}),
   };
 }
 
@@ -2008,7 +2023,7 @@ export function createOps(
       const problems: ConfigProblem[] = ans.problems.map((p) => ({
         severity: p.severity,
         code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
-        subject: p.subject,
+        subject: checkSubject(p.subject),
         detail: p.detail,
       }));
 

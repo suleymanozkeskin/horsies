@@ -42,6 +42,7 @@ import {
 import { notCompleted, completed } from "./schema.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
 import { durationToMicros } from "./units.ts";
+import { HorsiesDefect } from "./results.ts";
 import type {
   DeadlineInternal,
   OnceInternal,
@@ -70,8 +71,15 @@ import type {
   StepKind,
   StoppedAtStopRequest,
   SuspectGroup,
+  PauseReason,
+  Quarantine,
   TaskRunId,
+  TaskRunQueue,
   TaskRunState,
+  TaskRunStateCode,
+  TaskRunStatus,
+  WorkflowRunStateCode,
+  WorkflowRunStatus,
   ValueCodec,
   ValueErased,
   WorkflowFailureCause,
@@ -633,13 +641,76 @@ export function convertOpsOrigin(origin: ReadTaskStateAnsRunOrigin | ReadWorkflo
   }
 }
 
+/** The state of a task run as a status: open with its state code, or ended with its end. */
+export function taskRunStatus(code: TaskRunStateCode, end: RunEndKind | undefined, subject: string): TaskRunStatus {
+  if (code !== "ENDED") {
+    return { kind: "OPEN", code };
+  }
+
+  if (end === undefined) {
+    throw new HorsiesDefect(subject, "the core read an ended task run and named no end");
+  }
+
+  return { kind: "ENDED", end };
+}
+
+/** Where a task run waits. A run that is not queued is an inline step run: the core's answer does not tell it from a
+ * database step run (waits for the core to name which). */
+export function taskRunQueue(queue: { readonly kind: "named"; readonly name: string } | { readonly kind: "not_queued" }): TaskRunQueue {
+  return queue.kind === "named" ? { kind: "ON_QUEUE", name: queue.name } : { kind: "INLINE_STEP_RUN" };
+}
+
+/** The state of a workflow run as a status. `pauseReason` and `quarantine` are the facts that the states
+ * `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED` carry; a missing fact is a defect of the core answer. */
+export function workflowRunStatus(
+  code: WorkflowRunStateCode,
+  facts: {
+    readonly end: RunEndKind | undefined;
+    readonly pauseReason: PauseReason | undefined;
+    readonly quarantine: Quarantine | undefined;
+  },
+  subject: string,
+): WorkflowRunStatus {
+  const missing = (what: string): HorsiesDefect =>
+    new HorsiesDefect(subject, `the core read a workflow run in ${code} and named no ${what}`);
+
+  switch (code) {
+    case "ACTIVE":
+    case "ENDING":
+      return { kind: "OPEN", code };
+    case "PAUSED":
+      if (facts.pauseReason === undefined) {
+        throw missing("pause reason");
+      }
+
+      return { kind: "PAUSED", pauseReason: facts.pauseReason };
+    case "QUARANTINED":
+    case "QUARANTINED_WHILE_ENDING":
+      if (facts.quarantine === undefined) {
+        throw missing("quarantine");
+      }
+
+      return { kind: "QUARANTINED", code, quarantine: facts.quarantine };
+    case "QUARANTINED_WHILE_PAUSED":
+      if (facts.quarantine === undefined || facts.pauseReason === undefined) {
+        throw missing("quarantine and pause reason");
+      }
+
+      return { kind: "QUARANTINED_WHILE_PAUSED", quarantine: facts.quarantine, pauseReason: facts.pauseReason };
+    case "ENDED":
+      if (facts.end === undefined) {
+        throw missing("end");
+      }
+
+      return { kind: "ENDED", end: facts.end };
+  }
+}
+
 /** Decode a task run state wire answer (plain read or durable read) into the public state. */
 export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
   const run = ans.run;
   const state = ans.state.kind === "live" ? ans.state.facts.stateCode : "ENDED";
   const end = ans.state.kind === "ended" ? ans.state.end.outcome : undefined;
-  const queue = run.queue.kind === "named" ? run.queue.name : undefined;
-
   const idempotencyKey =
     run.idempotencyKey === null
       ? undefined
@@ -648,9 +719,9 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
         : erasedIdempotencyKey();
 
   return {
-    state,
+    state: taskRunStatus(state, end, "state"),
     taskName: run.taskName,
-    ...(queue !== undefined ? { queue } : {}),
+    queue: taskRunQueue(run.queue),
     origin: convertOpsOrigin(run.origin),
     sentAt: microsToDate(run.sentAt),
     dueAt: microsToDate(run.dueAt),
@@ -660,7 +731,6 @@ export function decodeTaskRunState(ans: ReadTaskStateAns): TaskRunState {
     priority: run.priority,
     limitPlace: ans.limitPlace,
     ...(run.traceId !== null ? { traceId: run.traceId } : {}),
-    ...(end !== undefined ? { end } : {}),
   };
 }
 
@@ -686,7 +756,11 @@ export function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunSt
       : undefined;
 
   return {
-    state: run.stateCode,
+    state: workflowRunStatus(
+      run.stateCode,
+      { end: run.endKind ?? undefined, pauseReason: run.pauseReason ?? undefined, quarantine },
+      "state",
+    ),
     allowedCommands: new Set(run.allowedCommands),
     workflowName: run.workflowName,
     workflowVersion: run.version,
@@ -697,13 +771,10 @@ export function decodeWorkflowRunState(ans: ReadWorkflowStateAns): WorkflowRunSt
     ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
     limitPlace: run.limitPlace,
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    ...(run.pauseReason !== null ? { pauseReason: run.pauseReason } : {}),
-    ...(quarantine !== undefined ? { quarantine } : {}),
     ...(run.endRequestedAt !== null ? { endRequestedAt: microsToDate(run.endRequestedAt) } : {}),
     ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToDate(run.endWindowEndsAt) } : {}),
     ...(run.pendingVersion !== null ? { pendingVersionMove: run.pendingVersion } : {}),
     ...(run.traceId !== null ? { traceId: run.traceId } : {}),
-    ...(run.endKind !== null ? { end: run.endKind } : {}),
   };
 }
 

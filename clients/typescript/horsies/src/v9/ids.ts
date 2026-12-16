@@ -17,8 +17,6 @@ import type {
   ChangeToken as ChangeTokenType,
   ChangeTokenApi,
   DeferredCall as DeferredCallType,
-  DeferredVerb,
-  ParsedDeferredCall,
   DeferredCallApi,
   EncodedError,
   EncodedValue,
@@ -32,7 +30,6 @@ import type {
   GraphRunRef as GraphRunRefType,
   ParseDeferredInvalid,
   ParseInvalid,
-  HeldAnswer,
   ParseLostInvalid,
   GraphRunRefApi,
   DurableRunRefApi,
@@ -70,10 +67,15 @@ export type WorkflowRunRefInternal<I, O, E> = WorkflowRunRefType<I, O, E> & {
   readonly _isUntyped?: boolean | undefined;
 };
 
-export interface DeferredCallInternal<A> extends DeferredCallType<A> {
+/** The kind of a held call: one per held verb (`SEND`, `SEND_KEYED`, ...). */
+export type DeferredVerb = DeferredCallType["kind"];
+
+export interface DeferredCallInternal<A> {
+  readonly kind: DeferredVerb;
   readonly _text: string;
   /** Turns the applied outcome of the core into the v10 outcome of the held verb (`app.callAnswer`). */
   readonly _decodeOutcome?: ((outcome: unknown) => A) | undefined;
+  toText(): string;
 }
 
 /** Build a branded `TaskRunId` from its canonical UUID or text form. */
@@ -344,16 +346,15 @@ export function makeWorkflowRunRef<I, O, E>(
 }
 
 /**
- * A deferred call of one held verb. `verb` absent: the text form of a parsed call carries no verb, so reading `verb`
+ * A deferred call of one held verb. `kind` absent: the text form of a parsed call carries no verb, so reading `kind`
  * is a defect until the core text form names it.
  */
 export function makeDeferredCall<A>(
   text: string,
-  verb: DeferredVerb | undefined,
+  kind: DeferredVerb | undefined,
   decodeOutcome?: (outcome: unknown) => A,
-): DeferredCallType<A> {
+): DeferredCallInternal<A> {
   const call = {
-    kind: "DEFERRED_CALL" as const,
     _text: text,
     _decodeOutcome: decodeOutcome,
     toText(): string {
@@ -361,20 +362,20 @@ export function makeDeferredCall<A>(
     },
   };
 
-  // `verb` is a getter that is not listed when the object is read as data (`JSON.stringify`, a spread): a parsed call
-  // has no verb, and listing a getter that throws would make every dump of the call a defect.
-  Object.defineProperty(call, "verb", {
-    enumerable: verb !== undefined,
+  // `kind` is a getter that is not listed when the object is read as data (`JSON.stringify`, a spread) while it is
+  // unknown: listing a getter that throws would make every dump of the call a defect.
+  Object.defineProperty(call, "kind", {
+    enumerable: kind !== undefined,
     get(): DeferredVerb {
-      if (verb === undefined) {
-        throw new HorsiesDefect("DeferredCall.verb", "the text form of a parsed deferred call names no verb");
+      if (kind === undefined) {
+        throw new HorsiesDefect("DeferredCall.kind", "the text form of a parsed deferred call names no verb");
       }
 
-      return verb;
+      return kind;
     },
   });
 
-  // SAFETY: the object has the fields of `DeferredCallInternal`; `verb` is a getter.
+  // SAFETY: the object has the fields of `DeferredCallInternal`; `kind` is a getter.
   return Object.freeze(call) as unknown as DeferredCallInternal<A>;
 }
 
@@ -498,7 +499,7 @@ export const GraphRunRef: GraphRunRefApi = Object.freeze({
 });
 
 export const DeferredCall: DeferredCallApi = Object.freeze({
-  parse(text: string): Ok<ParsedDeferredCall> | Err<InvalidCall<ParseDeferredInvalid>> {
+  parse(text: string): Ok<DeferredCallType> | Err<InvalidCall<ParseDeferredInvalid>> {
     const res = unwrapSync("parseDeferredCall", () => getAddon().parseDeferredCall(text));
 
     if (!res.ok || typeof res.value !== "string") {
@@ -506,7 +507,7 @@ export const DeferredCall: DeferredCallApi = Object.freeze({
     }
 
     // SAFETY: a parsed call is one of the per-verb deferred calls; its verb is read when it is needed.
-    return ok(makeDeferredCall<HeldAnswer>(res.value, undefined) as unknown as ParsedDeferredCall);
+    return ok(makeDeferredCall<unknown>(res.value, undefined) as unknown as DeferredCallType);
   },
 });
 
@@ -550,7 +551,7 @@ registerLostCallParser(parseLostCallText);
 
 export type ChangeToken = ChangeTokenType;
 
-export type DeferredCall<A = unknown> = DeferredCallType<A>;
+export type DeferredCall = DeferredCallType;
 
 export type FeedPosition = FeedPositionType;
 

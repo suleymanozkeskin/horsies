@@ -1,5 +1,6 @@
 // Deterministic in-process test runtime backed by a real PostgreSQL test database.
 
+import { checkSubject } from "../api/invalid_config.ts";
 import { DEFAULT_WAKE_UP_CRASH_LIMIT } from "../_catalog/defaults.ts";
 import {
   decodeTestClockAdvanceAnswer,
@@ -95,7 +96,7 @@ function convertProblems(
   const list: ConfigProblem[] = (raw ?? []).map((p) => ({
     severity: p.severity === "FINDING" ? "FINDING" : "PROBLEM",
     code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
-    subject: p.subject,
+    subject: checkSubject(p.subject),
     detail: p.detail,
   }));
 
@@ -106,7 +107,7 @@ function convertProblems(
       {
         severity: "PROBLEM",
         code: "VALUE_OUT_OF_BOUND",
-        subject: "TestRuntime",
+        subject: checkSubject("TestRuntime"),
         detail: "invalid configuration",
       },
     ];

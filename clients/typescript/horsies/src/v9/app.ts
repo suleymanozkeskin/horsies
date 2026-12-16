@@ -172,10 +172,11 @@ import {
 } from "./ids.ts";
 import type {
   DeferredCallInternal,
+  DeferredVerb,
   TaskRunRefInternal,
   WorkflowRunRefInternal,
 } from "./ids.ts";
-import { invalidConfig } from "../api/invalid_config.ts";
+import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
 import { installedBodyParser } from "../check/parser_slot.ts";
 import { OutcomeLedger } from "../api/outcomes.ts";
@@ -209,7 +210,14 @@ import {
   isTaskRunRefValue,
 } from "./subsurfaces.ts";
 import { durationToMicros, durationToMs } from "./units.ts";
-import { dateToMicros, microsToDate, parseOriginJson } from "./wire_convert.ts";
+import {
+  dateToMicros,
+  microsToDate,
+  parseOriginJson,
+  taskRunQueue,
+  taskRunStatus,
+  workflowRunStatus,
+} from "./wire_convert.ts";
 import { brand } from "./types.ts";
 import type {
   ReplayTestOutcome,
@@ -293,7 +301,6 @@ import type {
   CancelScope,
   CommandOptions,
   DeferredCall,
-  DeferredVerb,
   Err,
   DurableRunRef as DurableRunRefOf,
   GraphRunRef as GraphRunRefOf,
@@ -370,7 +377,7 @@ function convertNativeProblems(
   const list: ConfigProblem[] = (raw ?? []).map((p) => ({
     severity: p.severity === "FINDING" ? "FINDING" : "PROBLEM",
     code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
-    subject: p.subject,
+    subject: checkSubject(p.subject),
     detail: p.detail,
   }));
 
@@ -381,7 +388,7 @@ function convertNativeProblems(
       {
         severity: "PROBLEM",
         code: "VALUE_OUT_OF_BOUND",
-        subject: "horsies",
+        subject: checkSubject("horsies"),
         detail: "configuration check failed",
       },
     ];
@@ -1166,15 +1173,14 @@ function decodeIdempotencyKeyField(
 
 function decodeTaskStateAnswerRecord(ans: ReadTaskStateAns): TaskRunState {
   const run = ans.run;
-  const queue = run.queue.kind === "named" ? run.queue.name : undefined;
   const state: TaskRunStateCode = ans.state.kind === "live" ? ans.state.facts.stateCode : "ENDED";
   const end: RunEndKind | undefined = ans.state.kind === "ended" ? ans.state.end.outcome : undefined;
   const idempotencyKey = decodeIdempotencyKeyField(run.idempotencyKey, "STATE");
 
   return {
-    state,
+    state: taskRunStatus(state, end, "state"),
     taskName: run.taskName,
-    ...(queue !== undefined ? { queue } : {}),
+    queue: taskRunQueue(run.queue),
     origin: decodeWireOriginStruct(run.origin),
     sentAt: microsToDate(run.sentAt),
     dueAt: microsToDate(run.dueAt),
@@ -1184,7 +1190,6 @@ function decodeTaskStateAnswerRecord(ans: ReadTaskStateAns): TaskRunState {
     priority: run.priority,
     limitPlace: ans.limitPlace,
     ...(run.traceId !== null ? { traceId: run.traceId } : {}),
-    ...(end !== undefined ? { end } : {}),
   };
 }
 
@@ -1236,7 +1241,11 @@ function decodeWorkflowStateAnswerRecord(
   }
 
   return {
-    state: run.stateCode,
+    state: workflowRunStatus(
+      run.stateCode,
+      { end: run.endKind ?? undefined, pauseReason: run.pauseReason ?? undefined, quarantine },
+      "state",
+    ),
     allowedCommands: new Set<WorkflowCommand>(run.allowedCommands),
     workflowName: run.workflowName,
     workflowVersion: run.version,
@@ -1247,13 +1256,10 @@ function decodeWorkflowStateAnswerRecord(
     ...(run.deadline !== null ? { deadline: microsToDate(run.deadline) } : {}),
     limitPlace: run.limitPlace,
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-    ...(run.pauseReason !== null ? { pauseReason: run.pauseReason } : {}),
-    ...(quarantine !== undefined ? { quarantine } : {}),
     ...(run.endRequestedAt !== null ? { endRequestedAt: microsToDate(run.endRequestedAt) } : {}),
     ...(run.endWindowEndsAt !== null ? { endWindowEndsAt: microsToDate(run.endWindowEndsAt) } : {}),
     ...(run.pendingVersion !== null ? { pendingVersionMove: run.pendingVersion } : {}),
     ...(run.traceId !== null ? { traceId: run.traceId } : {}),
-    ...(run.endKind !== null ? { end: run.endKind } : {}),
   };
 }
 
@@ -1696,16 +1702,21 @@ function decodeSignalOrStartAnswerObject<R>(
 function notKindOfVerb(verb: DeferredVerb): string {
   switch (verb) {
     case "SEND":
+    case "SEND_KEYED":
     case "SEND_BATCH":
+    case "SEND_BATCH_KEYED":
       return "NOT_SENT";
     case "START":
+    case "START_KEYED":
     case "START_BATCH":
+    case "START_BATCH_KEYED":
       return "NOT_STARTED";
     case "SIGNAL":
       return "NOT_SIGNALED";
     case "SIGNAL_OR_START":
       return "NOT_SIGNALED_OR_STARTED";
     case "RERUN":
+    case "RERUN_KEYED":
       return "NOT_RERUN";
   }
 }
@@ -2928,7 +2939,7 @@ export function createHorsiesApp(
     // SAFETY: `createInTransaction` builds the overloaded `inTransaction` of the public type.
     inTransaction: createInTransaction(client, definitions, { valueCodec: options.valueCodec }) as never,
 
-    async callAnswer<A>(callRef: DeferredCall<A>): Promise<A | CallAnswerPending> {
+    async callAnswer(callRef: DeferredCall): Promise<never> {
       const subject = "app.callAnswer";
       const wireCall = encodeCallAnswer({ call: callRef.toText() });
       const reply = await unwrapAsync(subject, () => client.runWire(wireCall.meta, wireCall.values));
@@ -2938,28 +2949,28 @@ export function createHorsiesApp(
 
         if (wire.kind === "APPLY_REFUSED") {
           // SAFETY: the apply of the held call was refused: the answer of its verb is its `NOT_...` outcome.
-          return makeOutcome(notKindOfVerb(callRef.verb), { reason: wire }, ledger, subject) as A;
+          return makeOutcome(notKindOfVerb(callRef.kind), { reason: wire }, ledger, subject) as never;
         }
 
         // SAFETY: any other refusal is a reason of the read `NOT_READ`.
-        return makeOutcome("NOT_READ", { reason: wire }, ledger, subject) as CallAnswerPending;
+        return makeOutcome("NOT_READ", { reason: wire }, ledger, subject) as never;
       }
 
       const ans = decodeCallAnswerAnswer(reply.meta, reply.values);
 
       switch (ans.kind) {
         case "not_committed_yet":
-          return makeOutcome("CALL_NOT_COMMITTED_YET", {}, ledger, subject);
+          return makeOutcome("CALL_NOT_COMMITTED_YET", {}, ledger, subject) as never;
         case "not_yet_applied":
-          return makeOutcome("CALL_NOT_YET_APPLIED", {}, ledger, subject);
+          return makeOutcome("CALL_NOT_YET_APPLIED", {}, ledger, subject) as never;
         case "not_committed":
-          return makeOutcome("CALL_NOT_COMMITTED", {}, ledger, subject);
+          return makeOutcome("CALL_NOT_COMMITTED", {}, ledger, subject) as never;
         case "applied":
           break;
       }
 
       // SAFETY: a deferred call that this client made holds the decode of its verb; a parsed call has none.
-      const internal = callRef as unknown as Partial<DeferredCallInternal<A>>;
+      const internal = callRef as unknown as Partial<DeferredCallInternal<never>>;
 
       if (typeof internal._decodeOutcome === "function") {
         return internal._decodeOutcome(ans.outcome);
@@ -2983,11 +2994,11 @@ export function createHorsiesApp(
         };
 
         // SAFETY: the held outcome is decoded with the refs of the deferred call, so its type is the answer `A` of that call.
-        return decodeAppliedHeldOutcome(ans.outcome, typed) as A;
+        return decodeAppliedHeldOutcome(ans.outcome, typed) as never;
       }
 
       // SAFETY: the applied outcome of a parsed call is decoded with encoded refs; its type is the held answer.
-      return decodeAppliedHeldOutcome(ans.outcome, ENCODED_WRITE_REFS) as A;
+      return decodeAppliedHeldOutcome(ans.outcome, ENCODED_WRITE_REFS) as never;
     },
 
     async wait<I, O, E>(
@@ -3824,7 +3835,7 @@ export const Horsies: HorsiesApi = Object.freeze({
             {
               severity: "PROBLEM",
               code: "VALUE_OUT_OF_BOUND",
-              subject: "giveUpAfter",
+              subject: checkSubject("giveUpAfter"),
               detail: "giveUpAfter must be longer than zero",
             },
           ],

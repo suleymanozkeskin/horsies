@@ -25,7 +25,7 @@ export type DurableRunRef<I, O, E> = T.DurableRunRef<I, O, E>;
 
 export type GraphRunRef<I, O> = T.GraphRunRef<I, O>;
 
-export type DeferredCall<A = unknown> = T.DeferredCall<A>;
+export type DeferredCall = T.DeferredCall;
 
 export type Cap = T.Cap;
 

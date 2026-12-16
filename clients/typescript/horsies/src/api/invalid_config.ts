@@ -1,6 +1,11 @@
 // The `InvalidConfig` reason: one or more problems of a configuration or of definitions, all at once.
 
-import type { ConfigProblem, InvalidConfig } from "./types.ts";
+import type { CheckSubject, ConfigProblem, InvalidConfig } from "./types.ts";
+
+/** The subject of a problem, as the core writes it (`task charge`, `schedule nightly`). The core cuts a longer text. */
+export function checkSubject(text: string): CheckSubject {
+  return { text };
+}
 
 /**
  * The reason that `Horsies.create`, `check` and `TestRuntime.create` give when the configuration or the definitions
@@ -16,7 +21,7 @@ export function invalidConfig(
     code: "INVALID_CONFIG",
     retry: "AFTER_CALL_CHANGE",
     subject: { call },
-    detail: `${problems.length} problem${problems.length === 1 ? "" : "s"} found; the first: ${problems[0].code} (${problems[0].subject})`,
+    detail: `${problems.length} problem${problems.length === 1 ? "" : "s"} found; the first: ${problems[0].code} (${problems[0].subject.text})`,
     problems,
   };
 }
