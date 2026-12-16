@@ -17,6 +17,7 @@ use horsies_core::events::EVENT_CONTRACT;
 use crate::catalogs::{
     render_catalog_module, render_package_init, CATALOG_FOLDER, CATALOG_MODULE_FILE,
 };
+use crate::check_rules::{render_check_rules_module, CHECK_RULES_MODULE_FILE};
 use crate::core_stub::{render_core_stub, CORE_STUB_FILE};
 use crate::defaults::{render_defaults_module, DEFAULTS_MODULE_FILE};
 use crate::events::{render_events_module, EVENTS_MODULE_FILE};
@@ -102,6 +103,7 @@ pub struct WriteReport {
 
 const MODULE_NAMES: &[&str] = &[
     "catalog",
+    "check_rules",
     "defaults",
     "events",
     "producer_metrics",
@@ -122,6 +124,10 @@ pub fn render_all() -> Vec<GeneratedFile> {
         GeneratedFile {
             relative_path: catalog.join(CATALOG_MODULE_FILE),
             text: render_catalog_module(),
+        },
+        GeneratedFile {
+            relative_path: catalog.join(CHECK_RULES_MODULE_FILE),
+            text: render_check_rules_module(),
         },
         GeneratedFile {
             relative_path: catalog.join(DEFAULTS_MODULE_FILE),
@@ -285,7 +291,7 @@ mod tests {
     #[test]
     fn every_generated_file_has_unique_path_and_generated_header() {
         let files = render_all();
-        assert_eq!(files.len(), 10);
+        assert_eq!(files.len(), 11);
         let paths: std::collections::BTreeSet<&PathBuf> =
             files.iter().map(|file| &file.relative_path).collect();
         assert_eq!(paths.len(), files.len());

@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use horsies_core::check::{CHECK_PROBLEM_LIST_MAXIMUM, CHECK_TEXT_MAXIMUM_BYTES};
+use horsies_core::check::{
+    BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES, CHECK_PROBLEM_LIST_MAXIMUM,
+    CHECK_TEXT_MAXIMUM_BYTES, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
+};
 use horsies_core::client::CLIENT_DEFAULTS;
 use horsies_core::events::EVENT_CONTRACT_VERSION;
 use horsies_core::frame_protocol::PROTOCOL_VERSION;
@@ -227,6 +230,15 @@ fn core_bound_sections() -> Vec<String> {
         int_const(
             "CHECK_PROBLEM_LIST_MAXIMUM",
             CHECK_PROBLEM_LIST_MAXIMUM as i128,
+        ),
+        int_const(
+            "BODY_SCAN_SOURCE_MAXIMUM_BYTES",
+            BODY_SCAN_SOURCE_MAXIMUM_BYTES as i128,
+        ),
+        int_const("BODY_SCAN_DEPTH_MAXIMUM", i128::from(BODY_SCAN_DEPTH_MAXIMUM)),
+        int_const(
+            "CHILD_NESTING_WALK_DEPTH_MAXIMUM",
+            i128::from(CHILD_NESTING_WALK_DEPTH_MAXIMUM),
         ),
         int_const(
             "DEFAULT_WAKE_UP_CRASH_LIMIT",
