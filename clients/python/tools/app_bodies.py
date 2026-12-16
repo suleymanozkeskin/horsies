@@ -1124,3 +1124,233 @@ ASYNC_CLASSES = [
     'AsyncOps',
     'AsyncHorsies',
 ]
+
+
+# ---------------------------------------------------------------------------------------------- the blocking twin
+BLOCKING_NAMES: dict[str, str] = {
+    'Horsies': 'AsyncHorsies',
+    'NoWaitApp': 'AsyncNoWaitApp',
+    'CallerTransaction': 'AsyncCallerTransaction',
+    'OutboxTransaction': 'AsyncOutboxTransaction',
+    'Schedules': 'AsyncSchedules',
+    'Queues': 'AsyncQueues',
+    'Limits': 'AsyncLimits',
+    'Feed': 'AsyncFeed',
+    'Ops': 'AsyncOps',
+}
+BLOCKING_CLASSES = ['NoWaitApp', *[n for n in BLOCKING_NAMES if n != 'NoWaitApp']]
+
+BLOCKING_PRELUDE = PRELUDE.replace(
+    'import asyncio\nimport signal as _signal_mod\n', 'import asyncio\nimport signal as _signal_mod\nfrom types import FrameType\n'
+).replace(
+    '''class _AsyncWire(Protocol):
+    """A client of the core that runs one wire call."""
+
+    def run_wire_async(self, meta: bytes, values: bytes) -> Awaitable[tuple[bool, bytes, bytes]]: ...
+''',
+    '''def _has_running_loop() -> bool:
+    """True when an event loop runs on this thread: a blocking call there would stall it."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+class DbConnection(Protocol):
+    """A blocking driver connection in an open transaction."""
+
+    def execute(self, query: str, *params: object) -> object: ...
+
+
+class _BlockingWire(Protocol):
+    """A client of the core that runs one wire call and waits for the answer."""
+
+    def run_wire_blocking(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]: ...
+
+
+@final
+class _ClientWire:
+    """The blocking calls of a `CoreClient`; each one first checks that no event loop runs on this thread."""
+
+    __slots__ = ('client',)
+
+    def __init__(self, client: _core.CoreClient) -> None:
+        self.client = client
+
+    def run_wire_blocking(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
+        return self.client.run_wire_blocking(meta, values, _has_running_loop())
+
+    def run_caller_wire_blocking(
+        self, meta: bytes, values: bytes, runner: Callable[[dict[str, object]], dict[str, object]]
+    ) -> tuple[bool, bytes, bytes]:
+        return self.client.run_caller_wire_blocking(meta, values, runner, _has_running_loop())
+
+    def close_blocking(self) -> None:
+        self.client.close_blocking(_has_running_loop())
+
+    def serve_blocking(self, stop_signal: _core.CoreStopSignal) -> dict[str, object]:
+        return self.client.serve_blocking(stop_signal, _has_running_loop())
+
+    def register_notice_handler(self, name: str, handler: Callable[[object], None]) -> None:
+        self.client.register_notice_handler(name, handler)
+''',
+).replace(
+    '''async def _run(core: _AsyncWire, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
+    """Runs a built call: a call that failed its check at the boundary never reaches the core."""
+    if isinstance(built, InvalidCall):
+        return invalid(built)
+    answered, meta, values = await core.run_wire_async(built[0], built[1])
+    return decode(answered, meta, values)''',
+    '''def _run_sync(core: _BlockingWire, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
+    """Runs a built call: a call that failed its check at the boundary never reaches the core."""
+    if isinstance(built, InvalidCall):
+        return invalid(built)
+    answered, meta, values = core.run_wire_blocking(built[0], built[1])
+    return decode(answered, meta, values)''',
+).replace('from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner', 'from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner').replace('from collections.abc import Awaitable, Callable, Mapping, Sequence', 'from collections.abc import Callable, Mapping, Sequence').replace('        AsyncDbConnection,\n', '')
+
+BLOCKING_BODIES: dict[tuple[str, str], str] = {}
+BLOCKING_BODIES[('Horsies', 'serve')] = '''\
+from horsies._app import decode_serve_outcome
+
+stop_signal = _core.CoreStopSignal()
+previous: list[tuple[int, Any]] = []
+
+def _on_stop(_signum: int, _frame: FrameType | None) -> None:
+    stop_signal.trigger()
+
+for sig_name in ('SIGINT', 'SIGTERM'):
+    sig = getattr(_signal_mod, sig_name, None)
+    if sig is not None:
+        try:
+            previous.append((sig, _signal_mod.signal(sig, _on_stop)))
+        except (ValueError, OSError):
+            pass
+try:
+    raw = self._core.serve_blocking(stop_signal)
+finally:
+    for sig, handler in previous:
+        try:
+            _signal_mod.signal(sig, handler)
+        except (ValueError, OSError):
+            pass
+return decode_serve_outcome(raw)'''
+BLOCKING_BODIES[('Horsies', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
+BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
+from horsies.core.web import AsgiWebUi
+
+return AsgiWebUi(self._core.client, allow_commands=allow_commands)'''
+
+BLOCKING_EXTRAS: dict[str, str] = {
+    'CallerTransaction': '''\
+__slots__ = ('_core', '_conn', '_runner', '_database', '_step_tx')
+
+def __init__(
+    self,
+    core_client: _ClientWire | None,
+    connection: C,
+    *,
+    database: str | None = None,
+    step_tx: _core.CoreStepTx | None = None,
+) -> None:
+    self._core = core_client
+    self._conn = connection
+    self._runner = make_blocking_driver_runner(connection)
+    self._database = database
+    self._step_tx = step_tx
+
+@staticmethod
+def _for_database_step(conn: BlockingStepConnection, step_tx: _core.CoreStepTx) -> CallerTransaction[Any]:
+    return CallerTransaction(None, conn, database=None, step_tx=step_tx)
+
+def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
+    if self._step_tx is not None:
+        return self._step_tx.run_caller_wire_blocking(meta, values)
+    if self._core is None:
+        raise HorsiesDefect('CallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
+    return self._core.run_caller_wire_blocking(meta, values, self._runner)
+
+def _tx_run_sync(self, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
+    """Runs a built call on the caller connection."""
+    if isinstance(built, InvalidCall):
+        return invalid(built)
+    answered, meta, values = self._run_caller_wire(built[0], built[1])
+    return decode(answered, meta, values)''',
+    'OutboxTransaction': '''\
+__slots__ = ('_inner',)
+
+def __init__(self, core_client: _ClientWire, connection: C, *, database: str) -> None:
+    self._inner = CallerTransaction(core_client, connection, database=database)''',
+    'NoWaitApp': '''\
+__slots__ = ('_core',)
+
+def __init__(self, core: _BlockingWire) -> None:
+    self._core = core''',
+    'Horsies': '''\
+__slots__ = ('_definitions', '_database', '_worker', '_value_codec', '_notice_handlers', '_schedules', '_queues', '_limits', '_feed', '_ops')
+
+def __init__(
+    self,
+    core_client: _core.CoreClient,
+    definitions: Definitions,
+    database: Database,
+    worker: Worker | None,
+    value_codec: ValueCodec | None,
+) -> None:
+    wire = _ClientWire(core_client)
+    super().__init__(wire)
+    self._core: _ClientWire = wire
+    self._definitions = definitions
+    self._database = database
+    self._worker = worker
+    self._value_codec = value_codec
+    self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
+    self._schedules = Schedules(wire)
+    self._queues = Queues(wire)
+    forms = _workflow_forms(definitions)
+    self._limits = Limits(wire, forms)
+    self._feed = Feed(wire)
+    self._ops = Ops(wire, worker, self._notice_handlers, forms)
+
+@staticmethod
+def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> Horsies:
+    from horsies._app import Database
+
+    return Horsies(core_client, definitions, Database(url=url), None, None)''',
+    'Schedules': '''\
+__slots__ = ('_core',)
+
+def __init__(self, core_client: _ClientWire) -> None:
+    self._core = core_client''',
+    'Queues': '''\
+__slots__ = ('_core',)
+
+def __init__(self, core_client: _ClientWire) -> None:
+    self._core = core_client''',
+    'Limits': '''\
+__slots__ = ('_core', '_forms')
+
+def __init__(self, core_client: _ClientWire, forms: Mapping[str, RunForm]) -> None:
+    self._core = core_client
+    self._forms = forms''',
+    'Feed': '''\
+__slots__ = ('_core',)
+
+def __init__(self, core_client: _ClientWire) -> None:
+    self._core = core_client''',
+    'Ops': '''\
+__slots__ = ('_core', '_worker', '_notice_handlers', '_forms')
+
+def __init__(
+    self,
+    core_client: _ClientWire,
+    worker: Worker | None,
+    notice_handlers: list[tuple[str, Callable[[object], None]]],
+    forms: Mapping[str, RunForm],
+) -> None:
+    self._core = core_client
+    self._worker = worker
+    self._notice_handlers = notice_handlers
+    self._forms = forms''',
+}

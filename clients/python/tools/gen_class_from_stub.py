@@ -14,6 +14,7 @@ Usage as a module: `render_classes(stub_path, class_names, bodies)` gives the so
 from __future__ import annotations
 
 import ast
+import re
 import textwrap
 from pathlib import Path
 
@@ -53,16 +54,27 @@ def _docstring_source(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str |
     return '"""' + doc + '"""'
 
 
+def _ignore_comment(function: ast.FunctionDef | ast.AsyncFunctionDef, stub_lines: list[str]) -> str:
+    """The `# pyright: ignore[...]` comment on the `def` lines of the stub, if any."""
+    last = function.body[0].lineno - 1 if function.body else function.lineno
+    for line in stub_lines[function.lineno - 1 : last]:
+        found = re.search(r'#\s*pyright: ignore\[[^\]]*\]', line)
+        if found:
+            return '  ' + found.group(0)
+    return ''
+
+
 def _render_member(
     class_name: str,
     function: ast.FunctionDef | ast.AsyncFunctionDef,
     is_last_of_name: bool,
     bodies: dict[tuple[str, str], str],
-    all_overloaded: bool,
+    stub_lines: list[str],
 ) -> str:
     signature = _signature_source(function)
+    ignore = _ignore_comment(function, stub_lines)
     if _is_overload(function):
-        out = signature + ' ...'
+        out = signature + ' ...' + ignore
         if not is_last_of_name:
             return out
         key = (class_name, function.name)
@@ -87,7 +99,8 @@ def _render_member(
 
 
 def render_class(
-    stub_tree: ast.Module, class_name: str, bodies: dict[tuple[str, str], str], extras: dict[str, str] | None = None
+    stub_tree: ast.Module,
+    stub_lines: list[str], class_name: str, bodies: dict[tuple[str, str], str], extras: dict[str, str] | None = None
 ) -> str:
     node = next((n for n in stub_tree.body if isinstance(n, ast.ClassDef) and n.name == class_name), None)
     if node is None:
@@ -115,7 +128,7 @@ def render_class(
         if isinstance(member, ast.Expr):
             continue
         if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            text = _render_member(class_name, member, last_of_name[member.name] == index, bodies, False)
+            text = _render_member(class_name, member, last_of_name[member.name] == index, bodies, stub_lines)
             out.append(textwrap.indent(text, '    '))
         else:
             out.append(textwrap.indent(ast.unparse(member), '    '))
@@ -125,5 +138,7 @@ def render_class(
 def render_classes(
     stub_path: Path, class_names: list[str], bodies: dict[tuple[str, str], str], extras: dict[str, str] | None = None
 ) -> str:
-    tree = ast.parse(stub_path.read_text())
-    return '\n\n'.join(render_class(tree, name, bodies, extras) for name in class_names)
+    source = stub_path.read_text()
+    tree = ast.parse(source)
+    lines = source.split('\n')
+    return '\n\n'.join(render_class(tree, lines, name, bodies, extras) for name in class_names)

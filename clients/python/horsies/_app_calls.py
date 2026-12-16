@@ -383,10 +383,10 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalSent]: ...
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str, give_up_after: timedelta | None=None) -> DedupSignalOutcome[SignalSent]: ...
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str, give_up_after: timedelta | None=None) -> DedupSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
 
     @overload
     async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: None=None, give_up_after: timedelta | None=None) -> SignalOutcome[SignalAwaitingReply[R]]: ...
@@ -412,7 +412,7 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
 
     @overload
     async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None, give_up_after: timedelta | None=None) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -732,7 +732,7 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         )
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOutcome[SignalSent]: ...
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
 
     @overload
     async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOutcome[SignalAwaitingReply[R]]: ...
@@ -747,7 +747,7 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         )
 
     @overload
-    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
 
     @overload
     async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -900,7 +900,7 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         return cast("Any", await self._inner.start_batch_keyed(workflow, items))
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalSent]: ...
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
 
     @overload
     async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalAwaitingReply[R]]: ...
@@ -911,7 +911,7 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         return cast("Any", await self._inner.signal(run, payload, match_key=match_key, dedup_key=dedup_key))
 
     @overload
-    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload]
 
     @overload
     async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...

@@ -15,18 +15,48 @@ import app_bodies  # noqa: E402
 import gen_class_from_stub as gen  # noqa: E402
 
 
+ASYNC_TO_BLOCKING_NAMES = {
+    'AsyncHorsies': 'Horsies',
+    'AsyncNoWaitApp': 'NoWaitApp',
+    'AsyncCallerTransaction': 'CallerTransaction',
+    'AsyncOutboxTransaction': 'OutboxTransaction',
+    'AsyncSchedules': 'Schedules',
+    'AsyncQueues': 'Queues',
+    'AsyncLimits': 'Limits',
+    'AsyncFeed': 'Feed',
+    'AsyncOps': 'Ops',
+    'AsyncDbConnection': 'DbConnection',
+    'AsyncStepConnection': 'BlockingStepConnection',
+}
+
+
 def to_blocking(text: str) -> str:
     """The blocking form of async source: one transform, never edited by hand."""
     text = text.replace('await _run(', '_run_sync(').replace('await self._tx_run(', 'self._tx_run_sync(')
-    text = text.replace('await self._core.run_wire_async(', 'self._core.run_wire(')
-    text = text.replace('await self._core.run_caller_wire_async(', 'self._core.run_caller_wire(')
-    text = text.replace('await self._step_tx.run_caller_wire_async(', 'self._step_tx.run_caller_wire(')
-    text = text.replace('await self._core.close_async()', 'self._core.close()')
-    text = text.replace('await self._core.serve_async(', 'self._core.serve(')
+    text = text.replace('await self._core.run_wire_async(', 'self._core.run_wire_blocking(')
     text = text.replace('await self._run_caller_wire(', 'self._run_caller_wire(')
     text = re.sub(r'await (self\._inner\.)', r'\1', text)
-    text = text.replace('async def ', 'def ').replace('async with', 'with').replace('__aenter__', '__enter__').replace('__aexit__', '__exit__')
+    text = text.replace('async def ', 'def ')
+    text = text.replace('from horsies._app_calls import', 'from horsies._blocking_calls import')
+    for old, new in ASYNC_TO_BLOCKING_NAMES.items():
+        text = re.sub(rf'\b{old}\b', new, text)
     return text
+
+
+def blocking_tables() -> tuple[dict[tuple[str, str], str], dict[str, str]]:
+    bodies: dict[tuple[str, str], str] = {}
+    for (async_class, member), text in app_bodies.APP_BODIES.items():
+        blocking_class = ASYNC_TO_BLOCKING_NAMES.get(async_class)
+        if blocking_class is None:
+            continue
+        name = {'__aenter__': '__enter__', '__aexit__': '__exit__'}.get(member, member)
+        bodies[(blocking_class, name)] = to_blocking(text)
+    bodies.update(app_bodies.BLOCKING_BODIES)
+    return bodies, app_bodies.BLOCKING_EXTRAS
+
+
+def to_blocking_prelude() -> str:
+    return app_bodies.BLOCKING_PRELUDE
 
 
 def main(argv: list[str]) -> int:
@@ -40,6 +70,13 @@ def main(argv: list[str]) -> int:
         print(f'gen_app_calls: no body for {missing}', file=sys.stderr)
         return 2
     (package / '_app_calls.py').write_text(app_bodies.PRELUDE + '\n\n' + body)
+    blocking_bodies, blocking_extras = blocking_tables()
+    try:
+        blocking = gen.render_classes(stubs / '_blocking.pyi', app_bodies.BLOCKING_CLASSES, blocking_bodies, blocking_extras)
+    except gen.MissingBody as missing:
+        print(f'gen_app_calls: no blocking body for {missing}', file=sys.stderr)
+        return 2
+    (package / '_blocking_calls.py').write_text(to_blocking_prelude() + '\n\n' + blocking)
     return 0
 
 
