@@ -2,7 +2,7 @@
 // Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 
 import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 import { makeOutcome } from "../../horsies/src/api/outcomes.ts";
@@ -28,12 +28,15 @@ const REASON = {
 
 // The attempt app is owned by the write calls. The test registers an app whose `send` fails, so each body makes a
 // failed outcome in the ledger of its attempt.
-registerNoWaitAppFactory(
-  (_transport, ledger) =>
-    ({
-      send: async () => makeOutcome("NOT_SENT", { reason: REASON }, ledger, "app.send"),
-    }) as unknown as NoWaitApp,
-);
+before(() => {
+  // The test registers after every module is loaded, so it replaces the factory that `app.ts` registers.
+  registerNoWaitAppFactory(
+    (_transport, ledger) =>
+      ({
+        send: async () => makeOutcome("NOT_SENT", { reason: REASON }, ledger, "app.send"),
+      }) as unknown as NoWaitApp,
+  );
+});
 
 const Progress = definePublishedValue({ name: "progress", value: h.int() });
 
@@ -88,11 +91,11 @@ async function runMode(mode: string): Promise<{ readonly kind: string; readonly 
     const rt = created.value;
 
     try {
-      const sent = (await rt.app.send(Work, { mode })) as unknown as { readonly value: { readonly run: never } };
+      const sent = (await rt.app.send(Work, { mode })) as unknown as { readonly run: never };
       const ran = await rt.runUntilIdle({ maxSteps: 200 });
 
       assert.equal(ran.kind, "OK");
-      const answer = (await rt.app.wait(sent.value.run, { maxWait: Duration.seconds(5) })) as unknown as Record<string, unknown>;
+      const answer = (await rt.app.wait(sent.run, { maxWait: Duration.seconds(5) })) as unknown as Record<string, unknown>;
 
       return { kind: String(answer["kind"]), text: JSON.stringify(answer, (_k, v) => (typeof v === "bigint" ? String(v) : v)) };
     } finally {

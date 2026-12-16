@@ -138,6 +138,7 @@ const LEAD_DECISION_EXTRA_NAMES: readonly RegExp[] = [
   /^ReadById[A-Za-z]*$/,
   /^Deferred[A-Z][A-Za-z]*$/,
   /^ParsedDeferredCall$/,
+  /^WorkflowRunReason$/,
   /^(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth)$/,
 ];
 

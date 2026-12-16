@@ -13,7 +13,9 @@ import { defineConfig } from "oxlint";
 // first in `ignorePatterns`.
 export default defineConfig({
   categories: { correctness: "error" },
-  ignorePatterns: ["lint/anti-slop/**"],
+  // `horsies/src/api/types.ts` and the lint fixture hold the declarations of `api/v10/typescript/horsies.d.ts` one for one;
+  // they are not reformatted, so that a diff against the d.ts stays readable.
+  ignorePatterns: ["lint/anti-slop/**", "horsies/src/api/types.ts", "eslint-plugin/tests/fixtures/horsies-v10.d.ts"],
   jsPlugins: [{ name: "anti-slop", specifier: "./lint/anti-slop/index.ts" }],
   rules: {
     "anti-slop/no-module-mocking": "error",
