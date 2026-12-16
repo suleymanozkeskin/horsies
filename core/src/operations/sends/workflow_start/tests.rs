@@ -587,7 +587,8 @@ fn a_start_that_fails_its_boundary_check_is_refused_with_the_call_as_subject() {
 }
 
 #[test]
-fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start_only_as_a_repeat() {
+fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start_only_as_a_repeat()
+{
     let config = PrepareWorkflowStartConfig::default();
     let unkeyed = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
     let mut keyed = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());

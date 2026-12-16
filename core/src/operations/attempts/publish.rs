@@ -16,7 +16,9 @@ use crate::broker::attempt_writes::{
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::published_values::PublishTaskValueRequest;
 use crate::client::Connected;
-use crate::operations::attempts::convert::{acknowledged, lost_claim, not_declared, publish_answer};
+use crate::operations::attempts::convert::{
+    acknowledged, lost_claim, not_declared, publish_answer,
+};
 use crate::operations::attempts::facts::{AttemptRun, PublishedBytes, PublishedValueName};
 use crate::operations::attempts::refusals::PUBLISH_REFUSALS;
 use crate::operations::attempts::scope::{queued_attempt, QueuedOnly};

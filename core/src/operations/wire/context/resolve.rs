@@ -21,8 +21,8 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
 use crate::host::{ContextAnswer, ContextCall};
 use crate::operations::wire::context::answers::{
-    RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire,
-    RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
+    RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire, RecordedSignalWire,
+    RecordedStartWire, StatementOutcomeWire,
 };
 use crate::operations::wire::context::calls::WireContextCall;
 use crate::operations::wire::context::members::{

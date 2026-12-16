@@ -181,7 +181,8 @@ async fn the_same_chunk_number_again_answers_success_and_keeps_one_chunk() {
 }
 
 #[tokio::test]
-async fn a_lost_reply_is_recorded_and_the_write_answers_success_and_the_same_call_again_keeps_one_chunk() {
+async fn a_lost_reply_is_recorded_and_the_write_answers_success_and_the_same_call_again_keeps_one_chunk(
+) {
     let attempt = started_attempt("out-lost-reply", plain_codec()).await;
     let hooks = Arc::new(LostReplies::default());
     hooks.arm(CallName::WriteOutput);
@@ -352,7 +353,8 @@ async fn a_write_that_names_another_run_than_the_run_of_the_attempt_raises_a_def
 }
 
 #[tokio::test]
-async fn an_unreachable_database_is_recorded_and_the_write_answers_success_and_nothing_is_written() {
+async fn an_unreachable_database_is_recorded_and_the_write_answers_success_and_nothing_is_written()
+{
     let attempt = started_attempt("out-unreachable", plain_codec()).await;
     let unreachable = Arc::new(Connected::new(
         ConnectedScope::WakeUpChild {

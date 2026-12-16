@@ -29,8 +29,7 @@ use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
 use crate::operations::sends::task_send::send::lost_call_record;
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
-    LostReplyRepair,
-    OperationFuture, StatementAccess,
+    LostReplyRepair, OperationFuture, StatementAccess,
 };
 use crate::refusal::{
     CallField, Failure, Refusal, RefusalCode, RefusalOf, RunId, SubjectTarget, TaskRunId,

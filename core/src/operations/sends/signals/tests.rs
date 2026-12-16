@@ -26,8 +26,8 @@ use crate::refusal::{
     CallField, ContractDefect, DefectCause, Failure, NameKind, Refusal, RefusalCode, RefusalKind,
     RefusalOf, StoredWhat, WorkflowRunId,
 };
-use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -433,8 +433,8 @@ fn the_bounds_of_a_signal_request_refuse_it_at_prepare_with_the_subject_of_the_c
 }
 
 #[test]
-fn the_lost_reply_of_a_signal_with_a_dedup_key_repeats_the_same_call_and_without_one_only_as_a_repeat()
-{
+fn the_lost_reply_of_a_signal_with_a_dedup_key_repeats_the_same_call_and_without_one_only_as_a_repeat(
+) {
     let retry_of = |dedup: SignalDedup| {
         let request = SignalSendRequest {
             target: WorkflowRunLocation {
@@ -698,8 +698,7 @@ async fn the_stored_refusals_of_a_held_signal_convert_to_their_classes() {
     let stored = |refusal: SignalRefusedAtApply| {
         let site = &site;
         async move {
-            signal_refusal_kind_of_stored(pool, StatementLog::Off, &refusal, &receiving, site)
-                .await
+            signal_refusal_kind_of_stored(pool, StatementLog::Off, &refusal, &receiving, site).await
         }
     };
     let ending = stored(SignalRefusedAtApply::RunEnding {

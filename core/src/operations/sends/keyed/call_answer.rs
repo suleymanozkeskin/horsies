@@ -363,14 +363,8 @@ pub(crate) async fn stored_refusal_kind(
                 .run_entries
                 .first()
                 .ok_or_else(|| stored_corrupt(StoredWhat::RowShape))?;
-            signal_refusal_kind_of_stored(
-                pool,
-                log,
-                &refusal,
-                receiving,
-                &stored_answer_site(),
-            )
-            .await
+            signal_refusal_kind_of_stored(pool, log, &refusal, receiving, &stored_answer_site())
+                .await
         }
     }
 }
@@ -479,13 +473,7 @@ impl CoreOperation for CallAnswer {
                 }
             }
             .map_err(|error| error.failure(&site))?;
-            state_of(
-                pools.main(),
-                log,
-                &self.call,
-                outcome,
-            )
-            .await
+            state_of(pools.main(), log, &self.call, outcome).await
         })
     }
 }

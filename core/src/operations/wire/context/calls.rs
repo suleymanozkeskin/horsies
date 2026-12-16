@@ -20,8 +20,8 @@ use uuid::Uuid;
 
 use crate::host::{ContextCall, DurableContextHandle};
 use crate::operations::wire::context::answers::{
-    RecordBegunWire, RecordedReplyWire, RecordedSendWire,
-    RecordedSignalOrStartWire, RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
+    RecordBegunWire, RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire,
+    RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
 };
 use crate::operations::wire::context::members::{HandleWire, StepOutcomeWire};
 use crate::operations::wire::context::requests::{

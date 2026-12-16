@@ -142,7 +142,8 @@ async fn a_value_above_the_registered_limit_of_the_cluster_is_refused_as_a_deplo
 }
 
 #[tokio::test]
-async fn a_lost_reply_is_recorded_and_the_publish_answers_success_and_the_same_call_again_sets_the_value() {
+async fn a_lost_reply_is_recorded_and_the_publish_answers_success_and_the_same_call_again_sets_the_value(
+) {
     let attempt = started_attempt("pub-lost-reply", plain_codec()).await;
     let value_name_id = attempt.declare_value("progress").await;
     let hooks = Arc::new(LostReplies::default());

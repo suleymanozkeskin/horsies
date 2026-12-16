@@ -162,12 +162,11 @@ pub(crate) async fn read_refused_run_facts(
         .try_get("workflow_name")
         .map_err(column_error("workflow_name"))?;
     let state_code: i16 = row.try_get("state").map_err(column_error("state"))?;
-    let state = WorkflowRunState::from_db_code(state_code).ok_or(
-        RefusedRunReadError::StateUnknown {
+    let state =
+        WorkflowRunState::from_db_code(state_code).ok_or(RefusedRunReadError::StateUnknown {
             workflow_run_id: location.workflow_run_id,
             state: state_code,
-        },
-    )?;
+        })?;
     let ended_at: Option<DateTime<Utc>> =
         row.try_get("ended_at").map_err(column_error("ended_at"))?;
     Ok(RefusedRunFacts {

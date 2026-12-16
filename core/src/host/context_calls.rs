@@ -47,8 +47,8 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurablePublishOutcome,
-    DurableSleepRequest, InvalidDurableCall, DurableStepOutcome, DurableTaskRequest, InlineStepBodyError,
-    InlineStepConfig, RecordBegun, RecordComputed, RecordSlot,
+    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, InlineStepBodyError,
+    InlineStepConfig, InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::SignalSendRequest;
@@ -590,11 +590,7 @@ impl DurableContextHandle {
         name: String,
         plain_value: Vec<u8>,
     ) -> Result<(), DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::Publish { name, plain_value },
-            "publish"
-        )
+        typed_call!(self, ContextCall::Publish { name, plain_value }, "publish")
     }
 
     /// Sends a task run.
@@ -761,5 +757,35 @@ mod client_closed_tests {
             panic!("a closed client is a defect, got {reply:?}")
         };
         assert_eq!(defect.cause, DefectCause::ClientClosedDuringCall);
+    }
+}
+
+#[cfg(test)]
+mod publish_answer_tests {
+    use super::*;
+
+    #[test]
+    fn a_published_value_gives_the_body_no_outcome() {
+        assert!(
+            published_without_outcome(DurablePublishOutcome::Published { step_seq: 3 }).is_ok()
+        );
+    }
+
+    #[test]
+    fn a_published_value_over_its_limit_is_an_invalid_call_of_the_code() {
+        let refused = published_without_outcome(DurablePublishOutcome::ValueTooLarge {
+            step_seq: 3,
+            stored_bytes: 9,
+            limit_bytes: 4,
+        });
+        assert!(matches!(
+            refused,
+            Err(DurableBodyError::InvalidCall(
+                InvalidDurableCall::PublishedValueTooLarge {
+                    actual: 9,
+                    limit: 4
+                }
+            ))
+        ));
     }
 }

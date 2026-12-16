@@ -164,12 +164,9 @@ pub(crate) async fn settle<A>(
             lost(subject, None)
         }
         Applied::Failed(failure) => match (progress, failure) {
-            (
-                Some(answered),
-                Failure::Refused {
-                    kind, detail, ..
-                },
-            ) if !is_size_limit_defect(&kind) => {
+            (Some(answered), Failure::Refused { kind, detail, .. })
+                if !is_size_limit_defect(&kind) =>
+            {
                 record_progress_write_failure(&subject, &kind, detail.as_str());
                 Ok(answered())
             }

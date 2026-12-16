@@ -58,12 +58,12 @@ pub use hosted_steps::{
     DatabaseStepCall, HostedCode, InlineStepCall, StepCallerOutcome, StepConnection,
     StepConnectionOpened, StepTxHandle, StepTxToken,
 };
-pub use unhandled_failed_outcome::{
-    UnhandledFailedOutcome, UnhandledFailedOutcomeName, UnhandledFailedOutcomeRefused,
-};
 pub use step_statements::{
     transaction_control_word, StepParam, StepRow, StepStatement, StepStatementFailure,
     StepStatementOutcome, StepStatementRefusal, StepValue, STEP_STATEMENT_ROWS_MAXIMUM,
+};
+pub use unhandled_failed_outcome::{
+    UnhandledFailedOutcome, UnhandledFailedOutcomeName, UnhandledFailedOutcomeRefused,
 };
 
 // The task bodies of an app: the registry that `AppCode` holds, the two body

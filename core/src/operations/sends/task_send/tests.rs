@@ -267,8 +267,8 @@ fn retry_of_lost_reply(repair: LostReplyRepair) -> RetryCondition {
 }
 
 #[tokio::test]
-async fn the_lost_reply_of_a_keyed_send_repeats_the_same_call_and_of_an_unkeyed_send_only_as_a_repeat()
-{
+async fn the_lost_reply_of_a_keyed_send_repeats_the_same_call_and_of_an_unkeyed_send_only_as_a_repeat(
+) {
     let fixture = TaskSendFixture::new().await;
     let unkeyed = item(&fixture, "plain_task", b"{}");
     let mut keyed = item(&fixture, "plain_task", b"{}");
