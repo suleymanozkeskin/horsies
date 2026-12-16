@@ -129,9 +129,8 @@ import type {
   NativeTypeCheckArg,
 } from "./bridge.ts";
 import {
-  createCallerTransaction,
+  createInTransaction,
   createDatabaseStepCallerTransaction,
-  createOutboxTransaction,
 } from "./caller_tx.ts";
 import { createWorkflowContext, HorsiesSuspendSignal } from "./context.ts";
 import type {
@@ -2703,19 +2702,7 @@ export function createHorsiesApp(
       return ok(keyed) as never;
     },
 
-    transaction(connection: CallerConnection, txOptions?: { readonly database: string }): never {
-      if (txOptions !== undefined) {
-        // SAFETY: runtime check and wire contract guarantee this narrowed type.
-        return createOutboxTransaction(client, connection, txOptions.database, {
-          valueCodec: options.valueCodec,
-        }) as never;
-      }
-
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return createCallerTransaction(client, connection, {
-        valueCodec: options.valueCodec,
-      }) as never;
-    },
+    inTransaction: createInTransaction(client, definitions, { valueCodec: options.valueCodec }) as never,
 
     async callAnswer<S, R extends Refusal>(callRef: { readonly toText: () => string }) {
       const wireCall = encodeCallAnswer({ call: callRef.toText() });
