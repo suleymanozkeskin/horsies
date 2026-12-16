@@ -24,6 +24,7 @@ use crate::refusal::{
 use crate::test_runtime::CrashPoint;
 
 /// How the apply of an operation ended, before the shared steps judge it.
+#[derive(Debug)]
 pub(crate) enum Applied<A> {
     Answered(A),
     Crashed(CrashPoint),
@@ -34,7 +35,7 @@ pub(crate) enum Applied<A> {
 const LOST_REPLY_DETAIL: &str = "the reply of the call was lost";
 
 /// The class that a lost reply of an operation answers.
-fn lost_reply_kind(repair: &LostReplyRepair) -> RefusalKind {
+pub(crate) fn lost_reply_kind(repair: &LostReplyRepair) -> RefusalKind {
     match repair {
         LostReplyRepair::ReadOnly => RefusalKind::Transient(TransientCode::DatabaseConnectionLost),
         LostReplyRepair::CallAgain => RefusalKind::OutcomeUnknownCallAgain,
@@ -63,7 +64,7 @@ fn dispatch_defect(cause: DefectCause) -> ! {
 
 /// Runs `op` once, under the fault seam. A crash is caught by the seam and
 /// reported as [`Applied::Crashed`].
-async fn apply_under_seam<O: CoreOperation>(
+pub(crate) async fn apply_under_seam<O: CoreOperation>(
     on: &Connected,
     op: O,
     mode: CallMode,

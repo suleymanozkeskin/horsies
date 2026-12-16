@@ -2352,7 +2352,6 @@ impl Config {
 pub enum CheckProblemCode {
     NodeIdRepeated,
     NodeIdInvalid,
-    NodeInputTypeMismatch,
     NodeValueUsedOutsideInput,
     /// A node reads the outcome or value of a node that is not in its `waits_for`. Add that node to `waits_for`.
     NodeInputNotADependency,
@@ -2372,14 +2371,14 @@ pub enum CheckProblemCode {
     GraphJoinTreeTooLarge,
     GraphBuilderReadsClock,
     GraphBuilderRaisedOnCheckInput,
-    BuilderBranchNotRunByCheckInputs,
+    /// A check input of a graph builder does not encode as the input of its workflow.
+    GraphCheckInputDoesNotEncode,
     SinkNodeNotInEndJoin,
     OutputNodeNotRequiredByEndJoin,
     RunLimitKeyOfAnotherInput,
     RunLimitWaitCycle,
     LimitedWorkflowWithoutDeadline,
     SignalNameReserved,
-    SignalReplyOnGraph,
     GraphSignalWaitOfEndRequest,
     ErrorCodeTextInvalid,
     ErrorCodeRepeated,
@@ -2432,9 +2431,10 @@ pub enum CheckProblemCode {
     SignalNotDeclared,
     PublishedValueNotDeclared,
     SleepLongerThanDeadline,
-    AppCallInsideWorkerChildProcess,
     ExecutionModeNotSupportedByClient,
     BlockingDurableBodyNeedsPanicUnwind,
+    /// The program is built with the panic strategy `abort`: a panic ends the process instead of failing one call.
+    PanicStrategyIsAbort,
     ImplementationNotListed,
     /// Graph node target definition is missing from `Definitions`.
     NodeDefinitionNotInDefinitions,
@@ -2453,16 +2453,14 @@ pub enum CheckProblemCode {
     DefinitionNotListed,
     InlineStepTimeoutNotBelowWakeUpTimeLimit,
     InlineStepOfLimitedTask,
-    /// An inline step call sets a `deadline`. `InlineStepCall` has no such method; the check finds a call that a macro or a
-    /// generated source builds anyway.
-    InlineStepHasDeadline,
-    /// An inline step call sets a `priority`. `InlineStepCall` has no such method; the check finds a call that a macro or a
-    /// generated source builds anyway.
-    InlineStepHasPriority,
     DurableBodyReadsEnvironment,
     DurableBodyReadsFile,
     DurableBodyUnorderedIteration,
     DurableBodyConcurrencyPrimitive,
+    /// The source of a body is not available, so the body scan did not run on it. A finding of `check`; it does not stop `create`.
+    BodySourceNotAvailable,
+    /// The body is larger or deeper than a bound of the body scan, so the scan did not finish on it. A finding of `check`; it does not stop `create`.
+    BodyScanBoundReached,
     DurableBodySwallowsSuspend,
     /// Step call target definition is missing from `Definitions`.
     StepCallNotInDefinitions,
@@ -2481,7 +2479,6 @@ pub enum CheckProblemCode {
     InlineStepTaskPublishesValue,
     AppImportRaised,
     ScheduleInputTooLarge,
-    SignalPayloadIsEndRequest,
     VersionDefinitionConflict,
     VersionWithOpenRunsRemoved,
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,

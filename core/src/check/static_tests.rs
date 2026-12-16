@@ -276,6 +276,7 @@ struct Fixture {
     database_url: String,
     session_url: Option<String>,
     scheduler: SchedulerSettings,
+    host_problems: Vec<crate::check::ClientCheckProblem>,
 }
 
 impl Fixture {
@@ -296,6 +297,7 @@ impl Fixture {
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
             scheduler: SchedulerSettings::NoScheduler,
+            host_problems: Vec::new(),
         }
     }
 
@@ -339,13 +341,14 @@ impl Fixture {
             codec: AppCodec::PlainValues,
             sends_and_starts: SendsAndStarts::Allowed,
             process_exit: crate::process_exit::ProcessExit::default(),
+            give_up_after: crate::client::GiveUpAfter::default(),
         };
         let inputs = ClientInputs {
             family: self.family,
             config,
             definitions: self.defs,
             code,
-            host_problems: Vec::new(),
+            host_problems: self.host_problems,
             blueprints: self.blueprints,
             task_checks: self.task_checks,
             body_scans: self.body_scans,
@@ -1735,4 +1738,64 @@ fn a_workflow_declared_in_two_forms_is_one_mismatch_and_no_repeated_name() {
     let found = f.problems();
     assert!(found.contains(&CheckProblemCode::WorkflowFormMismatch));
     assert!(!found.contains(&CheckProblemCode::WorkflowNameRepeated));
+}
+
+fn unreadable_body_problem(
+    code: crate::check::ClientCheckCode,
+) -> crate::check::ClientCheckProblem {
+    crate::check::ClientCheckProblem::new(
+        code,
+        crate::check::CheckSubject::WorkflowVersion {
+            name: "wf.g".to_owned(),
+            version: 1,
+        },
+        "no source",
+    )
+}
+
+#[test]
+fn a_blocking_client_problem_stops_create_and_is_listed_with_its_subject() {
+    let mut fixture = Fixture::clean();
+    fixture.host_problems = vec![unreadable_body_problem(
+        crate::check::ClientCheckCode::DurableBodyReadsClock,
+    )];
+    let invalid = fixture
+        .checked()
+        .err()
+        .expect("a blocking problem stops create");
+    let listed = &invalid.problems.problems()[0];
+    assert_eq!(listed.code, CheckProblemCode::DurableBodyReadsClock);
+    assert_eq!(listed.subject.as_str(), "workflow wf.g version 1");
+}
+
+#[test]
+fn a_finding_of_the_host_does_not_stop_create() {
+    let mut fixture = Fixture::clean();
+    fixture.host_problems = vec![
+        unreadable_body_problem(crate::check::ClientCheckCode::BodySourceNotAvailable),
+        unreadable_body_problem(crate::check::ClientCheckCode::BodyScanBoundReached),
+    ];
+    assert_eq!(fixture.problems(), Vec::new());
+}
+
+#[test]
+fn check_definitions_lists_a_finding_of_the_host() {
+    let defs = clean_definitions();
+    let code = code_of(&defs);
+    let findings = [unreadable_body_problem(
+        crate::check::ClientCheckCode::BodySourceNotAvailable,
+    )];
+    let answer = crate::check::check_definitions(&crate::check::DefinitionInputs {
+        family: ClientFamily::Python,
+        definitions: &defs,
+        code: &code,
+        blueprints: &[],
+        task_checks: &[],
+        body_scans: &[],
+        host_problems: &findings,
+    });
+    let invalid = answer.expect_err("check lists the finding");
+    let listed = &invalid.problems.problems()[0];
+    assert_eq!(listed.code, CheckProblemCode::BodySourceNotAvailable);
+    assert_eq!(listed.severity, crate::check::CheckSeverity::Finding);
 }

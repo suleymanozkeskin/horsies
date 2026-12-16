@@ -17,6 +17,7 @@
 pub mod call_error;
 pub mod database;
 pub mod failure;
+pub mod rollback_only;
 pub mod runner;
 pub mod signals;
 pub mod task_send;

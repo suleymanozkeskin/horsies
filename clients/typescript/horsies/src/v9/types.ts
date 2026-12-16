@@ -2910,8 +2910,7 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
     },
   ): Promise<Pending<StepOutcome<O, E>>>;
   /** Runs a short non-limited, non-isolated task in the wake-up's own seat with no queue round trip; it takes no
-   * `deadline` and no `priority` (the options type has neither; `horsies check` refuses a call that sets either:
-   * `INLINE_STEP_HAS_DEADLINE`, `INLINE_STEP_HAS_PRIORITY`; it also refuses the call if the task declares `ISOLATED` execution, a `runLimit`, or `published` values). `endHooks`: 1 to 8
+   * `deadline` and no `priority` (the options type has neither; a call that sets either is a call-shape defect; `horsies check` also refuses the call if the task declares `ISOLATED` execution, a `runLimit`, or `published` values). `endHooks`: 1 to 8
    * hooks started when this step ends. */
   runInlineStep<I, O, E>(
     task: TaskDefinition<I, O, E>,
@@ -3412,7 +3411,6 @@ export interface ValueCodec {
 export type CheckProblemCode =
   | "NODE_ID_REPEATED"
   | "NODE_ID_INVALID"
-  | "NODE_INPUT_TYPE_MISMATCH"
   | "NODE_VALUE_USED_OUTSIDE_INPUT"
   /** A node reads the outcome or value of a node that is not in its `waits_for`. Add that node to `waits_for`. */
   | "NODE_INPUT_NOT_A_DEPENDENCY"
@@ -3432,14 +3430,13 @@ export type CheckProblemCode =
   | "GRAPH_JOIN_TREE_TOO_LARGE"
   | "GRAPH_BUILDER_READS_CLOCK"
   | "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"
-  | "BUILDER_BRANCH_NOT_RUN_BY_CHECK_INPUTS"
+  | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
   | "SINK_NODE_NOT_IN_END_JOIN"
   | "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN"
   | "RUN_LIMIT_KEY_OF_ANOTHER_INPUT"
   | "RUN_LIMIT_WAIT_CYCLE"
   | "LIMITED_WORKFLOW_WITHOUT_DEADLINE"
   | "SIGNAL_NAME_RESERVED"
-  | "SIGNAL_REPLY_ON_GRAPH"
   | "GRAPH_SIGNAL_WAIT_OF_END_REQUEST"
   | "ERROR_CODE_TEXT_INVALID"
   | "ERROR_CODE_REPEATED"
@@ -3493,7 +3490,6 @@ export type CheckProblemCode =
   | "SIGNAL_NOT_DECLARED"
   | "PUBLISHED_VALUE_NOT_DECLARED"
   | "SLEEP_LONGER_THAN_DEADLINE"
-  | "APP_CALL_INSIDE_WORKER_CHILD_PROCESS"
   | "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"
   | "NODE_DEFINITION_NOT_IN_DEFINITIONS"
   /** A graph node nests the same graph, with the same check input and no `waits_for`. The graph would build itself without end. */
@@ -3506,6 +3502,7 @@ export type CheckProblemCode =
   | "DURATION_NOT_ABOVE_ZERO"
   | "EXECUTION_MODE_BODY_KIND_MISMATCH"
   | "BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND"
+  | "PANIC_STRATEGY_IS_ABORT"
   | "CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES"
   /** A `Retry.exponential` or `Retry.fixed` names no code. Use `Retry.none()` for no retry. */
   | "RETRY_POLICY_HAS_NO_CODES"
@@ -3513,13 +3510,13 @@ export type CheckProblemCode =
   | "INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
   | "INLINE_STEP_OF_LIMITED_TASK"
   /** An inline step call sets a `deadline`. The typed options have no `deadline`; the check finds a call that passes one anyway. */
-  | "INLINE_STEP_HAS_DEADLINE"
   /** An inline step call sets a `priority`. The typed options have no `priority`; the check finds a call that passes one anyway. */
-  | "INLINE_STEP_HAS_PRIORITY"
   | "DURABLE_BODY_READS_ENVIRONMENT"
   | "DURABLE_BODY_READS_FILE"
   | "DURABLE_BODY_UNORDERED_ITERATION"
   | "DURABLE_BODY_CONCURRENCY_PRIMITIVE"
+  | "BODY_SOURCE_NOT_AVAILABLE"
+  | "BODY_SCAN_BOUND_REACHED"
   | "DURABLE_BODY_SWALLOWS_SUSPEND"
   | "STEP_CALL_NOT_IN_DEFINITIONS"
   | "INLINE_STEP_ISOLATION_REFUSED"
@@ -3535,7 +3532,6 @@ export type CheckProblemCode =
   | "INLINE_STEP_TASK_PUBLISHES_VALUE"
   | "APP_IMPORT_RAISED"
   | "SCHEDULE_INPUT_TOO_LARGE"
-  | "SIGNAL_PAYLOAD_IS_END_REQUEST"
   | "VERSION_DEFINITION_CONFLICT"
   | "VERSION_WITH_OPEN_RUNS_REMOVED"
   | "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"

@@ -162,6 +162,7 @@ libc = "0.2"
 workspace = true
 
 [dev-dependencies]
+horsies-check-rules = { path = "check-rules" }
 # The JSON schema derive of the class coverage models (`cfg_attr(test)`).
 # Tests only: the shipped core does not depend on it.
 schemars = { version = "1", features = ["chrono04", "uuid1"] }

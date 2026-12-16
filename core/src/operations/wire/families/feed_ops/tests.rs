@@ -462,6 +462,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: crate::process_exit::ProcessExit::default(),
+        give_up_after: crate::client::GiveUpAfter::default(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");

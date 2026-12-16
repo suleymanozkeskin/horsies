@@ -73,6 +73,7 @@ enum Script {
 }
 
 /// An operation of the call `SEND` that does what its script says.
+#[derive(Clone)]
 struct ScriptedOp {
     script: Script,
     repair: LostReplyRepair,

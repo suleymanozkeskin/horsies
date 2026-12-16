@@ -119,6 +119,7 @@ fn client_from_with_exit(
         codec: crate::worker::from_manifest::AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit,
+        give_up_after: crate::client::GiveUpAfter::default(),
     };
     let connect = ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
         .expect("the settings parse");
